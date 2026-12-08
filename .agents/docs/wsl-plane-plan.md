@@ -597,3 +597,93 @@ the v2 diff.
 - No migration of shell tabs or ACP tool terminals onto continuity.
 - No multi-distro shared state; each distro is an independent continuity
   domain exactly as the contract's per-namespace rule requires.
+
+# W3b: host-restart recovery orchestration for WSL executions
+
+W3a continuity machinery is only reachable while the supervisor session
+that spawned the execution stays alive. When the HOST process itself
+restarts, every WSL controlled thread is today fenced as
+`EXECUTION_CUSTODY_ERROR` and the orphaned daemon execution is
+force-retired at the lease window — safe but lossy. W3b generalizes the
+Windows host-restart recovery pipeline so WSL executions are re-adopted
+with the same byte-exactness R4/R5 proved on Windows. The full inventory
+this design is bound to lives in `tmp/w3b-inventory.md`; the exact
+Windows restart sequence there is the template.
+
+## Binding decisions for W3b
+
+### 1. The recovery sequence mirrors Windows step-for-step
+
+Windows restart: journal takeover (rootEpoch bump, in-flight claims to
+reconciling) → executor negotiation with incarnation fencing → inventory
+barrier reconciliation → per-item collect-final or readopt+attach →
+reconciled settlement. The WSL analogue replaces the transport and
+identity steps only: staged-helper trigger → wslexec attach (inventory
+barrier over the unix socket) → per-claim `readopt` with ledger
+high-water and generation → adopted `WslexecPty` →
+`attachRecoveredExecution` — whose body is already platform-agnostic.
+Finals use `readopt` then `collect-final` exactly as Windows orders them.
+Nothing about the ordering, fencing, or honesty rules differs; only the
+identity evidence and the executor endpoint shape change.
+
+### 2. Seam points, minimal and named
+
+- `BackendHostCore.recoverExecutorSession` drops the WSL exclusion and
+  the `kind === "windows"` requirement, gated instead on staged-helper
+  capability for the distro. Host-internal; no version impact.
+- Executor negotiation in `SupervisorClient` gains a WSL flavor: the
+  trigger (`getRecoveryExecutorBinding`) must admit a wslexec binding
+  keyed per-distro rather than the Windows pipe endpoint. The Windows
+  pipe/HMAC handshake has no analogue — the daemon socket is
+  kernel-credentialed, so negotiation is inventory-with-epoch-fencing
+  directly (documented simplification, same as the v2 divergence on
+  HMAC).
+- `supervisorRuntime.hasRecoveredExecutionAuthority` becomes capability-
+  based (`windows-execd` OR `wslexec-v2` for the location); `attach` and
+  `collect-final` route to the wslexec adoption path for WSL claims
+  instead of refusing.
+- `threadSessionManager.attachRecoveredExecution` drops its
+  `kind !== "windows"` rejection; the body needs no other change.
+- `WslexecPty` gains an adoption constructor (attach to an existing
+  execution rather than always spawning) and `WslexecV2Client` exposes
+  the readopt path publicly for recovery claims — today it is internal
+  to `reconcileInventory` only.
+- Custody journal claim identity is Windows-job-shaped
+  (jobName/creationTicks/operationSeq). WSL claims carry distro + pid +
+  `/proc` start-time evidence instead. Per the inventory's caution: do
+  not weaken the Windows evidence checks — add a WSL-specific
+  reconciliation method and claim shape rather than loosening shared
+  ones. Schema additions follow the versioning rules for the custody
+  journal; check whether existing rows need migration or the new shape
+  is additive-only.
+
+### 3. Honesty rules that must survive generalization
+
+- A missing ledger row never means continuity — forced replacement.
+- Retirement evidence comes from the daemon inventory/proof only, never
+  fabricated host-side.
+- Identity contradiction (pid reuse ambiguity, generation mismatch)
+  quarantines rather than guessing.
+- The 30-second orphan lease is the recovery window: host restart +
+  re-adoption must complete within it or the daemon honestly retires.
+  This deadline is the W3b performance budget and must appear in tests.
+
+### 4. Test matrix additions beyond the W3a suite
+
+- Host-restart end-to-end: execution running in daemon, kill host-side
+  state, restart recovery path, re-adopted with byte-exact continuation
+  inside the lease window.
+- Lease-expiry honesty: recovery arriving after the window finds the
+  execution retired with final records — collect-final path, no
+  resurrection.
+- Mixed inventory: some live, some exited-with-unacked, some retired —
+  each reconciled by its own rule in one pass.
+- Windows regression: the Windows restart sequence and its test suite
+  must pass unchanged — the generalization is additive.
+
+### 5. Explicit non-goals for W3b
+
+- No daemon-crash reconciliation (still needs the executor-side durable
+  store; unchanged from W3a).
+- No shell-tab or ACP-terminal recovery; controlled agent terminals only.
+- No change to the lease magnitudes in this slice.
