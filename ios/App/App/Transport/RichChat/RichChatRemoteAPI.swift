@@ -48,6 +48,28 @@ extension RichChatRemoteAPI {
   ) async throws {
     throw RichChatTransportFailure.rawTransportUnavailable
   }
+
+  func richCreateAttachmentUpload(
+    threadID _: String, name _: String, size _: Int64
+  ) async throws -> RichAttachmentUploadTicket {
+    throw RichChatTransportFailure.rawTransportUnavailable
+  }
+
+  func richUploadAttachmentChunk(
+    uploadID _: String, offset _: Int64, body _: Data
+  ) async throws -> RichAttachmentChunkReceipt {
+    throw RichChatTransportFailure.rawTransportUnavailable
+  }
+
+  func richCancelAttachmentUpload(uploadID _: String) async throws {
+    throw RichChatTransportFailure.rawTransportUnavailable
+  }
+
+  func richUploadAttachmentFile(
+    threadID _: String, fileURL _: URL, name _: String, byteCount _: Int64
+  ) async throws -> String {
+    throw RichChatTransportFailure.rawTransportUnavailable
+  }
 }
 
 protocol RichChatRemoteAPI: Sendable {
@@ -120,6 +142,17 @@ protocol RichChatRemoteAPI: Sendable {
   func richGetFollowUpQueue(threadID: String) async throws -> RichJSON
   func richResolveRequest(threadID: String, resolution: RichChatRequestResolution) async throws
   func richUploadAttachment(threadID: String, attachment: RichChatAttachment) async throws -> String
+  func richCreateAttachmentUpload(
+    threadID: String, name: String, size: Int64
+  ) async throws -> RichAttachmentUploadTicket
+  func richUploadAttachmentChunk(
+    uploadID: String, offset: Int64, body: Data
+  ) async throws -> RichAttachmentChunkReceipt
+  func richCancelAttachmentUpload(uploadID: String) async throws
+  /// Reads `fileURL` in `chunkBytes` slices and returns the completed remote path.
+  func richUploadAttachmentFile(
+    threadID: String, fileURL: URL, name: String, byteCount: Int64
+  ) async throws -> String
 
   func richRollback(
     threadID: String, turnCount: Int, config: [String: RichJSON]?
@@ -634,6 +667,88 @@ struct GeneratedRichChatRemoteAPI: RichChatRemoteAPI, Sendable {
     }
   }
 
+  func richCreateAttachmentUpload(
+    threadID: String, name: String, size: Int64
+  ) async throws -> RichAttachmentUploadTicket {
+    let body = try prepare {
+      try GeneratedRemoteV3Contract.richAttachmentUploadCreateRequest(
+        threadID: threadID, name: name, size: size)
+    }
+    let data = try await postAttachmentWriter(
+      path: GeneratedRemoteV3Contract.richAttachmentUploadCreatePath,
+      queryItems: [],
+      contentType: "application/json",
+      body: body
+    )
+    do {
+      return try GeneratedRemoteV3Contract.richAttachmentUploadCreateResponse(data)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw RichChatTransportFailure.ambiguousOutcome
+    }
+  }
+
+  func richUploadAttachmentChunk(
+    uploadID: String, offset: Int64, body: Data
+  ) async throws -> RichAttachmentChunkReceipt {
+    let request = try prepare {
+      try GeneratedRemoteV3Contract.richAttachmentChunkRequest(uploadID: uploadID, offset: offset)
+    }
+    let data = try await postAttachmentWriter(
+      path: request.path,
+      queryItems: request.queryItems,
+      contentType: request.contentType,
+      body: body
+    )
+    do {
+      return try GeneratedRemoteV3Contract.richAttachmentChunkResponse(data)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw RichChatTransportFailure.ambiguousOutcome
+    }
+  }
+
+  func richCancelAttachmentUpload(uploadID: String) async throws {
+    let path = try prepare {
+      try GeneratedRemoteV3Contract.richAttachmentUploadCancelPath(uploadID: uploadID)
+    }
+    let data = try await postAttachmentWriter(
+      path: path,
+      queryItems: [],
+      contentType: "application/json",
+      body: Data("{}".utf8)
+    )
+    do {
+      try GeneratedRemoteV3Contract.richAttachmentUploadCancelResponse(data)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw RichChatTransportFailure.ambiguousOutcome
+    }
+  }
+
+  func richUploadAttachmentFile(
+    threadID: String, fileURL: URL, name: String, byteCount: Int64
+  ) async throws -> String {
+    guard byteCount > 0 else { throw RichChatTransportFailure.invalidRequest }
+    let actual = try Self.fileByteCount(fileURL)
+    guard actual == byteCount else { throw RichChatTransportFailure.invalidRequest }
+    let ticket = try await richCreateAttachmentUpload(
+      threadID: threadID, name: name, size: byteCount)
+    do {
+      return try await transmitAttachmentChunks(
+        uploadID: ticket.uploadID, fileURL: fileURL, byteCount: byteCount, chunkBytes: ticket.chunkBytes)
+    } catch is CancellationError {
+      await cancelAttachmentUploadBestEffort(ticket.uploadID)
+      throw CancellationError()
+    } catch {
+      await cancelAttachmentUploadBestEffort(ticket.uploadID)
+      throw error
+    }
+  }
+
   func richRollback(
     threadID: String,
     turnCount: Int,
@@ -911,6 +1026,94 @@ struct GeneratedRichChatRemoteAPI: RichChatRemoteAPI, Sendable {
     } catch {
       throw RichChatTransportFailure.invalidResponse
     }
+  }
+
+  private func transmitAttachmentChunks(
+    uploadID: String, fileURL: URL, byteCount: Int64, chunkBytes: Int
+  ) async throws -> String {
+    guard chunkBytes > 0, chunkBytes <= RichChatRawHTTPClient.maximumAttachmentBytes else {
+      throw RichChatTransportFailure.invalidResponse
+    }
+    var offset: Int64 = 0
+    while offset < byteCount {
+      try Task.checkCancellation()
+      let count = Int(min(Int64(chunkBytes), byteCount - offset))
+      let slice: Data
+      do {
+        slice = try Self.readFileSlice(at: fileURL, offset: offset, count: count)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch let failure as RichChatTransportFailure {
+        throw failure
+      } catch {
+        throw RichChatTransportFailure.invalidRequest
+      }
+      guard slice.count == count else { throw RichChatTransportFailure.invalidResponse }
+      let receipt = try await richUploadAttachmentChunk(
+        uploadID: uploadID, offset: offset, body: slice)
+      guard receipt.received == offset + Int64(slice.count) else {
+        throw RichChatTransportFailure.invalidResponse
+      }
+      if let path = receipt.path {
+        guard receipt.received == byteCount else {
+          throw RichChatTransportFailure.invalidResponse
+        }
+        return path
+      }
+      offset = receipt.received
+    }
+    throw RichChatTransportFailure.invalidResponse
+  }
+
+  /// Best-effort cancel that survives caller cancellation. An unstructured task
+  /// does not inherit cancellation, so the request still reaches the host when
+  /// the upload task has already been cancelled.
+  private func cancelAttachmentUploadBestEffort(_ uploadID: String) async {
+    let task = Task { try? await self.richCancelAttachmentUpload(uploadID: uploadID) }
+    _ = await task.value
+  }
+
+  private func postAttachmentWriter(
+    path: String, queryItems: [URLQueryItem], contentType: String, body: Data
+  ) async throws -> Data {
+    guard let raw else { throw RichChatTransportFailure.rawTransportUnavailable }
+    do {
+      return try await raw.uploadAttachment(
+        path: path, queryItems: queryItems, contentType: contentType, body: body)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let failure as RichChatTransportFailure where failure == .invalidRequest {
+      throw failure
+    } catch let error as RemoteClientError
+      where RemoteMutationClassification.classify(statusCode: error.status, code: error.code) == .definiteFailure
+    {
+      throw error
+    } catch {
+      throw RichChatTransportFailure.ambiguousOutcome
+    }
+  }
+
+  private static func fileByteCount(_ url: URL) throws -> Int64 {
+    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+    guard values.isRegularFile != false, let size = values.fileSize, size > 0 else {
+      throw RichChatTransportFailure.invalidRequest
+    }
+    return Int64(size)
+  }
+
+  /// One slice only. The handle is opened, read, and closed before the caller awaits.
+  private static func readFileSlice(at fileURL: URL, offset: Int64, count: Int) throws -> Data {
+    guard offset >= 0, count > 0 else { throw RichChatTransportFailure.invalidRequest }
+    let handle = try FileHandle(forReadingFrom: fileURL)
+    defer { try? handle.close() }
+    try handle.seek(toOffset: UInt64(offset))
+    var slice = Data()
+    slice.reserveCapacity(count)
+    while slice.count < count {
+      guard let next = try handle.read(upToCount: count - slice.count), !next.isEmpty else { break }
+      slice.append(next)
+    }
+    return slice
   }
 
   private func prepare<Value>(_ operation: () throws -> Value) throws -> Value {

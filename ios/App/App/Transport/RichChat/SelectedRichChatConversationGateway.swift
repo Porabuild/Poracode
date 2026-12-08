@@ -141,6 +141,18 @@ extension SelectedRichChatSessionGateway: RichChatConversationGateway {
     }
   }
 
+  func uploadRichAttachmentFile(
+    target: RichChatThreadTarget,
+    fileURL: URL,
+    name: String,
+    byteCount: Int64
+  ) async throws -> String {
+    try await executeMutation(target: target, capability: .sessionOperate) { api in
+      try await api.richUploadAttachmentFile(
+        threadID: target.threadID, fileURL: fileURL, name: name, byteCount: byteCount)
+    }
+  }
+
   func stageRichInput(
     target: RichChatThreadTarget,
     prompt: String,

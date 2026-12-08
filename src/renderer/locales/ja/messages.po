@@ -26,6 +26,15 @@ msgstr "— は自動設定の塗りつぶし、または無効な色を示し�
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "「{name}」は 2 GB を超えています。添付できる最大サイズです。"
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "「{name}」は 20 MB を超えています。このホストが受け付ける最大サイズです。より大きなファイルを送るには、ホストの Poracode を更新してください。"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "（案）"

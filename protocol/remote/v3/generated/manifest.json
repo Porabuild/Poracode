@@ -543,6 +543,36 @@
     },
     {
       "auth": "bearer",
+      "id": "attachment-upload-create",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "attachment-upload-chunk",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/chunk",
+      "queryParameters": [
+        "offset"
+      ],
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "attachment-upload-cancel",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/cancel",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
       "id": "profile-devices",
       "method": "GET",
       "path": "/api/profile/devices",

@@ -10,9 +10,18 @@ private final class RichChatRawURLProtocol: URLProtocol {
   nonisolated(unsafe) static var requests: [URLRequest] = []
   nonisolated(unsafe) static var requestBodies: [Data?] = []
   nonisolated(unsafe) static var holdOpen = false
+  /// Holds chunk POSTs open so a test can cancel the upload while one is in flight.
+  nonisolated(unsafe) static var holdChunk = false
+  nonisolated(unsafe) static var heldChunkExpectation: XCTestExpectation?
   nonisolated(unsafe) static var stopCount = 0
   nonisolated(unsafe) static var startExpectation: XCTestExpectation?
   nonisolated(unsafe) static var stopExpectation: XCTestExpectation?
+  struct ScriptedResponse {
+    var status: Int
+    var contentType: String
+    var body: Data
+  }
+  nonisolated(unsafe) static var script: [ScriptedResponse] = []
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -20,17 +29,35 @@ private final class RichChatRawURLProtocol: URLProtocol {
   override func startLoading() {
     Self.requests.append(request)
     Self.requestBodies.append(Self.body(from: request))
+    let path = request.url?.path ?? ""
+    if Self.holdChunk, path.hasSuffix("/chunk") {
+      Self.heldChunkExpectation?.fulfill()
+      return
+    }
     Self.startExpectation?.fulfill()
     guard !Self.holdOpen else { return }
-    var headers = ["Content-Type": Self.contentType]
+    let status: Int
+    let contentType: String
+    let body: Data
+    if !Self.script.isEmpty {
+      let next = Self.script.removeFirst()
+      status = next.status
+      contentType = next.contentType
+      body = next.body
+    } else {
+      status = Self.status
+      contentType = Self.contentType
+      body = Self.responseBody
+    }
+    var headers = ["Content-Type": contentType]
     if let declaredLength = Self.declaredLength {
       headers["Content-Length"] = String(declaredLength)
     }
     let response = HTTPURLResponse(
-      url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: headers
+      url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers
     )!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: Self.responseBody)
+    client?.urlProtocol(self, didLoad: body)
     client?.urlProtocolDidFinishLoading(self)
   }
 
@@ -47,9 +74,12 @@ private final class RichChatRawURLProtocol: URLProtocol {
     requests = []
     requestBodies = []
     holdOpen = false
+    holdChunk = false
+    heldChunkExpectation = nil
     stopCount = 0
     startExpectation = nil
     stopExpectation = nil
+    script = []
   }
 
   private static func body(from request: URLRequest) -> Data? {
@@ -130,6 +160,154 @@ final class RichChatRawHTTPClientTests: XCTestCase {
     XCTAssertTrue(RichChatRawURLProtocol.requests.isEmpty)
   }
 
+  func testChunkedUploadStreamsATempFileInSlices() async throws {
+    let payload = Data((0..<10).map(UInt8.init))
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("chunk-upload-\(UUID().uuidString).bin")
+    try payload.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    RichChatRawURLProtocol.script = [
+      scripted(#"{"uploadId":"up-1","chunkBytes":4}"#),
+      scripted(#"{"received":4}"#),
+      scripted(#"{"received":8}"#),
+      scripted(#"{"received":10,"path":"/tmp/big.bin"}"#),
+    ]
+    let api = GeneratedRichChatRemoteAPI(json: makeJSONClient(), raw: makeRawClient())
+    let uploaded = try await api.richUploadAttachmentFile(
+      threadID: "thread rich", fileURL: url, name: "big.bin", byteCount: Int64(payload.count))
+
+    XCTAssertEqual(uploaded, "/tmp/big.bin")
+    let requests = RichChatRawURLProtocol.requests
+    XCTAssertEqual(requests.count, 4)
+    XCTAssertEqual(requests[0].url?.path, "/prefix/api/files/attachment-uploads")
+    XCTAssertEqual(requests[0].httpMethod, "POST")
+    XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Content-Type"), "application/json")
+    XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer access-secret")
+    XCTAssertEqual(
+      requests[0].value(forHTTPHeaderField: ProtocolConstants.protocolVersionHeader),
+      String(ProtocolConstants.remoteProtocolVersion))
+    let create = try RichJSON.decode(XCTUnwrap(RichChatRawURLProtocol.requestBodies[0]))
+    XCTAssertEqual(create.objectValue?["threadId"], .string("thread rich"))
+    XCTAssertEqual(create.objectValue?["name"], .string("big.bin"))
+    XCTAssertEqual(create.objectValue?["size"]?.exactInt64Value, 10)
+
+    let slices = [Data([0, 1, 2, 3]), Data([4, 5, 6, 7]), Data([8, 9])]
+    for (index, offset) in [0, 4, 8].enumerated() {
+      let request = requests[index + 1]
+      XCTAssertEqual(request.url?.path, "/prefix/api/files/attachment-uploads/up-1/chunk")
+      XCTAssertEqual(request.url?.query, "offset=\(offset)")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-secret")
+      XCTAssertEqual(
+        request.value(forHTTPHeaderField: ProtocolConstants.protocolVersionHeader),
+        String(ProtocolConstants.remoteProtocolVersion))
+      XCTAssertEqual(RichChatRawURLProtocol.requestBodies[index + 1], slices[index])
+    }
+    XCTAssertFalse(requests.contains { $0.url?.path.hasSuffix("/cancel") == true })
+  }
+
+  func testChunkedUploadCancelsWhenAChunkIsRejected() async throws {
+    let payload = Data((0..<10).map(UInt8.init))
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("chunk-upload-\(UUID().uuidString).bin")
+    try payload.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    RichChatRawURLProtocol.script = [
+      scripted(#"{"uploadId":"up-1","chunkBytes":4}"#),
+      scripted(#"{"received":4}"#),
+      scripted(
+        #"{"error":{"code":"attachment_upload_offset_mismatch","message":"offset"}}"#,
+        status: 409),
+      scripted(#"{"ok":true}"#),
+    ]
+    let api = GeneratedRichChatRemoteAPI(json: makeJSONClient(), raw: makeRawClient())
+    do {
+      _ = try await api.richUploadAttachmentFile(
+        threadID: "thread", fileURL: url, name: "big.bin", byteCount: Int64(payload.count))
+      XCTFail("Expected the mismatched chunk to fail")
+    } catch let error as RemoteClientError {
+      XCTAssertEqual(error.status, 409)
+      XCTAssertEqual(error.code, "attachment_upload_offset_mismatch")
+    }
+    XCTAssertEqual(
+      RichChatRawURLProtocol.requests.last?.url?.path,
+      "/prefix/api/files/attachment-uploads/up-1/cancel")
+  }
+
+  func testChunkedUploadCancelsWhenReceivedDoesNotMatchTheChunk() async throws {
+    let payload = Data((0..<10).map(UInt8.init))
+    let url = try writeTempPayload(payload)
+    defer { try? FileManager.default.removeItem(at: url) }
+    RichChatRawURLProtocol.script = [
+      scripted(#"{"uploadId":"up-1","chunkBytes":4}"#),
+      scripted(#"{"received":3}"#),
+      scripted(#"{"ok":true}"#),
+    ]
+    let api = GeneratedRichChatRemoteAPI(json: makeJSONClient(), raw: makeRawClient())
+    do {
+      _ = try await api.richUploadAttachmentFile(
+        threadID: "thread", fileURL: url, name: "big.bin", byteCount: Int64(payload.count))
+      XCTFail("Expected a receipt mismatch to fail")
+    } catch let failure as RichChatTransportFailure {
+      XCTAssertEqual(failure, .invalidResponse)
+    }
+    XCTAssertEqual(
+      RichChatRawURLProtocol.requests.last?.url?.path,
+      "/prefix/api/files/attachment-uploads/up-1/cancel")
+  }
+
+  func testChunkedUploadRejectsAPathBeforeTheFileIsComplete() async throws {
+    let payload = Data((0..<10).map(UInt8.init))
+    let url = try writeTempPayload(payload)
+    defer { try? FileManager.default.removeItem(at: url) }
+    RichChatRawURLProtocol.script = [
+      scripted(#"{"uploadId":"up-1","chunkBytes":4}"#),
+      scripted(#"{"received":4,"path":"/tmp/early.bin"}"#),
+      scripted(#"{"ok":true}"#),
+    ]
+    let api = GeneratedRichChatRemoteAPI(json: makeJSONClient(), raw: makeRawClient())
+    do {
+      _ = try await api.richUploadAttachmentFile(
+        threadID: "thread", fileURL: url, name: "big.bin", byteCount: Int64(payload.count))
+      XCTFail("Expected an early path to fail")
+    } catch let failure as RichChatTransportFailure {
+      XCTAssertEqual(failure, .invalidResponse)
+    }
+    XCTAssertEqual(
+      RichChatRawURLProtocol.requests.last?.url?.path,
+      "/prefix/api/files/attachment-uploads/up-1/cancel")
+  }
+
+  func testChunkedUploadSendsCancelAfterTheUploadTaskIsCancelled() async throws {
+    let payload = Data((0..<10).map(UInt8.init))
+    let url = try writeTempPayload(payload)
+    defer { try? FileManager.default.removeItem(at: url) }
+    RichChatRawURLProtocol.holdChunk = true
+    RichChatRawURLProtocol.script = [
+      scripted(#"{"uploadId":"up-1","chunkBytes":4}"#),
+      scripted(#"{"ok":true}"#),
+    ]
+    let held = expectation(description: "chunk held open")
+    held.assertForOverFulfill = false
+    RichChatRawURLProtocol.heldChunkExpectation = held
+    let api = GeneratedRichChatRemoteAPI(json: makeJSONClient(), raw: makeRawClient())
+    let task = Task {
+      try await api.richUploadAttachmentFile(
+        threadID: "thread", fileURL: url, name: "big.bin", byteCount: Int64(payload.count))
+    }
+    await fulfillment(of: [held], timeout: 10)
+    task.cancel()
+    do {
+      _ = try await task.value
+      XCTFail("Expected cancellation")
+    } catch is CancellationError {}
+    XCTAssertTrue(
+      RichChatRawURLProtocol.requests.contains {
+        $0.httpMethod == "POST"
+          && $0.url?.path == "/prefix/api/files/attachment-uploads/up-1/cancel"
+      })
+  }
+
   func testImageFetchEnforcesBinaryMimeAndDeclaredLengthCap() async throws {
     let raw = makeRawClient()
     let image = try await raw.fetchImage(
@@ -202,6 +380,18 @@ final class RichChatRawHTTPClientTests: XCTestCase {
     } catch is CancellationError {}
     XCTAssertTrue(RichChatRawURLProtocol.requests.isEmpty)
     XCTAssertEqual(RichChatRawURLProtocol.stopCount, 0)
+  }
+
+  private func writeTempPayload(_ payload: Data) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("chunk-upload-\(UUID().uuidString).bin")
+    try payload.write(to: url)
+    return url
+  }
+
+  private func scripted(_ json: String, status: Int = 200) -> RichChatRawURLProtocol.ScriptedResponse {
+    RichChatRawURLProtocol.ScriptedResponse(
+      status: status, contentType: "application/json", body: Data(json.utf8))
   }
 
   private func makeRawClient() -> RichChatRawHTTPClient {

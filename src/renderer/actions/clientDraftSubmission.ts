@@ -33,6 +33,7 @@ import {
   subscribeClientDraftSubmissions,
   type ClientDraftSubmission,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import { localizeAttachmentUploadError } from "./attachmentUploadErrors";
 import { isRemoteCommandOutcomeUncertainError } from "./threadCommandOutcomeActions";
 import { materializeCrossHostThreadMentions } from "./crossHostThreadMention";
 
@@ -90,6 +91,35 @@ export async function materializeDraftSegments(
     assertTargetStillCurrent();
     return path;
   };
+  const uploadDraftBlob = async (fileName: string, blob: Blob): Promise<string> => {
+    assertTargetStillCurrent();
+    try {
+      const path = targetOwner
+        ? await targetOwner.withClient((client) => {
+            assertTargetStillCurrent();
+            return client.uploadAttachmentBlob({
+              threadId: attachmentThreadId,
+              fileName,
+              blob,
+            });
+          })
+        : boundTarget
+          ? await boundTarget.uploadAttachmentBlob({
+              threadId: attachmentThreadId,
+              fileName,
+              blob,
+            })
+          : await readBridge().saveClipboardImage({
+              threadId: attachmentThreadId,
+              extension: /\.([a-z0-9]{1,16})$/i.exec(fileName)?.[1]?.toLowerCase() ?? "bin",
+              data: new Uint8Array(await blob.arrayBuffer()),
+            });
+      assertTargetStillCurrent();
+      return path;
+    } catch (error) {
+      throw localizeAttachmentUploadError(error);
+    }
+  };
   const copied = new Map<string, { path: string; mimeType: string }>();
   for (const segment of segments) {
     if (
@@ -101,8 +131,7 @@ export async function materializeDraftSegments(
     const asset = await readClientDraftAsset(segment.path).catch((error: unknown) => {
       throw storageError(error);
     });
-    const data = new Uint8Array(await asset.blob.arrayBuffer());
-    const path = await uploadBytes(asset.name, data);
+    const path = await uploadDraftBlob(asset.name, asset.blob);
     copied.set(segment.path, { path, mimeType: asset.mimeType });
   }
   const uploadedSegments = segments.map((segment) =>

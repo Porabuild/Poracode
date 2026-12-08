@@ -26,6 +26,15 @@ msgstr "—는 자동 채우기 또는 유효하지 않은 색상을 의미합�
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "\"{name}\"은(는) 2GB보다 큽니다. 첨부할 수 있는 최대 크기입니다."
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "\"{name}\"은(는) 20MB보다 큽니다. 이 호스트가 받는 최대 크기입니다. 더 큰 파일을 보내려면 호스트의 Poracode를 업데이트하세요."
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "(초안)"

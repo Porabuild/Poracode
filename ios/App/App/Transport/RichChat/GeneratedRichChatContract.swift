@@ -245,6 +245,73 @@ extension GeneratedRemoteV3Contract {
     return path
   }
 
+  static let richAttachmentUploadCreatePath = "/api/files/attachment-uploads"
+
+  static func richAttachmentUploadCreateRequest(
+    threadID: String, name: String, size: Int64
+  ) throws -> Data {
+    guard !threadID.isEmpty, !name.isEmpty,
+      name.utf16.count <= RichAttachmentPolicy.maximumNameUTF16Units, size > 0
+    else { throw RemoteClientError.invalidResponse("Invalid attachment upload create request.") }
+    return try richData(.object([
+      "threadId": .string(threadID),
+      "name": .string(name),
+      "size": .number(Decimal(size)),
+    ]))
+  }
+
+  static func richAttachmentUploadCreateResponse(_ data: Data) throws -> RichAttachmentUploadTicket {
+    guard case .object(let object) = try RichJSON.decode(data),
+      let uploadID = object["uploadId"]?.stringValue, !uploadID.isEmpty, uploadID.utf8.count <= 256,
+      let chunkBytes = object["chunkBytes"]?.exactInt64Value, chunkBytes > 0,
+      chunkBytes <= Int64(Int.max)
+    else { throw RemoteClientError.invalidResponse("Invalid attachment upload create response.") }
+    return RichAttachmentUploadTicket(uploadID: uploadID, chunkBytes: Int(chunkBytes))
+  }
+
+  static func richAttachmentChunkRequest(uploadID: String, offset: Int64) throws
+    -> RichAttachmentChunkRequest
+  {
+    guard !uploadID.isEmpty, uploadID.utf8.count <= 256, offset >= 0 else {
+      throw RemoteClientError.invalidResponse("Invalid attachment chunk request.")
+    }
+    return RichAttachmentChunkRequest(
+      path: "/api/files/attachment-uploads/\(RemoteAPIClient.encodePathSegment(uploadID))/chunk",
+      queryItems: [URLQueryItem(name: "offset", value: String(offset))],
+      contentType: "application/octet-stream",
+      protocolHeaderName: ProtocolConstants.protocolVersionHeader,
+      protocolHeaderValue: String(ProtocolConstants.remoteProtocolVersion)
+    )
+  }
+
+  static func richAttachmentChunkResponse(_ data: Data) throws -> RichAttachmentChunkReceipt {
+    guard case .object(let object) = try RichJSON.decode(data),
+      let received = object["received"]?.exactInt64Value, received >= 0
+    else { throw RemoteClientError.invalidResponse("Invalid attachment chunk response.") }
+    let path: String?
+    if let raw = object["path"] {
+      guard let value = raw.stringValue, !value.isEmpty else {
+        throw RemoteClientError.invalidResponse("Invalid attachment chunk response.")
+      }
+      path = value
+    } else {
+      path = nil
+    }
+    return RichAttachmentChunkReceipt(received: received, path: path)
+  }
+
+  static func richAttachmentUploadCancelPath(uploadID: String) throws -> String {
+    guard !uploadID.isEmpty, uploadID.utf8.count <= 256 else {
+      throw RemoteClientError.invalidResponse("Invalid attachment upload cancel request.")
+    }
+    return "/api/files/attachment-uploads/\(RemoteAPIClient.encodePathSegment(uploadID))/cancel"
+  }
+
+  static func richAttachmentUploadCancelResponse(_ data: Data) throws {
+    guard case .object(let object) = try RichJSON.decode(data), object["ok"]?.boolValue == true
+    else { throw RemoteClientError.invalidResponse("Invalid attachment upload cancel response.") }
+  }
+
   static func richLocalImage(path: String, variant: RichImageVariant? = nil) throws
     -> RichChatPreparedQueryRoute
   {
@@ -353,7 +420,7 @@ extension GeneratedRemoteV3Contract {
       _ = try canonicalData(
         data, codec: RemoteRootCodecs.routeU2ETerminalU2DCloseU2EResponse,
         boundary: "terminal close response")
-    case .procedure, .attachmentUpload:
+    case .procedure, .attachmentUpload, .chunkedAttachmentUpload:
       preconditionFailure("This mutation has a dedicated response validator.")
     }
   }
@@ -436,4 +503,23 @@ enum RichChatMutationOperation: Sendable {
   case terminalClose
   case procedure
   case attachmentUpload
+  case chunkedAttachmentUpload
+}
+
+struct RichAttachmentUploadTicket: Sendable, Equatable {
+  let uploadID: String
+  let chunkBytes: Int
+}
+
+struct RichAttachmentChunkReceipt: Sendable, Equatable {
+  let received: Int64
+  let path: String?
+}
+
+struct RichAttachmentChunkRequest: Sendable, Equatable {
+  let path: String
+  let queryItems: [URLQueryItem]
+  let contentType: String
+  let protocolHeaderName: String
+  let protocolHeaderValue: String
 }

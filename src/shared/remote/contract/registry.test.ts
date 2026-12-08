@@ -31,15 +31,15 @@ describe("remote contract registry", () => {
     });
   });
 
-  it("covers exactly the 131 routes and 195 procedures with no duplicates", () => {
-    expect(REMOTE_HTTP_ROUTES).toHaveLength(131);
+  it("covers exactly the 134 routes and 195 procedures with no duplicates", () => {
+    expect(REMOTE_HTTP_ROUTES).toHaveLength(134);
     expect(REMOTE_PROCEDURE_CONTRACTS).toHaveLength(195);
-    expect(new Set(REMOTE_HTTP_ROUTES.map((route) => route.id)).size).toBe(131);
+    expect(new Set(REMOTE_HTTP_ROUTES.map((route) => route.id)).size).toBe(134);
     expect(new Set(REMOTE_HTTP_ROUTES.map((route) => `${route.method} ${route.path}`)).size).toBe(
-      131,
+      134,
     );
     expect(new Set(REMOTE_PROCEDURE_CONTRACTS.map((procedure) => procedure.name)).size).toBe(195);
-    expect(REMOTE_CONTRACT_INVENTORY.routes).toBe(131);
+    expect(REMOTE_CONTRACT_INVENTORY.routes).toBe(134);
     expect(REMOTE_CONTRACT_INVENTORY.procedures).toBe(195);
     expect(REMOTE_CONTRACT_INVENTORY.voidProcedureResults).toBe(67);
     expect(REMOTE_CONTRACT_INVENTORY.jsonProcedureResults).toBe(128);

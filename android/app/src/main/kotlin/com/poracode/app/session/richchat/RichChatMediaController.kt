@@ -5,6 +5,8 @@ import com.poracode.app.chat.RichRemoteImageRef
 import com.poracode.app.model.ProjectLocation
 import com.poracode.app.transport.richchat.AttachmentUploadBody
 import com.poracode.app.transport.richchat.BinaryRequestPlan
+import com.poracode.app.transport.richchat.ChunkedAttachmentChunkResult
+import com.poracode.app.transport.richchat.ChunkedAttachmentUploadCreated
 import com.poracode.app.transport.richchat.MAX_IMAGE_RESPONSE_BYTES
 import com.poracode.app.transport.richchat.RuntimeImagePathSegment
 import com.poracode.app.transport.RemoteBinaryResponse
@@ -107,6 +109,104 @@ class RichChatMediaController(
             RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
         } catch (error: Exception) {
             if (!session.isCurrent(host)) return RichChatOperationResult.Stale
+            RichChatOperationResult.Failed(
+                error.asRichChatFailure(RichChatCapability.Operate, true),
+            )
+        }
+    }
+
+    suspend fun createChunkedAttachmentUpload(
+        name: String,
+        size: Long,
+    ): RichChatOperationResult<ChunkedAttachmentUploadCreated> {
+        if (!RichAttachmentPolicy.acceptsChunkedUpload(name, size, session.value?.chunkedAttachmentUpload)) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.InvalidRequest)
+        }
+        val lease = prepare(RichChatCapability.Operate) ?: return currentRejection()
+        return operate(lease.host, publish = { canPublish(lease) }) {
+            gateway.createChunkedAttachmentUpload(lease.host, lease.threadId, name, size)
+        }
+    }
+
+    suspend fun createChunkedAttachmentUploadForThread(
+        threadId: String,
+        name: String,
+        size: Long,
+    ): RichChatOperationResult<ChunkedAttachmentUploadCreated> {
+        if (threadId.isBlank() ||
+            !RichAttachmentPolicy.acceptsChunkedUpload(name, size, session.value?.chunkedAttachmentUpload)
+        ) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.InvalidRequest)
+        }
+        val (host, failure) = session.currentLease(RichChatCapability.Operate)
+        if (!lifecycle.isForeground) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
+        }
+        if (failure != null || host == null) {
+            return RichChatOperationResult.Failed(checkNotNull(failure))
+        }
+        return operate(host, publish = { session.isCurrent(host) }) {
+            gateway.createChunkedAttachmentUpload(host, threadId, name, size)
+        }
+    }
+
+    suspend fun uploadAttachmentChunk(
+        uploadId: String,
+        offset: Long,
+        body: AttachmentUploadBody,
+    ): RichChatOperationResult<ChunkedAttachmentChunkResult> {
+        if (uploadId.isBlank() || offset < 0L) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.InvalidRequest)
+        }
+        val (host, failure) = session.currentLease(RichChatCapability.Operate)
+        if (!lifecycle.isForeground) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
+        }
+        if (failure != null || host == null) {
+            return RichChatOperationResult.Failed(checkNotNull(failure))
+        }
+        return operate(host, publish = { session.isCurrent(host) }) {
+            gateway.uploadAttachmentChunk(host, uploadId, offset, body)
+        }
+    }
+
+    suspend fun cancelChunkedAttachmentUpload(uploadId: String): RichChatOperationResult<Unit> {
+        if (uploadId.isBlank()) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.InvalidRequest)
+        }
+        val (host, failure) = session.currentLease(RichChatCapability.Operate)
+        if (!lifecycle.isForeground) {
+            return RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
+        }
+        if (failure != null || host == null) {
+            return RichChatOperationResult.Failed(checkNotNull(failure))
+        }
+        return operate(host, publish = { session.isCurrent(host) }) {
+            gateway.cancelChunkedAttachmentUpload(host, uploadId)
+        }
+    }
+
+    private suspend fun <T> operate(
+        host: RichChatHostLease,
+        publish: () -> Boolean,
+        block: suspend () -> T,
+    ): RichChatOperationResult<T> = try {
+        lifecycle.run { token ->
+            val value = block()
+            if (publish() && session.isCurrent(host) && lifecycle.isCurrent(token)) {
+                RichChatOperationResult.Success(value)
+            } else {
+                RichChatOperationResult.Stale
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: RichChatBackgroundException) {
+        RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
+    } catch (error: Exception) {
+        if (!session.isCurrent(host)) {
+            RichChatOperationResult.Stale
+        } else {
             RichChatOperationResult.Failed(
                 error.asRichChatFailure(RichChatCapability.Operate, true),
             )

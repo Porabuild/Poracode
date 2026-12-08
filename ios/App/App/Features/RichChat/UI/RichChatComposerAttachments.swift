@@ -237,20 +237,45 @@ struct RichChatComposerAttachmentButton: View {
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     do {
       let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-      guard let size = values.fileSize,
+      let name = values.name ?? url.lastPathComponent
+      let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+      guard let size = values.fileSize else {
+        errorMessage = RichChatStrings.invalidAttachment
+        return
+      }
+      let byteCount = Int64(size)
+      if byteCount <= RichAttachmentPolicy.maximumBytes {
+        guard RichAttachmentPolicy.evaluate(name: name, byteCount: byteCount).accepted else {
+          errorMessage = RichChatStrings.invalidAttachment
+          return
+        }
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        await upload(data: data, name: name, mimeType: mime)
+        return
+      }
+      let capability = mediaController.state.access?.chunkedAttachmentUpload
+      guard !mime.isEmpty, mime.utf8.count <= 255,
         RichAttachmentPolicy.evaluate(
-          name: values.name ?? url.lastPathComponent,
-          byteCount: Int64(size)
+          name: name,
+          byteCount: byteCount,
+          fileLimit: RichAttachmentPolicy.maximumFileBytes(capability)
         ).accepted
       else {
         errorMessage = RichChatStrings.invalidAttachment
         return
       }
-      let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-      await upload(
-        data: data,
-        name: values.name ?? url.lastPathComponent,
-        mimeType: values.contentType?.preferredMIMEType ?? "application/octet-stream"
+      await mediaController.uploadFile(
+        at: url, name: name, contentType: mime, byteCount: byteCount, capability: capability)
+      guard mediaController.state.failure == nil,
+        let path = mediaController.state.uploadedAttachmentPath
+      else {
+        errorMessage =
+          mediaController.state.failure.map(RichChatStrings.failure)
+          ?? RichChatStrings.uploadFailed
+        return
+      }
+      attachments.append(
+        RichChatUploadedAttachment(name: name, mimeType: mime, remotePath: path)
       )
     } catch {
       errorMessage = RichChatStrings.uploadFailed

@@ -14,6 +14,8 @@ import com.poracode.app.transport.RemoteBinaryResponse
 import com.poracode.app.transport.RemoteHistoryNoticeGateway
 import com.poracode.app.transport.richchat.AttachmentUploadBody
 import com.poracode.app.transport.richchat.BinaryRequestPlan
+import com.poracode.app.transport.richchat.ChunkedAttachmentChunkResult
+import com.poracode.app.transport.richchat.ChunkedAttachmentUploadCreated
 import com.poracode.app.transport.richchat.RequestResolution
 import com.poracode.app.transport.richchat.RichChatBinaryBodyExecutor
 import com.poracode.app.transport.richchat.RichChatRemoteTransport
@@ -361,6 +363,30 @@ class GeneratedRichChatSessionGateway(
         body: AttachmentUploadBody,
     ): String = invocation.invoke(lease, RichChatCapability.Operate, true) {
         rich.uploadAttachment(threadId, name, contentType, body)
+    }
+
+    override suspend fun createChunkedAttachmentUpload(
+        lease: RichChatHostLease,
+        threadId: String,
+        name: String,
+        size: Long,
+    ): ChunkedAttachmentUploadCreated = invocation.invoke(lease, RichChatCapability.Operate, true) {
+        rich.createChunkedAttachmentUpload(threadId, name, size)
+    }
+
+    override suspend fun uploadAttachmentChunk(
+        lease: RichChatHostLease,
+        uploadId: String,
+        offset: Long,
+        body: AttachmentUploadBody,
+    ): ChunkedAttachmentChunkResult = invocation.invoke(lease, RichChatCapability.Operate, true) {
+        rich.uploadAttachmentChunk(uploadId, offset, body)
+    }
+
+    override suspend fun cancelChunkedAttachmentUpload(lease: RichChatHostLease, uploadId: String) {
+        invocation.invoke(lease, RichChatCapability.Operate, true) {
+            rich.cancelChunkedAttachmentUpload(uploadId)
+        }
     }
 
     override suspend fun localImagePlan(lease: RichChatHostLease, path: String): BinaryRequestPlan =

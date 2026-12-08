@@ -398,19 +398,36 @@ extension HomeQuickComposeView {
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     do {
       let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-      guard let size = values.fileSize,
+      let name = values.name ?? url.lastPathComponent
+      let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+      guard let size = values.fileSize else {
+        draft.failureMessage = RichChatStrings.invalidAttachment
+        return
+      }
+      let byteCount = Int64(size)
+      if byteCount <= RichAttachmentPolicy.maximumBytes {
+        guard RichAttachmentPolicy.evaluate(name: name, byteCount: byteCount).accepted else {
+          draft.failureMessage = RichChatStrings.invalidAttachment
+          return
+        }
+        let data = try Data(contentsOf: url, options: launchSeed?.providerSwitchSource == nil ? [.mappedIfSafe] : [])
+        await uploadAttachment(data: data, name: name, mimeType: mime)
+        return
+      }
+      let capability = session.state.chunkedAttachmentUpload
+      guard launchSeed?.providerSwitchSource == nil,
+        !mime.isEmpty, mime.utf8.count <= 255,
         RichAttachmentPolicy.evaluate(
-          name: values.name ?? url.lastPathComponent,
-          byteCount: Int64(size)
+          name: name,
+          byteCount: byteCount,
+          fileLimit: RichAttachmentPolicy.maximumFileBytes(capability)
         ).accepted
       else {
         draft.failureMessage = RichChatStrings.invalidAttachment
         return
       }
-      let data = try Data(contentsOf: url, options: launchSeed?.providerSwitchSource == nil ? [.mappedIfSafe] : [])
-      let name = values.name ?? url.lastPathComponent
-      let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
-      await uploadAttachment(data: data, name: name, mimeType: mime)
+      await uploadChunkedAttachment(
+        url: url, name: name, mimeType: mime, byteCount: byteCount, capability: capability)
     } catch {
       draft.failureMessage = RichChatStrings.uploadFailed
     }
@@ -461,6 +478,29 @@ extension HomeQuickComposeView {
       return
     }
     await draft.mediaSuite.media.upload(plan)
+    guard draft.mediaSuite.media.state.failure == nil,
+      let path = draft.mediaSuite.media.state.uploadedAttachmentPath
+    else {
+      draft.failureMessage =
+        draft.mediaSuite.media.state.failure.map(RichChatStrings.failure)
+        ?? RichChatStrings.uploadFailed
+      return
+    }
+    draft.attachments.append(
+      HomeComposerAttachment(name: name, mimeType: mimeType, remotePath: path)
+    )
+  }
+
+  private func uploadChunkedAttachment(
+    url: URL,
+    name: String,
+    mimeType: String,
+    byteCount: Int64,
+    capability: ChunkedAttachmentUploadCapability?
+  ) async {
+    guard !draft.starting, ownsCurrentConnection else { return }
+    await draft.mediaSuite.media.uploadFile(
+      at: url, name: name, contentType: mimeType, byteCount: byteCount, capability: capability)
     guard draft.mediaSuite.media.state.failure == nil,
       let path = draft.mediaSuite.media.state.uploadedAttachmentPath
     else {

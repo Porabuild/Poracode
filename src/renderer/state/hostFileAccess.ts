@@ -2,7 +2,10 @@ import type { SaveClipboardImage } from "@/renderer/components/composer/useAttac
 import { entityHost } from "./entityHost";
 import { importClientDraftFiles, pickClientDraftFiles } from "@/renderer/utils/browserFilePicker";
 import { stageClientDraftAsset } from "./composerDrafts/clientDraftDatabase";
-import { clientDraftPersistenceError } from "./composerDrafts/persistenceError";
+import {
+  clientDraftPersistenceError,
+  isClientDraftAttachmentTooLarge,
+} from "./composerDrafts/persistenceError";
 import { isRemoteSession } from "@/renderer/bridge";
 
 /**
@@ -37,6 +40,7 @@ export function resolveHostFileAccess(entity: Parameters<typeof entityHost>[0]):
         `clipboard.${input.extension}`,
       );
       await asset.saved.catch((error: unknown) => {
+        if (isClientDraftAttachmentTooLarge(error)) throw error;
         throw clientDraftPersistenceError(error);
       });
       return asset.path;

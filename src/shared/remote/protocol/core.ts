@@ -467,6 +467,18 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
     })
     .optional(),
   terminalCursorSync: remoteTerminalCursorSyncCapabilitySchema.optional(),
+  /**
+   * Chunked attachment uploads. Optional and additive on protocol 16: an older
+   * host omits it and clients keep the single-request 20 MiB route. `maxBytes`
+   * and `chunkBytes` are that host's version-1 limits.
+   */
+  chunkedAttachmentUpload: z
+    .object({
+      versions: remoteCapabilityVersionsSchema,
+      maxBytes: z.number().int().min(1),
+      chunkBytes: z.number().int().min(1),
+    })
+    .optional(),
   pushRouting: remotePushRoutingCapabilitySchema.optional(),
   browserForward: remoteBrowserForwardCapabilitySchema.optional(),
   sshEnvironments: remoteSshEnvironmentsCapabilitySchema.optional(),

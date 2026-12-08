@@ -6,7 +6,9 @@ import {
   WINDOW_LEASE_PREFIX,
 } from "./clientDraftWindows";
 export { registerClientDraftWindow } from "./clientDraftWindows";
-import { MAX_CLIENT_DRAFT_ASSET_BYTES } from "@/shared/clientDraftAssets";
+import { MAX_CLIENT_DRAFT_ATTACHMENT_BYTES } from "@/shared/clientDraftAssets";
+import { SINGLE_REQUEST_ATTACHMENT_BYTES } from "@/shared/attachmentUpload";
+import { clientDraftAttachmentTooLargeError } from "./persistenceError";
 import { transact, CLIENT_DRAFT_FORMAT_VERSION as FORMAT_VERSION } from "./clientDraftDb";
 import type { ClientDraftSubmission } from "./clientDraftSubmissions";
 export const CLIENT_ASSET_PREFIX = "poracode-draft-asset:";
@@ -45,8 +47,8 @@ export function stageClientDraftAsset(
   if (!isClientDraftAsset(path)) throw new Error("Invalid client asset path.");
   const reload = async (): Promise<ClientDraftAsset> => {
     const value = await (typeof blob === "function" ? blob() : blob);
-    if (value.size > MAX_CLIENT_DRAFT_ASSET_BYTES)
-      throw new Error("Client draft attachment exceeds the upload size limit.");
+    if (value.size > MAX_CLIENT_DRAFT_ATTACHMENT_BYTES)
+      throw clientDraftAttachmentTooLargeError(name);
     return {
       formatVersion: FORMAT_VERSION,
       path,
@@ -58,7 +60,8 @@ export function stageClientDraftAsset(
   let retired = false;
   const asset = reload();
   const saved = asset.then(async (value) => {
-    const buffer = await value.blob.arrayBuffer();
+    const inline = value.blob.size <= SINGLE_REQUEST_ATTACHMENT_BYTES;
+    const data = inline ? new Uint8Array(await value.blob.arrayBuffer()) : undefined;
     if (retired) return;
     await transact<void>(["assets"], "readwrite", (tx) => {
       const store = tx.objectStore("assets");
@@ -69,8 +72,8 @@ export function stageClientDraftAsset(
           if (request.result.formatVersion !== FORMAT_VERSION) tx.abort();
           return;
         }
-        const { blob: _blob, ...metadata } = value;
-        store.add({ ...metadata, data: new Uint8Array(buffer) });
+        const { blob: fileBlob, ...metadata } = value;
+        store.add(inline ? { ...metadata, data } : { ...metadata, blob: fileBlob });
       };
     });
   });
@@ -92,6 +95,20 @@ export function stageClientDraftAsset(
   return { path, saved };
 }
 
+/**
+ * IndexedDB returns the stored Blob. A same-realm Blob with no type is retyped
+ * with the record's MIME type. A Blob from another realm is returned as-is so
+ * its bytes are not stringified by `new Blob([foreignBlob])`.
+ */
+function blobFromDraftRecord(value: unknown, mimeType: string): Blob | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as { arrayBuffer?: unknown; size?: unknown; type?: unknown };
+  if (typeof candidate.arrayBuffer !== "function" || typeof candidate.size !== "number")
+    return undefined;
+  if (value instanceof Blob) return value.type ? value : new Blob([value], { type: mimeType });
+  return value as Blob;
+}
+
 export async function readClientDraftAsset(path: string): Promise<ClientDraftAsset> {
   registerWindow();
   const pending = staged.get(path);
@@ -100,9 +117,18 @@ export async function readClientDraftAsset(path: string): Promise<ClientDraftAss
     const request = tx.objectStore("assets").get(path);
     request.onsuccess = () => {
       const asset = request.result as
-        | (Omit<ClientDraftAsset, "blob"> & { data: Uint8Array })
+        | (Omit<ClientDraftAsset, "blob"> & { data?: Uint8Array; blob?: Blob })
         | undefined;
-      if (!asset || asset.formatVersion !== FORMAT_VERSION || !ArrayBuffer.isView(asset.data)) {
+      if (!asset || asset.formatVersion !== FORMAT_VERSION) {
+        tx.abort();
+        return;
+      }
+      const storedBlob = blobFromDraftRecord(asset.blob, asset.mimeType);
+      if (storedBlob) {
+        done({ ...asset, blob: storedBlob });
+        return;
+      }
+      if (!ArrayBuffer.isView(asset.data)) {
         tx.abort();
         return;
       }

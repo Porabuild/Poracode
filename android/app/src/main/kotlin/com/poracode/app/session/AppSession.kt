@@ -78,6 +78,11 @@ class AppSession(
         val liveProjectCommandResultVersions: Set<Int> = emptySet(),
         val liveThreadForkVersions: Set<Int> = emptySet(),
         val liveTerminalCursorSyncVersions: Set<Int> = emptySet(),
+        /**
+         * Live `capabilities.chunkedAttachmentUpload` when version 1 is
+         * advertised. Null on older hosts and before the descriptor arrives.
+         */
+        val liveChunkedAttachmentUpload: com.poracode.app.model.RemoteEnvironmentDescriptor.ChunkedAttachmentUpload? = null,
         val snapshot: com.poracode.app.model.RemoteShellSnapshot? = null,
         val hostSnapshots: Map<
             com.poracode.app.model.ClientConnectionId,

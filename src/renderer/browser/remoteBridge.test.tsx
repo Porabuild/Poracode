@@ -246,8 +246,10 @@ describe("remote bridge", () => {
   });
 
   it("uploads browser-selected files and returns paired-desktop paths", async () => {
-    const uploadAttachment = vi.fn<() => Promise<string>>(async () => "C:\\attachments\\notes.md");
-    setRemoteBridgeClient({ uploadAttachment } as unknown as RemoteDesktopClient, "win32");
+    const uploadAttachmentBlob = vi.fn<
+      (input: { threadId: string; fileName: string; blob: Blob }) => Promise<string>
+    >(async () => "C:\\attachments\\notes.md");
+    setRemoteBridgeClient({ uploadAttachmentBlob } as unknown as RemoteDesktopClient, "win32");
     Object.defineProperty(window, "poracode", {
       configurable: true,
       writable: true,
@@ -265,11 +267,14 @@ describe("remote bridge", () => {
     await expect(window.poracode.pickFiles({ attachmentThreadId: "thread-1" })).resolves.toEqual([
       "C:\\attachments\\notes.md",
     ]);
-    expect(uploadAttachment).toHaveBeenCalledWith({
-      threadId: "thread-1",
-      fileName: "notes.md",
-      data: new Uint8Array([104, 101, 108, 108, 111]),
-    });
+    expect(uploadAttachmentBlob).toHaveBeenCalledTimes(1);
+    const input = uploadAttachmentBlob.mock.calls[0]?.[0];
+    if (!input) throw new Error("missing upload input");
+    expect(input.threadId).toBe("thread-1");
+    expect(input.fileName).toBe("notes.md");
+    expect(new Uint8Array(await input.blob.arrayBuffer())).toEqual(
+      new Uint8Array([104, 101, 108, 108, 111]),
+    );
   });
 
   it("leaves unavailable optional bridge metadata undefined", () => {

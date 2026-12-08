@@ -26,6 +26,15 @@ msgstr "— означает автоматическую заливку или 
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "«{name}» больше 2 ГБ — это максимум для вложения."
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "«{name}» больше 20 МБ — это максимум, который принимает этот хост. Обновите Poracode на хосте, чтобы отправлять файлы большего размера."
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "(Черновик)"

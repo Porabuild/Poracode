@@ -100,6 +100,26 @@ interface RichChatRemoteTransport {
         body: AttachmentUploadBody,
     ): String
 
+    suspend fun createChunkedAttachmentUpload(
+        threadId: String,
+        name: String,
+        size: Long,
+    ): ChunkedAttachmentUploadCreated {
+        throw RichChatTransportUnavailableException()
+    }
+
+    suspend fun uploadAttachmentChunk(
+        uploadId: String,
+        offset: Long,
+        body: AttachmentUploadBody,
+    ): ChunkedAttachmentChunkResult {
+        throw RichChatTransportUnavailableException()
+    }
+
+    suspend fun cancelChunkedAttachmentUpload(uploadId: String) {
+        throw RichChatTransportUnavailableException()
+    }
+
     fun localImageRequest(path: String, variant: String? = null): BinaryRequestPlan
     fun runtimeImageRequest(
         threadId: String,

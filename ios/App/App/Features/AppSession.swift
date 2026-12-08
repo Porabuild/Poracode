@@ -295,6 +295,7 @@ final class AppSession {
         state.threadForksSupported = false
         state.conversationSnapshotsSupported = false
         state.catalogMutationsSupported = false
+        state.chunkedAttachmentUpload = nil
         state.toolPresentationCatalog = nil
         reconcileAttemptedSocketID = nil
         // Invalidate any in-flight authoritative install so it cannot commit.
@@ -538,6 +539,9 @@ final class AppSession {
         state.threadForksSupported = descriptor.capabilities?.threadForks?.versions.contains(1) == true
         state.conversationSnapshotsSupported = descriptor.advertisesConversationSnapshots
         state.catalogMutationsSupported = descriptor.capabilities?.catalogMutations?.versions.contains(1) == true
+        state.chunkedAttachmentUpload = descriptor.capabilities?.chunkedAttachmentUpload.flatMap { capability in
+            capability.isV1 ? capability : nil
+        }
         state.toolPresentationCatalog = RichToolPresentationCatalog(descriptor.toolPresentation)
     }
 

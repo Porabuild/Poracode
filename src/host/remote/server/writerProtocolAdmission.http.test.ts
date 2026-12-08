@@ -426,11 +426,12 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
 
   it("declares the generation flag only on bearer-gated non-procedure routes", () => {
     const declared = REMOTE_HTTP_ROUTES.filter((route) => route.requiresCurrentProtocol === true);
-    // Registry-classification completeness guard: the contract pins 59 direct
-    // writer routes and four schedule reads with extended closed enums. All are bearer-gated with
-    // dispatcher-owned scope resolution, so the dispatcher's post-auth check
-    // ordering holds for every declared route.
-    expect(declared).toHaveLength(63);
+    // Registry-classification completeness guard: the contract pins 62 direct
+    // writer routes (including chunked attachment create, chunk, and cancel)
+    // and four schedule reads with extended closed enums. All are bearer-gated
+    // with dispatcher-owned scope resolution, so the dispatcher's post-auth
+    // check ordering holds for every declared route.
+    expect(declared).toHaveLength(66);
     expect(declared.filter((route) => route.method === "GET")).toHaveLength(4);
     expect(declared.filter((route) => route.method === "DELETE")).toHaveLength(1);
     for (const route of declared) {

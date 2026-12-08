@@ -169,6 +169,56 @@ object GeneratedRemoteV3RichChatContract {
         canonical(RemoteRootCodecs.routeU2EAttachmentU2DUploadU2EResponse, raw),
     )
 
+    fun chunkedAttachmentCreateBody(threadId: String, name: String, size: Long): String {
+        if (threadId.isEmpty() || name.isEmpty() || name.length > 255 || size <= 0L) {
+            throw invalid("chunked attachment create")
+        }
+        return buildJsonObject {
+            put("threadId", threadId)
+            put("name", name)
+            put("size", size)
+        }.toString()
+    }
+
+    fun chunkedAttachmentCreateResponse(raw: String): ChunkedAttachmentCreateResult {
+        val body = objectOf(raw)
+        val uploadId = requireUploadId(body.string("uploadId") ?: throw invalid("chunked attachment upload id"))
+        val chunkBytes = strictPositiveInt(body["chunkBytes"]) ?: throw invalid("chunked attachment chunkBytes")
+        return ChunkedAttachmentCreateResult(uploadId, chunkBytes)
+    }
+
+    fun chunkedAttachmentChunk(uploadId: String, offset: Long): QueryRoute {
+        if (offset < 0L) throw invalid("chunked attachment offset")
+        return QueryRoute(
+            pathValues = mapOf("uploadId" to requireUploadId(uploadId)),
+            query = listOf("offset" to offset.toString()),
+        )
+    }
+
+    fun chunkedAttachmentChunkResponse(raw: String): ChunkedAttachmentChunkWire {
+        val body = objectOf(raw)
+        val received = strictNonNegativeLong(body["received"]) ?: throw invalid("chunked attachment received")
+        val path = when (val value = body["path"]) {
+            null, JsonNull -> null
+            is JsonPrimitive -> value.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                ?: throw invalid("chunked attachment path")
+            else -> throw invalid("chunked attachment path")
+        }
+        return ChunkedAttachmentChunkWire(received, path)
+    }
+
+    fun chunkedAttachmentCancelResponse(raw: String) {
+        val ok = (objectOf(raw)["ok"] as? JsonPrimitive)
+            ?.takeUnless { it.isString }
+            ?.content
+            ?.toBooleanStrictOrNull()
+        if (ok != true) throw invalid("chunked attachment cancel")
+    }
+
+    data class ChunkedAttachmentCreateResult(val uploadId: String, val chunkBytes: Int)
+
+    data class ChunkedAttachmentChunkWire(val received: Long, val path: String?)
+
     fun localImage(path: String, variant: String? = null): QueryRoute = QueryRoute(
         query = query(
             RemoteRootCodecs.routeU2ELocalU2DImageU2EQuery,
@@ -303,6 +353,30 @@ object GeneratedRemoteV3RichChatContract {
         Json.parseToJsonElement(raw)
     } catch (_: Exception) {
         throw invalid("JSON document")
+    }
+
+    private fun requireUploadId(uploadId: String): String {
+        if (uploadId.isEmpty() || uploadId.length > 512 || uploadId.any(Char::isISOControl)) {
+            throw invalid("chunked attachment upload id")
+        }
+        return uploadId
+    }
+
+    private fun JsonObject.string(name: String): String? =
+        (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun strictPositiveInt(value: JsonElement?): Int? {
+        val primitive = value as? JsonPrimitive ?: return null
+        if (primitive.isString) return null
+        val parsed = primitive.content.toLongOrNull() ?: return null
+        if (parsed !in 1L..Int.MAX_VALUE.toLong()) return null
+        return parsed.toInt()
+    }
+
+    private fun strictNonNegativeLong(value: JsonElement?): Long? {
+        val primitive = value as? JsonPrimitive ?: return null
+        if (primitive.isString) return null
+        return primitive.content.toLongOrNull()?.takeIf { it >= 0L }
     }
 
     private fun invalid(boundary: String) = RemoteClientException.invalidResponse(

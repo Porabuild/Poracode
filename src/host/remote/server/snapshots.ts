@@ -48,6 +48,11 @@ import {
   type RemoteThreadListPage,
   type RemoteThreadSnapshot,
 } from "@/shared/remote";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  MAX_CHUNKED_ATTACHMENT_BYTES,
+} from "@/shared/attachmentUpload";
 import { TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS } from "./terminalCursorSync";
 import { type Thread } from "@/shared/contracts";
 import {
@@ -170,6 +175,17 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       terminalCursorSync: {
         versions: [...TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS],
       },
+      // Advertised only when this composition can stage chunked uploads.
+      // Older clients ignore the unknown capability and stay on the 20 MiB route.
+      ...(ctx.options.attachments?.uploads
+        ? {
+            chunkedAttachmentUpload: {
+              versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+              maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
+              chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+            },
+          }
+        : {}),
       // Managed catalog mutations: relative project/thread reorder, nullable
       // workspace assignment, and project draft-config persistence ride the
       // existing command routes on every composition that serves them.

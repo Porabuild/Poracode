@@ -118,6 +118,54 @@ final class GeneratedRichChatContractTests: XCTestCase {
     XCTAssertEqual(route.queryItems.first?.value, #"["result","content",1,"data"]"#)
   }
 
+  func testChunkedAttachmentCapabilityDecodesAndChunkRequestCarriesOffsetAndProtocolHeader()
+    async throws
+  {
+    let bare = try JSONDecoding.decode(
+      RemoteEnvironmentDescriptor.Capabilities.self, from: Data("{}".utf8))
+    XCTAssertNil(bare.chunkedAttachmentUpload)
+
+    let advertised = try canonicalEnvironmentDescriptor(
+      #"{"chunkedAttachmentUpload":{"versions":[1],"maxBytes":2147483648,"chunkBytes":4194304}}"#)
+    let capability = try XCTUnwrap(advertised.capabilities?.chunkedAttachmentUpload)
+    XCTAssertEqual(capability.versions, [1])
+    XCTAssertEqual(capability.maxBytes, 2_147_483_648)
+    XCTAssertEqual(capability.chunkBytes, 4_194_304)
+    XCTAssertTrue(capability.isV1)
+
+    let unknown = try canonicalEnvironmentDescriptor(
+      #"{"chunkedAttachmentUpload":{"versions":[2],"maxBytes":100,"chunkBytes":4}}"#)
+    XCTAssertFalse(unknown.capabilities?.chunkedAttachmentUpload?.isV1 == true)
+
+    let client = RemoteAPIClient(endpoint: "https://relay.test")
+    await client.observeEnvironmentCapabilities(advertised)
+    let advertisedUpload = await client.chunkedAttachmentUpload
+    XCTAssertEqual(advertisedUpload, capability)
+    await client.observeEnvironmentCapabilities(unknown)
+    let unknownUpload = await client.chunkedAttachmentUpload
+    XCTAssertNil(unknownUpload)
+    await client.observeEnvironmentCapabilities(
+      try canonicalEnvironmentDescriptor(#"{"terminalCursorSync":{"versions":[2]}}"#))
+    let omittedUpload = await client.chunkedAttachmentUpload
+    XCTAssertNil(omittedUpload)
+
+    let request = try GeneratedRemoteV3Contract.richAttachmentChunkRequest(
+      uploadID: "upload /1", offset: 8)
+    XCTAssertEqual(
+      request.path,
+      "/api/files/attachment-uploads/\(RemoteAPIClient.encodePathSegment("upload /1"))/chunk")
+    XCTAssertEqual(request.queryItems, [URLQueryItem(name: "offset", value: "8")])
+    XCTAssertEqual(request.contentType, "application/octet-stream")
+    XCTAssertEqual(request.protocolHeaderName, ProtocolConstants.protocolVersionHeader)
+    XCTAssertEqual(request.protocolHeaderValue, String(ProtocolConstants.remoteProtocolVersion))
+    var headerRequest = URLRequest(url: URL(string: "https://h.test/chunk")!)
+    headerRequest.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    headerRequest.declareCurrentRemoteWriterProtocol()
+    XCTAssertEqual(
+      headerRequest.value(forHTTPHeaderField: request.protocolHeaderName),
+      request.protocolHeaderValue)
+  }
+
   func testTerminalFixturesAndUTF16GenerationBoundariesCrossSpecificWSRoots() throws {
     let watch = try fixtureData("ws-client-terminal-watch-cursor-sync-v1.json")
     let watchValue = try RichJSON.decode(watch).objectValue
@@ -240,6 +288,27 @@ final class GeneratedRichChatContractTests: XCTestCase {
         .invokeThreadSessionAction,
         envelope: try data(.object(["result": .string("bogus")]))
       ))
+  }
+
+  /// Handshake JSON through the generated environment codec, then the app model.
+  /// This is the production read in `RemoteAPIClient.environment()`.
+  private func canonicalEnvironmentDescriptor(_ capabilitiesJSON: String) throws -> RemoteEnvironmentDescriptor {
+    let json = """
+      {
+        "protocolVersion": \(ProtocolConstants.remoteProtocolVersion),
+        "desktopId": "desktop", "label": "Desktop", "appVersion": "1",
+        "auth": {
+          "policy": "remote-reachable",
+          "bootstrapMethods": [],
+          "sessionMethods": [],
+          "scopes": []
+        },
+        "endpoints": {"httpBaseUrl": "https://d.test", "wsBaseUrl": "wss://d.test"},
+        "capabilities": \(capabilitiesJSON)
+      }
+      """
+    let canonical = try GeneratedRemoteV3Contract.environmentResponse(Data(json.utf8), legacy: false)
+    return try JSONDecoding.decode(RemoteEnvironmentDescriptor.self, from: canonical)
   }
 
   private func object(_ data: Data) throws -> [String: RichJSON] {

@@ -216,7 +216,8 @@ function splitBearerRoutes() {
 // Memory catalog management and sync both require operator scope.
 // Agent profile commands are operator-only; the profiles read is session:read.
 // Runtime-specific thread starts and commands both require session:operate.
-const EXPECTED_MUTATING_ROUTE_COUNT = 67;
+// Chunked attachment create, chunk, and cancel are operator-only writes.
+const EXPECTED_MUTATING_ROUTE_COUNT = 70;
 // 21 pre-B4 + the three additive B4 read routes (project-list,
 // catalog-membership, thread-turns) + B1 thread-runtime-gap + the experiment
 // state read, plus file-media mint/release/renew (owned read grants only), all

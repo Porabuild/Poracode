@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 import { dbFindProjectByLocation, dbGetProject, dbGetProjects, dbGetThreads } from "@/host/db";
 import { resolveWorktreePlacement } from "@/shared/worktree";
@@ -283,6 +284,9 @@ export async function performDesktopRemoteAccessStart(
         options.reportError(error, { "poracode.feature_area": "remote-access" });
       },
     );
+    const attachmentUploads = new AttachmentUploadSessions({
+      attachmentsDir: resolvePoracodePaths(options.paths.baseDir).attachmentsDir,
+    });
     const server: RemoteAccessServer = new RemoteAccessServer({
       ...(options.deviceWorkspace ? { deviceWorkspace: options.deviceWorkspace } : {}),
       ...(options.readAgentVision ? { readAgentVision: options.readAgentVision } : {}),
@@ -378,6 +382,7 @@ export async function performDesktopRemoteAccessStart(
       attachments: {
         save: (input) =>
           saveUploadedAttachmentFile(resolvePoracodePaths(options.paths.baseDir), input),
+        uploads: attachmentUploads,
       },
       // `ScheduleService`'s public methods already match the gateway
       // interface, so pass it directly instead of re-wrapping each method.

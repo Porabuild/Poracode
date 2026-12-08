@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
 import {
@@ -687,6 +688,9 @@ export async function composeHeadlessRemoteHost(
       options.reportError?.(error);
     });
 
+    const attachmentUploads = new AttachmentUploadSessions({
+      attachmentsDir: paths.attachmentsDir,
+    });
     const server: RemoteAccessServer = new RemoteAccessServer({
       deviceWorkspace: durableServices.deviceWorkspace,
       readAgentVision: (threadId, preview, streaming) =>
@@ -757,6 +761,7 @@ export async function composeHeadlessRemoteHost(
       settings: settings.remoteSettingsGateway(settings.mcpSettings),
       attachments: {
         save: (input) => saveUploadedAttachmentFile(paths, input),
+        uploads: attachmentUploads,
       },
       // `ScheduleService`'s public methods already match the gateway interface,
       // so pass it directly instead of re-wrapping each method.
