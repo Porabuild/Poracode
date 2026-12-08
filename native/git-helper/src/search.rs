@@ -5,9 +5,9 @@
 use crate::git_exec::{SubprocessLimiter, run_git_command};
 use crate::parser::to_forward_slash;
 use crate::protocol::{NativeFileEntry, NativeProjectTreeEntry};
+use poracode_paths::{ContainedDir, ContainedRoot, EntryKind, LinkPolicy};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -678,48 +678,50 @@ fn build_tree_from_git(
     Some(entries)
 }
 
+// The fallback walker descends through contained directory handles instead
+// of re-joining lexical paths: handles pin each discovered directory, so a
+// rename or link swap mid-walk cannot redirect indexing outside the root.
+// Descent uses the reject policy - a directory swapped for a link between
+// enumeration and descent is skipped rather than followed.
 fn build_tree_from_walk(root_path: &str, ignore_set: &HashSet<String>) -> Vec<(String, bool)> {
-    let root = Path::new(root_path);
-    if !root.is_dir() {
+    let root_path = Path::new(root_path);
+    if !root_path.is_dir() {
         return Vec::new();
     }
-    let mut stack = vec![String::new()];
+    let Ok(root) = ContainedRoot::open(root_path) else {
+        return Vec::new();
+    };
+    let Ok(root_dir) = root.root_dir() else {
+        return Vec::new();
+    };
+    let mut stack: Vec<(String, ContainedDir)> = vec![(String::new(), root_dir)];
     let mut results = Vec::new();
 
-    while let Some(rel_dir) = stack.pop() {
+    while let Some((rel_dir, dir)) = stack.pop() {
         if results.len() >= TREE_MAX_INDEX_SIZE {
             break;
         }
-        let full_dir = if rel_dir.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(&rel_dir)
-        };
-        let Ok(read_dir) = fs::read_dir(&full_dir) else {
+        let Ok(entries) = dir.entries() else {
             continue;
         };
-        for item in read_dir.flatten() {
-            let file_name_os = item.file_name();
-            let Some(name) = file_name_os.to_str() else {
-                continue;
-            };
-            if ignore_set.contains(name) {
+        for entry in entries {
+            let name = entry.name;
+            if ignore_set.contains(&name) {
                 continue;
             }
-            let Ok(ft) = item.file_type() else {
-                continue;
-            };
             let rel_path = if rel_dir.is_empty() {
-                name.to_owned()
+                name.clone()
             } else {
                 format!("{rel_dir}/{name}")
             };
-            if ft.is_dir() {
+            if entry.kind == EntryKind::Directory {
                 results.push((rel_path.clone(), true));
                 if results.len() >= TREE_MAX_INDEX_SIZE {
                     break;
                 }
-                stack.push(rel_path);
+                if let Ok(child) = dir.open_child_dir(&name, LinkPolicy::Reject) {
+                    stack.push((rel_path, child));
+                }
             } else {
                 results.push((rel_path, false));
                 if results.len() >= TREE_MAX_INDEX_SIZE {
