@@ -107,6 +107,7 @@ import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from 
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
 import { claudeSdkSettingsEnv } from "./sdkSettings";
 import { buildSdkUserMessage } from "./sdkPrompt";
+import { CLAUDE_GUI_SYSTEM_PROMPT } from "./sdkSystemPrompt";
 import {
   basePermissionModeForConfig,
   buildDenyMessage,
@@ -1530,7 +1531,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       const options: ClaudeQueryOptions = {
         cwd: projectCwd(this.input.projectLocation),
         model,
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: CLAUDE_GUI_SYSTEM_PROMPT,
         settingSources: ["user", "project", "local"],
         permissionMode,
         // Like the terminal launch, allow the user to select Bypass later;
