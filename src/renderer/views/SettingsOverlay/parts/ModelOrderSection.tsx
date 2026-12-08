@@ -74,13 +74,22 @@ function SortableProviderRow(props: {
     group: "provider-order",
     data: { kind: agent.kind },
   });
-  const runtimeSummary = update.runtimeUpdate?.runtimes
-    .filter((runtime) => runtime.installed)
-    .map(
-      (runtime) =>
-        `${runtime.label} ${runtime.installedVersion ? `v${runtime.installedVersion}` : "—"}${
-          runtime.updateAvailable ? ` → v${runtime.latestVersion}` : ""
-        }`,
+  const installedRuntimes =
+    update.runtimeUpdate?.runtimes.filter((runtime) => runtime.installed) ?? [];
+  const showRuntimeLedger = installedRuntimes.length > 1;
+  const runtimeLedgerLines = installedRuntimes.map((runtime) => ({
+    label: runtime.label,
+    current: runtime.installedVersion ? `v${runtime.installedVersion}` : "—",
+    target:
+      showRuntimeLedger && runtime.updateAvailable && runtime.latestVersion
+        ? `→ v${runtime.latestVersion}`
+        : "",
+  }));
+  const runtimeSummary = runtimeLedgerLines
+    .map((line) =>
+      showRuntimeLedger
+        ? `${line.label} ${line.current}${line.target ? ` ${line.target}` : ""}`
+        : line.current,
     )
     .join(" · ");
   const updateLabel = update.targetVersion ? `v${update.targetVersion}` : "";
@@ -115,19 +124,43 @@ function SortableProviderRow(props: {
       >
         <span className="truncate">{agent.label}</span>
       </Button>
-      <span
-        className="ml-auto min-w-0 max-w-[45%] truncate tabular-nums text-muted/60"
-        title={runtimeSummary}
-      >
-        {runtimeSummary ||
-          (update.environments.length > 0
-            ? update.environments
-                .map((env) => `${env.label} ${env.version ? `v${env.version}` : "—"}`.trim())
-                .join(" · ")
-            : update.installedVersion
-              ? `v${update.installedVersion}`
-              : "—")}
-      </span>
+      {showRuntimeLedger ? (
+        <div
+          className="ml-auto flex min-w-0 max-w-[45%] flex-col items-end text-[11px] leading-[13px] tabular-nums text-muted/60"
+          {...(runtimeSummary ? { title: runtimeSummary } : {})}
+        >
+          {installedRuntimes.map((runtime, lineIndex) => {
+            const line = runtimeLedgerLines[lineIndex];
+            if (!line) return null;
+            return (
+              <span
+                key={runtime.id}
+                className="flex w-full min-w-0 items-center justify-end gap-[3px] overflow-hidden"
+              >
+                <span className="min-w-0 shrink-[0.25] truncate">{line.label}</span>
+                <span className="min-w-0 shrink-[4] truncate">{line.current}</span>
+                {line.target ? (
+                  <span className="shrink-0 whitespace-nowrap text-muted/80">{line.target}</span>
+                ) : null}
+              </span>
+            );
+          })}
+        </div>
+      ) : (
+        <span
+          className="ml-auto min-w-0 max-w-[45%] truncate tabular-nums text-muted/60"
+          {...(runtimeSummary ? { title: runtimeSummary } : {})}
+        >
+          {runtimeSummary ||
+            (update.environments.length > 0
+              ? update.environments
+                  .map((env) => `${env.label} ${env.version ? `v${env.version}` : "—"}`.trim())
+                  .join(" · ")
+              : update.installedVersion
+                ? `v${update.installedVersion}`
+                : "—")}
+        </span>
+      )}
       {update.updatePhase ? (
         <div
           className="flex h-6 min-w-[6.5rem] max-w-[45%] shrink-0 items-center gap-1.5 text-[11px] text-muted"
@@ -262,7 +295,7 @@ export function ModelOrderSection(props: { onOpenAgentSettings: (kind: string) =
       data-settings-anchor="agentsGeneral.modelOrder"
       className="scroll-mt-4 space-y-2"
     >
-      <div className="flex items-center gap-2">
+      <div className="flex h-6 items-center gap-2 [html[data-compact-layout]_&]:h-11">
         <p className="text-sm font-medium text-foreground">
           <Trans>Providers</Trans>
         </p>

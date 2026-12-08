@@ -257,6 +257,20 @@ function runtimeLabel(id: string): MessageDescriptor {
   return { id };
 }
 
+function ledgerLines(ledger: HTMLElement): string[] {
+  return Array.from(ledger.children).map((line) =>
+    Array.from(line.children)
+      .map((segment) => segment.textContent ?? "")
+      .join(" "),
+  );
+}
+
+async function findRuntimeLedger(lines: string[]): Promise<HTMLElement> {
+  const ledger = await screen.findByTitle(lines.join(" · "));
+  expect(ledgerLines(ledger)).toEqual(lines);
+  return ledger;
+}
+
 function makeStatus(overrides: Partial<AgentStatus> & { kind: string }): AgentStatus {
   return {
     label: overrides.kind,
@@ -355,6 +369,40 @@ describe("ModelOrderSection provider updates", () => {
     expect(screen.getByText("—")).toBeTruthy();
   });
 
+  it("keeps fixed header and row heights when update controls appear", async () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "claude", label: "Claude Code", version: "1.2.3" }),
+    ];
+    let resolveLatest!: (value: { source: string; version?: string }) => void;
+    bridge.getLatestAgentVersion.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLatest = resolve;
+        }),
+    );
+
+    render(<ModelOrderSection />);
+
+    const header = screen.getByText("Providers").parentElement;
+    const row = screen
+      .getByRole("button", { name: "Reorder Claude Code" })
+      .closest(".content-surface-row");
+    if (!header || !row) throw new Error("provider header or row missing");
+    expect(header).toHaveClass("h-6", "items-center");
+    expect(row).toHaveClass("h-9", "shrink-0", "items-center");
+
+    await act(async () => {
+      resolveLatest({ source: "npm", version: "1.3.0" });
+    });
+    expect(
+      await screen.findByRole("button", { name: "Update Claude Code to v1.3.0" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Providers").parentElement).toHaveClass("h-6", "items-center");
+    expect(
+      screen.getByRole("button", { name: "Reorder Claude Code" }).closest(".content-surface-row"),
+    ).toHaveClass("h-9", "shrink-0", "items-center");
+  });
+
   it("opens the selected machine's provider profile from its name", () => {
     const profile = cursorWorkStatus();
     selectRemoteMachine({ ...remoteStatuses(), windows: [profile] });
@@ -379,7 +427,7 @@ describe("ModelOrderSection provider updates", () => {
     });
     render(<ModelOrderSection />);
 
-    expect(await screen.findByText("Grok Build SDK v1.4.0 → v1.4.1")).toBeVisible();
+    expect(await screen.findByText("v1.4.0")).toBeVisible();
     expect(bridge.getLatestAgentVersion.mock.calls).toEqual([
       [
         {
@@ -388,9 +436,9 @@ describe("ModelOrderSection provider updates", () => {
         },
       ],
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build Work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build Work to v1.4.1" }));
 
-    await screen.findByText("Grok Build SDK v1.4.1");
+    await screen.findByText("v1.4.1");
     expect(runAgentInstallCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: expect.stringContaining("npm install -g '@cursor/sdk@1.4.1'"),
@@ -402,7 +450,7 @@ describe("ModelOrderSection provider updates", () => {
       envs: [{ kind: "native" }],
     });
     expect(bridge.updateAgentBinary).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Update Grok Build Work" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update Grok Build Work to v1.4.1" })).toBeNull();
   });
 
   it("keeps offering the SDK update if the package remains on the old version", async () => {
@@ -412,12 +460,14 @@ describe("ModelOrderSection provider updates", () => {
     bridge.refreshAgentStatuses.mockResolvedValue({ windows: [status], wsl: [], fromCache: false });
     render(<ModelOrderSection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Update Grok Build Work to v1.4.1" }),
+    );
 
     await waitFor(() =>
       expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK."),
     );
-    expect(screen.getByRole("button", { name: "Update Grok Build Work" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Update Grok Build Work to v1.4.1" })).toBeEnabled();
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
@@ -429,7 +479,9 @@ describe("ModelOrderSection provider updates", () => {
     expect(release).toBeDefined();
     try {
       render(<ModelOrderSection />);
-      fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Update Grok Build Work to v1.4.1" }),
+      );
       await waitFor(() =>
         expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK."),
       );
@@ -447,7 +499,7 @@ describe("ModelOrderSection provider updates", () => {
     ];
     render(<ModelOrderSection />);
 
-    expect(screen.getByText("Grok Build SDK v1.4.0")).toBeVisible();
+    expect(screen.getByText("v1.4.0")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Reorder Cursor" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Update /u })).toBeNull();
     expect(bridge.getLatestAgentVersion).not.toHaveBeenCalled();
@@ -496,7 +548,7 @@ describe("ModelOrderSection provider updates", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Update all (2)" }));
 
-    expect(await screen.findAllByText("Grok Build SDK v1.4.1")).toHaveLength(2);
+    expect(await screen.findAllByText("v1.4.1")).toHaveLength(2);
     expect(runAgentInstallCommand).toHaveBeenCalledOnce();
     expect(bridge.updateAgentBinary).not.toHaveBeenCalled();
     expect(bridge.refreshAgentStatuses).toHaveBeenCalledExactlyOnceWith([], {
@@ -525,9 +577,11 @@ describe("ModelOrderSection provider updates", () => {
     remoteCalls.agentStatuses.mockResolvedValue({ ...statuses, wsl: [inWsl("1.4.1")] });
     render(<ModelOrderSection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Update Grok Build Work to v1.4.1" }),
+    );
 
-    await screen.findByText("Grok Build SDK v1.4.1");
+    await screen.findByText("v1.4.1");
     expect(runAgentInstallCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: expect.stringContaining("pnpm add -g '@cursor/sdk@1.4.1'"),
@@ -840,12 +894,12 @@ describe("ModelOrderSection provider updates", () => {
   }
 
   it.each([
-    ["1.4.5", "1.4.1", true, true],
-    ["1.4.5", "1.4.5", true, false],
-    ["1.5.3", "1.4.1", false, true],
+    { cli: "1.4.5", acp: "1.4.1", binary: true, registry: true, target: undefined },
+    { cli: "1.4.5", acp: "1.4.5", binary: true, registry: false, target: "1.5.3" },
+    { cli: "1.5.3", acp: "1.4.1", binary: false, registry: true, target: "1.4.5" },
   ])(
-    "updates independently versioned runtimes from %s / %s",
-    async (cli, acp, binary, registry) => {
+    "updates independently versioned runtimes from $cli / $acp",
+    async ({ cli, acp, binary, registry, target }) => {
       statusesState.agentStatuses = [combinedStatus(cli, acp)];
       mockCombinedLatest();
       bridge.updateAcpRegistryAgent.mockResolvedValue({ installed: [] });
@@ -853,10 +907,13 @@ describe("ModelOrderSection provider updates", () => {
         windows: [combinedStatus("1.5.3", "1.4.5")],
         wsl: [],
       } as unknown as AgentStatusesResponse);
+      const buttonName = target ? `Update Multi Runtime to v${target}` : "Update Multi Runtime";
+      const cliLine = `CLI v${cli}${cli === "1.4.5" ? " → v1.5.3" : ""}`;
+      const acpLine = `ACP v${acp}${acp === "1.4.1" ? " → v1.4.5" : ""}`;
 
       render(<ModelOrderSection />);
-      const button = await screen.findByRole("button", { name: "Update Multi Runtime" });
-      await screen.findByText(/ACP v1\.4/u);
+      const button = await screen.findByRole("button", { name: buttonName });
+      await findRuntimeLedger([cliLine, acpLine]);
       fireEvent.click(button);
 
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Multi Runtime updated."));
@@ -868,7 +925,7 @@ describe("ModelOrderSection provider updates", () => {
       expect(bridge.updateAcpRegistryAgent.mock.calls.map(([payload]) => payload)).toEqual(
         registry ? [{ agentId: "runtime-acp", target: { kind: "native" } }] : [],
       );
-      expect(screen.queryByRole("button", { name: "Update Multi Runtime" })).toBeNull();
+      expect(screen.queryByRole("button", { name: buttonName })).toBeNull();
       expect(screen.queryByRole("button", { name: /^Update all/u })).toBeNull();
       expect(toastMock.danger).not.toHaveBeenCalled();
     },
@@ -885,7 +942,7 @@ describe("ModelOrderSection provider updates", () => {
       wsl: [],
     } as unknown as AgentStatusesResponse);
     render(<ModelOrderSection />);
-    await screen.findByText("CLI v1.4.5 → v1.5.3 · ACP v1.4.1 → v1.4.5");
+    await findRuntimeLedger(["CLI v1.4.5 → v1.5.3", "ACP v1.4.1 → v1.4.5"]);
     fireEvent.click(await screen.findByRole("button", { name: "Update all (2)" }));
     await waitFor(() => expect(bridge.updateAgentBinary).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(bridge.updateAcpRegistryAgent).toHaveBeenCalledTimes(1));
@@ -900,7 +957,7 @@ describe("ModelOrderSection provider updates", () => {
       wsl: [],
     } as unknown as AgentStatusesResponse);
     render(<ModelOrderSection />);
-    await screen.findByText("CLI v1.4.5 → v1.5.3 · ACP v1.4.1 → v1.4.5");
+    await findRuntimeLedger(["CLI v1.4.5 → v1.5.3", "ACP v1.4.1 → v1.4.5"]);
     fireEvent.click(screen.getByRole("button", { name: "Update Multi Runtime" }));
     await waitFor(() =>
       expect(toastMock.danger).toHaveBeenCalledWith("Unable to refresh Multi Runtime status."),
@@ -989,13 +1046,18 @@ describe("ModelOrderSection provider updates", () => {
     });
 
     const view = render(<ModelOrderSection />);
-    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Update Grok Build Work to v1.4.1" }),
+    );
     await waitFor(() => expect(runAgentInstallCommand).toHaveBeenCalledOnce());
+    expect(
+      screen.getByRole("status", { name: "Updating Grok Build Work to v1.4.1" }),
+    ).toHaveTextContent("Updating to v1.4.1");
 
     // A status refresh replaces the Cursor object reference while the SDK update is in flight.
     statusesState.agentStatuses = [{ ...initialCursor }, initialWork];
     view.rerender(<ModelOrderSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build to v1.4.1" }));
     await Promise.resolve();
 
     await act(async () => completeCommand(0));
@@ -1038,7 +1100,7 @@ describe("ModelOrderSection provider updates", () => {
     });
     selectBridgeHost("bridge-a", statuses);
     render(<ModelOrderSection />);
-    await screen.findByText("CLI v1.4.5 → v1.5.3 · ACP v1.4.1 → v1.4.5");
+    await findRuntimeLedger(["CLI v1.4.5 → v1.5.3", "ACP v1.4.1 → v1.4.5"]);
     fireEvent.click(screen.getByRole("button", { name: "Update Multi Runtime" }));
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Multi Runtime updated."));
     expect(remoteCalls.callRemoteProcedure).toHaveBeenCalledWith("updateAgentBinary", {
@@ -1055,7 +1117,7 @@ describe("ModelOrderSection provider updates", () => {
 
     act(() => selectBridgeHost("bridge-b", statuses));
     expect(await screen.findByRole("button", { name: "Update Multi Runtime" })).toBeTruthy();
-    await screen.findByText("CLI v1.4.5 → v1.5.3 · ACP v1.4.1 → v1.4.5");
+    await findRuntimeLedger(["CLI v1.4.5 → v1.5.3", "ACP v1.4.1 → v1.4.5"]);
   });
 
   it("routes both runtime updates to only the selected WSL distro", async () => {
@@ -1071,7 +1133,7 @@ describe("ModelOrderSection provider updates", () => {
       wsl: [{ ...combinedStatus("1.5.3", "1.4.5"), envKind: "wsl", envDistro: "Ubuntu" }],
     } as unknown as AgentStatusesResponse);
     render(<ModelOrderSection />);
-    await screen.findByText("CLI v1.4.5 → v1.5.3 · ACP v1.4.1 → v1.4.5");
+    await findRuntimeLedger(["CLI v1.4.5 → v1.5.3", "ACP v1.4.1 → v1.4.5"]);
     fireEvent.click(screen.getByRole("button", { name: "Update all (1)" }));
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Multi Runtime updated."));
     expect(bridge.updateAgentBinary.mock.calls).toEqual([
@@ -1098,7 +1160,8 @@ describe("ModelOrderSection provider updates", () => {
     mockCombinedLatest();
     render(<ModelOrderSection />);
     await waitFor(() => expect(bridge.listAcpRegistry).toHaveBeenCalled());
-    expect(screen.getByText("CLI v1.5.3 · ACP v1.4.5")).toBeTruthy();
+    await findRuntimeLedger(["CLI v1.5.3", "ACP v1.4.5"]);
+    expect(screen.queryByText(/→/u)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Update/u })).toBeNull();
   });
 
