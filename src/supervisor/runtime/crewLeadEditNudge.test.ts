@@ -43,19 +43,10 @@ describe("watchesCrewLeadEdits", () => {
 });
 
 describe("launchMayReceiveContextSteers", () => {
-  it("marks only a GUI crew lead launched with Crossagents whose crew may edit", () => {
-    const lead = { model: "m", crew };
-    expect(launchMayReceiveContextSteers(lead, "gui", true)).toBe(true);
-    expect(launchMayReceiveContextSteers(lead, "gui", false)).toBe(false);
-    expect(launchMayReceiveContextSteers(lead, "terminal", true)).toBe(false);
-    expect(launchMayReceiveContextSteers({ model: "m" }, "gui", true)).toBe(false);
-    expect(
-      launchMayReceiveContextSteers(
-        { model: "m", crew: { ...crew, roles: [{ ...crew.roles[0]!, noEdits: true }] } },
-        "gui",
-        true,
-      ),
-    ).toBe(false);
+  it("opts in every GUI launch with Crossagents, with or without a crew", () => {
+    expect(launchMayReceiveContextSteers("gui", true)).toBe(true);
+    expect(launchMayReceiveContextSteers("gui", false)).toBe(false);
+    expect(launchMayReceiveContextSteers("terminal", true)).toBe(false);
   });
 });
 

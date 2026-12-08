@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import type { ThreadCrewBinding } from "@/shared/crew";
+import { threadCrewBindingSchema, type ThreadCrewBinding } from "@/shared/crew";
 import {
   crewChangedBriefText,
   crewEditingRoleIds,
   crewLeadEditNudgeText,
   crewLeadMidTurnNudgeText,
+  crewMcpBriefText,
   crewPlaybookText,
   crewSetBriefText,
 } from "./crewBrief";
@@ -46,7 +48,9 @@ it("keeps delegation inside the crew and tunes brief detail to each helper's mod
   expect(text).toContain(
     "- architect runs a frontier model: give the goal and constraints, let it explore and fill in the details, and take its pushback seriously.",
   );
-  expect(text).toContain("Pass fresh_session=true only for unrelated work.");
+  expect(text).toContain(
+    "fresh_session=true for unrelated work or rejected/incompatible continuation",
+  );
 });
 
 it("leaves code-level briefing out when every helper runs a frontier model", () => {
@@ -76,7 +80,7 @@ it("keeps small fixes local with strict task scope, proof, and one diff review",
       "- Ask for proof of work, not just a summary: changed paths with relevant line references, exact check commands and results (including failures or checks not run), and artifact paths when applicable. For investigation or review, require file/line evidence supporting each finding. If proof is missing, ask the helper for it before accepting the work.",
       "- You do not need to load a skill to delegate; these rules cover it.",
       "- Wait with wait_for_agent instead of polling get_status.",
-      "- Spawning the same role again continues its helper's previous session, so it keeps its context: a follow-up only needs what changed, not the earlier brief. Pass fresh_session=true only for unrelated work. Use steer_agent to correct a helper that is still running.",
+      "- An idle role's compatible completed session may continue: a follow-up needs only changes if continued; check continued_from. Concurrent or fresh workers need self-contained briefs. Use fresh_session=true for unrelated work or rejected/incompatible continuation; use steer_agent to correct active work.",
       "- Name every new task and follow-up with a short action + target (for example `Fix crew model labels`); summarize the actual work and leave out permission or `New task` boilerplate.",
       "- When a helper reports edits, review the full diff in one pass against the task's scope and acceptance criteria for unrelated changes, obvious correctness mistakes, and missing verification. Check its proof and give a verdict before proceeding, then send all rework in one follow-up. Do not redo work it reported as done, and do not re-edit files it changed: send the fix back instead, unless it is a trivial one-turn fix.",
     ].join("\n"),
@@ -145,6 +149,305 @@ it("names a role's context length in the crew brief", () => {
   };
   expect(crewSetBriefText(withContext)).toContain(
     "- builder (builder): codex/gpt-6-luna, 1m context.",
+  );
+});
+
+describe("compact MCP crew brief", () => {
+  it("keeps delegation and the reviewer gate for one editing role identified by its label", () => {
+    const binding = shaped({ sidekick: { parallel: 2 } });
+    binding.roles[0]!.label = "Security ReViEw";
+    binding.roles[0]!.brief = "Implement and review the assigned change";
+    const text = crewMcpBriefText(binding);
+
+    expect(text).toContain("Crew only: use roles for automatic delegation.");
+    expect(text).toContain(
+      "- sidekick (Security ReViEw; may edit; up to 2 at once). Implement and review the assigned change",
+    );
+    expect(text).toContain("Delegate implementation and verification by default");
+    expect(text).toContain("do not use built-in subagent or task tools");
+    expect(text).toContain(
+      "Before pushing, merging, opening or updating a PR, or reporting implementation ready, give a review role the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict. Send validated findings to an editing role as one rework task.",
+    );
+    expect(text).toContain("If the diff changes, get a new verdict.");
+    expect(crewSetBriefText(binding)).toContain("give sidekick the full diff");
+    expect(text).toContain("allowed files or read-only scope");
+    expect(text).toContain("exact commands and results");
+    expect(text).toContain("background=true");
+    expect(text).toContain("wait_for_agent instead of polling get_status");
+    expect(text).toContain("An idle role's compatible completed session may continue");
+    expect(text).toContain("check continued_from");
+    expect(text).toContain("Concurrent or fresh workers need self-contained briefs");
+    expect(text).toContain(
+      "fresh_session=true for unrelated work or rejected/incompatible continuation",
+    );
+    expect(text).toContain("steer_agent to correct active work");
+    expect(text).toContain("Review helper diffs yourself");
+    expect(text).toContain("list_agents returns the current roles");
+  });
+
+  it("keeps role permissions, concurrency and the reviewer gate for a four-role crew", () => {
+    const binding = shaped({
+      builder: { parallel: 2 },
+      "code-review": { noEdits: true },
+      scout: { noEdits: true, parallel: 3 },
+      tester: {},
+    });
+    binding.policy = "crew-first";
+    binding.roles[1]!.label = "Auditor";
+    binding.roles[0]!.brief = "Implement the assigned changes";
+    binding.roles[1]!.brief = "Review the entire diff";
+    binding.roles[2]!.brief = "Find relevant code and callers";
+    binding.roles[3]!.brief = "Run the requested tests";
+    const text = crewMcpBriefText(binding);
+
+    expect(text).toContain("Crew first: if no role fits or a role is unavailable");
+    expect(text).toContain("- builder (builder; may edit; up to 2 at once).");
+    expect(text).toContain("- code-review (Auditor; no edits; up to 1 at once).");
+    expect(text).toContain("- scout (scout; no edits; up to 3 at once).");
+    expect(text).toContain("- tester (tester; may edit; up to 1 at once).");
+    expect(text).toContain("Implement the assigned changes");
+    expect(text).toContain("Review the entire diff");
+    expect(text).toContain("Find relevant code and callers");
+    expect(text).toContain("Run the requested tests");
+    expect(text).toContain("Delegate implementation and verification by default");
+    expect(text).toContain("give a review role the full diff");
+    expect(text).toContain("wait for its verdict. Send validated findings to an editing role");
+  });
+
+  it("retains the reviewer gate without assigning edits to a read-only reviewer", () => {
+    const text = crewMcpBriefText(shaped({ reviewer: { noEdits: true } }));
+    expect(text).toContain("Delegate searching, investigation, review and verification");
+    expect(text).toContain("make edits yourself because no role may edit");
+    expect(text).toContain("give a review role the full diff");
+    expect(text).not.toContain("Send validated findings to an editing role");
+    expect(text).not.toContain("Delegate implementation and verification by default");
+  });
+
+  it("keeps evidence-only review wording in the short tier when no role may edit", () => {
+    const binding = shaped({ scout: { noEdits: true }, reviewer: { noEdits: true } });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(80)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const rosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const short = crewMcpBriefText(binding, rosterEnd - 1);
+    expect(short).toMatch(/^\[crew\] Crew only: delegate through Crossagents/u);
+    expect(short).toContain(
+      "- Review helper evidence yourself and send all follow-ups in one message instead of redoing their work.",
+    );
+    expect(short).not.toContain("Review helper diffs");
+    expect(short).not.toContain("send rework");
+  });
+
+  it("keeps diff review and rework in the short tier when a role may edit", () => {
+    const binding = shaped({ builder: {}, reviewer: { noEdits: true } });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(80)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const rosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const short = crewMcpBriefText(binding, rosterEnd - 1);
+    expect(short).toMatch(/^\[crew\] Crew only: delegate through Crossagents/u);
+    expect(short).toContain(
+      "- Review helper diffs and evidence yourself; send rework in one follow-up.",
+    );
+  });
+
+  it("does not infer a review role from a scout or tester's brief", () => {
+    const binding = shaped({ scout: { noEdits: true }, tester: { noEdits: true } });
+    binding.roles[0]!.brief = "Review code and report findings";
+    for (const text of [crewMcpBriefText(binding), crewSetBriefText(binding)]) {
+      expect(text).not.toContain("Before pushing, merging");
+    }
+  });
+
+  it("does not treat a preview role as a reviewer", () => {
+    const binding = shaped({ preview: {}, builder: {} });
+    binding.roles[0]!.label = "Preview";
+    for (const text of [crewMcpBriefText(binding), crewSetBriefText(binding)]) {
+      expect(text).not.toContain("Before pushing, merging");
+    }
+    const positive = shaped({ "code-review": { noEdits: true }, builder: {} });
+    expect(crewSetBriefText(positive)).toContain("Before pushing, merging");
+  });
+
+  it("matches camelCase review labels but not camelCase preview labels", () => {
+    for (const id of ["CodeReviewer", "codeReviewer"]) {
+      const binding = shaped({ [id]: { noEdits: true }, builder: {} });
+      for (const text of [crewMcpBriefText(binding), crewSetBriefText(binding)]) {
+        expect(text).toContain("Before pushing, merging");
+      }
+    }
+    for (const id of ["Previewer", "previewLead"]) {
+      const binding = shaped({ [id]: { noEdits: true }, builder: {} });
+      for (const text of [crewMcpBriefText(binding), crewSetBriefText(binding)]) {
+        expect(text).not.toContain("Before pushing, merging");
+      }
+    }
+  });
+
+  it("shortens the core before omitting any complete role briefs", () => {
+    const binding = shaped({ builder: {}, reviewer: { noEdits: true }, scout: {}, tester: {} });
+    binding.roles[0]!.brief =
+      "Implement server, API,  data and infrastructure changes; then verify them";
+    binding.roles[1]!.brief =
+      "If the diff affects e.g. the runtime, review it\n  and report validated findings.";
+    binding.roles[2]!.brief =
+      "Find relevant files, then identify callers and tests with line references.";
+    binding.roles[3]!.brief =
+      "Run targeted tests, then report failures and the exact commands used.";
+    const full = crewMcpBriefText(binding);
+    const lastFull = binding.roles[3]!.brief!;
+    const fullRosterEnd = full.indexOf(lastFull) + lastFull.length;
+    const compressed = crewMcpBriefText(binding, fullRosterEnd - 1);
+    expect(compressed.length).toBeLessThan(fullRosterEnd);
+    expect(compressed).toMatch(/^\[crew\] Crew only: delegate through Crossagents/u);
+    for (const role of binding.roles) {
+      expect(full).toContain(role.brief);
+      expect(compressed).toContain(role.brief);
+    }
+    expect(compressed).not.toContain("more; call list_agents");
+
+    const compressedRosterEnd = compressed.indexOf(lastFull) + lastFull.length;
+    const partial = crewMcpBriefText(binding, compressedRosterEnd - 1);
+    expect(partial.length).toBeLessThan(compressedRosterEnd);
+    expect(partial).toMatch(/^- \+\d+ more; call list_agents\.$/mu);
+    expect(partial).toContain("give a review role the full diff");
+    expect(partial).toContain(binding.roles[0]!.brief);
+    // No role is listed at the minimal tier, so the review gate is omitted
+    // instead of naming a review role the brief cannot show.
+    const minimal = `${compressed.split("\n")[0]}\nRoles: call list_agents.`;
+    expect(crewMcpBriefText(binding, minimal.length)).toBe(minimal);
+    expect(minimal).not.toContain("Before pushing, merging");
+    expect(crewMcpBriefText(binding, 0)).toBe("");
+  });
+
+  it("omits the compact reviewer gate when overflow drops every review role", () => {
+    const binding = shaped({
+      builder: {},
+      scout: { noEdits: true },
+      tester: {},
+      reviewer: { noEdits: true },
+    });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(80)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const fullRosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const short = crewMcpBriefText(binding, fullRosterEnd - 1);
+    expect(short).toContain(lastBrief);
+    const shortRosterEnd = short.indexOf(lastBrief) + lastBrief.length;
+    const partial = crewMcpBriefText(binding, shortRosterEnd - 1);
+    expect(partial).toContain("+1 more; call list_agents.");
+    expect(partial).not.toContain("Before pushing, merging");
+  });
+
+  it("keeps the compact reviewer gate while overflow keeps the review role", () => {
+    const binding = shaped({
+      reviewer: { noEdits: true },
+      builder: {},
+      scout: { noEdits: true },
+      tester: {},
+    });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(80)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const fullRosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const short = crewMcpBriefText(binding, fullRosterEnd - 1);
+    expect(short).toContain(lastBrief);
+    const shortRosterEnd = short.indexOf(lastBrief) + lastBrief.length;
+    const partial = crewMcpBriefText(binding, shortRosterEnd - 1);
+    expect(partial).toContain("+1 more; call list_agents.");
+    expect(partial).toContain("Before pushing, merging");
+  });
+
+  it("keeps shipped role template briefs verbatim when the core is shortened", () => {
+    const source = readFileSync(
+      new URL("../../renderer/components/crew/crewRoleTemplates.ts", import.meta.url),
+      "utf8",
+    );
+    const templates = [
+      ...source.matchAll(/id: "([^"]+)",\s*label: msg`[^`]+`,\s*brief: msg`([^`]+)`/gu),
+    ];
+    expect(templates.length).toBeGreaterThan(0);
+    expect(templates).toHaveLength([...source.matchAll(/brief: msg`/gu)].length);
+    const roles: ThreadCrewBinding["roles"] = templates.map(([, id, brief]) => ({
+      id: id!,
+      label: id!,
+      brief: brief!,
+      ...(id === "reviewer" ? { noEdits: true as const } : {}),
+      selection: { agentKind: "codex", model: "gpt-5.5" },
+    }));
+    const binding: ThreadCrewBinding = { version: 3, policy: "crew-only", roles };
+    const full = crewMcpBriefText(binding);
+    const lastBrief = roles.at(-1)!.brief!;
+    const fullRosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    expect(full).toContain(lastBrief);
+    const compact = crewMcpBriefText(binding, fullRosterEnd - 1);
+    expect(compact).toMatch(/^\[crew\] Crew only: delegate through Crossagents/u);
+    for (const role of roles) {
+      expect(role.brief).not.toBe("");
+      expect(compact).toContain(role.brief);
+    }
+    expect(compact).not.toContain("more; call list_agents");
+  });
+
+  it("omits the optional continuation when the complete roster leaves no room", () => {
+    const binding = shaped({ builder: {}, reviewer: { noEdits: true } });
+    const full = crewMcpBriefText(binding);
+    const continuation = "\n- An idle role's compatible completed session may continue";
+    const index = full.indexOf(continuation);
+    expect(index).toBeGreaterThan(0);
+    const withoutContinuation = full.slice(0, index);
+    expect(crewMcpBriefText(binding, withoutContinuation.length)).toBe(withoutContinuation);
+    expect(crewMcpBriefText(binding, full.length)).toBe(full);
+  });
+
+  it("keeps the crew_instructions directive within the first 500 characters at every compaction level", () => {
+    const binding = shaped({ builder: {}, reviewer: { noEdits: true }, scout: {}, tester: {} });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(120)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const rosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const budgets = [4096, rosterEnd - 1, Math.floor(rosterEnd / 2), 600, 480, 400];
+    const texts = budgets.map((maxChars) => crewMcpBriefText(binding, maxChars));
+    expect(texts[0]).toContain(
+      "The full current rules are available by calling crew_instructions.",
+    );
+    for (const text of texts) {
+      if (!text) continue;
+      expect(text.indexOf("crew_instructions")).toBeGreaterThanOrEqual(0);
+      expect(text.indexOf("crew_instructions")).toBeLessThan(500);
+    }
+  });
+
+  it("omits the crew_instructions directive when the tool is disabled on the connection", () => {
+    const binding = shaped({ builder: {}, reviewer: { noEdits: true }, scout: {}, tester: {} });
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(120)}`;
+    const enabled = crewMcpBriefText(binding);
+    const disabled = crewMcpBriefText(binding, 4096, false);
+    expect(enabled).toContain("crew_instructions");
+    expect(disabled).not.toContain("crew_instructions");
+    expect(disabled).toContain("Roles:");
+    expect(disabled).toContain("give a review role the full diff");
+    expect(disabled.length).toBeLessThan(enabled.length);
+    // Compaction never re-adds a disabled tool's pointer.
+    const compacted = [600, 480, 400]
+      .map((maxChars) => crewMcpBriefText(binding, maxChars, false))
+      .filter((text) => text.length > 0);
+    expect(compacted.length).toBeGreaterThan(0);
+    for (const text of compacted) expect(text).not.toContain("crew_instructions");
+  });
+});
+
+it("keeps the full playbook and adds the review gate for a reviewer id", () => {
+  const binding = shaped({ builder: {}, reviewer: { noEdits: true } });
+  binding.roles[1]!.label = "Quality ReViEw";
+  expect(threadCrewBindingSchema.safeParse(binding).success).toBe(true);
+  const text = crewSetBriefText(binding);
+  expect(text).toContain("How to work with the crew:");
+  expect(text).toContain("A helper turn costs a fraction of yours");
+  expect(text).toContain("specify the code rather than describing it");
+  expect(text).toContain("When a helper reports edits, review the full diff in one pass");
+  expect(text).toContain(
+    "Before pushing, merging, opening or updating a PR, or reporting implementation ready, give reviewer the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict. Send validated findings to an editing role as one rework task.",
   );
 });
 
@@ -237,21 +540,25 @@ describe("crew composition lines", () => {
     expect(lines.join("\n")).not.toContain("chain them");
   });
 
-  it("repeats the composition lines, not the playbook, after a roster change", () => {
+  it("replaces roster-specific instructions and includes the current playbook after a change", () => {
     const binding = shaped({ reviewer: { noEdits: true, parallel: 2 }, sidekick: {} });
-    expect(crewChangedBriefText({ ...binding, name: "Review board" })).toBe(
-      [
-        '[crew] The user changed this thread\'s crew. It is now "Review board" (Crew only). Crew only: use roles for automatic delegation. When the user explicitly requests other agents or models, omit role and pass user_requested=true with the requested selection; no crew change or additional confirmation is needed.',
-        "Roles:",
-        "- reviewer (reviewer, up to 2 at once): codex/gpt-6-luna. Told not to edit files.",
-        "- sidekick (sidekick): codex/gpt-6-luna.",
-        "Working with this crew:",
-        "- reviewer is told not to edit: send its findings to sidekick as one rework task instead of fixing them yourself.",
-        "- reviewer can run up to 2 at once: split independent work into separate tasks, spawn them with background=true, then wait for each.",
-        "- sidekick runs one task at a time: combine or queue work for it instead of spawning another copy; a second spawn while one runs is refused.",
-        "- Use each role for the work its description names, and chain them: let read-only roles search or review, and editing roles implement and fix.",
-      ].join("\n"),
-    );
-    expect(crewChangedBriefText(binding)).not.toContain("How to work with the crew");
+    const added = crewChangedBriefText({ ...binding, name: "Review board" });
+    expect(added).toContain('It is now "Review board" (Crew only).');
+    expect(added).toContain("supersede all earlier roster-specific instructions");
+    expect(added).toContain("including any previous reviewer gate");
+    expect(added).toContain(crewPlaybookText(binding));
+    expect(added).toContain("give reviewer the full diff");
+    expect(added).toContain("reviewer can run up to 2 at once");
+    expect(added).toContain("run smaller models");
+    expect(added).toContain("including implementation and its verification");
+    expect(added.match(/reviewer can run up to 2 at once/gu)).toHaveLength(1);
+
+    const removed = crewChangedBriefText(shaped({ scout: { noEdits: true, parallel: 3 } }));
+    expect(removed).toContain("supersede all earlier roster-specific instructions");
+    expect(removed).toContain("including any previous reviewer gate");
+    expect(removed).not.toContain("Before pushing, merging");
+    expect(removed).toContain("Every role is told not to edit");
+    expect(removed).toContain("scout can run up to 3 at once");
+    expect(removed).not.toContain("including implementation and its verification");
   });
 });

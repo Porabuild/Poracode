@@ -108,6 +108,13 @@ export interface SessionRuntime {
    * restart's replacement session keeps it.
    */
   crewLeadEditedFiles?: boolean | undefined;
+  /**
+   * Monotonic count of the session's lead edits. A submitted prompt that
+   * carried the reminder from these files may clear the flag only while this
+   * token is unchanged, so an edit made while the prompt was in flight keeps
+   * the reminder for the next one.
+   */
+  crewLeadEditGeneration?: number | undefined;
   crossagentsMcpAttached?: boolean | undefined;
   crossagentsMcpAvailable?: boolean | undefined;
   /** Effective provider launch config with globally disabled MCP cleared. */

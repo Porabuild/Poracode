@@ -19,6 +19,9 @@ export interface ShellEditTrackerDeps {
 /** Snapshots start at most this often; completions inside the window share one trailing snapshot. */
 export const SHELL_SNAPSHOT_INTERVAL_MS = 2_000;
 
+/** A drain waits at most this long for its last snapshot to settle. */
+export const SHELL_DRAIN_CAP_MS = 10_000;
+
 interface Baseline {
   readonly snapshot: DirtySetSnapshot;
   /** `MemberRunActivity.started` when this snapshot started reading, all idle. */
@@ -48,21 +51,41 @@ interface Baseline {
 export class ShellEditTracker {
   private baseline: Baseline | undefined;
   private stopped = false;
+  private draining = false;
   private inFlight = false;
   private rerun = false;
   private lastStartAt = Number.NEGATIVE_INFINITY;
   private trailing: ReturnType<typeof setTimeout> | undefined;
+  private drainCap: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly deps: ShellEditTrackerDeps) {}
 
   /** Takes the baseline every later command is compared with. */
   start(): void {
+    if (this.draining) return;
     this.schedule();
   }
 
   /** One of the lead's own commands finished. */
   commandCompleted(): void {
+    if (this.draining) return;
     this.schedule();
+  }
+
+  /**
+   * Settles before stopping: an already-scheduled trailing snapshot or
+   * in-flight read still completes, so an edit that landed just after the
+   * turn's last command is seen, then tracking ends. New work is ignored, and
+   * a hard cap bounds a read that never settles.
+   */
+  drain(): void {
+    if (this.stopped || this.draining) return;
+    this.draining = true;
+    if (!this.inFlight && !this.trailing) {
+      this.stop();
+      return;
+    }
+    this.drainCap = setTimeout(() => this.stop(), SHELL_DRAIN_CAP_MS);
   }
 
   stop(): void {
@@ -71,6 +94,8 @@ export class ShellEditTracker {
     this.rerun = false;
     clearTimeout(this.trailing);
     this.trailing = undefined;
+    clearTimeout(this.drainCap);
+    this.drainCap = undefined;
   }
 
   private schedule(): void {
@@ -104,6 +129,7 @@ export class ShellEditTracker {
     if (activity.active > 0) {
       // No interval that starts or ends here could count: save the read.
       this.baseline = undefined;
+      this.settleDrain();
       return;
     }
     const snapshot = await this.deps.readSnapshot();
@@ -116,10 +142,25 @@ export class ShellEditTracker {
     const previous = this.baseline;
     this.baseline = { snapshot, started: activity.started };
     // Idle at the previous start, and still idle with nothing started since.
-    if (!previous || after.active > 0 || after.started !== previous.started) return;
-    if (!hasNewOrChangedPath(previous.snapshot, snapshot)) return;
+    if (!previous || after.active > 0 || after.started !== previous.started) {
+      this.settleDrain();
+      return;
+    }
+    if (!hasNewOrChangedPath(previous.snapshot, snapshot)) {
+      this.settleDrain();
+      return;
+    }
     this.stop();
     this.deps.onLeadEdit();
+  }
+
+  /**
+   * A drain ends after the one comparison it waited for finishes without a
+   * report, unless a command completed while it was read: that follow-up
+   * snapshot is the one that would see the command's writes.
+   */
+  private settleDrain(): void {
+    if (this.draining && !this.rerun) this.stop();
   }
 }
 

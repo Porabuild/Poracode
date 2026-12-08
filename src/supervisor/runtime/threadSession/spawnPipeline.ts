@@ -461,6 +461,14 @@ export class SpawnPipeline {
     );
     const current = ctx.sessions.get(payload.threadId);
     if (current) assertWorkspaceScopeUnchanged(current.workspaceScope, payload.workspaceScope);
+    // The replacement inherits the predecessor's owed crew text: the lead's
+    // edit reminder moves to the first prompt that admits it, and the delivered
+    // brief fingerprint keeps a duplicate brief out of that prompt. A provider
+    // switch has to introduce the crew again, so only its fingerprint is dropped.
+    const predecessorCrewLeadEditedFiles = current?.crewLeadEditedFiles;
+    const predecessorCrewBriefDelivered = payload.providerSwitch
+      ? undefined
+      : current?.crewBriefDelivered;
     const executionWorkspaceScope = payload.workspaceScope
       ? await resolveWorkspaceScope(payload.workspaceScope, payload.config)
       : undefined;
@@ -1009,6 +1017,10 @@ export class SpawnPipeline {
             ...(mcpIdentity.title ? { mcpTitle: mcpIdentity.title } : {}),
             threadMentionToolsAvailable,
             launchConfig,
+            ...(predecessorCrewBriefDelivered !== undefined
+              ? { crewBriefDelivered: predecessorCrewBriefDelivered }
+              : {}),
+            ...(predecessorCrewLeadEditedFiles ? { crewLeadEditedFiles: true } : {}),
             crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
             crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
             nativePlugins,
@@ -1056,13 +1068,26 @@ export class SpawnPipeline {
       }
 
       let initialInstructionsApplied = false;
-      if (
+      // The initial dispatch runs before `spawnThread` publishes the runtime, so
+      // its flag and admission state live here until the session exists, then
+      // follow the session. Admission is tracked explicitly: a rejection before
+      // or after publication must leave the reminder owed unless the provider
+      // admitted the prompt that carried it.
+      let pendingCrewLeadEditedFiles = predecessorCrewLeadEditedFiles === true;
+      let initialTurnAdmitted = false;
+      // Whether this launch dispatches its own first turn below instead of
+      // queuing it. That turn owns the predecessor's owed crew reminder; only
+      // a launch that does not dispatch it keeps the reminder on the spawned
+      // runtime for the prompt that follows. Capturing the bound method keeps
+      // the guard and the call narrowed to the same callable.
+      const startInitialTurn = structuredSession?.startTurn?.bind(structuredSession);
+      const dispatchesInitialTurn =
         !payload.sessionRef &&
         useStructuredFlow &&
         initialPrompt.length > 0 &&
         !shouldQueueInitialPrompt &&
-        structuredSession?.startTurn
-      ) {
+        startInitialTurn !== undefined;
+      if (dispatchesInitialTurn) {
         const initialTarget = {
           structuredSession,
           slashCommands: ctx.sessions.get(payload.threadId)?.slashCommands,
@@ -1083,6 +1108,25 @@ export class SpawnPipeline {
           },
           crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
           crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
+          ...(predecessorCrewBriefDelivered !== undefined
+            ? { crewBriefDelivered: predecessorCrewBriefDelivered }
+            : {}),
+          // Until the runtime is published, the local flag is the only copy;
+          // afterwards the session is authoritative so in-turn edits count.
+          get crewLeadEditedFiles(): boolean | undefined {
+            return (
+              ctx.sessions.get(payload.threadId)?.crewLeadEditedFiles ??
+              (pendingCrewLeadEditedFiles ? true : undefined)
+            );
+          },
+          set crewLeadEditedFiles(value: boolean | undefined) {
+            pendingCrewLeadEditedFiles = value === true;
+            const active = ctx.sessions.get(payload.threadId);
+            if (active) active.crewLeadEditedFiles = value;
+          },
+          get crewLeadEditGeneration(): number | undefined {
+            return ctx.sessions.get(payload.threadId)?.crewLeadEditGeneration;
+          },
           onCrewBriefDelivered: (fingerprint: string) => {
             pendingCrewBriefDelivered = fingerprint;
             const active = ctx.sessions.get(payload.threadId);
@@ -1093,22 +1137,38 @@ export class SpawnPipeline {
           ...initialTurnText,
           config: launchConfig,
         });
+        if (initialTextOptions.onPromptSubmitted) {
+          const submitted = initialTextOptions.onPromptSubmitted;
+          initialTextOptions.onPromptSubmitted = () => {
+            initialTurnAdmitted = true;
+            submitted();
+          };
+        }
         if (payload.attemptOutcome) payload.attemptOutcome.launchTurnDispatched = true;
-        void structuredSession
-          .startTurn(
-            initialPrompt,
-            launchConfig,
-            effectiveSegments,
-            Object.keys(initialTextOptions).length > 0 ? initialTextOptions : undefined,
-          )
-          .catch((error) => {
-            console.error("[supervisor] initial turn failed:", error);
-            const activeSession = ctx.sessions.get(payload.threadId);
-            if (!activeSession) {
-              return;
-            }
-            ctx.failStructuredSession(activeSession, error);
-          });
+        void startInitialTurn(
+          initialPrompt,
+          launchConfig,
+          effectiveSegments,
+          Object.keys(initialTextOptions).length > 0 ? initialTextOptions : undefined,
+        ).catch((error) => {
+          console.error("[supervisor] initial turn failed:", error);
+          // A failed dispatch never admitted the reminder it carried: the
+          // spawned session still owes the predecessor's flag for its next
+          // prompt. This can happen before the runtime is published, so the
+          // local flag survives to the spawn below; a published session keeps
+          // it directly.
+          if (predecessorCrewLeadEditedFiles && !initialTurnAdmitted) {
+            pendingCrewLeadEditedFiles = true;
+          }
+          const activeSession = ctx.sessions.get(payload.threadId);
+          if (!activeSession) {
+            return;
+          }
+          if (predecessorCrewLeadEditedFiles && !initialTurnAdmitted) {
+            activeSession.crewLeadEditedFiles = true;
+          }
+          ctx.failStructuredSession(activeSession, error);
+        });
       }
 
       if (shouldQueueInitialPrompt) {
@@ -1199,6 +1259,9 @@ export class SpawnPipeline {
 
       const resolvedSessionRef = payload.sessionRef ?? command.sessionRef;
       await resolveTerminalColorEnvAsync(payload.projectLocation);
+      // This launch's own first turn records a fresher fingerprint than the
+      // predecessor's delivery; otherwise the predecessor's still holds.
+      const crewBriefDelivered = pendingCrewBriefDelivered ?? predecessorCrewBriefDelivered;
       try {
         this.spawnThread({
           threadId: payload.threadId,
@@ -1228,8 +1291,9 @@ export class SpawnPipeline {
           launchConfig,
           crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
           crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
-          ...(pendingCrewBriefDelivered !== undefined
-            ? { crewBriefDelivered: pendingCrewBriefDelivered }
+          ...(crewBriefDelivered !== undefined ? { crewBriefDelivered } : {}),
+          ...((dispatchesInitialTurn ? pendingCrewLeadEditedFiles : predecessorCrewLeadEditedFiles)
+            ? { crewLeadEditedFiles: true }
             : {}),
           nativePlugins,
           ...(shouldQueueInitialPrompt ? { pendingLaunchPrompt: initialPrompt } : {}),
@@ -1470,6 +1534,9 @@ export class SpawnPipeline {
               ? { initialInstructions: session.pendingInitialInstructions }
               : {}),
             ...(session.crewLeadEditedFiles ? { crewLeadEditedFiles: true } : {}),
+            ...(session.crewBriefDelivered !== undefined
+              ? { crewBriefDelivered: session.crewBriefDelivered }
+              : {}),
             initialAttention: hasPrompt ? "working" : "none",
             suppressInitialStructuredIdle: hasPrompt,
             resourceLease,
@@ -2297,7 +2364,6 @@ export class SpawnPipeline {
         ...(sessionRef ? { sessionRef } : {}),
         ...(presentationMode ? { presentationMode } : {}),
         ...(launchMayReceiveContextSteers(
-          config,
           presentationMode ?? adapter.capabilities.presentationMode,
           hasCrossagentsMcp(mcpServers),
         )

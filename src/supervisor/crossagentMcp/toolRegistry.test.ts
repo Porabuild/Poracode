@@ -2,12 +2,16 @@ import { defaultCrossagentRuntime } from "./availability";
 import { prepareWorkerTurn } from "./continuationPlan";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentKind, AgentStatus } from "@/shared/contracts";
+import type { ThreadCrewBinding } from "@/shared/crew";
 import type { AgentAdapter } from "@/supervisor/agents/base";
 import { MAX_CONCURRENT_CHILDREN_PER_PARENT, type SubagentRunManager } from "./SubagentRunManager";
 import { listCrossagentEligibleProviders } from "./routingSnapshot";
+import { CREW_INSTRUCTIONS_ABSENT_TEXT, crewSetBriefText } from "./crewBrief";
 import {
   buildSpawnableAgents,
+  buildSubagentInstructions,
   CROSSAGENT_MCP_INSTRUCTIONS_BASE,
+  CROSSAGENT_MCP_INSTRUCTIONS_BASE_WITHOUT_CREW_INSTRUCTIONS,
   dispatchTool,
   TOOLS,
 } from "./toolRegistry";
@@ -774,6 +778,7 @@ describe("subagent tool registration", () => {
     for (const name of [
       "list_agents",
       "get_agent",
+      "crew_instructions",
       "spawn_agent",
       "list_routing_preferences",
       "set_routing_preference",
@@ -881,6 +886,18 @@ describe("subagent tool registration", () => {
       "load the subagent-delegation skill by name",
     );
     expect(CROSSAGENT_MCP_INSTRUCTIONS_BASE).toContain("once using its known path or ID");
+  });
+
+  it("drops the crew_instructions pointer from the bootstrap when the tool is disabled", () => {
+    expect(CROSSAGENT_MCP_INSTRUCTIONS_BASE).toContain(
+      "crew_instructions returns the current roster and delegation rules",
+    );
+    const disabled = buildSubagentInstructions(undefined, { crewInstructions: false });
+    expect(disabled).toBe(CROSSAGENT_MCP_INSTRUCTIONS_BASE_WITHOUT_CREW_INSTRUCTIONS);
+    expect(disabled).not.toContain("crew_instructions");
+    // The rest of the bootstrap is untouched.
+    expect(disabled).toContain("crossagents-qualified tool names");
+    expect(disabled).toContain("in this thread");
   });
 
   it("does not describe an elapsed wait as a reason to cancel an active run", () => {
@@ -1030,6 +1047,40 @@ describe("subagent tool registration", () => {
     const result = await dispatchTool("create_thread", { prompt: "x" }, ctx);
     expect(result.isError).toBe(true);
     expect(resultText(result)).toContain("Unknown tool");
+  });
+
+  it("returns the full current crew rules on each crew_instructions call", async () => {
+    const { ctx } = makeToolContext();
+    expect(resultText(await dispatchTool("crew_instructions", {}, ctx))).toBe(
+      CREW_INSTRUCTIONS_ABSENT_TEXT,
+    );
+
+    const role = (id: string, label: string, noEdits = false) => ({
+      id,
+      label,
+      ...(noEdits ? { noEdits: true as const } : {}),
+      selection: { agentKind: "codex", model: "gpt-5.5" },
+    });
+    let binding: ThreadCrewBinding = {
+      version: 1,
+      name: "Ship crew",
+      policy: "crew-only",
+      roles: [role("builder", "Builder")],
+    };
+    ctx.getCrew = () => binding;
+    const first = await dispatchTool("crew_instructions", {}, ctx);
+    expect(resultText(first)).toBe(crewSetBriefText(binding));
+
+    // Resolved fresh on every call: a crew change needs no reconnect or re-initialize.
+    binding = {
+      ...binding,
+      roles: [role("builder", "Builder"), role("reviewer", "Reviewer", true)],
+    };
+    const second = await dispatchTool("crew_instructions", {}, ctx);
+    expect(resultText(second)).toBe(crewSetBriefText(binding));
+    expect(resultText(second)).toContain("- reviewer (Reviewer):");
+    expect(resultText(second)).toContain("give reviewer the full diff");
+    expect(resultText(second)).not.toBe(resultText(first));
   });
 
   it("parses parallel tasks, background lifetime, and fallback selections", async () => {

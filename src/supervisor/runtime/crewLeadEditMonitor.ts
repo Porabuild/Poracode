@@ -11,6 +11,20 @@ import type { SessionRuntime } from "./sessionTypes";
 import { ShellEditTracker, type MemberRunActivity } from "./shellEditTracker";
 import { reachableCrewBinding } from "./turnClientContext";
 
+/** One reminder decision, for diagnostics; it never carries prompt, nudge or file text. */
+export interface CrewLeadReminderEvent {
+  outcome:
+    | "midturn-send"
+    | "midturn-accepted"
+    | "midturn-refused"
+    | "next-prompt-flag"
+    | "late-shell-flag";
+  threadId: string;
+  turnId: string;
+  editGeneration: number;
+  remindersSent: number;
+}
+
 export interface CrewLeadEditMonitorContext {
   isCurrentSession(session: SessionRuntime): boolean;
   /** A user's submit, steer or follow-up promotion is staged or being admitted. */
@@ -24,14 +38,23 @@ export interface CrewLeadEditMonitorContext {
   memberRunActivity?: (threadId: string) => MemberRunActivity;
   /** Absent: shell edits are not tracked. */
   readDirtySetSnapshot?: (location: ProjectLocation) => Promise<DirtySetSnapshot | undefined>;
+  /** Absent: reminder decisions are not reported. */
+  onReminder?: (event: CrewLeadReminderEvent) => void;
 }
+
+/** Mid-turn nudges sent at most this many times per turn; later edits wait for the next prompt. */
+export const MAX_MIDTURN_REMINDERS_PER_TURN = 2;
 
 /** The lead's turn in flight; a fresh record per turn, so an older turn's late work cannot touch it. */
 interface LeadTurn {
   readonly turnId: string;
   ended: boolean;
-  /** At most one mid-turn reminder per turn. */
+  /** Not `sending` while no delivery is in flight; `settled` once one finished. */
   reminder: "unsent" | "sending" | "settled";
+  /** Every lead edit of this turn, so a delivery can tell which edits it followed. */
+  editGeneration: number;
+  /** Mid-turn nudges attempted this turn, including refused ones. */
+  remindersSent: number;
   /** The lead's own commands started this turn and not completed yet. */
   readonly openCommands: Set<string>;
   /** The lead's own file changes whose path is not known yet. */
@@ -53,14 +76,17 @@ interface LeadTurn {
  * provider-native or Crossagents members, never count as the lead's, and
  * while they run they rule worktree changes out.
  *
- * The first edit of a turn is answered inside that turn when the handle has
+ * An edit of a turn is answered inside that turn when the handle has
  * `steerContext`: hidden guidance, sent only while the same turn is still
  * working and no user input is being staged or admitted. It bypasses the steer
  * coordinator, so it paints no user row or steer strip and leaves the
- * follow-up queue alone. Every other edit, and any reminder that could not be
- * sent or was refused, sets `SessionRuntime.crewLeadEditedFiles` for the next
- * prompt instead. An accepted mid-turn reminder covers the edits before it and
- * those made while it was being delivered.
+ * follow-up queue alone. A later edit re-arms another reminder, up to
+ * `MAX_MIDTURN_REMINDERS_PER_TURN`. An edit made while a reminder is being
+ * delivered, an edit past the cap, and any reminder that could not be sent or
+ * was refused sets `SessionRuntime.crewLeadEditedFiles` for the next prompt
+ * instead. An accepted mid-turn reminder covers the edits made before it was
+ * sent, and only those: its delivery clears the flag only while no edit
+ * followed the send.
  */
 export class CrewLeadEditMonitor {
   private readonly turns = new WeakMap<SessionRuntime, LeadTurn>();
@@ -137,6 +163,8 @@ export class CrewLeadEditMonitor {
       turnId,
       ended: false,
       reminder: "unsent",
+      editGeneration: 0,
+      remindersSent: 0,
       openCommands: new Set(),
       pathlessEdits: new Set(),
       openChildItems: new Set(),
@@ -173,7 +201,19 @@ export class CrewLeadEditMonitor {
         };
       },
       onLeadEdit: () => {
-        if (this.currentTurn(session) === turn) this.noteLeadEdit(session);
+        if (this.currentTurn(session) === turn) {
+          this.noteLeadEdit(session);
+        } else if (turn.ended && remindsOfLeadEdits(session)) {
+          // The turn ended before the snapshot settled: mid-turn delivery is
+          // impossible now, so the next prompt carries the reminder.
+          session.crewLeadEditedFiles = true;
+          session.crewLeadEditGeneration = (session.crewLeadEditGeneration ?? 0) + 1;
+          // A newer turn may already have a reminder in flight; this edit is
+          // not one of the edits that delivery covers.
+          const current = this.turns.get(session);
+          if (current) current.editGeneration += 1;
+          this.emit("late-shell-flag", session, turn);
+        }
       },
     });
   }
@@ -184,17 +224,52 @@ export class CrewLeadEditMonitor {
 
   private noteLeadEdit(session: SessionRuntime): void {
     if (!remindsOfLeadEdits(session)) return;
-    const turn = this.currentTurn(session);
+    const turn = this.turns.get(session);
+    // Every edit counts, even one seen after its turn ended; the session token
+    // orders it against a prompt that was already built with the reminder.
+    if (turn) turn.editGeneration += 1;
+    session.crewLeadEditGeneration = (session.crewLeadEditGeneration ?? 0) + 1;
     // The turn's first edit settles what the snapshots were for.
     turn?.shell?.stop();
-    if (turn?.reminder === "sending") return;
-    if (turn?.reminder === "unsent" && this.canSteer(session, turn)) {
+    if (
+      turn &&
+      !turn.ended &&
+      (turn.reminder === "unsent" || turn.reminder === "settled") &&
+      turn.remindersSent < MAX_MIDTURN_REMINDERS_PER_TURN &&
+      this.canSteer(session, turn)
+    ) {
       turn.reminder = "sending";
+      turn.remindersSent += 1;
+      const sentGeneration = turn.editGeneration;
+      this.emit("midturn-send", session, turn);
       // Never re-enter the provider from inside its own event emission.
-      queueMicrotask(() => void this.deliver(session, turn));
+      queueMicrotask(() => void this.deliver(session, turn, sentGeneration));
       return;
     }
+    // A delivery in flight cannot cover this edit; one that cannot be sent
+    // now, or that is past the cap, waits for the next prompt instead.
+    this.flagForNextPrompt(session, turn);
+  }
+
+  /** Sets the next-prompt flag once per set, not once per edit. */
+  private flagForNextPrompt(session: SessionRuntime, turn: LeadTurn | undefined): void {
+    if (session.crewLeadEditedFiles === true) return;
     session.crewLeadEditedFiles = true;
+    this.emit("next-prompt-flag", session, turn);
+  }
+
+  private emit(
+    outcome: CrewLeadReminderEvent["outcome"],
+    session: SessionRuntime,
+    turn: LeadTurn | undefined,
+  ): void {
+    this.ctx.onReminder?.({
+      outcome,
+      threadId: session.threadId,
+      turnId: turn?.turnId ?? "",
+      editGeneration: turn?.editGeneration ?? 0,
+      remindersSent: turn?.remindersSent ?? 0,
+    });
   }
 
   private canSteer(session: SessionRuntime, turn: LeadTurn): boolean {
@@ -211,7 +286,11 @@ export class CrewLeadEditMonitor {
   }
 
   /** Never rejects: it runs detached from the event that triggered it. */
-  private async deliver(session: SessionRuntime, turn: LeadTurn): Promise<void> {
+  private async deliver(
+    session: SessionRuntime,
+    turn: LeadTurn,
+    sentGeneration: number,
+  ): Promise<void> {
     try {
       const handle = session.structuredSession;
       const crew = reachableCrewBinding(session);
@@ -219,15 +298,20 @@ export class CrewLeadEditMonitor {
       // Re-checked right before sending: the turn may have ended, or the user
       // may have started steering, since the edit was seen.
       if (!handle?.steerContext || !text || !this.canSteer(session, turn)) {
+        this.emit("midturn-refused", session, turn);
         session.crewLeadEditedFiles = true;
         return;
       }
       await handle.steerContext(text);
-      // It covers every edit of this turn so far, including any that fell
-      // back to the next prompt earlier; later edits re-arm that reminder.
-      if (this.turns.get(session) === turn) session.crewLeadEditedFiles = undefined;
+      // It covers the edits made up to the send, and only those: an edit made
+      // since then keeps the flag and re-arms a later reminder.
+      if (this.turns.get(session) === turn && turn.editGeneration === sentGeneration) {
+        session.crewLeadEditedFiles = undefined;
+      }
+      this.emit("midturn-accepted", session, turn);
     } catch {
       // Refused, or the turn ended before it was taken: the next prompt carries it.
+      this.emit("midturn-refused", session, turn);
       session.crewLeadEditedFiles = true;
     } finally {
       turn.reminder = "settled";
@@ -253,7 +337,7 @@ function endTurn(turn: LeadTurn): void {
   turn.openCommands.clear();
   turn.pathlessEdits.clear();
   turn.openChildItems.clear();
-  turn.shell?.stop();
+  turn.shell?.drain();
 }
 
 function isGuiSession(session: SessionRuntime): boolean {
