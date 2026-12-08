@@ -324,6 +324,50 @@ data class RouteconversationU2DSearchResponse_ca8d08ed24(
 }
 
 @Serializable
+enum class RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864 {
+    @SerialName("relay") RELAY,
+    @SerialName("managed") MANAGED,
+}
+
+@Serializable
+data class RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequest_fdb0af2172(
+    @SerialName("grantId") val grantId: String,
+    @SerialName("reference") val reference: RemoteField<String> = RemoteField.Missing,
+    @SerialName("responder") val responder: RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864,
+    @SerialName("socketNonce") val socketNonce: RemoteField<String> = RemoteField.Missing,
+    @SerialName("sourceHostId") val sourceHostId: String,
+    @SerialName("sourceThreadId") val sourceThreadId: String,
+    @SerialName("targetThreadId") val targetThreadId: String,
+    @SerialName("ttlMs") val ttlMs: Long,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("grantId", "String", true, false, null, null, null, null, null, null, "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})\$", "uuid", listOf()),
+            RemoteFieldDescriptor("reference", "String", false, false, null, null, null, 2048, null, null, "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+\$", null, listOf()),
+            RemoteFieldDescriptor("responder", "RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("socketNonce", "String", false, false, null, null, null, null, null, null, "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})\$", "uuid", listOf()),
+            RemoteFieldDescriptor("sourceHostId", "String", true, false, null, null, 1, 256, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("sourceThreadId", "String", true, false, null, null, 1, 512, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("targetThreadId", "String", true, false, null, null, 1, 512, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("ttlMs", "Long", true, false, 1.0, 3600000.0, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class RoutecrossU2DHostU2DReadU2DRelayU2DRegisterResponse_d9295b2a55(
+    @SerialName("ok") val ok: ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DRolesU2DItemU2DNoEdits_d2dd3595e1,
+    @SerialName("reference") val reference: String,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("ok", "ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DRolesU2DItemU2DNoEdits_d2dd3595e1", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("reference", "String", true, false, null, null, null, 2048, null, null, "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+\$", null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
 data class RoutedeviceU2DActionPath_eef64882a7(
     @SerialName("sessionId") val sessionId: String,
     @SerialName("threadId") val threadId: String,
@@ -397,51 +441,4 @@ data class RoutedeviceU2DActionRequestU2DOptionU2D3_8c04d0a06a(
             RemoteFieldDescriptor("text", "String", true, false, null, null, 1, 2000, null, null, null, null, listOf()),
         ), listOf())
     }
-}
-
-@Serializable
-enum class RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb {
-    @SerialName("home") HOME,
-    @SerialName("back") BACK,
-    @SerialName("enter") ENTER,
-    @SerialName("backspace") BACKSPACE,
-}
-
-@Serializable
-enum class RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8 {
-    @SerialName("key") KEY,
-}
-
-@Serializable
-data class RoutedeviceU2DActionRequestU2DOptionU2D4_83384e1a09(
-    @SerialName("key") val key: RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb,
-    @SerialName("kind") val kind: RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
-            RemoteFieldDescriptor("key", "RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("kind", "RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
-enum class RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef {
-    @SerialName("start") START,
-}
-
-@Serializable
-data class RoutedeviceU2DActionRequestU2DOptionU2D5_a36830c34a(
-    @SerialName("kind") val kind: RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
-            RemoteFieldDescriptor("kind", "RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
-enum class RoutedeviceU2DActionRequestU2DOptionU2D6U2DKind_6c7cb6fb41 {
-    @SerialName("fold") FOLD,
 }

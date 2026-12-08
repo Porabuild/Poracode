@@ -193,6 +193,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_a91982264837a21f = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_5343b90499605432, RemoteSchemas.schema_20af193482b886d7], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_a9266ff57466f267 = RemoteSchema(type: "object", required: Set(["versions"]), properties: ["versions": RemoteSchemas.schema_5f5ea22d1d79751d], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -338,10 +342,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_adbf44fd69d53ae9 = RemoteSchema(type: "object", required: Set(["uploadId"]), properties: ["uploadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_ade935b6e3399d2c = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_5c42169f39b98dac, RemoteSchemas.schema_97d44f3cfcd83b48], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

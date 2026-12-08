@@ -43,6 +43,8 @@ export async function exerciseRemainingRoutes(
     "port-forward",
     "port-enter",
     "port-unforward",
+    // This stateful route is exercised with an opted-in socket below.
+    "cross-host-read-relay-register",
   ]);
   for (const route of loadProtocolManifest().httpRoutes) {
     if (excluded.has(route.id)) continue;

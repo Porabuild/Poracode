@@ -66,6 +66,11 @@ import type { EnvironmentRuntimeService } from "@/host/environments/environmentR
 import { archiveTransferredThread, runDesktopAppThreadTransfer } from "./desktopAppThreadTransfer";
 import { appDesktopActionNotStartedSchema } from "@/shared/contracts/appDesktopAction";
 import { appMemorySyncResultSchema } from "@/shared/contracts/appMemorySync";
+import { appCrossHostThreadReadResultSchema } from "@/shared/contracts/appCrossHostThreadRead";
+import {
+  CrossHostReadRelayError,
+  CrossHostThreadReadRelay,
+} from "@/host/remote/server/crossHostThreadReadRelay";
 import { appLocalPortsResultSchema } from "@/shared/contracts/appLocalPorts";
 import { appProviderLoginResultSchema } from "@/shared/contracts/appProviderAuth";
 import { runDesktopAppExperiment } from "./desktopAppExperiment";
@@ -214,6 +219,7 @@ export class BackendDesktopServices {
     };
 
     const hostId = readOrCreateRemoteAccessIdentity(initialize.baseDir).desktopId;
+    const crossHostReadRelay = new CrossHostThreadReadRelay();
     this.durable = new BackendDurableServices({
       editCatalog: async (command, operationKey) => {
         const server = this.remote?.getServer();
@@ -274,6 +280,45 @@ export class BackendDesktopServices {
               const refusal = appDesktopActionNotStartedSchema.safeParse(response);
               if (refusal.success) throw new Error(refusal.data.message);
               return appMemorySyncResultSchema.parse(response);
+            },
+            readCrossHostThread: async (request, receivingThreadId, signal) => {
+              const responder = crossHostReadRelay.responder(receivingThreadId, request.threadId);
+              if (responder === "relay")
+                return crossHostReadRelay.read(receivingThreadId, request, signal);
+              if (responder !== "managed") throw new CrossHostReadRelayError("unavailable");
+              if (signal?.aborted) throw new CrossHostReadRelayError("cancelled");
+              const nativeRequest = options.requestNative({
+                operation: "cross-host-thread-read",
+                payload: { ...request, receivingThreadId },
+              });
+              let onAbort: (() => void) | undefined;
+              const response = signal
+                ? await Promise.race([
+                    nativeRequest,
+                    new Promise<never>((_resolve, reject) => {
+                      onAbort = () => reject(new CrossHostReadRelayError("cancelled"));
+                      signal.addEventListener("abort", onAbort, { once: true });
+                      if (signal.aborted) onAbort();
+                    }),
+                  ]).finally(() => {
+                    if (onAbort) signal.removeEventListener("abort", onAbort);
+                  })
+                : await nativeRequest;
+              const refusal = appDesktopActionNotStartedSchema.safeParse(response);
+              if (refusal.success) throw new Error(refusal.data.message);
+              const result = appCrossHostThreadReadResultSchema.parse(response);
+              if (result.threadId !== request.threadId)
+                throw new Error("The desktop returned a different thread.");
+              if (
+                result.messageCount !== result.items.length ||
+                result.messageCount > (request.limit ?? 30) ||
+                (result.items.length === 0 && result.nextCursor !== undefined) ||
+                (result.nextCursor !== undefined &&
+                  request.before !== undefined &&
+                  result.nextCursor >= request.before)
+              )
+                throw new Error("The desktop returned an invalid thread page.");
+              return result;
             },
             transferThread: (input) =>
               runDesktopAppThreadTransfer(hostId, input, options.requestNative, (source) =>
@@ -437,6 +482,8 @@ export class BackendDesktopServices {
           // B1: the desktop backend host owns the durable gap/notice store, so
           // the remote server advertises the capability and serves real state.
           runtimeHistoryGap: createRuntimeHistoryGapPort(host),
+          crossHostThreadReads: true,
+          crossHostReadRelay,
           runThreadMutation: (threadId, operation) =>
             supervisor.runThreadMutation(threadId, operation),
           captureThreadControlState: (threadId, expectedControls) =>
@@ -691,7 +738,7 @@ export class BackendDesktopServices {
   callSupervisor<Name extends SupervisorProcedureName>(
     name: Name,
     payload: IpcProcedurePayload<Name>,
-    options?: Pick<SupervisorCallOptions, "assertLaunchCurrent">,
+    options?: Pick<SupervisorCallOptions, "assertLaunchCurrent" | "trustedUserPrompt">,
   ): Promise<IpcProcedureResult<Name>> {
     const dispatch = (): Promise<IpcProcedureResult<Name>> =>
       options

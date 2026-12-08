@@ -121,6 +121,12 @@ export type PoracodeBridge = PoracodeInvokeBridge & {
       begin: () => Promise<void>,
     ) => Promise<import("../contracts/appMemorySync").AppMemorySyncResult>,
   ): () => void;
+  onAppCrossHostThreadRead?(
+    listener: (
+      request: import("../contracts/appCrossHostThreadRead").AppCrossHostThreadReadRequest,
+      begin: () => Promise<void>,
+    ) => Promise<import("../contracts/appCrossHostThreadRead").AppCrossHostThreadReadResult>,
+  ): () => void;
   onAppExperiment?(
     listener: (
       request: import("../contracts/appExperiment").AppExperimentRequest,

@@ -103,6 +103,7 @@ export function readBoundedHistoryItems(
   const soft = Math.min(HISTORY_ITEMS_SOFT_PACK_WIRE_BYTES, caps.maxWireBytes);
   const phase1 = dbReadThreadHistoryPagePhase1(input.threadId, {
     ...(compactDetails ? { compactDetails: true } : {}),
+    ...(input.conversationOnly ? { conversationOnly: true } : {}),
     limit: input.limit,
     ...(input.beforePosition !== undefined ? { beforePosition: input.beforePosition } : {}),
     ...(input.targetTimelineEntryCount !== undefined
@@ -125,7 +126,7 @@ export function readBoundedHistoryItems(
       compactDetails,
       deferFileChangeBodies,
       deferUnsettledFileChanges,
-      protectLatestTurn: input.beforePosition === undefined,
+      protectLatestTurn: !input.conversationOnly && input.beforePosition === undefined,
     },
   );
   const pageItemsAsc = [...projectedDesc].reverse();

@@ -1,5 +1,6 @@
 import { getSqlite } from "@/host/db/connection";
 import { DEVICE_WORKSPACE_VERSION } from "@/shared/deviceWorkspace";
+import { CROSS_HOST_READ_RELAY_VERSION } from "@/shared/contracts/appCrossHostThreadRead";
 import { DEVICE_PREVIEW_VERSION } from "@/shared/devicePreview";
 import { eventStreamEpochOf } from "./eventStreamEpoch";
 import { readRuntimeSnapshot } from "@/host/db/runtimeReadSnapshot";
@@ -29,6 +30,8 @@ import {
   REMOTE_PROJECT_COMMAND_RESULTS_VERSION,
   REMOTE_EXPERIMENTS_VERSION,
   REMOTE_BULK_THREAD_REMOVAL_VERSION,
+  REMOTE_CROSS_HOST_THREAD_READS_VERSION,
+  REMOTE_THREAD_CONVERSATION_READS_VERSION,
   REMOTE_STANDARD_SCOPES,
   remoteAgentStatusesSchema,
   remoteEnvironmentDescriptorSchema,
@@ -145,6 +148,13 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       wsBaseUrl: info.wsBaseUrl,
     },
     capabilities: {
+      threadConversationReads: { versions: [REMOTE_THREAD_CONVERSATION_READS_VERSION] },
+      ...(ctx.options.crossHostThreadReads
+        ? { crossHostThreadReads: { versions: [REMOTE_CROSS_HOST_THREAD_READS_VERSION] } }
+        : {}),
+      ...(ctx.options.crossHostReadRelay
+        ? { crossHostReadRelay: { versions: [CROSS_HOST_READ_RELAY_VERSION] } }
+        : {}),
       ...(ctx.options.deviceWorkspace
         ? {
             deviceWorkspace: {

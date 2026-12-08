@@ -407,6 +407,8 @@ describe("remote v3 replay/Git-state parity tape", () => {
         "browser-state",
         "browser-frame",
         "browser-mirror-status",
+        "cross-host-read-request",
+        "cross-host-read-cancel",
         "terminal-output",
         "terminal-watch-result",
       ].includes(message.type);

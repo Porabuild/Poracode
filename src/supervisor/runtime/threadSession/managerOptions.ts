@@ -21,6 +21,15 @@ import type { HostDiagnosticsSnapshot } from "@/shared/lsp";
 import type { TerminalPtyFactory } from "../../pty/managedPty";
 
 export interface ThreadSessionManagerOptions {
+  /** Stage exact foreign mentions; they remain unreadable until admission. */
+  grantCrossHostThreadReads?(
+    threadId: string,
+    segments: readonly PromptSegment[],
+    sourceItemId: string,
+    grantId: string,
+  ): Promise<void>;
+  activateCrossHostThreadReads?(threadId: string, grantId: string): void;
+  revokeCrossHostThreadReads?(threadId: string, grantId: string): Promise<void>;
   /**
    * Broadcast one supervisor event. Canonical envelopes may carry the buffer's
    * exact byte estimate so the sender's credit ledger charges the same value

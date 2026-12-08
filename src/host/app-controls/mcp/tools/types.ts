@@ -470,6 +470,8 @@ export interface AppControlsRuntime {
 }
 
 export interface AppControlsToolContext {
+  /** Cancellation of this MCP transport request, when present. */
+  requestSignal?: AbortSignal;
   openProviderLogin?(
     input: import("@/shared/contracts/appProviderAuth").AppProviderSignIn,
   ): Promise<import("@/shared/contracts/appProviderAuth").AppProviderLoginResult>;
@@ -484,6 +486,13 @@ export interface AppControlsToolContext {
     ): Promise<import("@/shared/contracts/appExperiment").AppExperimentResult>;
   };
   syncMemory?(): Promise<import("@/shared/contracts/appMemorySync").AppMemorySyncResult>;
+  readCrossHostThread?(
+    request: import("@/shared/contracts/appCrossHostThreadRead").AppCrossHostThreadReadRequest,
+    receivingThreadId: string,
+    signal?: AbortSignal,
+  ): Promise<import("@/shared/contracts/appCrossHostThreadRead").AppCrossHostThreadReadResult>;
+  hasCrossHostThreadReadGrant?(receivingThreadId: string, reference: string): boolean;
+  waitForCrossHostThreadReadGrant?(receivingThreadId: string, reference: string): Promise<boolean>;
   localPorts?(
     command: import("@/shared/contracts/appLocalPorts").AppLocalPortsCommand,
   ): Promise<import("@/shared/contracts/appLocalPorts").AppLocalPortsResult>;

@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,10 +31,16 @@ const harness = vi.hoisted(() => {
     write: vi.fn<() => void>(),
     resize: vi.fn<() => void>(),
   }));
-  return { spawn };
+  return { spawn, proofEnabled: true };
 });
 
 vi.mock("node-pty", () => ({ spawn: harness.spawn }));
+vi.mock("../agents/appControlsMcp/deviceProof", () => ({
+  withDeviceProof: (identity: { threadId?: string } | undefined) =>
+    harness.proofEnabled && identity?.threadId
+      ? { ...identity, deviceProof: "fixture-proof" }
+      : identity,
+}));
 
 // Never let PtyLifecycle.kill escalate to a real process-tree kill on the
 // mocked PTY's pid.
@@ -83,8 +90,10 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
   harness.spawn.mockClear();
+  harness.proofEnabled = true;
   primeMock.mockReset();
   primeMock.mockImplementation(() => Promise.resolve(undefined));
+  vi.unstubAllEnvs();
 });
 
 function createManager(
@@ -205,6 +214,99 @@ async function restart(manager: ThreadSessionManager, prompt = "resume work"): P
 }
 
 describe("ThreadSessionManager terminal restart", () => {
+  it.each(["before ready", "text", "enter", "exit", "none"] as const)(
+    "settles deferred restart Send at the final write when interruption is %s",
+    async (interruption) => {
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+      const adapter = createTerminalAdapter();
+      adapter.capabilities = { ...adapter.capabilities, mcpScope: { terminal: "launch" } };
+      adapter.shouldDeferPromptToTerminal = () => true;
+      adapter.isReadyForInitialPrompt = (text) => text.includes("ready");
+      adapter.buildDirectInput = () => ["partial text", "\r"];
+      const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+        async () => {},
+      );
+      const activate =
+        vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+      const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+        async () => {},
+      );
+      const manager = createManager(adapter, {
+        grantCrossHostThreadReads: grant,
+        activateCrossHostThreadReads: activate,
+        revokeCrossHostThreadReads: revoke,
+      });
+      seedInactiveSession(manager, adapter, {
+        threadMentionToolsAvailable: true,
+        crossHostThreadReadsAvailable: true,
+      });
+      let onData: ((text: string) => void) | undefined;
+      let onExit: ((event: { exitCode: number }) => void) | undefined;
+      let stop: Promise<void> | undefined;
+      const write = vi.fn<(text: string) => void>((text) => {
+        if (
+          (interruption === "text" && text === "partial text") ||
+          (interruption === "enter" && text === "\r")
+        )
+          stop = manager.interruptThread({ threadId: THREAD_ID });
+      });
+      harness.spawn.mockReturnValueOnce({
+        pid: process.pid,
+        kill: () => {},
+        onData: (listener: (text: string) => void) => {
+          onData = listener;
+        },
+        onExit: (listener: (event: { exitCode: number }) => void) => {
+          onExit = listener;
+        },
+        write,
+        resize: () => {},
+      } as unknown as ReturnType<typeof harness.spawn>);
+      let settled = false;
+      const send = manager.sendThreadInput(
+        {
+          threadId: THREAD_ID,
+          prompt: "look",
+          config: CONFIG,
+          segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+        },
+        true,
+      );
+      const outcome = send.then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      await vi.waitFor(() => expect(onData).toBeDefined());
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+      if (interruption === "before ready") await manager.interruptThread({ threadId: THREAD_ID });
+      else if (interruption === "exit") onExit?.({ exitCode: 1 });
+      else onData?.("ready");
+      const result = await outcome;
+      await stop;
+      const submitted = interruption === "enter" || interruption === "none";
+      const staged = submitted || interruption === "text";
+      expect(result instanceof Error).toBe(!submitted);
+      expect(write.mock.calls).toEqual(
+        submitted ? [["partial text"], ["\r"]] : staged ? [["partial text"]] : [],
+      );
+      expect(grant).toHaveBeenCalledTimes(staged ? 1 : 0);
+      expect(activate.mock.calls).toEqual(submitted ? [[THREAD_ID, grant.mock.calls[0]![3]]] : []);
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledTimes(interruption === "text" ? 1 : 0));
+      expect(revoke.mock.calls).toEqual(
+        interruption === "text" ? [[THREAD_ID, grant.mock.calls[0]![3]]] : [],
+      );
+    },
+  );
+
   it("respawns an inactive terminal thread through buildResumeArgv with the prompt as launch arg", async () => {
     const adapter = createTerminalAdapter();
     const manager = createManager(adapter);
@@ -303,6 +405,169 @@ describe("ThreadSessionManager terminal restart", () => {
 });
 
 describe("ThreadSessionManager terminal restart race guards", () => {
+  it("reports local and foreign mention eligibility independently for a prompt without mentions", async () => {
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    harness.proofEnabled = false;
+    const adapter = createTerminalAdapter();
+    adapter.capabilities = { ...adapter.capabilities, mcpScope: { terminal: "launch" } };
+    const manager = createManager(adapter);
+    await manager.startThread({
+      threadId: THREAD_ID,
+      agentKind: AGENT_KIND,
+      projectLocation: PROJECT_LOCATION,
+      config: CONFIG,
+      prompt: "hello",
+      initialSize: { cols: 80, rows: 24 },
+      presentationMode: "terminal",
+    });
+    expect(manager.getThreadSnapshots()[0]).toMatchObject({
+      threadMentionToolsAvailable: true,
+      crossHostThreadReadsAvailable: false,
+    });
+  });
+  it.each(["initial", "restart"] as const)(
+    "revokes the exact pending grant when PTY spawn fails during %s",
+    async (phase) => {
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+      const adapter = createTerminalAdapter();
+      adapter.capabilities = { ...adapter.capabilities, mcpScope: { terminal: "launch" } };
+      const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+        async () => {},
+      );
+      const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+        async () => {},
+      );
+      const activate =
+        vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+      const manager = createManager(adapter, {
+        grantCrossHostThreadReads: grant,
+        revokeCrossHostThreadReads: revoke,
+        activateCrossHostThreadReads: activate,
+      });
+      if (phase === "restart")
+        seedInactiveSession(manager, adapter, {
+          threadMentionToolsAvailable: true,
+          crossHostThreadReadsAvailable: true,
+        });
+      harness.spawn.mockImplementationOnce(() => {
+        throw new Error("pty spawn failed");
+      });
+      const segments = [
+        { kind: "thread" as const, threadId: foreignThreadReference(), title: "Source" },
+      ];
+      const request =
+        phase === "restart"
+          ? manager.sendThreadInput(
+              { threadId: THREAD_ID, prompt: "look", config: CONFIG, segments },
+              true,
+            )
+          : manager.startThread({
+              threadId: THREAD_ID,
+              agentKind: AGENT_KIND,
+              projectLocation: PROJECT_LOCATION,
+              config: CONFIG,
+              prompt: "look",
+              segments,
+              initialSize: { cols: 80, rows: 24 },
+              presentationMode: "terminal",
+              trustedUserPrompt: true,
+            });
+      await expect(request).rejects.toThrow(/pty spawn failed|Cannot start shell|Failed to spawn/i);
+      expect(harness.spawn).toHaveBeenCalledOnce();
+      expect(grant).toHaveBeenCalledOnce();
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+      expect(activate).not.toHaveBeenCalled();
+    },
+  );
+  it("does not spawn a replacement if Stop wins during grant confirmation", async () => {
+    const adapter = createTerminalAdapter();
+    const cleanup = vi.fn<() => void>();
+    vi.mocked(adapter.buildResumeArgv).mockReturnValue({ binary: AGENT_KIND, args: [], cleanup });
+    let manager!: ThreadSessionManager;
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {
+        manager.sessions.delete(THREAD_ID);
+      },
+    );
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads:
+        vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>(),
+      revokeCrossHostThreadReads: revoke,
+    });
+    seedInactiveSession(manager, adapter, {
+      threadMentionToolsAvailable: true,
+      crossHostThreadReadsAvailable: true,
+    });
+    await manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: CONFIG,
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      true,
+    );
+    expect(harness.spawn).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  });
+
+  it.each(["initial", "restart"] as const)(
+    "cleans the prepared command when grant admission fails during %s",
+    async (phase) => {
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+      vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+      const adapter = createTerminalAdapter();
+      adapter.capabilities = { ...adapter.capabilities, mcpScope: { terminal: "launch" } };
+      const cleanup = vi.fn<() => void>();
+      const argv = { binary: AGENT_KIND, args: [], cleanup };
+      vi.mocked(adapter.buildLaunchArgv).mockReturnValue(argv);
+      vi.mocked(adapter.buildResumeArgv).mockReturnValue(argv);
+      const manager = createManager(adapter, {
+        grantCrossHostThreadReads: async () => {
+          throw new Error("grant refused");
+        },
+        activateCrossHostThreadReads: () => {},
+        revokeCrossHostThreadReads: async () => {},
+      });
+      const segments = [
+        { kind: "thread" as const, threadId: foreignThreadReference(), title: "Source" },
+      ];
+      if (phase === "restart") {
+        seedInactiveSession(manager, adapter, {
+          threadMentionToolsAvailable: true,
+          crossHostThreadReadsAvailable: true,
+        });
+      }
+      const request =
+        phase === "restart"
+          ? manager.sendThreadInput(
+              { threadId: THREAD_ID, prompt: "look", config: CONFIG, segments },
+              true,
+            )
+          : manager.startThread({
+              threadId: THREAD_ID,
+              agentKind: AGENT_KIND,
+              projectLocation: PROJECT_LOCATION,
+              config: CONFIG,
+              prompt: "look",
+              segments,
+              initialSize: { cols: 80, rows: 24 },
+              presentationMode: "terminal",
+              trustedUserPrompt: true,
+            });
+      await expect(request).rejects.toThrow("grant refused");
+      expect(harness.spawn).not.toHaveBeenCalled();
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
   it("stops after the old structured session's dispose when the thread was replaced (guard 1)", async () => {
     const replacement = createStructuredSession();
     const adapter = createTerminalAdapter({ structuredSession: replacement });
@@ -451,3 +716,11 @@ describe("ThreadSessionManager terminal restart race guards", () => {
     expect(harness.spawn).not.toHaveBeenCalled();
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

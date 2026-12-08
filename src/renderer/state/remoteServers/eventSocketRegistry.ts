@@ -3,6 +3,7 @@ import {
   RemoteSocketReconnectPolicy,
 } from "@/shared/remote/socketPolicy";
 import type { RemoteSocketLike } from "./types";
+import type { CrossHostThreadReadRelayClient } from "./crossHostThreadReadRelay";
 import { HostSession, hostEventThreadIds } from "@/renderer/hostTransport/hostSession";
 
 /**
@@ -35,6 +36,7 @@ export interface RemoteServerEventSocketEntry {
   healthPingInterval: ReturnType<typeof setInterval> | null;
   health: RemoteSocketHealthMonitor<RemoteSocketLike> | null;
   disposeFrames?: () => void;
+  crossHostReadRelay?: CrossHostThreadReadRelayClient;
   dispose?: () => void;
   /** Re-baselines the current connection's interested threads, or only the given ones. */
   recoverInterestedThreads?: (onlyThreadIds?: ReadonlySet<string>) => Promise<boolean>;

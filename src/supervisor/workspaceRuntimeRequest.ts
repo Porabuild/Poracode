@@ -25,7 +25,11 @@ export function createWorkspaceRuntimeRequestHandler(threads: {
   ): Promise<ControlThreadExecutionResult>;
 }) {
   const incarnation = randomUUID();
-  return async (payload: unknown, requestType: string = THREAD_WORKSPACE_RUNTIME_REQUEST) => {
+  return async (
+    payload: unknown,
+    requestType: string = THREAD_WORKSPACE_RUNTIME_REQUEST,
+    trustedUserPrompt = false,
+  ) => {
     const request =
       requestType === CONTROLLED_WORKSPACE_RUNTIME_REQUEST
         ? controlledWorkspaceRuntimePayloadSchema.parse(payload)
@@ -48,7 +52,11 @@ export function createWorkspaceRuntimeRequestHandler(threads: {
         },
         request.scope,
       );
-    const input: StartThreadRuntimeInput = { ...request.launch, workspaceScope: request.scope };
+    const input: StartThreadRuntimeInput = {
+      ...request.launch,
+      workspaceScope: request.scope,
+      ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
+    };
     if (request.procedure === "startThread" && threads.startThreadForIpc) {
       return threads.startThreadForIpc(input);
     }

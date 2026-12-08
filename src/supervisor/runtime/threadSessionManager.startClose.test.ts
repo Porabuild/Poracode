@@ -1113,7 +1113,10 @@ describe("ThreadSessionManager start guards", () => {
       "send after reconnect",
       { model: "codex/model" },
       undefined,
-      { userMessageItemId: expect.stringMatching(/^user-/) },
+      {
+        userMessageItemId: expect.stringMatching(/^user-/),
+        onPromptSubmitted: expect.any(Function),
+      },
     );
   });
 
@@ -1159,7 +1162,10 @@ describe("ThreadSessionManager start guards", () => {
       "normal turn after reconnect",
       { model: "codex/model" },
       undefined,
-      { userMessageItemId: expect.stringMatching(/^user-/) },
+      {
+        userMessageItemId: expect.stringMatching(/^user-/),
+        onPromptSubmitted: expect.any(Function),
+      },
     );
     expect(structuredSession.interruptTurn).not.toHaveBeenCalled();
     expect(structuredSession.steerTurn).not.toHaveBeenCalled();

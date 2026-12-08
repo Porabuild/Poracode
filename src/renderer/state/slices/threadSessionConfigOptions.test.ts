@@ -42,10 +42,80 @@ beforeEach(() => {
     lastRuntimeConfigByThreadId: {},
     runtimeLaunchConfigByThreadId: {},
     threadMentionToolsAvailableByThreadId: {},
+    crossHostThreadReadsAvailableByThreadId: {},
   });
 });
 
 describe("per-thread live control inventories", () => {
+  it("tracks foreign-read eligibility separately and retires it with the session", () => {
+    const thread = makeThread();
+    const store = useAppStore.getState();
+    store.updateThreadRuntime(thread.id, {
+      ...stateFor(thread.id),
+      threadMentionToolsAvailable: true,
+      crossHostThreadReadsAvailable: false,
+    });
+    expect(useAppStore.getState().threadMentionToolsAvailableByThreadId[thread.id]).toBe(true);
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(false);
+    store.reconcileRuntimeSnapshots([
+      {
+        ...stateFor(thread.id),
+        threadMentionToolsAvailable: true,
+        crossHostThreadReadsAvailable: true,
+      },
+    ]);
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(true);
+    store.markThreadExited(thread.id);
+    expect(
+      useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id],
+    ).toBeUndefined();
+  });
+  it("preserves eligibility outside a partial runtime reconciliation", () => {
+    const first = makeThread();
+    const second = makeThread();
+    useAppStore.setState((state) => ({
+      threads: state.threads.map(({ threadStatusSource: _source, ...thread }) => thread),
+      threadMentionToolsAvailableByThreadId: { [first.id]: true, [second.id]: true },
+      crossHostThreadReadsAvailableByThreadId: { [first.id]: true, [second.id]: true },
+    }));
+    const store = useAppStore.getState();
+    store.reconcileRuntimeSnapshots(
+      [
+        {
+          ...stateFor(first.id),
+          threadMentionToolsAvailable: false,
+          crossHostThreadReadsAvailable: false,
+        },
+      ],
+      new Set([first.id]),
+    );
+    expect(useAppStore.getState().threadMentionToolsAvailableByThreadId).toEqual({
+      [first.id]: false,
+      [second.id]: true,
+    });
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId).toEqual({
+      [first.id]: false,
+      [second.id]: true,
+    });
+    store.reconcileRuntimeSnapshots([], new Set([first.id]));
+    expect(useAppStore.getState().threadMentionToolsAvailableByThreadId).toEqual({
+      [second.id]: true,
+    });
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId).toEqual({
+      [second.id]: true,
+    });
+  });
+
+  it("preserves host-owned eligibility during a local full pull", () => {
+    const thread = makeThread();
+    useAppStore.setState({
+      threadMentionToolsAvailableByThreadId: { [thread.id]: true },
+      crossHostThreadReadsAvailableByThreadId: { [thread.id]: true },
+    });
+    useAppStore.getState().reconcileRuntimeSnapshots([]);
+    expect(useAppStore.getState().threadMentionToolsAvailableByThreadId[thread.id]).toBe(true);
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(true);
+  });
   it("adopts ladder-only changes while preserving a pending effort edit", () => {
     const thread = makeThread();
     const store = useAppStore.getState();

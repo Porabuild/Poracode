@@ -61,6 +61,10 @@ internal val schema_52056f3d09c28e34: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_ad589020ee828b02, schema_9c3b27dde4a10a2d), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_5218fd7943126149: RemoteSchema by lazy {
+    RemoteSchema(type = "integer", minimum = 500.0, maximum = 10000.0, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_522013c70826ee65: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("unavailable"), JsonPrimitive("busy"), JsonPrimitive("invalid_request"), JsonPrimitive("not_ready"), JsonPrimitive("failed"), JsonPrimitive("cancelled"), JsonPrimitive("timeout"), JsonPrimitive("disconnected"), JsonPrimitive("incompatible"), JsonPrimitive("unsupported"), JsonPrimitive("download_failed"), JsonPrimitive("integrity"), JsonPrimitive("permission_denied")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -83,6 +87,10 @@ internal val schema_52dd882a20f0ac1f: RemoteSchema by lazy {
 
 internal val schema_52fb827fec8a0504: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_5cddec4454f9cd6a, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_5343b90499605432: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("kind", "snapshot"), properties = mapOf("kind" to schema_9e712b4f87e5beb0, "snapshot" to schema_6394b0cf4e6914ce), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_536ec91da82d55b6: RemoteSchema by lazy {

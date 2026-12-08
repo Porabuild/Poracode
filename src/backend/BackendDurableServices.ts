@@ -79,6 +79,14 @@ import type { SharedSettings } from "@/shared/settings";
 import type { SettingsMutationResult, SettingsOwnerEdit } from "@/shared/settingsTransactions";
 import { observeRoutingSettingsEvent } from "./BackendRoutingSettings";
 import { observeSupervisorSettingsEditsEvent } from "./BackendSupervisorSettingsEdits";
+import {
+  dbActivateCrossHostThreadReads,
+  dbDiscardPendingCrossHostThreadReads,
+  dbGrantCrossHostThreadReads,
+  dbHasCrossHostThreadReadGrant,
+  dbHasPendingCrossHostThreadReadGrant,
+  dbRevokeCrossHostThreadReads,
+} from "@/host/db/crossHostThreadGrants";
 import { runThreadHousekeeping } from "./ThreadHousekeepingService";
 import {
   installMemoryDeleteHook,
@@ -114,6 +122,7 @@ export interface BackendDurableServicesOptions {
   handoffThread?: NonNullable<AppControlsMcpIngressDeps["handoffThread"]>;
   transferThread?: NonNullable<AppControlsMcpIngressDeps["transferThread"]>;
   syncMemory?: NonNullable<AppControlsMcpIngressDeps["syncMemory"]>;
+  readCrossHostThread?: NonNullable<AppControlsMcpIngressDeps["readCrossHostThread"]>;
   localPorts?: NonNullable<AppControlsMcpIngressDeps["localPorts"]>;
   openProviderLogin?: NonNullable<AppControlsMcpIngressDeps["openProviderLogin"]>;
   hostId: string;
@@ -171,6 +180,8 @@ export interface BackendDurableServicesOptions {
 /** Shared durable service graph used by both desktop BackendHost and headless server. */
 export class BackendDurableServices {
   private disposed = false;
+  private readonly crossHostGrantWaiters = new Set<() => void>();
+  private readonly pendingCrossHostGrantAttempts = new Map<string, string>();
   private disposal: Promise<void> | null = null;
   /** Owned attachment reclaimer (see `attachmentsDir`); null when unwired. */
   private readonly attachmentReclaim: AttachmentReclaimService | null;
@@ -209,6 +220,8 @@ export class BackendDurableServices {
   private scheduledDreamBackoffUntilMs = 0;
 
   constructor(private readonly options: BackendDurableServicesOptions) {
+    // A previous owner cannot confirm delivery after this host starts.
+    dbDiscardPendingCrossHostThreadReads();
     const memory = options.getSharedSettings()?.memory;
     this.memoryWasEnabled = Boolean(memory?.enabled && memory.learning);
     this.deviceWorkspace = new DeviceWorkspaceService(
@@ -526,6 +539,10 @@ export class BackendDurableServices {
       ...(options.handoffThread ? { handoffThread: options.handoffThread } : {}),
       ...(options.transferThread ? { transferThread: options.transferThread } : {}),
       ...(options.syncMemory ? { syncMemory: options.syncMemory } : {}),
+      ...(options.readCrossHostThread ? { readCrossHostThread: options.readCrossHostThread } : {}),
+      hasCrossHostThreadReadGrant: dbHasCrossHostThreadReadGrant,
+      waitForCrossHostThreadReadGrant: (caller, reference) =>
+        this.waitForCrossHostThreadReadGrant(caller, reference),
       ...(options.localPorts ? { localPorts: options.localPorts } : {}),
       ...(options.openProviderLogin ? { openProviderLogin: options.openProviderLogin } : {}),
       ...(options.moveThreadToWorktree
@@ -875,9 +892,46 @@ export class BackendDurableServices {
   }
 
   handleSupervisorReset(): void {
+    this.pendingCrossHostGrantAttempts.clear();
+    try {
+      dbDiscardPendingCrossHostThreadReads();
+    } catch (error) {
+      this.options.reportError?.(error);
+    } finally {
+      this.wakeCrossHostGrantWaiters();
+    }
     this.projectActions.reset();
     this.scheduleCoordinator.handleSupervisorReset();
     this.projectWatchLeases.handleSupervisorReset();
+  }
+
+  private wakeCrossHostGrantWaiters(): void {
+    for (const wake of this.crossHostGrantWaiters) wake();
+  }
+
+  /** Allow a just-admitted prompt's activation event to overtake its first MCP call. */
+  private waitForCrossHostThreadReadGrant(caller: string, reference: string): Promise<boolean> {
+    if (dbHasCrossHostThreadReadGrant(caller, reference)) return Promise.resolve(true);
+    if (!dbHasPendingCrossHostThreadReadGrant(caller, reference)) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const finish = (allowed: boolean) => {
+        clearTimeout(timeout);
+        this.crossHostGrantWaiters.delete(check);
+        resolve(allowed);
+      };
+      const check = () => {
+        try {
+          if (this.disposed) return finish(false);
+          if (dbHasCrossHostThreadReadGrant(caller, reference)) return finish(true);
+          if (!dbHasPendingCrossHostThreadReadGrant(caller, reference)) return finish(false);
+        } catch {
+          finish(false);
+        }
+      };
+      const timeout = setTimeout(() => finish(false), 2_500);
+      this.crossHostGrantWaiters.add(check);
+      check();
+    });
   }
 
   /**
@@ -899,6 +953,71 @@ export class BackendDurableServices {
   observeSupervisorEvent(event: SupervisorEvent): boolean {
     this.projectActions.observe(event);
     if (this.disposed) return true;
+    if (
+      event.type === "thread-exited" ||
+      event.type === "cross-host-thread-grants-retired" ||
+      (event.type === "thread-state" &&
+        event.forceCloseActiveTurn === true &&
+        (event.status === "inactive" || event.status === "error"))
+    ) {
+      for (const [grantId, threadId] of this.pendingCrossHostGrantAttempts) {
+        if (threadId === event.threadId) this.pendingCrossHostGrantAttempts.delete(grantId);
+      }
+      try {
+        dbDiscardPendingCrossHostThreadReads(event.threadId);
+      } catch (error) {
+        this.options.reportError?.(error);
+      } finally {
+        this.wakeCrossHostGrantWaiters();
+      }
+      if (event.type === "cross-host-thread-grants-retired") return true;
+    }
+    if (event.type === "cross-host-thread-grants-activated") {
+      try {
+        if (this.pendingCrossHostGrantAttempts.get(event.grantId) === event.threadId) {
+          this.pendingCrossHostGrantAttempts.delete(event.grantId);
+          dbActivateCrossHostThreadReads(event.threadId, event.grantId);
+        }
+      } catch (error) {
+        this.options.reportError?.(error);
+      } finally {
+        this.wakeCrossHostGrantWaiters();
+      }
+      return true;
+    }
+    if (
+      event.type === "cross-host-thread-grants-requested" ||
+      event.type === "cross-host-thread-grants-revoked"
+    ) {
+      let ok = false;
+      try {
+        if (event.type === "cross-host-thread-grants-requested") {
+          dbGrantCrossHostThreadReads(
+            event.threadId,
+            event.references,
+            event.sourceItemId,
+            event.grantId,
+          );
+          this.pendingCrossHostGrantAttempts.set(event.grantId, event.threadId);
+        } else {
+          if (this.pendingCrossHostGrantAttempts.get(event.grantId) === event.threadId)
+            this.pendingCrossHostGrantAttempts.delete(event.grantId);
+          dbRevokeCrossHostThreadReads(event.threadId, event.grantId);
+        }
+        ok = true;
+      } catch (error) {
+        try {
+          this.options.reportError?.(error);
+        } catch {
+          /* Always confirm refusal. */
+        }
+      }
+      this.wakeCrossHostGrantWaiters();
+      void this.options.supervisor
+        .confirmCrossHostThreadGrants(event.requestId, ok)
+        .catch((error: unknown) => this.options.reportError?.(error));
+      return true;
+    }
     if (observeRoutingSettingsEvent(this.options, event)) return true;
     if (observeSupervisorSettingsEditsEvent(this.options, event)) return true;
     this.appControls.observeSupervisorEvent(event);
@@ -934,6 +1053,7 @@ export class BackendDurableServices {
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
     this.disposed = true;
+    this.wakeCrossHostGrantWaiters();
     if (this.memoryTimer) {
       clearInterval(this.memoryTimer);
       this.memoryTimer = null;

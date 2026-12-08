@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { RemoteClientError } from "@/shared/remote/client";
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { makeThreadTitle } from "@/shared/threadTitle";
 
 function deferred<T>() {
@@ -68,6 +69,11 @@ const mocks = vi.hoisted(() => {
     ensureThreadRunning: vi.fn<(input: unknown) => Promise<{ threadId: string }>>(),
   };
   return {
+    managedHost: null as null | ((entity: { id: string }) => unknown),
+    bridgeClient: null as object | null,
+    managedStart:
+      vi.fn<(input: unknown, options?: { commandId?: string }) => Promise<{ threadId: string }>>(),
+    materializeSnapshot: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
     pushRecentModel: vi.fn<(...args: unknown[]) => void>(),
     appState,
     remoteState,
@@ -90,6 +96,35 @@ const mocks = vi.hoisted(() => {
     generateTitleAsync: vi.fn<(...args: unknown[]) => void>(),
     notifyThreadCommandOutcomeUncertain: vi.fn<() => void>(),
     reconcileThreadCommandOutcome: vi.fn<(thread: Thread) => Promise<boolean>>(async () => true),
+  };
+});
+
+vi.mock("@/renderer/browser/remoteBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/browser/remoteBridge")>();
+  return {
+    ...actual,
+    getRemoteBridgeClient: () =>
+      mocks.bridgeClient as ReturnType<typeof actual.getRemoteBridgeClient>,
+  };
+});
+
+vi.mock("@/renderer/state/entityHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/state/entityHost")>();
+  return {
+    ...actual,
+    entityHost: (entity: { id: string }) =>
+      mocks.managedHost ? mocks.managedHost(entity) : actual.entityHost(entity as never),
+  };
+});
+
+vi.mock("./clientDraftSubmission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./clientDraftSubmission")>();
+  return {
+    ...actual,
+    materializeDraftSegments: (...args: Parameters<typeof actual.materializeDraftSegments>) =>
+      args[4]?.forceSnapshot
+        ? mocks.materializeSnapshot(...args)
+        : actual.materializeDraftSegments(...args),
   };
 });
 
@@ -173,6 +208,12 @@ vi.mock("./threadCommandOutcomeActions", async (importOriginal) => {
 });
 
 import { performInitialThreadLaunch, startThreadFromDraft } from "./threadLaunchActions";
+import {
+  notePendingThreadLaunch,
+  peekPendingThreadLaunch,
+  retainPendingThreadLaunch,
+  __resetThreadLaunchIntentsForTest,
+} from "@/renderer/state/threadLaunchIntents";
 
 const localProject: Project = {
   id: "local-project",
@@ -207,6 +248,9 @@ const remoteHomeProject: Project = {
 describe("startThreadFromDraft host transport", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.managedHost = null;
+    mocks.bridgeClient = null;
+    __resetThreadLaunchIntentsForTest();
     mocks.activeWorkspaceId = "ws-work";
     mocks.appState.view = { kind: "home" };
     mocks.appState.projects = [];
@@ -256,6 +300,433 @@ describe("startThreadFromDraft host transport", () => {
     mocks.primeWorktreeGitState.mockResolvedValue(undefined);
     mocks.runWorktreeSetupScript.mockResolvedValue(undefined);
     mocks.performWorktreeRemoval.mockResolvedValue(true);
+  });
+
+  it.each([
+    "refusal",
+    "uncertain",
+    "replaced",
+    "replaced-during-snapshot",
+    "archived",
+    "repeat-refusal",
+  ] as const)(
+    "retries an unprojected browser draft only for a current confirmed %s",
+    async (outcome) => {
+      mocks.bridgeClient = {};
+      const mention = {
+        kind: "thread" as const,
+        threadId: encodePortableCrossHostThreadReference({
+          sourceHostId: "mac",
+          sourceThreadId: "source",
+          grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+        }),
+        title: "Source",
+      };
+      const snapshot = [{ kind: "attachment", path: "/snapshot.md", mimeType: "text/markdown" }];
+      mocks.materializeSnapshot.mockReset().mockResolvedValue(snapshot);
+      const refusal = new RemoteClientError("unavailable", 422, "thread_read_unavailable");
+      mocks.bridge.startThread.mockReset().mockResolvedValue({ threadId: "draft-1" });
+      mocks.bridge.startThread.mockImplementationOnce(async () => {
+        if (outcome === "replaced") mocks.bridgeClient = {};
+        if (outcome === "uncertain")
+          throw new RemoteClientError("unknown", 409, "command_outcome_uncertain");
+        throw refusal;
+      });
+      if (outcome === "repeat-refusal") mocks.bridge.startThread.mockRejectedValueOnce(refusal);
+      if (outcome === "archived" || outcome === "replaced-during-snapshot") {
+        mocks.materializeSnapshot.mockImplementationOnce(async () => {
+          if (outcome === "archived") mocks.appState.threads[0]!.archived = true;
+          else mocks.bridgeClient = {};
+          return snapshot;
+        });
+      }
+      const result = await startThreadFromDraft(localProject, {
+        threadId: "draft-1",
+        agentKind: "example",
+        config: { model: "example" },
+        prompt: "look",
+        segments: [mention],
+        presentationMode: "gui",
+      }).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const retried = outcome === "refusal" || outcome === "repeat-refusal";
+      expect(mocks.bridge.startThread).toHaveBeenCalledTimes(retried ? 2 : 1);
+      expect(mocks.materializeSnapshot).toHaveBeenCalledTimes(
+        outcome === "refusal" ||
+          outcome === "repeat-refusal" ||
+          outcome === "archived" ||
+          outcome === "replaced-during-snapshot"
+          ? 1
+          : 0,
+      );
+      const [first, second] = mocks.bridge.startThread.mock.calls;
+      expect(first?.[0]).toMatchObject({ segments: [mention] });
+      const retryBody = second?.[0] as
+        | { threadId?: string; segments?: unknown[]; userMessageItemId?: string }
+        | undefined;
+      expect(retryBody?.threadId).toBe(retried ? "draft-1" : undefined);
+      expect(retryBody?.segments).toEqual(retried ? snapshot : undefined);
+      expect(retryBody?.userMessageItemId).toBe(
+        retried ? (first![0] as { userMessageItemId: string }).userMessageItemId : undefined,
+      );
+      expect("value" in result ? result.value : undefined).toBe(
+        outcome === "refusal" ? "accepted" : undefined,
+      );
+    },
+  );
+
+  it.each(["refusal", "uncertain", "available"] as const)(
+    "only retries a managed draft after a confirmed %s outcome",
+    async (outcome) => {
+      const create = mocks.appState.createThread.getMockImplementation()!;
+      mocks.appState.createThread.mockImplementation((input) => {
+        const row = create(input);
+        notePendingThreadLaunch(row.id, false);
+        return row;
+      });
+      mocks.managedHost = (entity) => ({
+        kind: "managed",
+        hostId: entity.id,
+        sharesClientWorkspaces: false,
+        isCurrent: () => true,
+        projectThreadRow: (id: string) => ({ threadId: id }),
+        hostProjectId: (id: string) => id,
+        hostThreadId: (id: string) => id,
+        toHostSegments: (segments: unknown[]) => segments,
+        sendThreadCommand: async () => {},
+        withClient: (run: (client: unknown) => Promise<unknown>) =>
+          run({ startThread: mocks.managedStart }),
+      });
+      const mention = {
+        kind: "thread" as const,
+        threadId: "remote:mac:thread:source",
+        title: "Source",
+      };
+      const localMention = { kind: "thread" as const, threadId: "local-source", title: "Local" };
+      const snapshot = [
+        { kind: "attachment", path: "/snapshot.md", mimeType: "text/markdown" },
+        { kind: "attachment", path: "/local.md", mimeType: "text/markdown" },
+        { kind: "text", content: "@Source" },
+        { kind: "text", content: "@Local" },
+      ];
+      mocks.materializeSnapshot.mockResolvedValue(snapshot);
+      mocks.managedStart.mockReset().mockResolvedValue({ threadId: "draft-1" });
+      if (outcome === "refusal")
+        mocks.managedStart.mockRejectedValueOnce(
+          new RemoteClientError("unavailable", 422, "thread_read_unavailable"),
+        );
+      if (outcome === "uncertain")
+        mocks.managedStart.mockRejectedValueOnce(
+          new RemoteClientError("unknown", 409, "command_outcome_uncertain"),
+        );
+      const launch = startThreadFromDraft(localProject, {
+        threadId: "draft-1",
+        agentKind: "example",
+        config: { model: "example" },
+        prompt: "look",
+        segments: [mention, localMention],
+        presentationMode: "gui",
+      });
+      const result = await launch.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      expect("error" in result ? (result.error as { code?: string }).code : undefined).toBe(
+        outcome === "uncertain" ? "command_outcome_uncertain" : undefined,
+      );
+      expect("value" in result ? result.value : undefined).toBe(
+        outcome === "uncertain" ? undefined : "accepted",
+      );
+      expect(mocks.managedStart).toHaveBeenCalledTimes(outcome === "refusal" ? 2 : 1);
+      const first = mocks.managedStart.mock.calls[0]!;
+      expect(first[0]).toMatchObject({ threadId: "draft-1", segments: [mention, localMention] });
+      const second = mocks.managedStart.mock.calls[1];
+      const secondBody = second?.[0] as
+        | { threadId?: string; segments?: unknown[]; userMessageItemId?: string }
+        | undefined;
+      expect(secondBody?.threadId).toBe(outcome === "refusal" ? "draft-1" : undefined);
+      expect(secondBody?.segments).toEqual(outcome === "refusal" ? snapshot : undefined);
+      expect(secondBody?.userMessageItemId).toBe(
+        outcome === "refusal"
+          ? (first[0] as { userMessageItemId: string }).userMessageItemId
+          : undefined,
+      );
+      expect(second !== undefined && second[1]?.commandId !== first[1]?.commandId).toBe(
+        outcome === "refusal",
+      );
+      expect(mocks.materializeSnapshot).toHaveBeenCalledTimes(outcome === "refusal" ? 1 : 0);
+      const starts = mocks.appState.applyRuntimeEvent.mock.calls.filter(
+        ([, event]) =>
+          (event as { type?: string; itemType?: string }).type === "item.started" &&
+          (event as { itemType?: string }).itemType === "user_message",
+      );
+      expect(starts).toHaveLength(1);
+    },
+  );
+
+  it("replaces a refused retained replay with the snapshot and a fresh command id", async () => {
+    const originalSegments = [
+      { kind: "thread" as const, threadId: "remote:mac:thread:source", title: "Source" },
+      { kind: "thread" as const, threadId: "local-source", title: "Local" },
+    ];
+    const snapshot = [
+      { kind: "attachment", path: "/source.md", mimeType: "text/markdown" },
+      { kind: "attachment", path: "/local.md", mimeType: "text/markdown" },
+      { kind: "text", content: "@Source" },
+      { kind: "text", content: "@Local" },
+    ];
+    const create = mocks.appState.createThread.getMockImplementation()!;
+    mocks.appState.createThread.mockImplementation((input) => {
+      const row = create(input);
+      retainPendingThreadLaunch(row.id, {
+        isNewWorktree: false,
+        commandId: "uncertain-original",
+        metadataCreated: true,
+        replay: {
+          threadId: row.id,
+          projectId: localProject.id,
+          projectLocation: localProject.location,
+          agentKind: "example",
+          config: { model: "example" },
+          prompt: "original prompt",
+          segments: originalSegments,
+          presentationMode: "gui",
+          userMessageItemId: "user-original",
+          initialSize: { cols: 80, rows: 24 },
+        },
+      });
+      return row;
+    });
+    mocks.managedHost = (entity) => ({
+      kind: "managed",
+      hostId: entity.id,
+      sharesClientWorkspaces: false,
+      isCurrent: () => true,
+      projectThreadRow: (id: string) => ({ threadId: id }),
+      hostProjectId: (id: string) => id,
+      hostThreadId: (id: string) => id,
+      toHostSegments: (segments: unknown[]) => segments,
+      sendThreadCommand: async () => {},
+      withClient: (run: (client: unknown) => Promise<unknown>) =>
+        run({ startThread: mocks.managedStart }),
+    });
+    mocks.materializeSnapshot.mockResolvedValue(snapshot);
+    mocks.managedStart
+      .mockReset()
+      .mockRejectedValueOnce(new RemoteClientError("unavailable", 422, "thread_read_unavailable"))
+      .mockResolvedValueOnce({ threadId: "draft-1" });
+    await expect(
+      startThreadFromDraft(localProject, {
+        threadId: "draft-1",
+        agentKind: "example",
+        config: { model: "example" },
+        prompt: "changed draft",
+        segments: [{ kind: "thread", threadId: "other-local", title: "Other" }],
+        presentationMode: "gui",
+      }),
+    ).resolves.toBe("accepted");
+    expect(mocks.materializeSnapshot).toHaveBeenCalledExactlyOnceWith(
+      localProject,
+      originalSegments,
+      "draft-1",
+      expect.any(Function),
+      { forceSnapshot: true },
+    );
+    expect(mocks.managedStart).toHaveBeenCalledTimes(2);
+    const [first, second] = mocks.managedStart.mock.calls;
+    expect(first![0]).toMatchObject({
+      prompt: "original prompt",
+      segments: originalSegments,
+      userMessageItemId: "user-original",
+    });
+    expect(first![1]?.commandId).toBe("uncertain-original");
+    expect(second![0]).toMatchObject({
+      prompt: "original prompt",
+      segments: snapshot,
+      userMessageItemId: "user-original",
+    });
+    expect(second![1]?.commandId).not.toBe("uncertain-original");
+    const starts = mocks.appState.applyRuntimeEvent.mock.calls.filter(
+      ([, event]) =>
+        (event as { type?: string; itemType?: string }).type === "item.started" &&
+        (event as { itemType?: string }).itemType === "user_message",
+    );
+    expect(starts).toHaveLength(0);
+  });
+
+  it.each([
+    "refusal",
+    "uncertain",
+    "may-have-committed",
+    "repeat-refusal",
+    "replay-refusal",
+  ] as const)(
+    "handles a paired relay draft after %s without duplicating its prompt",
+    async (outcome) => {
+      const reference = encodePortableCrossHostThreadReference({
+        sourceHostId: "source-host",
+        sourceThreadId: "source-thread",
+        grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+      });
+      const foreign = { kind: "thread" as const, threadId: reference, title: "Foreign" };
+      const local = { kind: "thread" as const, threadId: "remote:d1:thread:local", title: "Local" };
+      const snapshot = [{ kind: "attachment", path: "/snapshot.md", mimeType: "text/markdown" }];
+      const create = mocks.appState.createThread.getMockImplementation()!;
+      mocks.appState.createThread.mockImplementation((input) => {
+        const row = create(input);
+        if (outcome === "replay-refusal") {
+          retainPendingThreadLaunch(row.id, {
+            isNewWorktree: false,
+            commandId: "retained-command",
+            metadataCreated: true,
+            replay: {
+              threadId: "draft-1",
+              projectId: "p1",
+              projectLocation: { kind: "posix", path: "/srv/repo" },
+              agentKind: "example",
+              config: { model: "example" },
+              prompt: "original prompt",
+              segments: [foreign, { ...local, threadId: "local" }],
+              presentationMode: "gui",
+              userMessageItemId: "original-message",
+              initialSize: { cols: 80, rows: 24 },
+            },
+          });
+        } else notePendingThreadLaunch(row.id, false);
+        return row;
+      });
+      mocks.managedHost = (entity) => ({
+        kind: "paired",
+        hostId: entity.id.startsWith("remote:d1:thread:")
+          ? entity.id.slice("remote:d1:thread:".length)
+          : entity.id,
+        sharesClientWorkspaces: false,
+        isCurrent: () => true,
+        projectThreadRow: (id: string) => ({
+          threadId: `remote:d1:thread:${id}`,
+          remoteServerId: "d1",
+          remoteId: id,
+        }),
+        hostProjectId: () => "p1",
+        hostThreadId: (id: string) => id.replace("remote:d1:thread:", ""),
+        toHostSegments: (segments: Array<{ kind: string; threadId?: string }>) =>
+          segments.map((segment) =>
+            segment.kind === "thread" && segment.threadId?.startsWith("remote:d1:thread:")
+              ? { ...segment, threadId: segment.threadId.slice("remote:d1:thread:".length) }
+              : segment,
+          ),
+        sendThreadCommand: async () => {},
+        withClient: (run: (client: unknown) => Promise<unknown>) =>
+          run({ startThread: mocks.managedStart }),
+      });
+      mocks.materializeSnapshot.mockResolvedValue(snapshot);
+      mocks.managedStart.mockReset().mockResolvedValue({ threadId: "draft-1" });
+      const refusal = new RemoteClientError("unavailable", 422, "thread_read_unavailable");
+      mocks.managedStart.mockRejectedValueOnce(
+        outcome === "uncertain"
+          ? new RemoteClientError("unknown", 409, "command_outcome_uncertain")
+          : outcome === "may-have-committed"
+            ? new RemoteClientError("unknown", 422, "thread_read_unavailable", {
+                requestMayHaveCommitted: true,
+              })
+            : refusal,
+      );
+      if (outcome === "repeat-refusal") mocks.managedStart.mockRejectedValueOnce(refusal);
+      const launch = startThreadFromDraft(remoteProject, {
+        threadId: "draft-1",
+        agentKind: "example",
+        config: { model: "example" },
+        prompt: "new prompt",
+        segments: [foreign, local],
+        presentationMode: "gui",
+      });
+      const result = await launch.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const retried =
+        outcome === "refusal" || outcome === "repeat-refusal" || outcome === "replay-refusal";
+      expect(mocks.managedStart).toHaveBeenCalledTimes(retried ? 2 : 1);
+      expect(mocks.materializeSnapshot).toHaveBeenCalledTimes(retried ? 1 : 0);
+      const uncertain = outcome === "uncertain" || outcome === "may-have-committed";
+      const retained = peekPendingThreadLaunch("remote:d1:thread:draft-1");
+      expect(uncertain ? retained?.commandId : undefined).toBe(
+        uncertain ? mocks.managedStart.mock.calls[0]?.[1]?.commandId : undefined,
+      );
+      expect(uncertain ? retained?.replay?.segments : undefined).toEqual(
+        uncertain ? [foreign, { ...local, threadId: "local" }] : undefined,
+      );
+      const snapshotCall = mocks.materializeSnapshot.mock.calls[0];
+      expect(snapshotCall?.slice(0, 3)).toEqual(
+        retried ? [remoteProject, [foreign, local], "draft-1"] : undefined,
+      );
+      expect(typeof snapshotCall?.[3]).toBe(retried ? "function" : "undefined");
+      expect(snapshotCall?.[4]).toEqual(retried ? { forceSnapshot: true } : undefined);
+      const [first, second] = mocks.managedStart.mock.calls;
+      expect(second !== undefined && second[1]?.commandId !== first![1]?.commandId).toBe(retried);
+      const secondBody = second?.[0] as
+        | { threadId?: string; prompt?: string; segments?: unknown[]; userMessageItemId?: string }
+        | undefined;
+      expect(secondBody?.threadId).toBe(retried ? "draft-1" : undefined);
+      expect(secondBody?.prompt).toBe(
+        retried ? (outcome === "replay-refusal" ? "original prompt" : "new prompt") : undefined,
+      );
+      expect(secondBody?.segments).toEqual(retried ? snapshot : undefined);
+      expect(secondBody?.userMessageItemId).toBe(
+        retried ? (first![0] as { userMessageItemId: string }).userMessageItemId : undefined,
+      );
+      expect("value" in result ? result.value : undefined).toBe(
+        outcome === "refusal" || outcome === "replay-refusal" ? "accepted" : undefined,
+      );
+      const starts = mocks.appState.applyRuntimeEvent.mock.calls.filter(
+        ([, event]) =>
+          (event as { type?: string; itemType?: string }).type === "item.started" &&
+          (event as { itemType?: string }).itemType === "user_message",
+      );
+      expect(starts).toHaveLength(outcome === "replay-refusal" ? 0 : 1);
+    },
+  );
+
+  it("does not retry a refused draft archived during snapshot materialization", async () => {
+    const create = mocks.appState.createThread.getMockImplementation()!;
+    mocks.appState.createThread.mockImplementation((input) => {
+      const row = create(input);
+      notePendingThreadLaunch(row.id, false);
+      return row;
+    });
+    mocks.managedHost = (entity) => ({
+      kind: "managed",
+      hostId: entity.id,
+      sharesClientWorkspaces: false,
+      isCurrent: () => true,
+      projectThreadRow: (id: string) => ({ threadId: id }),
+      hostProjectId: (id: string) => id,
+      hostThreadId: (id: string) => id,
+      toHostSegments: (segments: unknown[]) => segments,
+      sendThreadCommand: async () => {},
+      withClient: (run: (client: unknown) => Promise<unknown>) =>
+        run({ startThread: mocks.managedStart }),
+    });
+    const snapshot = deferred<unknown[]>();
+    mocks.materializeSnapshot.mockReturnValue(snapshot.promise);
+    mocks.managedStart
+      .mockReset()
+      .mockRejectedValueOnce(new RemoteClientError("unavailable", 422, "thread_read_unavailable"));
+    const launch = startThreadFromDraft(localProject, {
+      threadId: "draft-1",
+      agentKind: "example",
+      config: { model: "example" },
+      prompt: "look",
+      segments: [{ kind: "thread", threadId: "source", title: "Source" }],
+      presentationMode: "gui",
+    });
+    await vi.waitFor(() => expect(mocks.materializeSnapshot).toHaveBeenCalledOnce());
+    mocks.appState.threads[0]!.archived = true;
+    snapshot.resolve([{ kind: "attachment", path: "/snapshot.md", mimeType: "text/markdown" }]);
+    await expect(launch).rejects.toMatchObject({ code: "thread_read_unavailable" });
+    expect(mocks.managedStart).toHaveBeenCalledOnce();
   });
 
   it("preserves caller identity for an empty first turn without generating a title from silence", async () => {

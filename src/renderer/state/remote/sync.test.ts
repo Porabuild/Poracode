@@ -612,6 +612,37 @@ describe("remote follow-up queue snapshots", () => {
   });
 });
 
+describe("remote foreign-read eligibility snapshots", () => {
+  afterEach(() => {
+    useAppStore.setState({ threads: [], crossHostThreadReadsAvailableByThreadId: {} });
+  });
+
+  it("restores eligibility on attach and rejects stale or offline snapshots", () => {
+    useAppStore.setState({ threads: [thread], crossHostThreadReadsAvailableByThreadId: {} });
+    const eligible = {
+      ...snapshot(undefined, { snapshotSeq: 5 }),
+      crossHostThreadReadsAvailable: true,
+    };
+    applyThreadSnapshot(eligible, { fromServer: false });
+    expect(
+      useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id],
+    ).toBeUndefined();
+    applyThreadSnapshot(eligible, { fromServer: true });
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(true);
+    applyThreadSnapshot(
+      { ...eligible, crossHostThreadReadsAvailable: false },
+      { fromServer: true, lastSeenEventSeq: 6 },
+    );
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(true);
+    applyThreadSnapshot({ ...eligible, snapshotSeq: 6, crossHostThreadReadsAvailable: false });
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id]).toBe(false);
+    applyThreadSnapshot(snapshot(undefined, { snapshotSeq: 7 }));
+    expect(
+      useAppStore.getState().crossHostThreadReadsAvailableByThreadId[thread.id],
+    ).toBeUndefined();
+  });
+});
+
 describe("remote thread snapshot inventory replacement", () => {
   const sessionRef: SessionRef = {
     providerSessionId: "session-a",

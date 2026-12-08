@@ -1,9 +1,12 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { describe, expect, it, vi } from "vitest";
 import { messageItemPayloadSchema } from "@/shared/contracts";
 import { crewFingerprint, threadCrewBinding, type ThreadCrewBinding } from "@/shared/crew";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { StructuredSessionHandle } from "../../agents/base";
 import type { SessionRuntime } from "../sessionTypes";
+import { OwnerConfirmations } from "../ownerConfirmations";
+import type { ThreadSessionManagerOptions } from "./managerOptions";
 import { StructuredTurnQueue, type StructuredTurnQueueContext } from "./structuredTurnQueue";
 import { createFollowUpQueueHarness } from "../threadSessionManager.followUpQueueTestHarness";
 
@@ -27,6 +30,357 @@ function runtimeEvents(emit: { mock: { calls: [SupervisorEvent][] } }) {
 }
 
 describe("StructuredTurnQueue answer metadata", () => {
+  it("reserves admission while staging and waits for explicit provider submission", async () => {
+    const staged = Promise.withResolvers<void>();
+    let submitted: (() => void) | undefined;
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      structuredSession: {
+        startTurn: async (
+          _prompt: string,
+          _config: unknown,
+          _segments: unknown,
+          options: { onPromptSubmitted?: () => void },
+        ) => {
+          submitted = options.onPromptSubmitted;
+        },
+      },
+    } as unknown as SessionRuntime;
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads: () => staged.promise,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: async () => {},
+    });
+    const pending = queue.start(session, {
+      prompt: "look",
+      config: session.config,
+      trustedUserPrompt: true,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    expect(session.pendingPromptAdmissions?.size).toBe(1);
+    staged.resolve();
+    await pending;
+    expect(activate).not.toHaveBeenCalled();
+    expect(session.pendingPromptAdmissions?.size).toBe(1);
+    submitted?.();
+    expect(activate).toHaveBeenCalledOnce();
+    expect(session.pendingPromptAdmissions?.size).toBe(0);
+  });
+  it("revokes a staged direct grant on Stop and ignores a late provider callback", async () => {
+    const completion = Promise.withResolvers<void>();
+    let submitted: (() => void) | undefined;
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      structuredSession: {
+        startTurn: (
+          _prompt: string,
+          _config: unknown,
+          _segments: unknown,
+          options: { onPromptSubmitted?: () => void },
+        ) => {
+          submitted = options.onPromptSubmitted;
+          return completion.promise;
+        },
+      },
+    } as unknown as SessionRuntime;
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const pending = queue.start(session, {
+      prompt: "look",
+      config: session.config,
+      trustedUserPrompt: true,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    queue.cancelPendingStarts(session);
+    submitted?.();
+    completion.resolve();
+    await pending;
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("thread", grant.mock.calls[0]![3]);
+  });
+  it("waits for the host grant before delivering a trusted mention and never grants agent input", async () => {
+    let confirm!: () => void;
+    const granted = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const grantCrossHostThreadReads = vi.fn<
+      NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>
+    >(async () => granted);
+    const revokeCrossHostThreadReads = vi.fn<
+      NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>
+    >(async () => {});
+    const activateCrossHostThreadReads =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async (_prompt, _config, _segments, options) => {
+        options?.onPromptSubmitted?.();
+      },
+    );
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      presentationMode: "terminal",
+      config: { model: "model" },
+      structuredSession: { startTurn },
+    } as unknown as SessionRuntime;
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads,
+      activateCrossHostThreadReads,
+      revokeCrossHostThreadReads,
+    });
+    const segments = [
+      { kind: "thread" as const, threadId: foreignThreadReference(), title: "Source" },
+    ];
+    const pending = queue.start(session, {
+      prompt: "look",
+      config: session.config,
+      displaySegments: segments,
+      trustedUserPrompt: true,
+    });
+    expect(grantCrossHostThreadReads).toHaveBeenCalledOnce();
+    expect(startTurn).not.toHaveBeenCalled();
+    confirm();
+    await pending;
+    expect(startTurn).toHaveBeenCalledOnce();
+    expect(activateCrossHostThreadReads).toHaveBeenCalledExactlyOnceWith(
+      "thread",
+      grantCrossHostThreadReads.mock.calls[0]![3],
+    );
+    await queue.start(session, {
+      prompt: "agent",
+      config: session.config,
+      displaySegments: segments,
+    });
+    expect(grantCrossHostThreadReads).toHaveBeenCalledOnce();
+  });
+
+  it("revokes only the unstarted attempt when Stop wins during grant confirmation", async () => {
+    let confirm!: () => void;
+    const confirmation = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => confirmation,
+    );
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const startTurn = vi.fn<() => Promise<void>>(async () => {});
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      structuredSession: { startTurn },
+    } as unknown as SessionRuntime;
+    const sessions = new Map([["thread", session]]);
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions,
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const pending = queue.start(session, {
+      prompt: "look",
+      config: session.config,
+      userMessageItemId: "same-item-as-earlier-delivery",
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      trustedUserPrompt: true,
+    });
+    queue.cancelPendingStarts(session);
+    confirm();
+    await expect(pending).rejects.toThrow("Thread was stopped before the prompt was delivered.");
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("thread", grant.mock.calls[0]![3]);
+    expect(activate).not.toHaveBeenCalled();
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(sessions.get("thread")).toBe(session);
+  });
+
+  it("reports a provider rejection once after grant staging", async () => {
+    const failStructuredSession = vi.fn<StructuredTurnQueueContext["failStructuredSession"]>();
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      structuredSession: {
+        startTurn: async () => {
+          throw new Error("provider failed");
+        },
+      },
+    } as unknown as SessionRuntime;
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession,
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: () => {},
+      revokeCrossHostThreadReads: revoke,
+    });
+    await expect(
+      queue.start(session, {
+        prompt: "look",
+        config: session.config,
+        trustedUserPrompt: true,
+        displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      }),
+    ).rejects.toThrow("provider failed");
+    expect(failStructuredSession).toHaveBeenCalledOnce();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("thread", grant.mock.calls[0]![3]);
+    expect(session.pendingPromptAdmissions?.size).toBe(0);
+  });
+
+  it("does not drain a launch prompt after Stop during grant staging", async () => {
+    const confirmation = Promise.withResolvers<void>();
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      () => confirmation.promise,
+    );
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const startTurn = vi.fn<() => Promise<void>>(async () => {});
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      pendingLaunchPrompt: "look",
+      pendingCrossHostTurn: {
+        prompt: "look",
+        config: { model: "model" },
+        trustedUserPrompt: true,
+        displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      structuredSession: { startTurn },
+    } as unknown as SessionRuntime;
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: () => {},
+      revokeCrossHostThreadReads: revoke,
+    });
+    queue.startQueuedLaunchPrompt(session);
+    queue.cancelPendingStarts(session);
+    confirmation.resolve();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledOnce());
+    expect(startTurn).not.toHaveBeenCalled();
+  });
+
+  it("never admits a prompt when the staging confirmation is lost", async () => {
+    const confirmations = new OwnerConfirmations(
+      {
+        timeout: "confirmation timed out",
+        refused: "confirmation refused",
+        disposed: "disposed",
+      },
+      5,
+    );
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(() =>
+      confirmations.request(() => {}),
+    );
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const startTurn = vi.fn<() => Promise<void>>(async () => {});
+    const session = {
+      threadId: "thread",
+      instanceId: "one",
+      config: { model: "model" },
+      structuredSession: { startTurn },
+    } as unknown as SessionRuntime;
+    const queue = new StructuredTurnQueue({
+      emit: vi.fn<StructuredTurnQueueContext["emit"]>(),
+      emitTurnContinuation: vi.fn<StructuredTurnQueueContext["emitTurnContinuation"]>(),
+      sessions: new Map([["thread", session]]),
+      outputPipeline: {
+        updateState: vi.fn<StructuredTurnQueueContext["outputPipeline"]["updateState"]>(),
+      },
+      beginFailureEpisode: vi.fn<StructuredTurnQueueContext["beginFailureEpisode"]>(),
+      failStructuredSession: vi.fn<StructuredTurnQueueContext["failStructuredSession"]>(),
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const pending = queue.start(session, {
+      prompt: "look",
+      config: session.config,
+      trustedUserPrompt: true,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    await expect(pending).rejects.toThrow("confirmation timed out");
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("thread", grant.mock.calls[0]![3]);
+    expect(activate).not.toHaveBeenCalled();
+    expect(startTurn).not.toHaveBeenCalled();
+    confirmations.dispose();
+  });
   it.each(["idle", "working"] as const)(
     "forwards source identity through a %s session",
     async (status) => {
@@ -282,6 +636,14 @@ describe("StructuredTurnQueue automatic prompts", () => {
     }
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}
 
 describe("StructuredTurnQueue queued launch prompts", () => {
   it("applies the session's crew brief to a launch prompt queued until the agent was ready", () => {

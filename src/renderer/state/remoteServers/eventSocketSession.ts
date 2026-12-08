@@ -20,16 +20,23 @@ import { bindRemoteEngineLaneOverflow } from "./eventSocketEngine";
 import { type EventSocketConnectionContext } from "./eventSocketContext";
 import { declareEventSocketCapabilities } from "./eventSocketUpgrade";
 import { bindEventSocketMessages } from "./eventSocketMessages";
+import {
+  CrossHostThreadReadRelayClient,
+  type RetainedCrossHostReadBinding,
+} from "./crossHostThreadReadRelay";
+import { CROSS_HOST_READ_RELAY_WS_PARAM } from "@/shared/contracts/appCrossHostThreadRead";
 import { setAgentVisionSocketSender } from "@/renderer/browser/agentVisionStream";
 import {
   clearRemoteServerEventSocketConnectTimeout,
   clearRemoteServerEventSocketHealth,
+  currentRemoteServerGeneration,
   deleteRemoteServerEventSocketEntry,
   forgetRemoteServerCursorSyncV2,
   getRemoteServerEventSocketEntry,
   rememberRemoteServerThreadItemInterests,
   remoteServerSnapshotEpoch,
   remoteServerSnapshotSeq,
+  remoteServerHostSession,
   sameRemoteServerThreadItemInterests,
   setRemoteServerEventSocketEntry,
   setRemoteServerThreadItemInterests,
@@ -99,6 +106,17 @@ export interface StartRemoteServerEventStreamDeps {
 /** Consecutive attempts before ambiguous authorization refusals slow retries. */
 const UNAUTHORIZED_SLOWDOWN_ATTEMPTS = 3;
 
+interface RetainedRelayPairing {
+  readonly generation: number;
+  readonly endpoint: string;
+  readonly bindings: Map<string, RetainedCrossHostReadBinding>;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
+}
+
+// Host sessions survive forced socket-entry replacement; their pairing
+// generation changes on removal or re-pair and fences these memory-only routes.
+const retainedRelayPairings = new WeakMap<object, RetainedRelayPairing>();
+
 /**
  * Minimum spacing between evidence-driven early retries: the policy floor,
  * doubling with each consecutive attempt that failed to become live and capped
@@ -131,6 +149,18 @@ export async function startRemoteServerEventStream(
 
   const connectionKey = remoteConnectionKey(server);
   const serverKey = server.endpoint;
+  const pairingOwner = remoteServerHostSession(connectionKey);
+  const pairingGeneration = currentRemoteServerGeneration(connectionKey);
+  let pairing = retainedRelayPairings.get(pairingOwner);
+  if (!pairing || pairing.generation !== pairingGeneration || pairing.endpoint !== serverKey) {
+    if (pairing?.cleanupTimer !== undefined) clearTimeout(pairing.cleanupTimer);
+    pairing?.bindings.clear();
+    pairing = { generation: pairingGeneration, endpoint: serverKey, bindings: new Map() };
+    retainedRelayPairings.set(pairingOwner, pairing);
+  }
+  const relayPairing = pairing;
+  if (relayPairing.cleanupTimer !== undefined) clearTimeout(relayPairing.cleanupTimer);
+  delete relayPairing.cleanupTimer;
   // This session's consumer-scoped decode engine (V5 2.2) and its per-host lane
   // (A3): independent of the desktop renderer-stream and persist engines, and
   // isolated from every other paired host's flood, so their resets/overflows
@@ -174,6 +204,8 @@ export async function startRemoteServerEventStream(
   const decodeLane = engine.createLane({ key: `event-socket:${connectionKey}` });
 
   closeRemoteServerEventSocket(connectionKey, { preserveReplayState: true });
+  if (relayPairing.cleanupTimer !== undefined) clearTimeout(relayPairing.cleanupTimer);
+  delete relayPairing.cleanupTimer;
   const entry: RemoteServerEventSocketEntry = {
     serverKey,
     socket: null,
@@ -183,7 +215,28 @@ export async function startRemoteServerEventStream(
     connectTimeout: null,
     healthPingInterval: null,
     health: null,
-    dispose: () => decodeLane.dispose(),
+    dispose: () => {
+      entry.crossHostReadRelay?.dispose();
+      delete entry.crossHostReadRelay;
+      decodeLane.dispose();
+      if (relayPairing.bindings.size === 0) return;
+      const cleanup = () => {
+        if (retainedRelayPairings.get(pairingOwner) !== relayPairing) return;
+        if (
+          currentRemoteServerGeneration(connectionKey) !== pairingGeneration ||
+          !get().servers.some(
+            (candidate) =>
+              remoteConnectionKey(candidate) === connectionKey && candidate.endpoint === serverKey,
+          )
+        ) {
+          relayPairing.bindings.clear();
+          retainedRelayPairings.delete(pairingOwner);
+          return;
+        }
+        relayPairing.cleanupTimer = setTimeout(cleanup, 60_000);
+      };
+      relayPairing.cleanupTimer = setTimeout(cleanup, 0);
+    },
   };
   setRemoteServerEventSocketEntry(connectionKey, entry);
   /** Set when a frame was provably dropped client-side (engine overflow/reset
@@ -202,7 +255,11 @@ export async function startRemoteServerEventStream(
 
   const isCurrent = () =>
     getRemoteServerEventSocketEntry(connectionKey) === entry &&
-    get().servers.some((candidate) => remoteConnectionKey(candidate) === connectionKey);
+    currentRemoteServerGeneration(connectionKey) === pairingGeneration &&
+    get().servers.some(
+      (candidate) =>
+        remoteConnectionKey(candidate) === connectionKey && candidate.endpoint === serverKey,
+    );
 
   const setSocketStatus = (status: "connecting" | "online") => {
     set((state) => {
@@ -238,6 +295,8 @@ export async function startRemoteServerEventStream(
 
   const disconnectSocket = (socket: RemoteSocketLike) => {
     if (!isCurrent() || entry.socket !== socket) return;
+    entry.crossHostReadRelay?.dispose();
+    delete entry.crossHostReadRelay;
     entry.socket = null;
     entry.disposeFrames?.();
     delete entry.disposeFrames;
@@ -331,7 +390,7 @@ export async function startRemoteServerEventStream(
       const lastSeenSeq = remoteServerSnapshotSeq(connectionKey);
       const lastSeenEpoch = remoteServerSnapshotEpoch(connectionKey);
       const threadItemInterests = pairedItemInterests(connectionKey);
-      const socket = await get().socketFactory(
+      const socketUrl = new URL(
         declareEventSocketCapabilities(
           client.websocketUrl(ticket, lastSeenSeq, { threadItemInterests }),
           {
@@ -340,6 +399,13 @@ export async function startRemoteServerEventStream(
           },
         ),
       );
+      const relayNonce =
+        capabilities.crossHostReadRelay && server.scopes.includes("session:operate")
+          ? crypto.randomUUID()
+          : undefined;
+      if (relayNonce)
+        socketUrl.searchParams.set(CROSS_HOST_READ_RELAY_WS_PARAM, `v1.${relayNonce}`);
+      const socket = await get().socketFactory(socketUrl.toString());
       if (!isCurrent()) {
         try {
           socket.close();
@@ -350,6 +416,15 @@ export async function startRemoteServerEventStream(
       }
       rememberTerminalConnection(socket, capabilities);
       entry.socket = socket;
+      if (relayNonce) {
+        entry.crossHostReadRelay = new CrossHostThreadReadRelayClient(
+          client,
+          socket,
+          relayNonce,
+          () => isCurrent() && entry.socket === socket,
+          relayPairing.bindings,
+        );
+      }
       // A3 generation fence: a new connection supersedes the old lane
       // generation; pending decodes from the previous socket reject typed and
       // can never be applied to this one.
@@ -380,6 +455,7 @@ export async function startRemoteServerEventStream(
       bindEventSocketMessages(ctx);
       const activateSocket = () => {
         if (!isCurrent() || entry.socket !== socket) return;
+        entry.crossHostReadRelay?.restore();
         activatedSockets.add(socket);
         failedAttempts = 0;
         unauthorizedAttempts = 0;
@@ -420,6 +496,8 @@ export async function startRemoteServerEventStream(
           isCurrent() &&
           entry.socket === socket
         ) {
+          entry.crossHostReadRelay?.dispose();
+          delete entry.crossHostReadRelay;
           entry.socket = null;
           entry.disposeFrames?.();
           delete entry.disposeFrames;

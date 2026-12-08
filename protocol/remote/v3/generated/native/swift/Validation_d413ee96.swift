@@ -53,6 +53,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_71365ae672754230 = RemoteSchema(type: "object", required: Set(["grantId", "outcome", "reference", "requestId", "targetThreadId", "type"]), properties: ["grantId": RemoteSchemas.schema_18698f782071df61, "outcome": RemoteSchemas.schema_5e11fe064b62c3aa, "reference": RemoteSchemas.schema_4bd70f73299d251a, "requestId": RemoteSchemas.schema_18698f782071df61, "targetThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "type": RemoteSchemas.schema_b812cdcb3db6c2ce], additionalAllowed: false, unknownPolicy: .reject)
+}
+
+public extension RemoteSchemas {
   static let schema_714864208ed5dad7 = RemoteSchema(type: "object", required: Set(["id", "label", "usedPercent"]), properties: ["breakdown": RemoteSchemas.schema_8b53a94d53ef37f5, "currency": RemoteSchemas.schema_bf0b727f7b1c6d07, "id": RemoteSchemas.schema_29b52750e42441f8, "label": RemoteSchemas.schema_bf0b727f7b1c6d07, "limit": RemoteSchemas.schema_f696f11685898ba7, "resetsAt": RemoteSchemas.schema_56aa0e45cbdce0d0, "unit": RemoteSchemas.schema_c263982707afed92, "used": RemoteSchemas.schema_f696f11685898ba7, "usedPercent": RemoteSchemas.schema_a581e67cd137ad59], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -154,6 +158,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_74fc41a249149142 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_d6eb488668c53724, RemoteSchemas.schema_2504426b5098e866], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_7500e2ccc0cfb175 = RemoteSchema(type: "object", required: Set(["grantId", "requestId", "type"]), properties: ["grantId": RemoteSchemas.schema_18698f782071df61, "requestId": RemoteSchemas.schema_18698f782071df61, "type": RemoteSchemas.schema_461a9d42b2852515], additionalAllowed: false, unknownPolicy: .reject)
 }
 
 public extension RemoteSchemas {

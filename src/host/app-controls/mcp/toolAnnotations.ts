@@ -41,7 +41,7 @@ const toolEffects = {
   get_current_thread: "localRead",
   list_threads: "localRead",
   get_thread: "localRead",
-  read_thread: "localRead",
+  read_thread: "externalRead",
   read_thread_history: "localRead",
   create_thread: "externalChange",
   fork_thread: "localNonDestructive",

@@ -177,6 +177,7 @@ export async function applyRemoteThreadCommand(
   ctx: RemoteServerContext,
   command: RemoteThreadCommand,
   onCatalogCommitted?: CatalogIntentCommittedSignal,
+  trustedUserPrompt = false,
 ): Promise<boolean> {
   switch (command.kind) {
     case "fork":
@@ -196,7 +197,11 @@ export async function applyRemoteThreadCommand(
       return false;
     case "start": {
       if (!ctx.options.runThreadMutation) {
-        await startPersistedThread(ctx.options, command);
+        await startPersistedThread(ctx.options, command, undefined, (payload) =>
+          trustedUserPrompt
+            ? ctx.options.callSupervisor("startThread", payload, { trustedUserPrompt: true })
+            : ctx.options.callSupervisor("startThread", payload),
+        );
         return false;
       }
       await ctx.options.runThreadMutation(command.threadId, () => {
@@ -210,6 +215,7 @@ export async function applyRemoteThreadCommand(
           ctx.options.callSupervisor("startThread", payload, {
             skipThreadMutation: true,
             assertLaunchCurrent: admit,
+            ...(trustedUserPrompt ? { trustedUserPrompt: true as const } : {}),
           }),
         );
       });

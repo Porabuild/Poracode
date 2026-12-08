@@ -19,9 +19,11 @@ export {
   REMOTE_BOUNDED_READ_WIRE_BUDGET_LABEL,
   RemoteBoundedReadProtocolError,
   isRemoteBoundedReadProtocolError,
+  isThreadConversationReadsUnsupported,
 } from "./clientBoundedReads";
 export type {
   RemoteBoundedHistoryItemsInput,
+  RemoteBoundedConversationItemsInput,
   RemoteBoundedHistoryItemsPage,
   RemoteBoundedHistoryItemsResult,
   RemoteBoundedProjectListPage,

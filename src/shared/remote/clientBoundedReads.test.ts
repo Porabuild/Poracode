@@ -19,6 +19,7 @@ import {
 } from "./catalogReadContract";
 import { encodeCompletedTurnCursor, decodeCompletedTurnCursor } from "./historyReadContract";
 import { cachedThreadHistorySchema } from "./historyReadSchemas";
+import { PORACODE_REMOTE_PROTOCOL_VERSION } from "./protocol";
 
 const TOKEN = "lc_access_bounded_test";
 const CAPABILITY = "bounded-v1" as const;
@@ -37,6 +38,8 @@ interface FixtureOptions {
   noProjectList?: boolean;
   noTurnsRoute?: boolean;
   noMembershipRoute?: boolean;
+  conversationStatus?: number;
+  conversationPage?: { items: Record<string, unknown>[]; nextCursor: number | null };
   hang?: boolean;
 }
 
@@ -50,9 +53,10 @@ interface CapturedRequest {
 }
 
 interface Fixture {
-  readonly endpoint: string;
+  endpoint: string;
   readonly requests: CapturedRequest[];
   readonly options: FixtureOptions;
+  desktopId: string;
 }
 
 interface FixtureThread {
@@ -358,7 +362,7 @@ afterEach(async () => {
 
 async function startFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const requests: CapturedRequest[] = [];
-  const fixture: Fixture = { endpoint: "", requests, options };
+  const fixture: Fixture = { endpoint: "", requests, options, desktopId: "desktop-1" };
 
   const server = createServer((request, response) => {
     void (async () => {
@@ -379,6 +383,24 @@ async function startFixture(options: FixtureOptions = {}): Promise<Fixture> {
         return;
       }
       const echoField = options.omitEcho === true ? {} : { reads: options.echo ?? CAPABILITY };
+
+      if (url.pathname === "/.well-known/poracode/environment" && method === "GET") {
+        sendJson(response, 200, {
+          protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
+          desktopId: fixture.desktopId,
+          label: "Test",
+          appVersion: "1.0.0",
+          auth: {
+            policy: "remote-reachable",
+            bootstrapMethods: ["one-time-token"],
+            sessionMethods: ["bearer-access-token"],
+            scopes: ["session:read"],
+          },
+          endpoints: { httpBaseUrl: "http://127.0.0.1/", wsBaseUrl: "ws://127.0.0.1/" },
+          capabilities: options.legacy ? {} : { threadConversationReads: { versions: [1] } },
+        });
+        return;
+      }
 
       if (url.pathname === "/api/snapshot" && method === "GET") {
         if (options.legacy === true) {
@@ -511,11 +533,33 @@ async function startFixture(options: FixtureOptions = {}): Promise<Fixture> {
         return;
       }
 
-      const threadRoute = /^\/api\/threads\/([^/]+)\/(history\/items|history|turns)$/u.exec(
-        url.pathname,
-      );
+      const threadRoute =
+        /^\/api\/threads\/([^/]+)\/(history\/conversation|history\/items|history|turns)$/u.exec(
+          url.pathname,
+        );
       if (threadRoute && method === "GET") {
         const route = threadRoute[2]!;
+        if (route === "history/conversation") {
+          if (options.conversationStatus) {
+            sendJson(response, options.conversationStatus, errorBody("refused"));
+            return;
+          }
+          if (options.conversationPage) {
+            sendJson(response, 200, { ...options.conversationPage, ...echoField });
+            return;
+          }
+          const beforeRaw = url.searchParams.get("beforePosition");
+          const page = itemsPage(
+            beforeRaw === null ? undefined : Number(beforeRaw),
+            intParam(url.searchParams.get("limit"), 500),
+          );
+          sendJson(response, 200, {
+            items: page.items.reverse().map((row) => ({ ...row, type: "assistant_message" })),
+            nextCursor: page.nextCursor,
+            ...echoField,
+          });
+          return;
+        }
         if (route === "history") {
           if (options.legacy === true) {
             sendJson(response, 200, legacyHistoryBody());
@@ -586,7 +630,8 @@ async function startFixture(options: FixtureOptions = {}): Promise<Fixture> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
-  return { ...fixture, endpoint: `http://127.0.0.1:${port}/` };
+  fixture.endpoint = `http://127.0.0.1:${port}/`;
+  return fixture;
 }
 
 function boundedPage<TBounded extends RemoteBoundedReadsProof, TLegacy>(
@@ -635,6 +680,168 @@ async function collectThreadPaintWalk(
 }
 
 describe("RemoteDesktopClient bounded reads", () => {
+  it.each(["tool", "nested", "empty cursor", "stalled cursor", "over limit"] as const)(
+    "refuses a conversation page with %s",
+    async (problem) => {
+      const message = { ...ITEMS[0]!.row, type: "user_message" };
+      const conversationPage =
+        problem === "tool"
+          ? { items: [{ ...message, type: "tool_call" }], nextCursor: null }
+          : problem === "nested"
+            ? { items: [{ ...message, parentItemId: "parent" }], nextCursor: null }
+            : problem === "empty cursor"
+              ? { items: [], nextCursor: 1 }
+              : problem === "stalled cursor"
+                ? { items: [message], nextCursor: 5 }
+                : { items: [message, message], nextCursor: null };
+      const fixture = await startFixture({ conversationPage });
+      await expect(
+        clientFor(fixture).boundedThreadConversationItems({
+          threadId: "th-000",
+          beforePosition: 5,
+          requireBounded: true,
+          limit: 1,
+        }),
+      ).rejects.toMatchObject({
+        code: "bounded_read_protocol_error",
+        violation: "bounded_response_invalid",
+      });
+    },
+  );
+
+  it.each([false, true])("rejects history for a different thread (legacy: %s)", async (legacy) => {
+    const fixture = await startFixture({ legacy });
+    await expect(clientFor(fixture).boundedThreadHistory("th-001")).rejects.toMatchObject({
+      code: "bounded_read_protocol_error",
+      violation: "bounded_response_invalid",
+    });
+  });
+
+  it("pins the source host and re-verifies its identity for every conversation page", async () => {
+    const fixture = await startFixture();
+    const client = clientFor(fixture);
+    await client.boundedThreadConversationItems({
+      threadId: "th-000",
+      expectedSourceHostId: "desktop-1",
+      limit: 1,
+    });
+    await client.boundedThreadConversationItems({
+      threadId: "th-000",
+      expectedSourceHostId: "desktop-1",
+      limit: 1,
+    });
+    await expect(
+      client.boundedThreadConversationItems({
+        threadId: "th-000",
+        expectedSourceHostId: "other-host",
+        limit: 1,
+      }),
+    ).rejects.toMatchObject({ code: "host_identity_mismatch" });
+    expect(
+      fixture.requests.filter(
+        (request) => request.pathname === "/.well-known/poracode/environment",
+      ),
+    ).toHaveLength(3);
+    expect(
+      fixture.requests.filter((request) => request.pathname.endsWith("/history/conversation")),
+    ).toHaveLength(2);
+  });
+
+  it("rejects a substituted host at the same endpoint after a verified page", async () => {
+    const fixture = await startFixture();
+    const client = clientFor(fixture);
+    await client.boundedThreadConversationItems({
+      threadId: "th-000",
+      expectedSourceHostId: "desktop-1",
+      limit: 1,
+    });
+    fixture.desktopId = "rotated-host";
+    await expect(
+      client.boundedThreadConversationItems({
+        threadId: "th-000",
+        expectedSourceHostId: "desktop-1",
+        limit: 1,
+      }),
+    ).rejects.toMatchObject({ code: "host_identity_mismatch" });
+    expect(
+      fixture.requests.filter((request) => request.pathname.endsWith("/history/conversation")),
+    ).toHaveLength(1);
+  });
+
+  it("negotiates conversation pages and continues with an independent bounded cursor", async () => {
+    const fixture = await startFixture();
+    const client = clientFor(fixture);
+    const first = await client.boundedThreadConversationItems({ threadId: "th-000", limit: 2 });
+    expect(first.items.map((row) => row.id)).toEqual(["item-10", "item-11"]);
+    expect(first.nextCursor).toBe(10);
+    const older = await client.boundedThreadConversationItems({
+      threadId: "th-000",
+      limit: 2,
+      beforePosition: 10,
+      requireBounded: true,
+    });
+    expect(older.items.map((row) => row.id)).toEqual(["item-8", "item-9"]);
+    const routes = fixture.requests.filter((request) =>
+      request.pathname.endsWith("/history/conversation"),
+    );
+    expect(routes).toHaveLength(2);
+    expect(routes[0]?.params.get("reads")).toBe("bounded-v1");
+    expect(routes[1]?.params.get("beforePosition")).toBe("10");
+  });
+
+  it("clamps the advertised conversation byte budget to the transport response cap", async () => {
+    const fixture = await startFixture();
+    const client = new RemoteDesktopClient(fixture.endpoint, TOKEN, undefined, {
+      maxResponseBodyBytes: 2_100,
+    });
+    await client.boundedThreadConversationItems({ threadId: "th-000", limit: 1 });
+    await client.boundedThreadConversationItems({
+      threadId: "th-000",
+      limit: 1,
+      maxBytes: 32 * 1024 * 1024,
+    });
+    const routes = fixture.requests.filter((request) =>
+      request.pathname.endsWith("/history/conversation"),
+    );
+    expect(routes.map((request) => request.params.get("maxBytes"))).toEqual(["2100", "2100"]);
+  });
+
+  it("cancels a conversation read before capability negotiation", async () => {
+    const fixture = await startFixture();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      clientFor(fixture).boundedThreadConversationItems({
+        threadId: "th-000",
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(fixture.requests).toEqual([]);
+  });
+
+  it("refuses an older source before issuing a conversation read", async () => {
+    const fixture = await startFixture({ legacy: true });
+    await expect(
+      clientFor(fixture).boundedThreadConversationItems({ threadId: "th-000" }),
+    ).rejects.toMatchObject({ status: 501, code: "thread_conversation_reads_unsupported" });
+    expect(fixture.requests.map((request) => request.pathname)).toEqual([
+      "/.well-known/poracode/environment",
+    ]);
+  });
+
+  it("requires the bounded echo and preserves an authoritative route refusal", async () => {
+    const fixture = await startFixture({ omitEcho: true });
+    const client = clientFor(fixture);
+    await expect(client.boundedThreadConversationItems({ threadId: "th-000" })).rejects.toSatisfy(
+      (error: unknown) =>
+        isRemoteBoundedReadProtocolError(error) &&
+        error.violation === "reads_echo_absent_after_negotiation",
+    );
+    fixture.options.conversationStatus = 403;
+    await expect(
+      client.boundedThreadConversationItems({ threadId: "th-000" }),
+    ).rejects.toMatchObject({ status: 403, code: "refused" });
+  });
   it("negotiates a single bounded shell page without assembling continuations", async () => {
     const fixture = await startFixture();
     const client = clientFor(fixture);
@@ -805,6 +1012,32 @@ describe("RemoteDesktopClient bounded reads", () => {
     expect([...positions].sort((left, right) => left - right)).toEqual(
       ITEMS.map((item) => item.position),
     );
+  });
+
+  it("resumes an independently stored items cursor with one strict bounded request", async () => {
+    const fixture = await startFixture();
+    const page = await clientFor(fixture).boundedThreadHistoryItems({
+      threadId: "th-000",
+      beforePosition: 8,
+      limit: 3,
+      requireBounded: true,
+    });
+    expect(page.negotiation).toBe("bounded");
+    expect(fixture.requests).toHaveLength(1);
+    expect(fixture.requests[0]?.params.get("beforePosition")).toBe("8");
+  });
+
+  it("rejects a legacy host for an independent bounded continuation", async () => {
+    const fixture = await startFixture({ legacy: true });
+    await expect(
+      clientFor(fixture).boundedThreadHistoryItems({
+        threadId: "th-000",
+        beforePosition: 8,
+        limit: 3,
+        requireBounded: true,
+      }),
+    ).rejects.toSatisfy(isRemoteBoundedReadProtocolError);
+    expect(fixture.requests).toHaveLength(1);
   });
 
   it("reuses only a matching durable payload and keeps the host's new epoch and controls", async () => {

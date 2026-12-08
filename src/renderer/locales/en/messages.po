@@ -15547,6 +15547,10 @@ msgstr "Refreshing {env} {0} authentication status."
 msgid "Relationship diagram"
 msgstr "Relationship diagram"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "Relay registration returned a different source."
+
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
 msgstr "Release note"
@@ -18584,6 +18588,14 @@ msgstr "Source control command {command} failed. Check its installation and host
 msgid "Source host {host} returned HTTP {status}."
 msgstr "Source host {host} returned HTTP {status}."
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "Source host identity does not match the paired host."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "Source host identity is unavailable."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "Source host login configuration could not be read."
@@ -19891,6 +19903,10 @@ msgstr "The host rejected the request."
 #: src/renderer/state/remoteServers/environmentManagement.ts
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "The host returned an invalid environment pairing endpoint."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "The host returned history for a different thread."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."

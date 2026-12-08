@@ -56,7 +56,7 @@ export interface StreamableHttpMcpIngressOptions<TContext> {
    * from the endpoint URL query (`?thread=&title=`) so each thread can be
    * scoped/named; consumers that don't need it may ignore the argument.
    */
-  buildContext(identity: McpThreadIdentity): TContext | null;
+  buildContext(identity: McpThreadIdentity, signal: AbortSignal): TContext | null;
   instructions: string;
   isKnownToolName(name: string): boolean;
   /** Canonicalize aliases when applying per-tool restrictions and dispatching. */
@@ -337,29 +337,40 @@ export class StreamableHttpMcpIngress<TContext> {
     }
     res.setHeader("Mcp-Session-Id", sessionId);
 
-    // Streamable HTTP allows a single response or a batch. Match the input.
-    if (Array.isArray(body)) {
-      const out: JsonRpcResponse[] = [];
-      for (const message of body) {
-        const reply = await this.handleSingle(message, identity);
-        if (reply) out.push(reply);
+    const requestAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) requestAbort.abort();
+    };
+    res.once("close", onClose);
+    if (res.destroyed) requestAbort.abort();
+    try {
+      // Streamable HTTP allows a single response or a batch. Match the input.
+      if (Array.isArray(body)) {
+        const out: JsonRpcResponse[] = [];
+        for (const message of body) {
+          const reply = await this.handleSingle(message, identity, requestAbort.signal);
+          if (reply) out.push(reply);
+        }
+        this.sendJson(res, 200, out);
+        return;
       }
-      this.sendJson(res, 200, out);
-      return;
+      const reply = await this.handleSingle(body, identity, requestAbort.signal);
+      if (!reply) {
+        // notification — no response
+        res.statusCode = 202;
+        res.end();
+        return;
+      }
+      this.sendJson(res, 200, reply);
+    } finally {
+      res.off("close", onClose);
     }
-    const reply = await this.handleSingle(body, identity);
-    if (!reply) {
-      // notification — no response
-      res.statusCode = 202;
-      res.end();
-      return;
-    }
-    this.sendJson(res, 200, reply);
   }
 
   private async handleSingle(
     message: unknown,
     identity: McpThreadIdentity,
+    signal: AbortSignal,
   ): Promise<JsonRpcResponse | null> {
     if (!isJsonRpcRequest(message)) return null;
     const { id = null, method, params } = message;
@@ -420,8 +431,13 @@ export class StreamableHttpMcpIngress<TContext> {
               },
             };
           }
+          // Pooled identity comes from the live provider session, never from
+          // a proof supplied on the request URL. This protects the host's
+          // confused-deputy boundary; it is not same-user process isolation.
+          const pooledIdentity = { ...identity };
+          delete pooledIdentity.deviceProof;
           effectiveIdentity = {
-            ...identity,
+            ...pooledIdentity,
             ...resolved,
             disabledTools: resolved.disabledTools ?? identity.disabledTools,
           };
@@ -446,7 +462,7 @@ export class StreamableHttpMcpIngress<TContext> {
             },
           };
         }
-        const ctx = this.options.buildContext(effectiveIdentity);
+        const ctx = this.options.buildContext(effectiveIdentity, signal);
         if (!ctx) {
           return {
             jsonrpc: "2.0",

@@ -89,6 +89,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_04f9bb8683eeda9e = RemoteSchema(type: "integer", minimum: 1.0, maximum: 60000.0, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_0534fb6201293569 = RemoteSchema(type: "object", required: Set(["sound", "statuses"]), properties: ["sound": RemoteSchemas.schema_feeb8bb50144d96d, "statuses": RemoteSchemas.schema_72130deafac7a5ba], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -102,6 +106,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_055b1746436c13e6 = RemoteSchema(type: "object", required: Set(["maxActiveAgentSessions", "maxActiveGenerationHelpers", "maxActiveTerminalShells"]), properties: ["maxActiveAgentSessions": RemoteSchemas.schema_493a9d7e2b512b64, "maxActiveGenerationHelpers": RemoteSchemas.schema_493a9d7e2b512b64, "maxActiveTerminalShells": RemoteSchemas.schema_493a9d7e2b512b64], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_056d0e3360eda9ce = RemoteSchema(type: "integer", minimum: 1.0, maximum: 3600000.0, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

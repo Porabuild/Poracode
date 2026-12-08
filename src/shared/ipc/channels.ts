@@ -17,6 +17,7 @@ export const IPC_EVENT_CHANNELS = {
   remoteThreadCommand: createChannel("remoteThreadCommand"),
   appThreadTransfer: createChannel("appThreadTransfer"),
   appMemorySync: createChannel("appMemorySync"),
+  appCrossHostThreadRead: createChannel("appCrossHostThreadRead"),
   appExperiment: createChannel("appExperiment"),
   appProviderLogin: createChannel("appProviderLogin"),
   remoteAccessPairingChanged: createChannel("remoteAccessPairingChanged"),

@@ -254,8 +254,7 @@ export class PiRpcSession implements StructuredSessionHandle {
       const message = withInlineInstructions(prompt, options);
       const response = await this.client.request("prompt", { message, source: "rpc" });
       if (!response.success) {
-        this.failTurn(response.error ?? "Pi rejected the prompt.");
-        return;
+        throw new Error(response.error ?? "Pi rejected the prompt.");
       }
       options?.onPromptSubmitted?.();
       // Extension commands and prompt handlers can complete without starting an
@@ -287,6 +286,7 @@ export class PiRpcSession implements StructuredSessionHandle {
     if (!response.success) {
       throw new Error(response.error ?? "Pi could not steer the current turn.");
     }
+    options?.onPromptSubmitted?.();
   }
 
   async interruptTurn(): Promise<void> {

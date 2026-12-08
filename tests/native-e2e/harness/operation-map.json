@@ -3,13 +3,13 @@
   "contract": "poracode.remote",
   "protocolVersion": 16,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:d1eaf99a02be5f6008890953fce591be6e6978c1ba858f0a5b01e7a4aa74ba5a",
-  "keyCount": 385,
+  "manifestHash": "sha256:fdd0825a3e6c70389beb830becfe6d765f2d426ec94a920a4a7af8f8759a74a2",
+  "keyCount": 390,
   "counts": {
-    "route": 134,
+    "route": 136,
     "procedure": 195,
-    "ws-client": 11,
-    "ws-server": 12,
+    "ws-client": 12,
+    "ws-server": 14,
     "replay": 17,
     "runtime": 16
   },
@@ -914,6 +914,10 @@
       "kind": "route",
       "id": "conversation-search"
     },
+    "route:cross-host-read-relay-register": {
+      "kind": "route",
+      "id": "cross-host-read-relay-register"
+    },
     "route:device-action": {
       "kind": "route",
       "id": "device-action"
@@ -1314,6 +1318,10 @@
       "kind": "route",
       "id": "thread-history-changes"
     },
+    "route:thread-history-conversation": {
+      "kind": "route",
+      "id": "thread-history-conversation"
+    },
     "route:thread-history-item": {
       "kind": "route",
       "id": "thread-history-item"
@@ -1482,6 +1490,10 @@
       "kind": "ws-client",
       "id": "browser-watch"
     },
+    "ws-client:cross-host-read-result": {
+      "kind": "ws-client",
+      "id": "cross-host-read-result"
+    },
     "ws-client:git-state-interests": {
       "kind": "ws-client",
       "id": "git-state-interests"
@@ -1521,6 +1533,14 @@
     "ws-server:browser-state": {
       "kind": "ws-server",
       "id": "browser-state"
+    },
+    "ws-server:cross-host-read-cancel": {
+      "kind": "ws-server",
+      "id": "cross-host-read-cancel"
+    },
+    "ws-server:cross-host-read-request": {
+      "kind": "ws-server",
+      "id": "cross-host-read-request"
     },
     "ws-server:desktop-event": {
       "kind": "ws-server",

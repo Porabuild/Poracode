@@ -89,8 +89,9 @@ describe("database migration registry", () => {
       [79, "adopt OpenCode provider"],
       [80, "terminal scrollback column history"],
       [81, "unify Grok Build runtime selections"],
+      [82, "cross-host thread read grants"],
     ]);
-    expect(LATEST_SCHEMA_VERSION).toBe(81);
+    expect(LATEST_SCHEMA_VERSION).toBe(82);
     expect(() => validateMigrationRegistry()).not.toThrow();
   });
 
@@ -128,16 +129,21 @@ describe("database migration registry", () => {
     // instead of silently defaulting to rollback-compatible.
     expect(MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM).toBe(48);
     expect(describeMigrationRollbackPolicy().at(-1)).toEqual({
+      version: 82,
+      name: "cross-host thread read grants",
+      rollback: "rollback-compatible",
+    });
+    expect(describeMigrationRollbackPolicy().at(-2)).toEqual({
       version: 81,
       name: "unify Grok Build runtime selections",
       rollback: "forward-only",
     });
-    expect(describeMigrationRollbackPolicy().at(-2)).toEqual({
+    expect(describeMigrationRollbackPolicy().at(-3)).toEqual({
       version: 80,
       name: "terminal scrollback column history",
       rollback: "rollback-compatible",
     });
-    expect(describeMigrationRollbackPolicy().at(-3)).toEqual({
+    expect(describeMigrationRollbackPolicy().at(-4)).toEqual({
       version: 79,
       name: "adopt OpenCode provider",
       rollback: "forward-only",

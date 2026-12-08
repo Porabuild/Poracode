@@ -13,6 +13,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_0689518486d5ef08 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_08fe992bc2984a3b, RemoteSchemas.schema_7500e2ccc0cfb175, RemoteSchemas.schema_48916cddaaeb3b09, RemoteSchemas.schema_dade9637aede6170, RemoteSchemas.schema_3897f50212cb0b25, RemoteSchemas.schema_a633f9a256d1d0c9, RemoteSchemas.schema_17b50a5a251b31ce, RemoteSchemas.schema_bd23acb1d60bc91b, RemoteSchemas.schema_8f58c1d1acd8bc3c, RemoteSchemas.schema_0ad133ee5894107b, RemoteSchemas.schema_603f34fb30f27dd4, RemoteSchemas.schema_3bb130ec71cc3096, RemoteSchemas.schema_6f3e43ed761d6806, RemoteSchemas.schema_f1c1581e1729d48e], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_06f7daf0c185051a = RemoteSchema(type: "object", required: Set(["header", "inputDigest", "itemId", "status"]), properties: ["header": RemoteSchemas.schema_2483d5e46783ffd1, "inputDigest": RemoteSchemas.schema_ec221fdc1494d0b1, "itemId": RemoteSchemas.schema_36fea325bf1aca70, "status": RemoteSchemas.schema_0200f968d21b338b], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -78,6 +82,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_08eb4244d2d3b53e = RemoteSchema(type: "object", required: Set(["id"]), properties: ["id": RemoteSchemas.schema_d855999aed5e6438], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_08fe992bc2984a3b = RemoteSchema(type: "object", required: Set(["grantId", "reference", "requestId", "sourceHostId", "sourceThreadId", "targetThreadId", "timeoutMs", "type"]), properties: ["before": RemoteSchemas.schema_56aa0e45cbdce0d0, "grantId": RemoteSchemas.schema_18698f782071df61, "limit": RemoteSchemas.schema_f9e7f90793023053, "maxChars": RemoteSchemas.schema_5218fd7943126149, "reference": RemoteSchemas.schema_4bd70f73299d251a, "requestId": RemoteSchemas.schema_18698f782071df61, "sourceHostId": RemoteSchemas.schema_97d85a5eaee82b97, "sourceThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "targetThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "timeoutMs": RemoteSchemas.schema_04f9bb8683eeda9e, "type": RemoteSchemas.schema_fa204b9c95c8996d], additionalAllowed: false, unknownPolicy: .reject)
 }
 
 public extension RemoteSchemas {

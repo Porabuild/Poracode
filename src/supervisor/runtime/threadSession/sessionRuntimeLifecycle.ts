@@ -353,6 +353,7 @@ export class SessionRuntimeLifecycle {
   }
 
   private handleStructuredSessionClosed(session: SessionRuntime): void {
+    this.context.emit({ type: "cross-host-thread-grants-retired", threadId: session.threadId });
     // An accepted turn can lose its transport without an error or failed-turn
     // callback. Preserve that interruption before the inactive state is emitted.
     // Retired/stale sessions are fenced by canHandleStructuredEvent; Stop and

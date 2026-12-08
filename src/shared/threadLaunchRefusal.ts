@@ -13,6 +13,26 @@
  */
 
 export const THREAD_LAUNCH_FAILED_REFUSAL_CODE = "thread_launch_failed";
+export const THREAD_READ_UNAVAILABLE_REFUSAL_CODE = "thread_read_unavailable";
+
+export function isThreadReadUnavailableRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as RefusalLike).code === THREAD_READ_UNAVAILABLE_REFUSAL_CODE
+  );
+}
+
+export class ThreadReadUnavailableRefusalError extends Error {
+  readonly code = THREAD_READ_UNAVAILABLE_REFUSAL_CODE;
+
+  constructor(
+    message = "Thread mentions require the Poracode read_thread tool, but it is unavailable for this session.",
+  ) {
+    super(message);
+    this.name = "ThreadReadUnavailableRefusalError";
+  }
+}
 
 export function isThreadLaunchFailedRefusalCode(code: unknown): boolean {
   return code === THREAD_LAUNCH_FAILED_REFUSAL_CODE;

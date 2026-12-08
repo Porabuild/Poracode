@@ -18,17 +18,22 @@ import { rewriteSegmentsForWsl } from "../threadAttachments";
 import type { PendingSteerSlot, QueuedStructuredTurn, SessionRuntime } from "../sessionTypes";
 import { formatTurnClientContext, structuredTurnTextOptions } from "../turnClientContext";
 import type { StructuredTurnQueue } from "./structuredTurnQueue";
+import { grantCrossHostPrompt, trackPromptAdmission } from "./crossHostPromptGrant";
+import type { ThreadSessionManagerOptions } from "./managerOptions";
 
 const STEER_PREPARATION_TIMEOUT_MS = 750;
 
 /** Internal options used when a queue row is promoted to a direct steer. */
 export interface SteerSubmissionOptions {
+  trustedUserPrompt?: true;
   /** Keep the queue row owned until replacement admission settles. */
   awaitReplacement?: boolean;
   /** For interrupt-drain queue promotion, wait for canonical turn.started. */
   awaitCanonicalStart?: boolean;
   /** Stable transcript identity allocated when the row entered the FIFO. */
   userMessageItemId?: string;
+  /** A replaceable slot has been published; later input may replace it. */
+  onPendingSteerStaged?: () => void;
 }
 
 export interface PendingSteerAdmission {
@@ -102,6 +107,13 @@ export function clearPendingSteerSlot(
 }
 
 export interface SteerCoordinatorContext {
+  grantCrossHostThreadReads?: NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>;
+  activateCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["activateCrossHostThreadReads"]
+  >;
+  revokeCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["revokeCrossHostThreadReads"]
+  >;
   emit(event: SupervisorEvent): void;
   sessions: Map<string, SessionRuntime>;
   interruptStructuredTurn(session: SessionRuntime): Promise<void>;
@@ -246,6 +258,7 @@ export class SteerCoordinator {
 
   /** Settle any staged steer or in-flight replacement admission when a session closes. */
   onSessionClosing(session: SessionRuntime): void {
+    for (const admission of session.pendingPromptAdmissions ?? []) admission.cancel();
     clearPendingSteerSlot(session, this.ctx.emit);
     this.rejectPendingReplacement(session, msg("supervisor.steer.cleared"));
   }
@@ -349,6 +362,7 @@ export class SteerCoordinator {
       config: slot.config,
       ...(slot.segments ? { segments: slot.segments } : {}),
       ...(slot.displaySegments ? { displaySegments: slot.displaySegments } : {}),
+      ...(slot.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
       ...(slot.userMessageItemId ? { userMessageItemId: slot.userMessageItemId } : {}),
       ...(slot.questionAnswer ? { questionAnswer: slot.questionAnswer } : {}),
       ...(slot.automatic ? { automatic: true } : {}),
@@ -435,6 +449,14 @@ export class SteerCoordinator {
     payload: SetPendingSteerPayload & { displaySegments?: PromptSegment[] },
     options?: SteerSubmissionOptions,
   ): Promise<void> {
+    const stopGeneration = session.stopGeneration ?? 0;
+    const assertCurrent = () => {
+      if (
+        this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId ||
+        (session.stopGeneration ?? 0) !== stopGeneration
+      )
+        throw new Error("Thread was stopped before the steer was delivered.");
+    };
     if (session.presentationMode !== "gui") {
       throw new Error("Pending steer is only supported for GUI-presentation threads.");
     }
@@ -455,13 +477,16 @@ export class SteerCoordinator {
         ? (session.adapter.formatPromptSegments?.(effectiveSegments) ??
           defaultFormatPromptSegments(effectiveSegments))
         : payload.prompt;
+    assertCurrent();
     const inlineInstructions = await this.ctx.resolveSkillTurnInjection(session, effectiveSegments);
+    assertCurrent();
     const turnContext = formatTurnClientContext(payload.clientContext);
     const turn: QueuedStructuredTurn = {
       prompt,
       config: payload.config,
       ...(effectiveSegments ? { segments: effectiveSegments } : {}),
       ...(payload.displaySegments ? { displaySegments: payload.displaySegments } : {}),
+      ...(options?.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
       ...(options?.userMessageItemId ? { userMessageItemId: options.userMessageItemId } : {}),
       ...(inlineInstructions ? { inlineInstructions } : {}),
       ...(turnContext ? { turnContext } : {}),
@@ -508,6 +533,7 @@ export class SteerCoordinator {
       ? createPendingSteerAdmission(options.awaitCanonicalStart !== true)
       : undefined;
     this.stagePendingSteer(session, turn, admission);
+    options?.onPendingSteerStaged?.();
     if (session.status === "working") {
       this.fireSteerInterrupt(session);
     } else {
@@ -530,9 +556,43 @@ export class SteerCoordinator {
   steerStructuredTurn(
     session: SessionRuntime,
     turn: QueuedStructuredTurn,
+    grantId?: string,
+    stagingAdmission?: ReturnType<typeof trackPromptAdmission>,
   ): Promise<void | StructuredTurnResult> | undefined {
     const steerTurn = session.structuredSession?.steerTurn;
-    if (!steerTurn) return;
+    if (!steerTurn) {
+      stagingAdmission?.cancel();
+      return;
+    }
+    const stopGeneration = session.stopGeneration ?? 0;
+    const grant = grantId ? undefined : grantCrossHostPrompt(this.ctx, session.threadId, turn);
+    if (grant) {
+      const tracked = trackPromptAdmission(
+        session,
+        this.ctx,
+        () =>
+          this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+          (session.stopGeneration ?? 0) === stopGeneration &&
+          !session.ignoreExit,
+      );
+      return grant.then(
+        async ({ turn: granted, grantId: stagedGrantId }) => {
+          tracked.attachGrant(stagedGrantId);
+          if (
+            this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId ||
+            (session.stopGeneration ?? 0) !== stopGeneration
+          ) {
+            tracked.cancel();
+            throw new Error("Thread was stopped before the steer was delivered.");
+          }
+          return this.steerStructuredTurn(session, granted, stagedGrantId, tracked);
+        },
+        (error: unknown) => {
+          tracked.cancel();
+          throw error;
+        },
+      );
+    }
     const optimisticItemId =
       session.presentationMode === "gui" && turn.prompt.length > 0
         ? this.ctx.emitOptimisticUserMessage(
@@ -549,6 +609,21 @@ export class SteerCoordinator {
         : undefined;
     const admission = Promise.withResolvers<void | StructuredTurnResult>();
     const textOptions = structuredTurnTextOptions(session, turn, { steersRunningTurn: true });
+    const tracked =
+      stagingAdmission ??
+      trackPromptAdmission(
+        session,
+        this.ctx,
+        () =>
+          this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+          (session.stopGeneration ?? 0) === stopGeneration &&
+          !session.ignoreExit,
+        grantId,
+      );
+    void tracked.promise.then((accepted) => {
+      if (!accepted)
+        admission.reject(new Error("Thread was stopped before the steer was delivered."));
+    });
     const steerOptions = {
       ...(optimisticItemId ? { userMessageItemId: optimisticItemId } : {}),
       ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
@@ -556,29 +631,59 @@ export class SteerCoordinator {
       // that reminder stays for the next submitted prompt.
       ...textOptions,
       onPromptSubmitted: () => {
-        textOptions.onPromptSubmitted?.();
-        admission.resolve();
+        if (tracked.accept()) {
+          textOptions.onPromptSubmitted?.();
+          admission.resolve();
+        } else admission.reject(new Error("Thread was stopped before the steer was delivered."));
       },
+      ...(grantId
+        ? {
+            onPromptRejected: (error: Error) => {
+              admission.reject(error);
+              tracked.cancel();
+            },
+          }
+        : {}),
     };
     this.ctx.noteDirectSteerSubmitted?.(session);
-    const steer = steerTurn.call(
-      session.structuredSession,
-      turn.prompt,
-      turn.config,
-      turn.segments,
-      steerOptions,
-    );
+    let steer: Promise<void | StructuredTurnResult>;
+    try {
+      steer = steerTurn.call(
+        session.structuredSession,
+        turn.prompt,
+        turn.config,
+        turn.segments,
+        steerOptions,
+      );
+    } catch (error) {
+      tracked.cancel();
+      throw error;
+    }
     void steer.then(
       (result) => {
+        if (
+          this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId ||
+          (session.stopGeneration ?? 0) !== stopGeneration ||
+          session.ignoreExit
+        ) {
+          tracked.cancel();
+          return;
+        }
+        tracked.completeWithoutCallback();
         if (isCompletedWithoutTurn(result)) {
           this.ctx.noteDirectSteerCompletedWithoutTurn?.(session);
         }
-        // Handles without an admission callback retain their existing contract.
-        admission.resolve(result);
+        // A grant remains pending until the explicit submission callback.
+        if (!grantId) admission.resolve(result);
       },
       (error: unknown) => {
+        tracked.cancel();
         admission.reject(error);
-        if (this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId) return;
+        if (
+          this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId ||
+          (session.stopGeneration ?? 0) !== stopGeneration
+        )
+          return;
         this.ctx.failStructuredSession(session, error);
       },
     );

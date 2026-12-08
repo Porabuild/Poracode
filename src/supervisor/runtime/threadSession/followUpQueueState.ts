@@ -12,6 +12,7 @@ export interface QueueEntry {
   /** Snapshot at receipt; preparation must not mutate this value. */
   readonly payload: SetPendingSteerPayload;
   readonly userMessageItemId: string;
+  readonly trustedUserPrompt?: true;
   prepared?: { instanceId: string; turn: QueuedStructuredTurn };
 }
 

@@ -473,6 +473,22 @@ function syncThreadMetadataFromSnapshot(
   if (snapshotIsStaleForThread(snapshot, options.lastSeenEventSeq)) return;
   useAppStore.setState((current) => {
     const isVisible = isThreadVisible(current.view, snapshot.thread.id);
+    const hasThread = current.threads.some((thread) => thread.id === snapshot.thread.id);
+    let crossHostThreadReadsAvailableByThreadId = current.crossHostThreadReadsAvailableByThreadId;
+    if (hasThread) {
+      const previous = crossHostThreadReadsAvailableByThreadId[snapshot.thread.id];
+      const available = snapshot.crossHostThreadReadsAvailable;
+      if (available === undefined && previous !== undefined) {
+        const { [snapshot.thread.id]: _removed, ...remaining } =
+          crossHostThreadReadsAvailableByThreadId;
+        crossHostThreadReadsAvailableByThreadId = remaining;
+      } else if (available !== undefined && available !== previous) {
+        crossHostThreadReadsAvailableByThreadId = {
+          ...crossHostThreadReadsAvailableByThreadId,
+          [snapshot.thread.id]: available,
+        };
+      }
+    }
     let changed = false;
     const threads = current.threads.map((thread) => {
       if (thread.id !== snapshot.thread.id) return thread;
@@ -514,10 +530,13 @@ function syncThreadMetadataFromSnapshot(
       current.pendingThreadConfigByThreadId,
       threads,
     );
-    return changed || pendingThreadConfigByThreadId !== current.pendingThreadConfigByThreadId
+    return changed ||
+      pendingThreadConfigByThreadId !== current.pendingThreadConfigByThreadId ||
+      crossHostThreadReadsAvailableByThreadId !== current.crossHostThreadReadsAvailableByThreadId
       ? {
           ...(changed ? { threads } : {}),
           pendingThreadConfigByThreadId,
+          crossHostThreadReadsAvailableByThreadId,
         }
       : {};
   });

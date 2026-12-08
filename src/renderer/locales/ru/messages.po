@@ -15547,6 +15547,10 @@ msgstr "Обновление статуса аутентификации {env} {
 msgid "Relationship diagram"
 msgstr "Схема связей"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "При регистрации ретранслятора возвращён другой источник."
+
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
 msgstr "Примечание к выпуску"
@@ -18584,6 +18588,14 @@ msgstr "Команда управления исходниками {command} з�
 msgid "Source host {host} returned HTTP {status}."
 msgstr "Исходный сервер {host} вернул HTTP {status}."
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "Идентификатор исходного хоста не совпадает с идентификатором связанного хоста."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "Не удалось определить идентификатор исходного хоста."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "Не удалось прочитать конфигурацию входа на исходный сервер."
@@ -19891,6 +19903,10 @@ msgstr "Узел отклонил запрос."
 #: src/renderer/state/remoteServers/environmentManagement.ts
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "Узел вернул недопустимую конечную точку сопряжения среды."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "Хост вернул историю другого диалога."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."

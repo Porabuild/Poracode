@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   sent: [] as BackendHostOutboundMessage[],
   onStarted: undefined as (() => void) | undefined,
   onReset: undefined as (() => void) | undefined,
+  startupOrder: [] as string[],
   services: [] as Array<{
     handleSupervisorStarted: ReturnType<typeof vi.fn<() => void>>;
     handleSupervisorReset: ReturnType<typeof vi.fn<() => void>>;
@@ -37,6 +38,7 @@ vi.mock("./BackendHostCore", () => ({
   BackendHostCore: class {
     supervisorClient = { call: async () => null };
     constructor(options: { supervisor: { onStarted?: () => void }; onReset: () => void }) {
+      state.startupOrder.push("host-core");
       state.onStarted = options.supervisor.onStarted;
       state.onReset = options.onReset;
     }
@@ -53,6 +55,7 @@ vi.mock("./BackendDesktopServices", () => ({
     handleSupervisorReset = vi.fn<() => void>();
     markLiveThreadsInactive = () => [];
     constructor() {
+      state.startupOrder.push("desktop-services");
       state.services.push(this);
     }
     async prepareSupervisor() {}
@@ -69,6 +72,7 @@ beforeEach(() => {
   state.sent = [];
   state.onStarted = undefined;
   state.onReset = undefined;
+  state.startupOrder = [];
   state.services = [];
   previousListeners = new Map(
     ownedEvents.map((event) => [event, new Set(process.listeners(event))]),
@@ -129,6 +133,7 @@ it("wires every supervisor start to the desktop services re-apply", async () => 
     ).toBe(true),
   );
   const services = state.services.at(-1)!;
+  expect(state.startupOrder).toEqual(["host-core", "desktop-services"]);
   expect(state.onStarted).toBeTypeOf("function");
 
   state.onReset?.();

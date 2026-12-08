@@ -27,6 +27,7 @@ export interface ApprovedThreadWorkspaceScope {
 /** INTERNAL launch carrier. Public schemas intentionally never accept this authorization. */
 export type StartThreadRuntimeInput = StartThreadPayload & {
   workspaceScope?: ApprovedThreadWorkspaceScope;
+  trustedUserPrompt?: true;
 };
 
 function snapshotLocation(value: ProjectLocation): ProjectLocation {

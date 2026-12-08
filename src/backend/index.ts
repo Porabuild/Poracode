@@ -405,6 +405,13 @@ async function executeRequest(
       return null;
     case "call-supervisor": {
       const supervisorRequest = request.payload;
+      const trustedPrompt =
+        supervisorRequest.type === "startThread" ||
+        supervisorRequest.type === "sendThreadInput" ||
+        supervisorRequest.type === "setPendingSteer" ||
+        supervisorRequest.type === "queueThreadFollowUp" ||
+        supervisorRequest.type === "editQueuedThreadFollowUp";
+      const options = trustedPrompt ? { trustedUserPrompt: true as const } : undefined;
       // A2 removed the relay whose terminal-bootstrap interest window this
       // request origin used to widen; terminal delivery is `terminal-watch`-
       // scoped on the loopback WS, so there is no backend-side bootstrap
@@ -413,8 +420,16 @@ async function executeRequest(
       // (stale-ownership refusal + in-flight coordination with project
       // removal); every other procedure passes straight through.
       return await (desktopServices
-        ? desktopServices.callSupervisor(supervisorRequest.type, supervisorRequest.payload as never)
-        : host.supervisorClient.call(supervisorRequest.type, supervisorRequest.payload as never));
+        ? desktopServices.callSupervisor(
+            supervisorRequest.type,
+            supervisorRequest.payload as never,
+            options,
+          )
+        : host.supervisorClient.call(
+            supervisorRequest.type,
+            supervisorRequest.payload as never,
+            options,
+          ));
     }
     case "call-database": {
       // Truncate is intercepted at the request owner: locally-acting renderer

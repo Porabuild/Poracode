@@ -57,6 +57,10 @@ internal val schema_711e84b2a6817609: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("reviewers", "truncated"), properties = mapOf("reviewers" to schema_1d261f6c634ca0b3, "truncated" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_71365ae672754230: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("grantId", "outcome", "reference", "requestId", "targetThreadId", "type"), properties = mapOf("grantId" to schema_18698f782071df61, "outcome" to schema_5e11fe064b62c3aa, "reference" to schema_4bd70f73299d251a, "requestId" to schema_18698f782071df61, "targetThreadId" to schema_85c1db78d5c7dc29, "type" to schema_b812cdcb3db6c2ce), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
+}
+
 internal val schema_714864208ed5dad7: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("id", "label", "usedPercent"), properties = mapOf("breakdown" to schema_8b53a94d53ef37f5, "currency" to schema_bf0b727f7b1c6d07, "id" to schema_29b52750e42441f8, "label" to schema_bf0b727f7b1c6d07, "limit" to schema_f696f11685898ba7, "resetsAt" to schema_56aa0e45cbdce0d0, "unit" to schema_c263982707afed92, "used" to schema_f696f11685898ba7, "usedPercent" to schema_a581e67cd137ad59), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -159,6 +163,10 @@ internal val schema_74bd1af4c999495c: RemoteSchema by lazy {
 
 internal val schema_74fc41a249149142: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_d6eb488668c53724, schema_2504426b5098e866), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_7500e2ccc0cfb175: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("grantId", "requestId", "type"), properties = mapOf("grantId" to schema_18698f782071df61, "requestId" to schema_18698f782071df61, "type" to schema_461a9d42b2852515), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
 }
 
 internal val schema_750540082b98268e: RemoteSchema by lazy {

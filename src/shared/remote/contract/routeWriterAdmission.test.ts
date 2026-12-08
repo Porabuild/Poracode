@@ -28,6 +28,7 @@ const DECLARED_WRITER_ROUTES = [
   "attachment-upload-chunk",
   "attachment-upload-create",
   "browser-command",
+  "cross-host-read-relay-register",
   "environment-adopt-legacy",
   "environment-connect",
   "environment-create",
@@ -106,7 +107,7 @@ const READ_CLASS_POST_ROUTES = [
 describe("route writer-generation admission declarations", () => {
   it("declares the direct writers and reads with new closed schedule variants", () => {
     const declared = REMOTE_HTTP_ROUTES.filter((route) => route.requiresCurrentProtocol);
-    expect(declared).toHaveLength(66);
+    expect(declared).toHaveLength(67);
     expect(declared.map((route) => route.id).sort()).toEqual([...DECLARED_WRITER_ROUTES].sort());
   });
 

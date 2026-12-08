@@ -8,6 +8,7 @@ import {
 import { HostSession } from "@/renderer/hostTransport/hostSession";
 import * as recentHistoryCache from "../browser/recentHistoryCache";
 import { cachedThreadHistorySchema } from "@/shared/remote/historyReadSchemas";
+import { historyResumeResponseSchema } from "@/shared/remote/historyResume";
 import type { EntityHost } from "./entityHost";
 import { useAppStore } from "./appStore";
 import {
@@ -194,23 +195,31 @@ describe("readHostThreadHistory", () => {
       }
     },
   );
-  it("resumes an id-only paired reopen from its resident owner without another history read", async () => {
+  it("restores eligibility on paired reopen and resume without another history read", async () => {
     const { read, resume } = testHost();
     const row = { ...hostThread, id: VIEW, remoteServerId: "test-host", remoteId: HOST_ID };
     useAppStore.setState({ threads: [row] });
     mocks.requireOwner = true;
-    read.mockResolvedValueOnce({ negotiation: "bounded", page: page() });
-    expect((await readHostThreadHistory(row)).kind).toBe("installed");
-    const items = useAppStore.getState().runtimeItemsByIdByThread[VIEW];
-    resume.mockResolvedValueOnce({
-      kind: "events",
-      snapshotSeq: 6,
-      thread: hostThread,
-      completedTurns: [],
-      contextUsage: null,
-      runtimeResumeCursor: "hr1.resumed",
-      batches: [],
+    read.mockResolvedValueOnce({
+      negotiation: "bounded",
+      page: { ...page(), crossHostThreadReadsAvailable: true },
     });
+    expect((await readHostThreadHistory(row)).kind).toBe("installed");
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[VIEW]).toBe(true);
+    useAppStore.setState({ crossHostThreadReadsAvailableByThreadId: {} });
+    const items = useAppStore.getState().runtimeItemsByIdByThread[VIEW];
+    resume.mockResolvedValueOnce(
+      historyResumeResponseSchema.parse({
+        kind: "events",
+        snapshotSeq: 6,
+        thread: hostThread,
+        crossHostThreadReadsAvailable: true,
+        completedTurns: [],
+        contextUsage: null,
+        runtimeResumeCursor: "hr1.resumed",
+        batches: [],
+      }),
+    );
     const outcome = await resumeHostThreadHistory(
       { id: VIEW },
       {
@@ -225,6 +234,7 @@ describe("readHostThreadHistory", () => {
     });
     expect(read).toHaveBeenCalledOnce();
     expect(useAppStore.getState().runtimeItemsByIdByThread[VIEW]).toBe(items);
+    expect(useAppStore.getState().crossHostThreadReadsAvailableByThreadId[VIEW]).toBe(true);
   });
 
   it("installs the fresh tail a refused resume serves without another history read", async () => {

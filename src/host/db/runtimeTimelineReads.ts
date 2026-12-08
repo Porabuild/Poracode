@@ -36,6 +36,9 @@ export type RuntimeTimelineKind = "hidden" | "group" | "item";
 
 export const RUNTIME_PAGE_BOUNDARY_SCAN_SIZE = 200;
 export const RUNTIME_PAGE_MAX_RAW_ITEMS = 5_000;
+/** Shared predicate for local and bounded remote conversation pages. */
+export const TOP_LEVEL_CONVERSATION_PREDICATE =
+  "parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')";
 
 /**
  * Legacy `runtimePage=1` reader window. `buildThreadSnapshot` calls

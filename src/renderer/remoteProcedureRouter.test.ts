@@ -26,6 +26,10 @@ import {
  * (`hostTransport/managedIdentity.ts`); the router treats it as opaque data. */
 const MANAGED_ROUTING_IDENTITY = "managed-loopback";
 import { projectRemoteThreadEvent } from "./state/remoteProjection";
+import {
+  clearManagedParentAuthority,
+  publishManagedParentAuthority,
+} from "./state/remoteServers/managedLoopbackOwner";
 import { NON_ROUTER_PROJECT_PROCEDURES, REMOTE_PROCEDURE_ROUTES } from "./remoteProcedureRoutes";
 
 const remoteLocation = {
@@ -287,6 +291,7 @@ describe("remote procedure routing registry", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearManagedParentAuthority();
     resetRemoteProcedureRouterForTest();
     registerRemoteProcedureHost(host);
   });
@@ -403,6 +408,44 @@ describe("remote procedure routing registry", () => {
         { kind: "text", content: "@Foreign" },
       ],
     });
+  });
+
+  it("preserves foreign references only through the capable managed routing registration", async () => {
+    const managed: RemoteProcedureHost = {
+      ...host,
+      resolveThreadOwner: (id) =>
+        id === "local-thread" ? { desktopId: MANAGED_ROUTING_IDENTITY, remoteId: id } : undefined,
+      withClient: async (_desktopId, invoke) => invoke(client),
+    };
+    registerManagedLoopbackProcedureHost({
+      desktopId: MANAGED_ROUTING_IDENTITY,
+      host: managed,
+      isCurrent: () => true,
+    });
+    publishManagedParentAuthority({
+      hostDesktopId: "local",
+      endpoint: "http://localhost",
+      sshEnvironments: false,
+      crossHostThreadReads: true,
+      scopes: [],
+      client,
+      accessToken: () => undefined,
+    });
+    const segment = { kind: "thread", threadId: "remote:d2:thread:foreign", title: "Foreign" };
+    await remoteResult(
+      decideWith(
+        "sendThreadInput",
+        {
+          threadId: "local-thread",
+          prompt: "look",
+          config: { model: "test-model" },
+          segments: [segment],
+        },
+        managed,
+      ),
+    );
+    expect(sendThreadInput).toHaveBeenCalledWith(expect.objectContaining({ segments: [segment] }));
+    clearManagedParentAuthority();
   });
 
   it("projects thread mention ids in remote runtime history", async () => {

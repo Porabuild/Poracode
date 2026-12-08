@@ -21,6 +21,8 @@ import {
   unprojectRemoteThreadId,
 } from "@/renderer/state/remoteProjection";
 import { invokeBoundedRuntimeItemsPage } from "@/renderer/state/remoteServers/catalog/boundedHistoryRegistry";
+import { managedHostSupportsCrossHostThreadReads } from "@/renderer/state/remoteServers/managedLoopbackOwner";
+import { parsePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import {
   isRemoteRoutableProcedure,
   REMOTE_PROCEDURE_ROUTES,
@@ -429,6 +431,12 @@ function resolveThreadRoute(
     return undefined;
   }
   assertSingleOwner(locations, owner.desktopId);
+  const managedCanReadForeign =
+    managedLoopbackHost !== null &&
+    managedLoopbackHost.host === remoteHost &&
+    managedLoopbackHost.isCurrent() &&
+    managedLoopbackHost.desktopId === owner.desktopId &&
+    managedHostSupportsCrossHostThreadReads();
   const payload = unprojectRemotePayload(input) as Record<string, unknown>;
   if (Array.isArray(input.segments)) {
     payload.segments = input.segments.map((segment) => {
@@ -437,12 +445,16 @@ function resolveThreadRoute(
       if (candidate.kind !== "thread" || typeof candidate.threadId !== "string") {
         return segment;
       }
+      if (parsePortableCrossHostThreadReference(candidate.threadId)) return segment;
       const mentionedOwner = remoteHost.resolveThreadOwner(candidate.threadId);
       const mentionedRemoteId =
         mentionedOwner?.desktopId === owner.desktopId
           ? mentionedOwner.remoteId
           : unprojectRemoteThreadId(owner.desktopId, candidate.threadId);
       if (mentionedRemoteId) return { ...candidate, threadId: mentionedRemoteId };
+      if (managedCanReadForeign && isProjectedRemoteEntityId(candidate.threadId, "thread")) {
+        return segment;
+      }
       // A mention of a thread this host does not own (local or another
       // desktop's) degrades to plain text: the host's agent could never
       // resolve the id with read_thread.

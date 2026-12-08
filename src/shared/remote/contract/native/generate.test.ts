@@ -76,9 +76,9 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
   let rootsSnapshot: readonly NativeSchemaRoot[] | undefined;
   const spy = vi.spyOn(schemaGraphModule, "buildNativeSchemaGraph").mockImplementation((roots) => {
     interceptedCalls += 1;
-    if (roots.length === 637) rootsSnapshot = structuredClone([...roots]);
+    if (roots.length === 645) rootsSnapshot = structuredClone([...roots]);
     const graph = realBuildGraph(roots);
-    if (roots.length === 637) snapshot = structuredClone(graph);
+    if (roots.length === 645) snapshot = structuredClone(graph);
     return graph;
   });
   try {
@@ -92,7 +92,7 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
     );
     if (interceptedCalls !== 1 || snapshot === undefined || rootsSnapshot === undefined) {
       throw new Error(
-        `authoritative build must construct exactly one 637-root schema graph (saw ${interceptedCalls} builds)`,
+        `authoritative build must construct exactly one 645-root schema graph (saw ${interceptedCalls} builds)`,
       );
     }
     return { output, graph: snapshot, roots: rootsSnapshot };
@@ -222,26 +222,28 @@ describe("remote v3 native binding generator", () => {
         // 24->500), which the generated validators compile in; both hashes move and the
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
         // Chunked attachment uploads add three routes and an optional capability.
-        // Protocol stays 16; both hashes move and the schema inventory grows.
+        // The conversation read is additive and capability-negotiated on protocol 16.
+        // Optional foreign-read eligibility on snapshots and resume events is ignored by older peers.
         // Optional repliesFromCursor on ready results and baseline chunks moves
         // the source hash and re-chunks Swift into one more shard.
-        sourceHash: "sha256:37173fc33f139aee4d10d0990782050599f37547f29c876dfc35a14d157fd38a",
-        manifestHash: "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69",
+        // Protocol stays 16; both hashes move and the schema inventory grows.
+        sourceHash: "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c",
+        manifestHash: "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
         counts: {
-          routes: 134,
+          routes: 136,
           procedures: 195,
           voidProcedureResults: 67,
           jsonProcedureResults: 128,
-          webSocketClientVariants: 11,
+          webSocketClientVariants: 12,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
-          webSocketServerVariants: 12,
-          schemaRoots: 637,
-          structuralTypes: 1664,
+          webSocketServerVariants: 14,
+          schemaRoots: 645,
+          structuralTypes: 1682,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 184,
-          kotlinFiles: 153,
+          swiftFiles: 182,
+          kotlinFiles: 152,
           stateMachines: 5,
         },
       });
@@ -511,7 +513,7 @@ describe("remote v3 native binding generator", () => {
       const parsed = parsedAuthority();
       const roots = collectNativeSchemaRoots(parsed);
       const authoritativeIds = roots.map(({ id }) => id).sort();
-      expect(authoritativeIds).toHaveLength(637);
+      expect(authoritativeIds).toHaveLength(645);
       expect(
         authoritativeIds.filter((id) =>
           /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id),
@@ -529,7 +531,7 @@ describe("remote v3 native binding generator", () => {
         compareUnicodeCodePoints(left.id, right.id);
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(637);
+        expect(adapters).toHaveLength(645);
         expect(
           adapters
             .map((adapter) => adapter.id)

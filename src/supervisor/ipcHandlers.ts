@@ -4,6 +4,7 @@ import {
   editQueuedThreadFollowUpPayloadSchema,
   sendThreadInputPayloadSchema,
   setPendingSteerPayloadSchema,
+  startThreadPayloadSchema,
 } from "@/shared/contracts";
 import { defineSupervisorIpcHandlers, type SupervisorIpcHandlerMap } from "@/shared/ipc";
 import { getProjectFsPath } from "@/shared/wsl";
@@ -22,7 +23,10 @@ import type { SupervisorRuntime } from "./supervisorRuntime";
  * and the few cross-service orchestrations (worktree removal/prune, project
  * relocation, sync, snapshots, clone) that the map calls through `runtime`.
  */
-export function createSupervisorIpcHandlers(runtime: SupervisorRuntime): SupervisorIpcHandlerMap {
+export function createSupervisorIpcHandlers(
+  runtime: SupervisorRuntime,
+  trustedUserPrompt = false,
+): SupervisorIpcHandlerMap {
   const registry = runtime.agentRegistryService;
   const usage = runtime.usageService;
   const hookPlugins = runtime.cliHookPluginCoordinator;
@@ -99,14 +103,18 @@ export function createSupervisorIpcHandlers(runtime: SupervisorRuntime): Supervi
     getResourceAdmissionStatus: () => runtime.getResourceAdmissionStatus(),
     getTerminalShellSnapshots: () => threads.getTerminalShellSnapshots(),
     getAvailableWindowsShells: () => runtime.getAvailableWindowsShells(),
-    startThread: (payload) => threads.startThreadForIpc(payload),
+    startThread: (payload) =>
+      threads.startThreadForIpc({
+        ...startThreadPayloadSchema.parse(payload),
+        ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
+      }),
     controlThreadExecution: (payload) => threads.controlThreadExecution(payload),
     reserveThreadExecution: (payload) => threads.reserveThreadExecution(payload),
     controlledThreadRequest: (payload) => threads.controlledThreadRequest(payload),
     appThreadRequests: (payload) => threads.appThreadRequests(payload),
     ensureThreadRunning: (payload) => threads.ensureThreadRunning(payload),
     sendThreadInput: (payload) =>
-      threads.sendThreadInput(sendThreadInputPayloadSchema.parse(payload)),
+      threads.sendThreadInput(sendThreadInputPayloadSchema.parse(payload), trustedUserPrompt),
     interruptThread: (payload) => threads.interruptThread(payload),
     controlThreadGoal: (payload) => threads.controlThreadGoal(payload),
     listThreadSessionActions: (payload) => threads.listThreadSessionActions(payload),
@@ -118,14 +126,20 @@ export function createSupervisorIpcHandlers(runtime: SupervisorRuntime): Supervi
     createRevertAnchor: (payload) => threads.createRevertAnchor(payload),
     restoreToRevertAnchor: (payload) => threads.restoreToRevertAnchor(payload),
     setPendingSteer: (payload) =>
-      threads.setPendingSteer(setPendingSteerPayloadSchema.parse(payload)),
+      threads.setPendingSteer(
+        setPendingSteerPayloadSchema.parse(payload),
+        trustedUserPrompt ? { trustedUserPrompt: true } : undefined,
+      ),
     clearPendingSteer: (payload) => threads.clearPendingSteer(payload),
     queueThreadFollowUp: (payload) =>
-      threads.queueThreadFollowUp(setPendingSteerPayloadSchema.parse(payload)),
+      threads.queueThreadFollowUp(setPendingSteerPayloadSchema.parse(payload), trustedUserPrompt),
     removeQueuedThreadFollowUp: (payload) => threads.removeQueuedThreadFollowUp(payload),
     reorderQueuedThreadFollowUp: (payload) => threads.reorderQueuedThreadFollowUp(payload),
     editQueuedThreadFollowUp: (payload) =>
-      threads.editQueuedThreadFollowUp(editQueuedThreadFollowUpPayloadSchema.parse(payload)),
+      threads.editQueuedThreadFollowUp(
+        editQueuedThreadFollowUpPayloadSchema.parse(payload),
+        trustedUserPrompt,
+      ),
     steerQueuedThreadFollowUp: (payload) => threads.steerQueuedThreadFollowUp(payload),
     pauseThreadFollowUps: (payload) => threads.pauseThreadFollowUps(payload),
     resumeThreadFollowUps: ({ threadId }) => threads.resumeThreadFollowUps(threadId),
