@@ -109,6 +109,7 @@ import { hookDebugEnvelope, isPoracodeHookDebug } from "./runtime/hookDebug";
 import { SupervisorSharedSettingsCache } from "./runtime/supervisorSharedSettings";
 import { WslBridgeServer } from "./wsl/bridge";
 import { WslBridgeClient } from "./wsl/bridge/client";
+import { WslfsClient, WslfsRoutingClient } from "./wsl/wslfs";
 import { resolveWslHelpersDir } from "./wsl/wslDeploy";
 import { resolveWslHostAccess } from "./wsl/hostAccess";
 import { disposeWslStagingService } from "./wsl/staging";
@@ -267,6 +268,7 @@ export class SupervisorRuntime {
   }
 
   private wslBridgeClient: WslBridgeClient | undefined;
+  private wslfsClient: WslfsClient | undefined;
 
   constructor(
     private readonly emit: SupervisorRuntimeEmit,
@@ -472,7 +474,13 @@ export class SupervisorRuntime {
       });
       this.wslHookBridge = bridge;
       this.cliHookPluginCoordinator.setWslHookBridge(bridge);
-      const client = new WslBridgeClient(bridge);
+      const wslfsClient = new WslfsClient({
+        onError: (message, error) => {
+          console.warn(`[supervisor] wslfs: ${message}`, error);
+        },
+      });
+      this.wslfsClient = wslfsClient;
+      const client = new WslfsRoutingClient(bridge, wslfsClient);
       this.wslBridgeClient = client;
       this.gitService.setWslClient(client);
       this.gitCheckpointService.setWslClient(client);
@@ -1550,6 +1558,9 @@ export class SupervisorRuntime {
         await disposeWslStagingService().catch((error) => {
           console.warn("[supervisor] WSL staging worker dispose failed:", error);
         });
+        // wslfs daemons would exit on stdin EOF anyway; killing them here
+        // just makes teardown prompt instead of pipe-latency-dependent.
+        this.wslfsClient?.dispose();
         await disposeGitExecWorker().catch((error) => {
           console.warn("[supervisor] Git execution worker dispose failed:", error);
         });

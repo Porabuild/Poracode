@@ -43,6 +43,7 @@ resources/wsl-helpers/mcp-relay.mjs
 resources/wsl-helpers/mcp-relay/
 resources/wsl-helpers/git-helper/*
 !resources/wsl-helpers/git-helper/libgit2-COPYING.txt
+resources/wsl-helpers/wslfs/*
 resources/agent-plugins/
 resources/computer-use-helper/
 resources/computer-use-helper-dev/

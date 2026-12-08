@@ -103,6 +103,10 @@ fn decode_content(req: &FsRequest) -> Result<Vec<u8>, VerbError> {
         .map_err(|e| VerbError::new(400, "EINVAL", format!("invalid base64: {e}")))
 }
 
+fn io_err_raw(e: std::io::Error) -> std::io::Error {
+    e
+}
+
 fn io_err(e: std::io::Error) -> VerbError {
     map_error(ContainmentError::Io(e))
 }
@@ -303,6 +307,7 @@ impl WslfsService {
             root.open_dir(path, LinkPolicy::FollowContained)
                 .map_err(map_error)?
         };
+        let include_children = req.include_child_count.unwrap_or(false);
         let mut entries = Vec::new();
         for entry in dir.entries().map_err(io_err)? {
             if entry.name == ".git" {
@@ -314,7 +319,37 @@ impl WslfsService {
                 poracode_paths::EntryKind::Symlink => "symlink",
                 poracode_paths::EntryKind::Other => "other",
             };
-            entries.push(json!({ "name": entry.name, "kind": kind }));
+            let mut item = json!({ "name": entry.name, "type": kind });
+            // Symlink hints mirror the bridge: the target kind is reported
+            // only when the link resolves inside the root — escaping links
+            // are listed as links and never traversed.
+            let mut resolved_dir = entry.kind == poracode_paths::EntryKind::Directory;
+            if entry.kind == poracode_paths::EntryKind::Symlink {
+                match dir.open_child_dir(&entry.name, LinkPolicy::FollowContained) {
+                    Ok(_) => {
+                        item["isDirectoryLink"] = json!(true);
+                        resolved_dir = true;
+                    }
+                    Err(_) => {
+                        item["isDirectoryLink"] = json!(false);
+                    }
+                }
+            }
+            if include_children && resolved_dir {
+                let has = dir
+                    .open_child_dir(&entry.name, LinkPolicy::FollowContained)
+                    .and_then(|child| {
+                        child.entries().map_err(|e| {
+                            ContainmentError::Io(io_err_raw(e))
+                        })
+                    })
+                    .map(|children| {
+                        children.iter().any(|c| c.name != ".git")
+                    })
+                    .unwrap_or(false);
+                item["hasChildren"] = json!(has);
+            }
+            entries.push(item);
         }
         Ok(json!({ "entries": entries }))
     }

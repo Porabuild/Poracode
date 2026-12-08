@@ -35,6 +35,8 @@ pub struct FsRequest {
     pub force: Option<bool>,
     #[serde(default)]
     pub follow: Option<bool>,
+    #[serde(default)]
+    pub include_child_count: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
