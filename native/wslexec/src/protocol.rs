@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const WSLEXEC_PROTOCOL_VERSION: u32 = 1;
+/// W3 protocol: detached daemon, attach/inventory/readopt, positional output,
+/// acknowledgement-driven retention, and epoch fencing.
+pub const WSLEXEC_PROTOCOL_VERSION_V2: u32 = 2;
 pub const HELLO_HELPER: &str = "poracode-wslexec";
 
 fn platform_name() -> &'static str {
@@ -38,6 +41,21 @@ pub fn hello_line() -> String {
         "protocolVersion": WSLEXEC_PROTOCOL_VERSION,
         "platform": platform_name(),
         "arch": arch_name(),
+    })
+    .to_string()
+}
+
+/// The v2 hello, sent as the first line of every daemon connection. The
+/// executor instance id is minted once per daemon birth and is the identity a
+/// re-attached host uses to distinguish continuity from a replacement daemon.
+pub fn hello_line_v2(executor_instance_id: &str) -> String {
+    json!({
+        "helper": HELLO_HELPER,
+        "helperVersion": env!("CARGO_PKG_VERSION"),
+        "protocolVersion": WSLEXEC_PROTOCOL_VERSION_V2,
+        "platform": platform_name(),
+        "arch": arch_name(),
+        "executorInstanceId": executor_instance_id,
     })
     .to_string()
 }
@@ -102,11 +120,95 @@ pub struct CloseFields {
     pub mode: String,
 }
 
+// ---------------------------------------------------------------------------
+// Protocol v2 (W3 continuity)
+// ---------------------------------------------------------------------------
+
+/// One v2 request line. `attach` establishes the connection scope; every other
+/// mutating op is refused unless the connection is the newest attachment.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2RequestEnvelope {
+    pub request: V2RequestBody,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum V2RequestBody {
+    Attach(AttachFields),
+    Spawn(SpawnFields),
+    Input(InputFields),
+    Resize(ResizeFields),
+    Close(CloseFields),
+    #[serde(rename = "output-ack")]
+    OutputAck(OutputAckFields),
+    Readopt(ReadoptFields),
+    #[serde(rename = "collect-final")]
+    CollectFinal(CollectFinalFields),
+    Renew,
+    Shutdown,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachFields {
+    pub protocol_version: u32,
+    pub epoch: u64,
+    pub incarnation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputAckFields {
+    pub execution_id: String,
+    pub high_water: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadoptFields {
+    pub execution_id: String,
+    pub high_water: u64,
+    pub stream_generation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectFinalFields {
+    pub execution_id: String,
+}
+
+/// Mint a UUID v4 from `/dev/urandom`. Used for executor-instance ids and
+/// per-execution stream generations. The v1 id minter stays where it was so
+/// the frozen v1 path is untouched.
+pub fn mint_uuid() -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+
+    let mut bytes = [0u8; 16];
+    let mut source = std::fs::File::open("/dev/urandom")?;
+    source.read_exact(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut out = String::with_capacity(36);
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ErrorCode {
     NoExecution,
     Invalid,
     Internal,
+    /// Cross-version mating or a v2 request before attach.
+    Protocol,
+    /// A write from a connection that has been fenced by a newer attachment.
+    Fenced,
 }
 
 impl ErrorCode {
@@ -115,6 +217,8 @@ impl ErrorCode {
             Self::NoExecution => "ENOEXECUTION",
             Self::Invalid => "EINVAL",
             Self::Internal => "EINTERNAL",
+            Self::Protocol => "EPROTOCOL",
+            Self::Fenced => "EFENCED",
         }
     }
 }
@@ -171,6 +275,17 @@ pub enum Event {
         execution_id: String,
         #[serde(rename = "dataBase64")]
         data_base64: String,
+    },
+    /// Positional output event (protocol v2). `from`/`to` are absolute
+    /// execution byte positions; the retained range is `[from, to)`.
+    #[serde(rename = "output")]
+    OutputV2 {
+        #[serde(rename = "executionId")]
+        execution_id: String,
+        #[serde(rename = "dataBase64")]
+        data_base64: String,
+        from: u64,
+        to: u64,
     },
     #[serde(rename = "exited")]
     Exited {
@@ -349,6 +464,87 @@ mod tests {
             Some("ENOEXECUTION")
         );
         assert!(value.get("result").is_none());
+        assert_eq!(ErrorCode::Protocol.as_str(), "EPROTOCOL");
+        assert_eq!(ErrorCode::Fenced.as_str(), "EFENCED");
+        Ok(())
+    }
+
+    #[test]
+    fn v2_hello_carries_the_executor_instance_id() -> Result<(), Box<dyn std::error::Error>> {
+        let instance = "11111111-2222-4333-8444-555555555555";
+        let value: Value = serde_json::from_str(&hello_line_v2(instance))?;
+        assert_eq!(
+            value.get("helper").and_then(Value::as_str),
+            Some(HELLO_HELPER)
+        );
+        assert_eq!(
+            value.get("protocolVersion").and_then(Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            value.get("executorInstanceId").and_then(Value::as_str),
+            Some(instance)
+        );
+        assert!(value.get("platform").and_then(Value::as_str).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn v2_request_frame_names_are_pinned() -> Result<(), Box<dyn std::error::Error>> {
+        let attach: V2RequestEnvelope = serde_json::from_str(
+            r#"{"id":1,"request":{"op":"attach","protocolVersion":2,"epoch":7,"incarnation":"abc"}}"#,
+        )?;
+        match attach.request {
+            V2RequestBody::Attach(fields) => {
+                assert_eq!(fields.protocol_version, 2);
+                assert_eq!(fields.epoch, 7);
+                assert_eq!(fields.incarnation, "abc");
+            }
+            _ => unreachable!("expected attach"),
+        }
+
+        let ack: V2RequestEnvelope = serde_json::from_str(
+            r#"{"id":2,"request":{"op":"output-ack","executionId":"e","highWater":42}}"#,
+        )?;
+        match ack.request {
+            V2RequestBody::OutputAck(fields) => {
+                assert_eq!(fields.execution_id, "e");
+                assert_eq!(fields.high_water, 42);
+            }
+            _ => unreachable!("expected output-ack"),
+        }
+
+        let readopt: V2RequestEnvelope = serde_json::from_str(
+            r#"{"id":3,"request":{"op":"readopt","executionId":"e","highWater":9,"streamGenerationId":"g"}}"#,
+        )?;
+        match readopt.request {
+            V2RequestBody::Readopt(fields) => {
+                assert_eq!(fields.high_water, 9);
+                assert_eq!(fields.stream_generation_id, "g");
+            }
+            _ => unreachable!("expected readopt"),
+        }
+
+        let collect: V2RequestEnvelope =
+            serde_json::from_str(r#"{"id":4,"request":{"op":"collect-final","executionId":"e"}}"#)?;
+        assert!(matches!(collect.request, V2RequestBody::CollectFinal(_)));
+        let renew: V2RequestEnvelope =
+            serde_json::from_str(r#"{"id":5,"request":{"op":"renew"}}"#)?;
+        assert!(matches!(renew.request, V2RequestBody::Renew));
+        Ok(())
+    }
+
+    #[test]
+    fn v2_output_event_carries_absolute_positions() -> Result<(), Box<dyn std::error::Error>> {
+        let value = serde_json::to_value(Event::OutputV2 {
+            execution_id: "exec-1".to_string(),
+            data_base64: "aGk=".to_string(),
+            from: 10,
+            to: 12,
+        })?;
+        assert_eq!(value.get("event").and_then(Value::as_str), Some("output"));
+        assert_eq!(value.get("from").and_then(Value::as_u64), Some(10));
+        assert_eq!(value.get("to").and_then(Value::as_u64), Some(12));
         Ok(())
     }
 }

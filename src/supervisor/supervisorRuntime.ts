@@ -110,7 +110,7 @@ import { SupervisorSharedSettingsCache } from "./runtime/supervisorSharedSetting
 import { WslBridgeServer } from "./wsl/bridge";
 import { WslBridgeClient } from "./wsl/bridge/client";
 import { WslfsClient, WslfsRoutingClient } from "./wsl/wslfs";
-import { WslexecClient } from "./wsl/wslexec";
+import { WslexecV2Client } from "./wsl/wslexec";
 import { resolveWslHelpersDir } from "./wsl/wslDeploy";
 import { resolveWslHostAccess } from "./wsl/hostAccess";
 import { disposeWslStagingService } from "./wsl/staging";
@@ -270,7 +270,7 @@ export class SupervisorRuntime {
 
   private wslBridgeClient: WslBridgeClient | undefined;
   private wslfsClient: WslfsClient | undefined;
-  private wslexecClient: WslexecClient | undefined;
+  private wslexecClient: WslexecV2Client | undefined;
 
   constructor(
     private readonly emit: SupervisorRuntimeEmit,
@@ -485,7 +485,7 @@ export class SupervisorRuntime {
       // Controlled WSL terminal execution stays gated on a staged helper for
       // each distro; the client itself is harmless when nothing is staged and
       // pins a distro unsupported on protocol skew.
-      const wslexecClient = new WslexecClient({
+      const wslexecClient = new WslexecV2Client({
         onError: (message, error) => {
           console.warn(`[supervisor] wslexec: ${message}`, error);
         },
@@ -1386,10 +1386,36 @@ export class SupervisorRuntime {
    */
   acknowledgeExecutionOutput(executionGenerationId: string, committedHighWaterByte: number): void {
     try {
+      // One byte-level acknowledgement path for every executor kind: a WSL v2
+      // execution routes to its daemon (executionId is the host generation id),
+      // everything else keeps the Windows executor path unchanged.
+      if (this.wslexecClient?.acknowledgeOutput(executionGenerationId, committedHighWaterByte))
+        return;
       this.executorService.sendOutputAck(executionGenerationId, committedHighWaterByte);
     } catch {
       // A dropped acknowledgement permits retransmission, never release.
     }
+  }
+
+  /**
+   * Host-driven recovered-execution authority is native-Windows only today.
+   * WSL v2 continuity is owned inside the supervisor (launcher reconnect and
+   * daemon re-adoption happen in `WslexecV2Client` without the host), and the
+   * host authority wire carries no WSL readopt high-water or inventory
+   * identities. WSL is therefore refused here with its capability named,
+   * rather than misrouting it through the Windows executor.
+   */
+  private hasRecoveredExecutionAuthority(
+    location: ProjectLocation,
+  ): location is ProjectLocation & { kind: "windows" } {
+    return location.kind === "windows";
+  }
+
+  /** WSL v2 continuity exists but is daemon-owned, not host-driven. */
+  private refusedWslRecovery(location: ProjectLocation): boolean {
+    return (
+      location.kind === "wsl" && this.wslexecClient?.isContinuityAvailable(location.distro) === true
+    );
   }
 
   async executionAuthority(input: unknown): Promise<unknown> {
@@ -1440,17 +1466,19 @@ export class SupervisorRuntime {
           readopted: await this.executorService.readopt(request.request),
         };
       case "attach": {
+        if (!this.hasRecoveredExecutionAuthority(request.session.projectLocation))
+          throw new Error(
+            this.refusedWslRecovery(request.session.projectLocation)
+              ? "WSL execution continuity is daemon-owned inside the supervisor; host-driven re-adoption is unavailable."
+              : "Recovered terminal metadata is unavailable.",
+          );
         const {
           request: adoption,
           result,
           execution,
         } = this.executorService.adoption(request.executionGenerationId);
         const adapter = this.adapters.get(request.session.agentKind);
-        if (
-          !adapter ||
-          request.session.projectLocation.kind !== "windows" ||
-          request.session.threadId !== execution.scopeKey
-        )
+        if (!adapter || request.session.threadId !== execution.scopeKey)
           throw new Error("Recovered terminal metadata is unavailable.");
         try {
           const argv = request.session.sessionRef
@@ -1499,6 +1527,12 @@ export class SupervisorRuntime {
         }
       }
       case "collect-final": {
+        if (!this.hasRecoveredExecutionAuthority(request.session.projectLocation))
+          throw new Error(
+            this.refusedWslRecovery(request.session.projectLocation)
+              ? "WSL final-output collection is daemon-owned inside the supervisor; host-driven collection is unavailable."
+              : "Recovered final output could not be collected.",
+          );
         const execution = {
           operationId: request.operationId,
           operationSeq: request.operationSeq,
@@ -1618,8 +1652,8 @@ export class SupervisorRuntime {
         // wslfs daemons would exit on stdin EOF anyway; killing them here
         // just makes teardown prompt instead of pipe-latency-dependent.
         await attempt("WSL filesystem client dispose failed", () => this.wslfsClient?.dispose());
-        // wslexec uses stdin EOF as its retirement trigger, so dispose sends
-        // shutdown and closes the channel instead of killing the wrapper.
+        // wslexec v2 detachment: end the launcher channel and leave the
+        // long-lived daemon (and its executions) to a future attach.
         await attempt("WSL execution client dispose failed", () => this.wslexecClient?.dispose());
         await attempt("Git execution worker dispose failed", () => disposeGitExecWorker());
         await attempt("native Git helper dispose failed", () => disposeNativeGitHelper());

@@ -5,7 +5,7 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::VecDeque;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1072,7 +1072,7 @@ fn protocol_version_mismatch_fails_closed() -> TestResult {
             .get("error")
             .and_then(|error| error.get("code"))
             .and_then(Value::as_str),
-        Some("EINVAL"),
+        Some("EPROTOCOL"),
         "{response}"
     );
     let status = daemon.wait_exit(Duration::from_secs(10))?;
@@ -1080,5 +1080,1296 @@ fn protocol_version_mismatch_fails_closed() -> TestResult {
         !status.success(),
         "version mismatch must fail closed, got {status}"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// W3 protocol v2 continuity harness
+// ---------------------------------------------------------------------------
+
+/// One launcher connection. The detached daemon outlives it; a fresh client
+/// started against the same home re-attaches to the same daemon.
+struct V2Client {
+    home: PathBuf,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Value>,
+    events: VecDeque<Value>,
+    next_id: u64,
+}
+
+impl V2Client {
+    fn start(home: &Path) -> TestResult<Self> {
+        // The shipped lease is 30s; the suite uses a generous seam so slow
+        // hosts do not retire a healthy execution mid-test. Lease-specific
+        // tests pass their own short value to the first launcher.
+        Self::start_with_env(home, Some(120_000), &[])
+    }
+
+    fn start_with_lease(home: &Path, lease_ms: Option<u64>) -> TestResult<Self> {
+        Self::start_with_env(home, lease_ms, &[])
+    }
+
+    fn start_with_env(
+        home: &Path,
+        lease_ms: Option<u64>,
+        extra_env: &[(&str, &str)],
+    ) -> TestResult<Self> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-wslexec"));
+        command
+            .arg("--serve-v2")
+            .env("HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(lease_ms) = lease_ms {
+            command.env("PORACODE_WSLEXEC_LEASE_MS", lease_ms.to_string());
+        }
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take().ok_or("v2 launcher stdin missing")?;
+        let stdout = child.stdout.take().ok_or("v2 launcher stdout missing")?;
+        if let Some(stderr) = child.stderr.take() {
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut sink = [0u8; 4096];
+                while reader.read(&mut sink).map(|read| read > 0).unwrap_or(false) {}
+            });
+        }
+        // Read lines on a worker so a launcher blocked on the spawn lock (a
+        // regression this suite guards) fails fast instead of hanging the test.
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Ok(value) = serde_json::from_str::<Value>(line.trim())
+                            && tx.send(value).is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let hello = match lines.recv_timeout(TIMEOUT) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("v2 hello was not bridged within {TIMEOUT:?}: {error}").into());
+            }
+        };
+        assert_eq!(
+            hello.get("helper").and_then(Value::as_str),
+            Some("poracode-wslexec"),
+            "unexpected v2 hello: {hello}"
+        );
+        assert_eq!(
+            hello.get("protocolVersion").and_then(Value::as_u64),
+            Some(2),
+            "unexpected v2 hello: {hello}"
+        );
+        assert!(
+            hello
+                .get("executorInstanceId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() == 36),
+            "hello must carry the executor instance id: {hello}"
+        );
+        Ok(Self {
+            home: home.to_path_buf(),
+            child,
+            stdin: Some(stdin),
+            lines,
+            events: VecDeque::new(),
+            next_id: 1,
+        })
+    }
+
+    fn write_value(&mut self, value: &Value) -> TestResult {
+        let stdin = self.stdin.as_mut().ok_or("v2 stdin is closed")?;
+        writeln!(stdin, "{value}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn next_line(&self, timeout: Duration) -> TestResult<Value> {
+        match self.lines.recv_timeout(timeout) {
+            Ok(value) => Ok(value),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err("timed out waiting for v2 output".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("v2 stdout closed".into()),
+        }
+    }
+
+    fn request(&mut self, request: Value) -> TestResult<Value> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.write_value(&json!({ "id": id, "request": request }))?;
+        self.wait_response(id)
+    }
+
+    fn request_envelope(&mut self, envelope: Value, id: u64) -> TestResult<Value> {
+        self.write_value(&envelope)?;
+        self.wait_response(id)
+    }
+
+    fn wait_response(&mut self, id: u64) -> TestResult<Value> {
+        loop {
+            if let Some(index) = self
+                .events
+                .iter()
+                .position(|value| value.get("id").and_then(Value::as_u64) == Some(id))
+            {
+                return self
+                    .events
+                    .remove(index)
+                    .ok_or("buffered response vanished".into());
+            }
+            let value = self.next_line(TIMEOUT)?;
+            self.events.push_back(value);
+        }
+    }
+
+    fn attach(&mut self, epoch: u64, incarnation: &str) -> TestResult<Value> {
+        let response = self.request(json!({
+            "op": "attach",
+            "protocolVersion": 2,
+            "epoch": epoch,
+            "incarnation": incarnation,
+        }))?;
+        assert_ok(&response);
+        response
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "attach response has no result".into())
+    }
+
+    fn wait_event(&mut self, execution_id: &str, kind: &str) -> TestResult<Value> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let index = self.events.iter().position(|value| {
+                value.get("event").and_then(Value::as_str) == Some(kind)
+                    && value.get("executionId").and_then(Value::as_str) == Some(execution_id)
+            });
+            if let Some(index) = index
+                && let Some(value) = self.events.remove(index)
+            {
+                return Ok(value);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("timed out waiting for {kind} on {execution_id}").into());
+            }
+            let value = self.next_line(remaining)?;
+            self.events.push_back(value);
+        }
+    }
+
+    /// Kill the launcher only. The detached daemon and executions survive.
+    fn kill_launcher(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn daemon_pid(&self) -> TestResult<i32> {
+        let path = self
+            .home
+            .join(".poracode")
+            .join("wslexec")
+            .join("daemon.pid");
+        let text = std::fs::read_to_string(path)?;
+        Ok(text.trim().parse::<i32>()?)
+    }
+}
+
+impl Drop for V2Client {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A temp HOME whose detached daemon is killed when the test scope ends.
+struct V2Home {
+    temp: TempDir,
+}
+
+impl V2Home {
+    fn new(tag: &str) -> TestResult<Self> {
+        Ok(Self {
+            temp: TempDir::new(tag)?,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.temp.path()
+    }
+}
+
+impl Drop for V2Home {
+    fn drop(&mut self) {
+        stop_daemon(self.temp.path());
+    }
+}
+
+fn stop_daemon(home: &Path) {
+    let pidfile = home.join(".poracode").join("wslexec").join("daemon.pid");
+    let Ok(text) = std::fs::read_to_string(pidfile) else {
+        return;
+    };
+    let Ok(pid) = text.trim().parse::<i32>() else {
+        return;
+    };
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    if !String::from_utf8_lossy(&cmdline).contains("--daemon-v2") {
+        return;
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    thread::sleep(Duration::from_millis(100));
+}
+
+fn v2_spawn(
+    client: &mut V2Client,
+    execution_id: &str,
+    command: &str,
+    argv: &[&str],
+) -> TestResult<(String, i32)> {
+    let response = client.request(json!({
+        "op": "spawn",
+        "executionId": execution_id,
+        "command": command,
+        "argv": argv,
+        "cwd": "/",
+        "env": {},
+        "cols": 80,
+        "rows": 24,
+    }))?;
+    assert!(
+        response
+            .pointer("/result/streamGenerationId")
+            .and_then(Value::as_str)
+            .is_some_and(|generation| generation.len() == 36),
+        "v2 spawn must report its stream generation: {response}"
+    );
+    spawn_result(&response)
+}
+
+fn spawn_sleep(client: &mut V2Client, execution_id: &str) -> TestResult<(String, i32)> {
+    v2_spawn(client, execution_id, "/bin/sh", &["-c", "exec sleep 30"])
+}
+
+fn spawn_constant(
+    client: &mut V2Client,
+    execution_id: &str,
+    bytes: &[u8],
+    linger: bool,
+) -> TestResult<(String, i32)> {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let script = if linger {
+        format!("stty -opost -echo; printf '%s' '{encoded}' | base64 -d; exec sleep 30")
+    } else {
+        format!("stty -opost -echo; printf '%s' '{encoded}' | base64 -d")
+    };
+    v2_spawn(client, execution_id, "/bin/sh", &["-c", &script])
+}
+
+fn spawn_continuous(client: &mut V2Client, execution_id: &str) -> TestResult<(String, i32)> {
+    v2_spawn(
+        client,
+        execution_id,
+        "/bin/sh",
+        &["-c", "stty -opost -echo; exec yes ABCDEFGH"],
+    )
+}
+
+const CONTINUOUS_PATTERN: &[u8] = b"ABCDEFGH\n";
+
+fn inventory_items(attach: &Value) -> &[Value] {
+    attach
+        .get("inventory")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn inventory_item<'a>(attach: &'a Value, execution_id: &str) -> Option<&'a Value> {
+    inventory_items(attach)
+        .iter()
+        .find(|item| item.get("executionId").and_then(Value::as_str) == Some(execution_id))
+}
+
+fn v2_output_for(value: &Value, execution_id: &str) -> bool {
+    is_output_for(value, execution_id) && value.get("from").is_some() && value.get("to").is_some()
+}
+
+/// Collect positional output events for one execution in ascending order,
+/// asserting the byte positions are contiguous, until `end` is covered.
+fn collect_output_to(client: &mut V2Client, execution_id: &str, end: u64) -> TestResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut expected: Option<u64> = None;
+    loop {
+        if let Some(index) = client
+            .events
+            .iter()
+            .position(|value| v2_output_for(value, execution_id))
+        {
+            let value = client.events.remove(index).ok_or("output event vanished")?;
+            let from = value
+                .get("from")
+                .and_then(Value::as_u64)
+                .ok_or("v2 output missing from")?;
+            let to = value
+                .get("to")
+                .and_then(Value::as_u64)
+                .ok_or("v2 output missing to")?;
+            if let Some(previous) = expected {
+                assert_eq!(from, previous, "output gap or overlap at byte {from}");
+            }
+            let encoded = value
+                .get("dataBase64")
+                .and_then(Value::as_str)
+                .ok_or("v2 output missing dataBase64")?;
+            let chunk = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+            assert_eq!(
+                chunk.len() as u64,
+                to.saturating_sub(from),
+                "position range does not match the payload"
+            );
+            bytes.extend_from_slice(&chunk);
+            expected = Some(to);
+            if to >= end {
+                return Ok(bytes);
+            }
+            continue;
+        }
+        let value = client.next_line(TIMEOUT)?;
+        client.events.push_back(value);
+    }
+}
+
+fn assert_pattern(bytes: &[u8], start: u64) {
+    for (offset, byte) in bytes.iter().enumerate() {
+        let position = start.saturating_add(offset as u64);
+        let expected = CONTINUOUS_PATTERN[position as usize % CONTINUOUS_PATTERN.len()];
+        assert_eq!(
+            *byte, expected,
+            "byte mismatch at absolute position {position}"
+        );
+    }
+}
+
+fn readopt(
+    client: &mut V2Client,
+    execution_id: &str,
+    high_water: u64,
+    generation: &str,
+) -> TestResult<Value> {
+    let response = client.request(json!({
+        "op": "readopt",
+        "executionId": execution_id,
+        "highWater": high_water,
+        "streamGenerationId": generation,
+    }))?;
+    assert_ok(&response);
+    response
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "readopt response has no result".into())
+}
+
+fn ack(client: &mut V2Client, execution_id: &str, high_water: u64) -> TestResult<Value> {
+    let response = client.request(json!({
+        "op": "output-ack",
+        "executionId": execution_id,
+        "highWater": high_water,
+    }))?;
+    assert_ok(&response);
+    Ok(response)
+}
+
+fn daemon_fd_count(pid: i32) -> usize {
+    open_fd_count(pid)
+}
+
+fn daemon_rss_kb(pid: i32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            return rest
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse::<u64>()
+                .ok();
+        }
+    }
+    None
+}
+
+#[test]
+fn v2_attach_fences_stale_connections_and_inventory_tracks_running() -> TestResult {
+    let home = V2Home::new("v2-fence")?;
+    let mut first = V2Client::start(home.path())?;
+    let attach = first.attach(1, "inc-1")?;
+    assert!(
+        attach
+            .get("executorInstanceId")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+    assert!(inventory_items(&attach).is_empty());
+
+    let (execution_id, _pid) = spawn_sleep(&mut first, "fence-exec")?;
+    let mut second = V2Client::start(home.path())?;
+    let attach2 = second.attach(2, "inc-2")?;
+    let item = inventory_item(&attach2, &execution_id).ok_or("execution missing from inventory")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    assert!(item.get("pid").and_then(Value::as_i64).is_some());
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("inventory missing streamGenerationId")?
+        .to_string();
+    assert_eq!(item.get("retainedFrom").and_then(Value::as_u64), Some(0));
+
+    let fenced = first.request(json!({
+        "op": "input",
+        "executionId": execution_id,
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(b"hi"),
+    }))?;
+    assert_eq!(
+        fenced.pointer("/error/code").and_then(Value::as_str),
+        Some("EFENCED"),
+        "{fenced}"
+    );
+    let stale = first.request(json!({
+        "op": "attach",
+        "protocolVersion": 2,
+        "epoch": 1,
+        "incarnation": "stale",
+    }))?;
+    assert_eq!(
+        stale.pointer("/error/code").and_then(Value::as_str),
+        Some("EFENCED"),
+        "{stale}"
+    );
+
+    let readopted = readopt(&mut second, &execution_id, 0, &generation)?;
+    assert_eq!(
+        readopted.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+    assert_ok(&second.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    second.wait_event(&execution_id, "exited")?;
+    second.wait_event(&execution_id, "retired")?;
+    Ok(())
+}
+
+#[test]
+fn v2_output_positions_and_acknowledgement_release() -> TestResult {
+    let home = V2Home::new("v2-ack")?;
+    let mut client = V2Client::start(home.path())?;
+    client.attach(1, "ack-inc")?;
+    let fixture = "prefix héllo €uro 終わり\n".as_bytes().to_vec();
+    let (execution_id, _pid) = spawn_constant(&mut client, "ack-exec", &fixture, true)?;
+    let bytes = collect_output_to(&mut client, &execution_id, fixture.len() as u64)?;
+    assert_eq!(bytes, fixture, "positional output is not byte-exact");
+
+    let attach = client.attach(1, "ack-inventory")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing from inventory")?;
+    assert_eq!(item.get("retainedFrom").and_then(Value::as_u64), Some(0));
+    assert_eq!(
+        item.get("retainedTo").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+
+    // "prefix héllo" is a complete UTF-8 boundary (13 bytes).
+    let boundary = "prefix héllo".len() as u64;
+    ack(&mut client, &execution_id, boundary)?;
+    let attach = client.attach(1, "ack-inventory-2")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing after ack")?;
+    assert_eq!(
+        item.get("retainedFrom").and_then(Value::as_u64),
+        Some(boundary)
+    );
+    assert_eq!(
+        item.get("retainedTo").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+
+    ack(&mut client, &execution_id, fixture.len() as u64)?;
+    let attach = client.attach(1, "ack-inventory-3")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing after full ack")?;
+    assert_eq!(
+        item.get("retainedFrom").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+    assert_eq!(
+        item.get("retainedTo").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+    assert_ok(&client.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_readopt_replays_partial_utf8_sequence_exactly() -> TestResult {
+    let home = V2Home::new("v2-readopt-utf8")?;
+    let mut first = V2Client::start(home.path())?;
+    first.attach(1, "utf8-a")?;
+    let fixture = b"head-\xe2\x82\xac-mid-\xf0\x9f\x98\x80-tail\n".to_vec();
+    let euro_start = fixture
+        .iter()
+        .position(|byte| *byte == 0xE2)
+        .ok_or("fixture has no euro lead byte")?;
+    let split = (euro_start + 1) as u64; // inside the 3-byte UTF-8 sequence
+    let (execution_id, _pid) = spawn_constant(&mut first, "utf8-exec", &fixture, true)?;
+    let bytes = collect_output_to(&mut first, &execution_id, fixture.len() as u64)?;
+    assert_eq!(bytes, fixture);
+    first.kill_launcher();
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "utf8-b")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing after detach")?;
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?
+        .to_string();
+    assert_eq!(
+        item.get("retainedTo").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+    let response = readopt(&mut second, &execution_id, split, &generation)?;
+    assert_eq!(
+        response.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+    assert_eq!(
+        response.get("retainedFrom").and_then(Value::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        response.get("retainedTo").and_then(Value::as_u64),
+        Some(fixture.len() as u64)
+    );
+    let replay = collect_output_to(&mut second, &execution_id, fixture.len() as u64)?;
+    assert_eq!(
+        replay,
+        fixture.get(split as usize..).ok_or("split out of range")?,
+        "readopt replay is not byte-exact at the mid-sequence seam"
+    );
+    ack(&mut second, &execution_id, fixture.len() as u64)?;
+    Ok(())
+}
+
+#[test]
+fn v2_readopt_replaces_on_generation_mismatch_and_host_rollback() -> TestResult {
+    let home = V2Home::new("v2-readopt-replace")?;
+    let mut first = V2Client::start(home.path())?;
+    first.attach(1, "replace-a")?;
+    let fixture = b"0123456789-abcdefghij\n".to_vec();
+    let (execution_id, _pid) = spawn_constant(&mut first, "replace-exec", &fixture, true)?;
+    collect_output_to(&mut first, &execution_id, fixture.len() as u64)?;
+    first.kill_launcher();
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "replace-b")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing")?;
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?
+        .to_string();
+
+    // Generation mismatch: replacement, replay from max(H, F).
+    let split = 7u64;
+    let replaced = readopt(
+        &mut second,
+        &execution_id,
+        split,
+        "00000000-0000-4000-8000-000000000000",
+    )?;
+    assert_eq!(
+        replaced.get("verdict").and_then(Value::as_str),
+        Some("replaced")
+    );
+    let fresh_generation = replaced
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("replacement missing generation")?
+        .to_string();
+    assert_ne!(fresh_generation, generation);
+    let replay = collect_output_to(&mut second, &execution_id, fixture.len() as u64)?;
+    assert_eq!(
+        replay,
+        fixture.get(split as usize..).ok_or("split out of range")?
+    );
+
+    // Host rollback behind the retained floor: F > H forces replacement and
+    // the replay starts at F (the executor cannot fabricate bytes it lost).
+    let floor = 5u64;
+    ack(&mut second, &execution_id, floor)?;
+    let rollback = readopt(&mut second, &execution_id, 2, &fresh_generation)?;
+    assert_eq!(
+        rollback.get("verdict").and_then(Value::as_str),
+        Some("replaced")
+    );
+    assert_eq!(
+        rollback.get("retainedFrom").and_then(Value::as_u64),
+        Some(floor)
+    );
+    let replay = collect_output_to(&mut second, &execution_id, fixture.len() as u64)?;
+    assert_eq!(
+        replay,
+        fixture.get(floor as usize..).ok_or("floor out of range")?
+    );
+
+    // A preserved readopt at the retained floor replays the same exact tail.
+    let preserved = readopt(
+        &mut second,
+        &execution_id,
+        floor,
+        rollback
+            .get("streamGenerationId")
+            .and_then(Value::as_str)
+            .ok_or("rollback missing generation")?,
+    )?;
+    assert_eq!(
+        preserved.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+    let replay = collect_output_to(&mut second, &execution_id, fixture.len() as u64)?;
+    assert_eq!(
+        replay,
+        fixture.get(floor as usize..).ok_or("floor out of range")?
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_retention_suspends_reads_until_acknowledged() -> TestResult {
+    let home = V2Home::new("v2-retention")?;
+    let mut client = V2Client::start(home.path())?;
+    client.attach(1, "ret-a")?;
+    let (execution_id, _pid) = spawn_continuous(&mut client, "ret-exec")?;
+    let cap = 4 * 1024 * 1024;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last = 0u64;
+    let mut stable = 0u32;
+    let retained_from = loop {
+        let attach = client.attach(1, "ret-poll")?;
+        let item = inventory_item(&attach, &execution_id).ok_or("execution missing")?;
+        let from = item
+            .get("retainedFrom")
+            .and_then(Value::as_u64)
+            .ok_or("missing retainedFrom")?;
+        let to = item
+            .get("retainedTo")
+            .and_then(Value::as_u64)
+            .ok_or("missing retainedTo")?;
+        assert!(
+            to.saturating_sub(from) <= (cap + 8192) as u64,
+            "retention exceeded the per-execution cap: {from}..{to}"
+        );
+        if to == last {
+            stable = stable.saturating_add(1);
+        } else {
+            stable = 0;
+        }
+        last = to;
+        if stable >= 3 && to > 3 * 1024 * 1024 {
+            break from;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "retention never filled and suspended: {from}..{to}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
+    // Suspended: the retained end stays put while unacknowledged.
+    thread::sleep(Duration::from_millis(400));
+    let attach = client.attach(1, "ret-suspended")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution missing")?;
+    assert_eq!(
+        item.get("retainedTo").and_then(Value::as_u64),
+        Some(last),
+        "suspended pty reads kept appending"
+    );
+
+    // Acknowledge a prefix; the reader resumes and retention grows again.
+    ack(&mut client, &execution_id, retained_from + 1024 * 1024)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let attach = client.attach(1, "ret-resume")?;
+        let item = inventory_item(&attach, &execution_id).ok_or("execution missing")?;
+        let to = item
+            .get("retainedTo")
+            .and_then(Value::as_u64)
+            .ok_or("missing retainedTo")?;
+        if to > last {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "retention did not resume after acknowledgement"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_ok(&client.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_final_record_collects_and_releases_after_ack() -> TestResult {
+    let home = V2Home::new("v2-final")?;
+    let mut first = V2Client::start(home.path())?;
+    first.attach(1, "final-a")?;
+    let fixture = b"final-tail-\xe2\x82\xac\n".to_vec();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&fixture);
+    let script = format!("stty -opost -echo; sleep 0.4; printf '%s' '{encoded}' | base64 -d");
+    let (execution_id, _pid) = v2_spawn(&mut first, "final-exec", "/bin/sh", &["-c", &script])?;
+    first.kill_launcher();
+    thread::sleep(Duration::from_millis(1200));
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "final-b")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("final record missing")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("retired"));
+    assert_eq!(item.get("retired").and_then(Value::as_bool), Some(true));
+    assert_eq!(item.get("exitCode").and_then(Value::as_i64), Some(0));
+    let to = item
+        .get("retainedTo")
+        .and_then(Value::as_u64)
+        .ok_or("final record missing retainedTo")?;
+    assert_eq!(
+        item.get("retainedFrom").and_then(Value::as_u64),
+        Some(0),
+        "unacknowledged final output must start at zero"
+    );
+
+    let response = second.request(json!({
+        "op": "collect-final",
+        "executionId": execution_id,
+    }))?;
+    assert_ok(&response);
+    let final_bytes = collect_output_to(&mut second, &execution_id, to)?;
+    assert_eq!(final_bytes, fixture);
+    let exited = second.wait_event(&execution_id, "exited")?;
+    assert_eq!(exited.get("exitCode").and_then(Value::as_i64), Some(0));
+    second.wait_event(&execution_id, "retired")?;
+
+    ack(&mut second, &execution_id, to)?;
+    thread::sleep(Duration::from_millis(150));
+    let attach = second.attach(2, "final-c")?;
+    assert!(
+        inventory_item(&attach, &execution_id).is_none(),
+        "released final record still appears in the inventory"
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_launcher_death_keeps_output_and_reattach_is_byte_exact() -> TestResult {
+    let home = V2Home::new("v2-launcher-death")?;
+    let mut first = V2Client::start(home.path())?;
+    first.attach(1, "death-a")?;
+    let (execution_id, _pid) = spawn_continuous(&mut first, "death-exec")?;
+    let collected = collect_output_to(&mut first, &execution_id, 100_000)?;
+    let end = collected.len() as u64;
+    assert!(end >= 100_000);
+    assert_pattern(&collected, 0);
+    first.kill_launcher();
+    thread::sleep(Duration::from_millis(300));
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "death-b")?;
+    let item = inventory_item(&attach, &execution_id).ok_or("execution lost with the launcher")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    let to = item
+        .get("retainedTo")
+        .and_then(Value::as_u64)
+        .ok_or("missing retainedTo")?;
+    assert!(to > end, "output did not continue while detached: {to}");
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?;
+    let response = readopt(&mut second, &execution_id, end, generation)?;
+    assert_eq!(
+        response.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+    let replay_end = response
+        .get("retainedTo")
+        .and_then(Value::as_u64)
+        .ok_or("readopt missing retainedTo")?;
+    let replay = collect_output_to(&mut second, &execution_id, replay_end)?;
+    assert_eq!(replay.len() as u64, replay_end - end);
+    assert_pattern(&replay, end);
+    ack(&mut second, &execution_id, replay_end)?;
+    assert_ok(&second.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_attach_detach_soak_keeps_daemon_fds_and_memory_flat() -> TestResult {
+    let home = V2Home::new("v2-soak")?;
+    let mut client = V2Client::start(home.path())?;
+    client.attach(1, "soak-a")?;
+    let (execution_id, _pid) = spawn_continuous(&mut client, "soak-exec")?;
+    let daemon_pid = client.daemon_pid()?;
+    thread::sleep(Duration::from_millis(200));
+    let baseline_fds = daemon_fd_count(daemon_pid);
+    let baseline_rss = daemon_rss_kb(daemon_pid).unwrap_or(0);
+    let mut cursor = collect_output_to(&mut client, &execution_id, 64 * 1024)?.len() as u64;
+
+    let mut epoch = 2u64;
+    for cycle in 0..5 {
+        let target = cursor + 64 * 1024;
+        let bytes = collect_output_to(&mut client, &execution_id, target)?;
+        assert_pattern(&bytes, cursor);
+        cursor = cursor.saturating_add(bytes.len() as u64);
+        client.kill_launcher();
+        thread::sleep(Duration::from_millis(100));
+        let mut next = V2Client::start(home.path())?;
+        let attach = next.attach(epoch, &format!("soak-{cycle}"))?;
+        let item = inventory_item(&attach, &execution_id).ok_or("execution lost during soak")?;
+        let to = item
+            .get("retainedTo")
+            .and_then(Value::as_u64)
+            .ok_or("missing retainedTo")?;
+        assert!(to >= cursor, "retention moved backwards: {to} < {cursor}");
+        let generation = item
+            .get("streamGenerationId")
+            .and_then(Value::as_str)
+            .ok_or("missing generation")?
+            .to_string();
+        let response = readopt(&mut next, &execution_id, cursor, &generation)?;
+        assert_eq!(
+            response.get("verdict").and_then(Value::as_str),
+            Some("preserved")
+        );
+        let replay_end = response
+            .get("retainedTo")
+            .and_then(Value::as_u64)
+            .ok_or("readopt missing retainedTo")?;
+        let replay = collect_output_to(&mut next, &execution_id, replay_end)?;
+        assert_eq!(replay.len() as u64, replay_end - cursor);
+        assert_pattern(&replay, cursor);
+        ack(&mut next, &execution_id, replay_end)?;
+        cursor = replay_end;
+        thread::sleep(Duration::from_millis(150));
+        let fds = daemon_fd_count(daemon_pid);
+        let rss = daemon_rss_kb(daemon_pid).unwrap_or(0);
+        assert!(
+            fds <= baseline_fds.saturating_add(8),
+            "daemon fd count grew during attach/detach soak: {baseline_fds} -> {fds}"
+        );
+        assert!(
+            rss <= baseline_rss.saturating_add(16 * 1024),
+            "daemon RSS grew during attach/detach soak: {baseline_rss} -> {rss} kB"
+        );
+        client = next;
+        epoch = epoch.saturating_add(1);
+    }
+    assert_ok(&client.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_cross_version_mating_is_refused_with_eprotocol() -> TestResult {
+    let home = V2Home::new("v2-cross-version")?;
+    let mut client = V2Client::start(home.path())?;
+    let response = client.request_envelope(
+        json!({
+            "id": 1,
+            "protocolVersion": 1,
+            "request": { "op": "shutdown" },
+        }),
+        1,
+    )?;
+    assert_eq!(
+        response.pointer("/error/code").and_then(Value::as_str),
+        Some("EPROTOCOL"),
+        "{response}"
+    );
+
+    // A v1 client sends the v1 vocabulary without an attach; the v2 daemon
+    // refuses the mating explicitly rather than fencing it.
+    let mut unattached = V2Client::start(home.path())?;
+    let response = unattached.request(json!({
+        "op": "spawn",
+        "executionId": "v1-shape",
+        "command": "/bin/true",
+        "argv": [],
+        "cwd": "/",
+        "env": {},
+        "cols": 80,
+        "rows": 24,
+    }))?;
+    assert_eq!(
+        response.pointer("/error/code").and_then(Value::as_str),
+        Some("EPROTOCOL"),
+        "{response}"
+    );
+
+    let mut second = V2Client::start(home.path())?;
+    let response = second.request(json!({
+        "op": "attach",
+        "protocolVersion": 1,
+        "epoch": 1,
+        "incarnation": "v1",
+    }))?;
+    assert_eq!(
+        response.pointer("/error/code").and_then(Value::as_str),
+        Some("EPROTOCOL"),
+        "{response}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_renew_acknowledges_live_leases() -> TestResult {
+    let home = V2Home::new("v2-renew")?;
+    let mut client = V2Client::start(home.path())?;
+    client.attach(1, "renew-a")?;
+    let (execution_id, _pid) = spawn_sleep(&mut client, "renew-exec")?;
+    let response = client.request(json!({ "op": "renew" }))?;
+    assert_ok(&response);
+    thread::sleep(Duration::from_millis(250));
+    let attach = client.attach(1, "renew-inventory")?;
+    let item =
+        inventory_item(&attach, &execution_id).ok_or("execution retired on lease silence")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    assert_ok(&client.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_orphan_retires_at_lease_expiry_with_final_record() -> TestResult {
+    let home = V2Home::new("v2-lease-expiry")?;
+    // Test seam: the shipped validity is 30s; 1s proves the same expiry path
+    // without a 30-second wall-clock wait.
+    let mut first = V2Client::start_with_lease(home.path(), Some(1000))?;
+    first.attach(1, "expiry-a")?;
+    let fixture = b"expired-tail\n".to_vec();
+    let (execution_id, pid) = spawn_constant(&mut first, "expiry-exec", &fixture, true)?;
+    collect_output_to(&mut first, &execution_id, fixture.len() as u64)?;
+    first.kill_launcher();
+
+    thread::sleep(Duration::from_millis(1200));
+    let mut second = V2Client::start(home.path())?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (item, to) = loop {
+        let attach = second.attach(2, "expiry-poll")?;
+        if let Some(item) = inventory_item(&attach, &execution_id)
+            && item.get("state").and_then(Value::as_str) == Some("retired")
+        {
+            let to = item
+                .get("retainedTo")
+                .and_then(Value::as_u64)
+                .ok_or("expired final record missing retainedTo")?;
+            break (item.clone(), to);
+        }
+        if Instant::now() >= deadline {
+            return Err("lease expiry did not retire the orphaned execution".into());
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(item.get("retired").and_then(Value::as_bool), Some(true));
+    assert_eq!(item.get("signal").and_then(Value::as_i64), Some(9));
+    assert!(item.get("exitCode").is_none());
+    assert!(
+        process_gone(pid),
+        "expired execution leader survived retirement"
+    );
+    assert_eq!(item.get("retainedFrom").and_then(Value::as_u64), Some(0));
+
+    assert_ok(&second.request(json!({
+        "op": "collect-final",
+        "executionId": execution_id,
+    }))?);
+    let final_bytes = collect_output_to(&mut second, &execution_id, to)?;
+    assert_eq!(final_bytes, fixture);
+    second.wait_event(&execution_id, "retired")?;
+    ack(&mut second, &execution_id, to)?;
+    Ok(())
+}
+
+#[test]
+fn v2_reattach_and_renew_within_lease_preserves_the_execution() -> TestResult {
+    let home = V2Home::new("v2-lease-preserve")?;
+    let mut first = V2Client::start_with_lease(home.path(), Some(3000))?;
+    first.attach(1, "preserve-a")?;
+    let (execution_id, pid) = spawn_sleep(&mut first, "preserve-exec")?;
+    first.kill_launcher();
+    thread::sleep(Duration::from_millis(200));
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "preserve-b")?;
+    let item = inventory_item(&attach, &execution_id)
+        .ok_or("re-attach inside the lease window lost the execution")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?
+        .to_string();
+    let response = readopt(&mut second, &execution_id, 0, &generation)?;
+    assert_eq!(
+        response.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+
+    // The claim from readopt expires around t+3s. A live renew extends it,
+    // so the execution must still be running after that original deadline.
+    thread::sleep(Duration::from_millis(1500));
+    assert_ok(&second.request(json!({ "op": "renew" }))?);
+    thread::sleep(Duration::from_millis(2000));
+    let attach = second.attach(2, "preserve-check")?;
+    let item = inventory_item(&attach, &execution_id)
+        .ok_or("execution retired despite a live renewed lease")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    assert!(!process_gone(pid), "preserved execution was retired");
+    assert_ok(&second.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    Ok(())
+}
+
+#[test]
+fn v2_live_exit_delivers_all_output_before_exited() -> TestResult {
+    let home = V2Home::new("v2-exit-order")?;
+    let mut client = V2Client::start(home.path())?;
+    client.attach(1, "exit-order")?;
+    // Larger than one pty buffer, so the leader is reaped while the reader is
+    // still draining the kernel tail: exactly the window that used to emit
+    // `exited` before the last output frames. Kept below MAX_ARG_STRLEN once
+    // base64-expanded because the payload travels in the shell script argv.
+    let payload = vec![b'Z'; 64 * 1024];
+    let (execution_id, _pid) = spawn_constant(&mut client, "exit-order-exec", &payload, false)?;
+
+    let mut received = Vec::new();
+    let mut expected_from = 0u64;
+    let exited = loop {
+        let value = client.next_line(TIMEOUT)?;
+        let event = value.get("event").and_then(Value::as_str);
+        let same_execution =
+            value.get("executionId").and_then(Value::as_str) == Some(execution_id.as_str());
+        if same_execution && v2_output_for(&value, &execution_id) {
+            let from = value
+                .get("from")
+                .and_then(Value::as_u64)
+                .ok_or("v2 output missing from")?;
+            let to = value
+                .get("to")
+                .and_then(Value::as_u64)
+                .ok_or("v2 output missing to")?;
+            assert_eq!(
+                from, expected_from,
+                "output gap or overlap while awaiting exit"
+            );
+            let encoded = value
+                .get("dataBase64")
+                .and_then(Value::as_str)
+                .ok_or("v2 output missing dataBase64")?;
+            let chunk = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+            assert_eq!(chunk.len() as u64, to.saturating_sub(from));
+            received.extend_from_slice(&chunk);
+            expected_from = to;
+        } else if same_execution && event == Some("retired") {
+            return Err("retired arrived before the exited event".into());
+        } else if same_execution && event == Some("exited") {
+            break value;
+        }
+    };
+    assert_eq!(
+        exited.get("exitCode").and_then(Value::as_i64),
+        Some(0),
+        "unexpected exit event: {exited}"
+    );
+    assert_eq!(
+        received.len(),
+        payload.len(),
+        "not all output was delivered before the exited event"
+    );
+    assert_eq!(received, payload);
+
+    // Nothing may follow `exited` on the live attachment.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut retired = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match client.next_line(remaining) {
+            Ok(value)
+                if value.get("executionId").and_then(Value::as_str)
+                    == Some(execution_id.as_str())
+                    && v2_output_for(&value, &execution_id) =>
+            {
+                return Err(format!("output arrived after exited: {value}").into());
+            }
+            Ok(value)
+                if value.get("executionId").and_then(Value::as_str)
+                    == Some(execution_id.as_str())
+                    && value.get("event").and_then(Value::as_str) == Some("retired") =>
+            {
+                retired = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(retired, "retirement was not reported after the exit");
+    Ok(())
+}
+
+#[test]
+fn v2_lease_race_reattach_claim_survives_a_stale_expiry_decision() -> TestResult {
+    let home = V2Home::new("v2-lease-race")?;
+    // The daemon's lease validity is fixed by the spawning launcher. The force
+    // delay widens the window between the sweep's expiry observation and the
+    // worker's retirement decision so the re-claim below deterministically
+    // lands inside it.
+    let mut first = V2Client::start_with_env(
+        home.path(),
+        Some(1000),
+        &[("PORACODE_WSLEXEC_FORCE_DELAY_MS", "1200")],
+    )?;
+    first.attach(1, "race-a")?;
+    let (execution_id, pid) = spawn_sleep(&mut first, "race-exec")?;
+    first.kill_launcher();
+    // The lease expires ~1s after the claim; the 200ms sweep queues the stale
+    // force well before this wake-up.
+    thread::sleep(Duration::from_millis(1400));
+
+    let mut second = V2Client::start(home.path())?;
+    let attach = second.attach(2, "race-b")?;
+    let item = inventory_item(&attach, &execution_id)
+        .ok_or("stale expiry retired the execution before the re-claim")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?
+        .to_string();
+    let retained_to = item
+        .get("retainedTo")
+        .and_then(Value::as_u64)
+        .ok_or("missing retainedTo")?;
+    let response = readopt(&mut second, &execution_id, retained_to, &generation)?;
+    assert_eq!(
+        response.get("verdict").and_then(Value::as_str),
+        Some("preserved")
+    );
+
+    // Keep the re-claimed lease alive across the stale job's re-validation
+    // point (expiry observation + 1200ms delay), then prove survival.
+    for _ in 0..12 {
+        thread::sleep(Duration::from_millis(150));
+        assert_ok(&second.request(json!({ "op": "renew" }))?);
+    }
+    assert!(
+        !process_gone(pid),
+        "a re-claimed execution was force-retired by a stale lease decision"
+    );
+    let check = second.attach(3, "race-check")?;
+    let item = inventory_item(&check, &execution_id).ok_or("re-claimed execution vanished")?;
+    assert_eq!(item.get("state").and_then(Value::as_str), Some("running"));
+    // A fresh attachment starts unadopted; readopt again so the close's
+    // exit/retirement events are routed on this connection.
+    let generation = item
+        .get("streamGenerationId")
+        .and_then(Value::as_str)
+        .ok_or("missing generation")?
+        .to_string();
+    let retained_to = item
+        .get("retainedTo")
+        .and_then(Value::as_u64)
+        .ok_or("missing retainedTo")?;
+    readopt(&mut second, &execution_id, retained_to, &generation)?;
+
+    assert_ok(&second.request(json!({
+        "op": "close",
+        "executionId": execution_id,
+        "mode": "force",
+    }))?);
+    second.wait_event(&execution_id, "retired")?;
+    Ok(())
+}
+
+#[test]
+fn v2_cold_start_launcher_lock_does_not_outlive_the_spawn_decision() -> TestResult {
+    let home = V2Home::new("v2-launcher-lock")?;
+    let path = home.path().to_path_buf();
+    let first_path = path.clone();
+    let first =
+        thread::spawn(move || V2Client::start(&first_path).map_err(|error| error.to_string()));
+    let second = thread::spawn(move || V2Client::start(&path).map_err(|error| error.to_string()));
+
+    let mut first = first
+        .join()
+        .map_err(|_| "first launcher thread panicked")?
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    let mut second = second
+        .join()
+        .map_err(|_| "second launcher thread panicked")?
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    assert!(
+        first.child.try_wait()?.is_none(),
+        "the first launcher exited instead of staying bridged"
+    );
+    assert!(
+        second.child.try_wait()?.is_none(),
+        "the second launcher exited instead of bridging alongside the first"
+    );
+
+    // Both connections are usable while the other stays connected. The second
+    // attach fences the first attachment without either bridge blocking.
+    first.attach(1, "lock-a")?;
+    let attach = second.attach(2, "lock-b")?;
+    assert!(inventory_items(&attach).is_empty());
     Ok(())
 }

@@ -462,7 +462,9 @@ fn run_loop(shared: Arc<Shared>) -> ExitCode {
             let detail = format!(
                 "incompatible protocolVersion {version} (expected {WSLEXEC_PROTOCOL_VERSION})"
             );
-            send_response(&shared, &Response::err(id, ErrorCode::Invalid, detail));
+            // Cross-version mating is refused in both directions with
+            // EPROTOCOL. The v1 path otherwise stays byte-frozen W2 behavior.
+            send_response(&shared, &Response::err(id, ErrorCode::Protocol, detail));
             log("protocol version mismatch; failing closed");
             return shutdown_all(&shared, 1);
         }

@@ -508,14 +508,27 @@ mirroring the execd semantics with names adapted to the NDJSON envelope:
   output. Preservation verdict iff `F <= H` and generation matches;
   replacement otherwise — byte-for-byte the R5 rules, including forced
   replacement when `F > H` proves host rollback.
-- **Lease**: attachments carry a lease the host renews; expiry without any
-  live attachment does **not** retire — unlike W2, orphaning is now the
-  designed state because re-adoption exists. Lease expiry only retires
-  executions when the daemon itself shuts down. (This is a deliberate
-  divergence from Windows execd's bounded orphan retirement: the Windows
-  executor is user-machine-permanent and must not leak work across days;
-  the distro daemon's lifetime is already bounded by the distro. Documented
-  divergence; revisit if evidence shows abandoned work accumulating.)
+- **Lease — bounded orphan retirement, Windows parity**: attachments carry
+  a lease the host renews. When an execution has no live attachment with a
+  current lease it becomes orphaned and a bounded orphan window starts
+  (same magnitudes as Windows execd). If no re-attachment claims it within
+  the window, the daemon retires it through the proven custody path —
+  honest retirement, never silent orphaning. The daemon itself does not
+  exit. (An earlier draft of this section diverged from Windows here on
+  the theory that the distro's idle timeout bounds daemon lifetime; that
+  reasoning was wrong — `instanceIdleTimeout` only fires when the instance
+  is idle, and a running orphaned execution keeps the distro alive
+  indefinitely, so orphans could accumulate for days. Corrected before
+  implementation.)
+- **Phasing amendment**: W3 lands in two slices. W3a: the daemon
+  continuity machinery (transport split, fencing, retention, inventory,
+  readopt, orphan retirement) plus in-session re-adoption in a live
+  supervisor. W3b: host-restart recovery orchestration — generalizing
+  `BackendHostCore.recoverExecutorSession`, the supervisor executor
+  negotiation, and `src/shared/contracts/execd.ts` beyond their current
+  hard Windows/WSL exclusions. W3a is safe to land alone precisely because
+  bounded orphan retirement makes an unrecovered orphan self-limiting
+  rather than a permanent leak.
 - **collect-final**: exited-while-orphaned executions keep final output
   under the same ack discipline; inventory classifies them; the host
   collects, acknowledges, and the daemon releases — same as R5 decision 7.

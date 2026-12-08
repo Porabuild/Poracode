@@ -6,8 +6,13 @@ import {
   type ControlledPtyExecution,
   type ManagedPtyCustody,
 } from "../../pty/managedPty";
-import type { WslexecClient } from "./client";
-import type { WslexecExecutionEvent } from "./protocol";
+import {
+  scanUtf8CommitHighWater,
+  utf8ScanInitialState,
+  type Utf8ScanState,
+} from "../../pty/utf8StreamBoundary";
+import type { WslexecExecutionContinuity } from "./clientV2";
+import type { WslexecExecutionEvent, WslexecResponse, WslexecSpawnFields } from "./protocol";
 
 /**
  * Pty-shaped adapter for one controlled execution on the distro-local
@@ -37,6 +42,25 @@ export interface WslExecOpenRequest {
   linuxPath: string;
 }
 
+/**
+ * The execution surface the pty consumes. Both the v1 stdio client and the v2
+ * continuity client satisfy it; `streamIdentity` is the v2-only witness that
+ * absolute output positions and durable write-back are available.
+ */
+export interface WslexecPtyClient {
+  spawnExecution(
+    distro: string,
+    fields: Omit<WslexecSpawnFields, "op">,
+    listener: (event: WslexecExecutionEvent) => void,
+    continuity?: WslexecExecutionContinuity,
+  ): Promise<WslexecResponse>;
+  input(distro: string, executionId: string, data: Buffer): boolean;
+  resize(distro: string, executionId: string, cols: number, rows: number): boolean;
+  close(distro: string, executionId: string, mode: "polite" | "force"): boolean;
+  forgetExecution(executionId: string): void;
+  streamIdentity?(executionId: string): { streamGenerationId: string; rootId: string } | undefined;
+}
+
 /** Admission and construction surface the pty factory consumes. */
 export interface WslExecPtyHost {
   isAvailable(distro: string): boolean;
@@ -46,12 +70,16 @@ export interface WslExecPtyHost {
 interface WslexecLaunch {
   distro: string;
   executionId: string;
+  scopeKey: string;
   command: string;
   argv: string[];
   cwd: string;
 }
 
-export function createWslexecPty(client: WslexecClient, request: WslExecOpenRequest): WslexecPty {
+export function createWslexecPty(
+  client: WslexecPtyClient,
+  request: WslExecOpenRequest,
+): WslexecPty {
   const launch = wslExecLaunchFromCommand(request.command, request.args, request.linuxPath);
   if (!launch || (launch.distro !== undefined && launch.distro !== request.distro)) {
     throw new Error(
@@ -63,6 +91,7 @@ export function createWslexecPty(client: WslexecClient, request: WslExecOpenRequ
     {
       distro: request.distro,
       executionId: request.execution.executionGenerationId,
+      scopeKey: request.execution.scopeKey,
       command: launch.command,
       argv: launch.argv,
       cwd: launch.cwd,
@@ -175,6 +204,15 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
   private readonly decoder = new StringDecoder("utf8");
   private readonly pendingInput: Buffer[] = [];
   private pendingInputBytes = 0;
+  /**
+   * v2 absolute stream authority. The scan mirrors the decoder exactly so the
+   * exposed high-water is the byte position through which emitted text is
+   * durably decodable; v1 has no positions and never exposes a commit.
+   */
+  private readonly absolutePositions: boolean;
+  private readonly scanState: Utf8ScanState = utf8ScanInitialState();
+  private outputCursor = 0;
+  private commitHighWaterByte = 0;
   private columns: number;
   private lines: number;
   private flowControl: boolean;
@@ -196,12 +234,13 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
   private exitConfirmedValue = false;
 
   constructor(
-    private readonly client: WslexecClient,
+    private readonly client: WslexecPtyClient,
     private readonly launch: WslexecLaunch,
     options: IWindowsPtyForkOptions,
   ) {
     this.columns = options.cols ?? 80;
     this.lines = options.rows ?? 24;
+    this.absolutePositions = typeof client.streamIdentity === "function";
     this.requestedColumns = this.columns;
     this.requestedRows = this.lines;
     this.flowControl = options.handleFlowControl ?? false;
@@ -241,6 +280,34 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
     this.flowControl = enabled;
   }
 
+  /**
+   * Stream-authority commit position for durable write-back. Exact inside a
+   * synchronous onData listener: the scan runs before the decode in the same
+   * frame, so the returned high-water is precisely the byte position through
+   * which the emitted text is durably decodable. Undefined for v1 streams,
+   * which carry no absolute positions and therefore no durable write-back.
+   */
+  streamCommit():
+    | {
+        executionGenerationId: string;
+        streamGenerationId: string;
+        scopeKey: string;
+        rootId: string;
+        highWaterByte: number;
+      }
+    | undefined {
+    if (!this.absolutePositions) return undefined;
+    const identity = this.client.streamIdentity?.(this.launch.executionId);
+    if (!identity) return undefined;
+    return {
+      executionGenerationId: this.launch.executionId,
+      streamGenerationId: identity.streamGenerationId,
+      scopeKey: this.launch.scopeKey,
+      rootId: identity.rootId,
+      highWaterByte: this.commitHighWaterByte,
+    };
+  }
+
   readonly onData: IPty["onData"] = (listener) => {
     this.dataListeners.add(listener);
     return {
@@ -276,6 +343,7 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
         rows: this.requestedRows,
       },
       (event) => this.onEvent(event),
+      this.absolutePositions ? { readoptHighWater: () => this.commitHighWaterByte } : undefined,
     );
     if (!response.ok) {
       const code = response.error?.code;
@@ -307,7 +375,8 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
     if (this.finished) return;
     switch (event.type) {
       case "output":
-        this.emitBytes(event.data);
+        if (this.absolutePositions) this.acceptAbsoluteOutput(event);
+        else this.emitBytes(event.data);
         return;
       case "exited":
         if (this.exited) return;
@@ -315,6 +384,16 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
         this.closeRequested = true;
         this.pendingInput.length = 0;
         this.pendingInputBytes = 0;
+        if (this.absolutePositions) {
+          // End-of-stream is itself a commit boundary: the flush resolves every
+          // held byte permanently, so the full stream length becomes durable.
+          const tail = this.decoder.end();
+          if (tail) {
+            this.commitHighWaterByte = this.outputCursor;
+            this.scanState.needed = 0;
+            for (const listener of this.dataListeners) listener(tail);
+          }
+        }
         this.exitInfo = {
           ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
           ...(event.signal !== undefined ? { signal: event.signal } : {}),
@@ -328,6 +407,14 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
       case "retirement-unresolved":
         this.onRetirementUnresolved(event.detail);
         return;
+      case "stream-replaced":
+        this.acceptStreamReplacement(event);
+        return;
+      case "fenced":
+        // A newer attach fenced the connection. The client reconnects, but
+        // input sent on the fenced connection is dead-lettered, never replayed.
+        this.emitNotice(`WSL terminal input was discarded by executor fencing: ${event.detail}`);
+        return;
       case "daemon-lost":
         this.daemonLost = true;
         this.fail(
@@ -335,6 +422,69 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
         );
         return;
     }
+  }
+
+  /**
+   * Consume one absolutely-positioned output frame. Positions are
+   * execution-absolute, so a reconnect's replay may overlap bytes already
+   * delivered; overlap is dropped precisely and a gap is refused rather than
+   * silently fabricating continuity.
+   */
+  private acceptAbsoluteOutput(event: { data: Buffer; from?: number; to?: number }): void {
+    const { data, from, to } = event;
+    if (this.exited) {
+      this.fail(new Error("WSL terminal output arrived after the execution exited."));
+      return;
+    }
+    if (
+      from === undefined ||
+      to === undefined ||
+      !Number.isSafeInteger(from) ||
+      !Number.isSafeInteger(to) ||
+      to - from !== data.length
+    ) {
+      this.fail(new Error("WSL terminal output positions are invalid."));
+      return;
+    }
+    if (from > this.outputCursor) {
+      this.fail(
+        new Error(
+          `WSL terminal output continuity gap: expected byte ${this.outputCursor}, received ${from}.`,
+        ),
+      );
+      return;
+    }
+    if (to <= this.outputCursor) return;
+    const start = Math.max(from, this.outputCursor);
+    const bytes = start === from ? data : data.subarray(start - from);
+    const clean = scanUtf8CommitHighWater(bytes, start, this.scanState);
+    if (clean !== -1) this.commitHighWaterByte = clean;
+    this.outputCursor = to;
+    const decoded = this.decoder.write(bytes);
+    if (decoded) for (const listener of this.dataListeners) listener(decoded);
+  }
+
+  /**
+   * Adopt a replacement stream generation. The daemon minted it because its
+   * retention no longer covered the host's position, so every byte between the
+   * old cursor and the new stream's retained origin is permanently gone. The
+   * new generation's accounting starts at that origin: its commit floor is
+   * reported for the new identity immediately, and when the origin lies past
+   * the received cursor the held partial code point is discarded and the cursor
+   * moves to the origin, so the replacement replay is accepted as the
+   * authoritative beginning of the new stream instead of being refused as a
+   * continuity gap. An origin still inside the received range means the replay
+   * overlaps bytes already delivered: the decoder stays put so the preserved
+   * overlap-slicing rules keep applying and no byte is emitted twice.
+   */
+  private acceptStreamReplacement(event: { retainedFrom: number }): void {
+    const origin = event.retainedFrom;
+    this.commitHighWaterByte = Math.max(this.commitHighWaterByte, origin);
+    if (origin <= this.outputCursor) return;
+    // The old stream's held sequence can never complete across the gap.
+    this.decoder.end();
+    this.scanState.needed = 0;
+    this.outputCursor = origin;
   }
 
   private onRetirementUnresolved(detail: string): void {

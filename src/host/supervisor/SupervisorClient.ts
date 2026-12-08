@@ -1161,6 +1161,16 @@ export class SupervisorClient {
     }
   }
 
+  /**
+   * Host-visible WSL execution capability: a staged helper. The wire version
+   * (v1 vs v2 continuity) is negotiated inside the supervisor, so staging is
+   * the only witness this process can check before a launch; a v1 handshake
+   * stays honest through the supervisor's protocol refusal.
+   */
+  private wslExecutionContinuityAvailable(): boolean {
+    return hasStagedWslexecHelper(this.options.wslHelpersDir);
+  }
+
   private executorAuthority(child: ChildProcess): Promise<string | undefined> {
     if (!this.executorEnabledChildren.has(child)) return Promise.resolve(undefined);
     if (this.executorHandshake?.child === child) return this.executorHandshake.promise;
@@ -1682,7 +1692,12 @@ export class SupervisorClient {
       controlledPreparedLaunch !== undefined &&
       process.platform === "win32" &&
       (journalControlledLaunchInWsl
-        ? hasStagedWslexecHelper(this.options.wslHelpersDir)
+        ? // The staged helper is the host-visible wslexec capability witness.
+          // v2 continuity is negotiated supervisor-side (the launcher/daemon
+          // split and attach handshake are invisible to the host), so a v1
+          // handshake still journals the launch and stays honest through the
+          // supervisor's protocol refusal rather than silently unjournaled.
+          this.wslExecutionContinuityAvailable()
         : controlledPreparedLaunch.projectLocation.kind === "windows" &&
           controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl") &&
       controlledPreparedLaunch.presentationMode === "terminal";
