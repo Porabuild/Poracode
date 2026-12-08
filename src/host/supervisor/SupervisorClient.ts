@@ -40,6 +40,7 @@ import {
   type ExecdRecoverySession,
 } from "@/shared/execdControl";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
+import { hasStagedWslexecHelper } from "@/supervisor/wsl/wslexec/binary";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
   IpcProcedurePayload,
@@ -1673,11 +1674,17 @@ export class SupervisorClient {
       !controlledPreparedLaunch?.presentationMode
     )
       throw new Error("Controlled launch requires an explicit presentation mode.");
+    const journalControlledLaunchInWsl =
+      controlledPreparedLaunch !== undefined &&
+      (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
+        controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
     const journalControlledLaunch =
       controlledPreparedLaunch !== undefined &&
       process.platform === "win32" &&
-      controlledPreparedLaunch.projectLocation.kind === "windows" &&
-      controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl" &&
+      (journalControlledLaunchInWsl
+        ? hasStagedWslexecHelper(this.options.wslHelpersDir)
+        : controlledPreparedLaunch.projectLocation.kind === "windows" &&
+          controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl") &&
       controlledPreparedLaunch.presentationMode === "terminal";
     if (
       controlledStart &&
@@ -1689,7 +1696,9 @@ export class SupervisorClient {
     const needsExecutorNegotiation =
       journal &&
       (journal.getExecutorWitness() ||
-        (journalControlledLaunch && this.executorEnabledChildren.has(child))) &&
+        (journalControlledLaunch &&
+          !journalControlledLaunchInWsl &&
+          this.executorEnabledChildren.has(child))) &&
       isLaunch;
     if (
       journal &&

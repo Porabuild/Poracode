@@ -1732,6 +1732,16 @@ name = "poracode-terminal"
 version = "0.1.0"
 
 [[package]]
+name = "poracode-wslexec"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "poracode-wslfs"
 version = "0.1.0"
 dependencies = [

@@ -6,6 +6,7 @@ import { readExecdArtifact } from "@/shared/execdArtifact";
 import { execdResource } from "@/shared/runtimeResourceInventory";
 import { readPtyJobOwnerArtifact } from "@/shared/ptyJobOwnerArtifact";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
+import type { WslExecPtyHost } from "../wsl/wslexec/pty";
 import type { ExecdExecutorService } from "./execdExecutorService";
 import type { TerminalPtyFactory } from "./managedPty";
 import { WindowsPty } from "./windowsPty";
@@ -42,13 +43,29 @@ export function resolveSupervisorExecdPath(assets: PtyAssets = {}): string | und
 export function createSupervisorPtyFactory(
   assets: PtyAssets = {},
   service?: ExecdExecutorService,
+  wslExec?: WslExecPtyHost,
 ): TerminalPtyFactory {
   return (command, args, options, location, controlled, execution) => {
     if (!controlled || process.platform !== "win32") return spawn(command, args, options);
-    if (location.kind === "wsl" || /^(?:wsl|wsl\.exe)$/iu.test(win32.basename(command)))
+    if (location.kind === "wsl" || /^(?:wsl|wsl\.exe)$/iu.test(win32.basename(command))) {
+      // The WSL arm is admitted only when the selected distro can host the
+      // custody daemon. Otherwise the refusal below stays exactly as honest
+      // as it was before the capability existed.
+      if (location.kind === "wsl" && wslExec?.isAvailable(location.distro)) {
+        if (!execution) throw new Error("Executor authority was not established before admission.");
+        return wslExec.openPty({
+          distro: location.distro,
+          command,
+          args,
+          options,
+          execution,
+          linuxPath: location.linuxPath,
+        });
+      }
       throw new Error(
         "Controlled WSL terminal execution cannot yet confirm Linux-child retirement. Use a terminal client in the selected distro, or explicitly select a native provider profile.",
       );
+    }
     if (location.kind !== "windows" || !["x64", "arm64"].includes(process.arch))
       throw new Error(
         "Controlled Windows terminal execution requires a native Windows project and an x64 or arm64 runtime.",

@@ -110,6 +110,7 @@ import { SupervisorSharedSettingsCache } from "./runtime/supervisorSharedSetting
 import { WslBridgeServer } from "./wsl/bridge";
 import { WslBridgeClient } from "./wsl/bridge/client";
 import { WslfsClient, WslfsRoutingClient } from "./wsl/wslfs";
+import { WslexecClient } from "./wsl/wslexec";
 import { resolveWslHelpersDir } from "./wsl/wslDeploy";
 import { resolveWslHostAccess } from "./wsl/hostAccess";
 import { disposeWslStagingService } from "./wsl/staging";
@@ -269,6 +270,7 @@ export class SupervisorRuntime {
 
   private wslBridgeClient: WslBridgeClient | undefined;
   private wslfsClient: WslfsClient | undefined;
+  private wslexecClient: WslexecClient | undefined;
 
   constructor(
     private readonly emit: SupervisorRuntimeEmit,
@@ -480,6 +482,15 @@ export class SupervisorRuntime {
         },
       });
       this.wslfsClient = wslfsClient;
+      // Controlled WSL terminal execution stays gated on a staged helper for
+      // each distro; the client itself is harmless when nothing is staged and
+      // pins a distro unsupported on protocol skew.
+      const wslexecClient = new WslexecClient({
+        onError: (message, error) => {
+          console.warn(`[supervisor] wslexec: ${message}`, error);
+        },
+      });
+      this.wslexecClient = wslexecClient;
       const client = new WslfsRoutingClient(bridge, wslfsClient);
       this.wslBridgeClient = client;
       this.gitService.setWslClient(client);
@@ -604,7 +615,8 @@ export class SupervisorRuntime {
 
     this.threadSessionManager = new ThreadSessionManager({
       emit,
-      createPty: (...args) => createSupervisorPtyFactory({}, this.executorService)(...args),
+      createPty: (...args) =>
+        createSupervisorPtyFactory({}, this.executorService, this.wslexecClient)(...args),
       isDev: this.isDev,
       logsDir: this.logsDir,
       settingsPath: this.settingsPath,
@@ -1529,15 +1541,56 @@ export class SupervisorRuntime {
       () => this.mcpAuthenticationService.dispose(),
       () => this.hexVoiceService.dispose(),
       async () => {
-        this.disposeWindowsPowerShellPreference();
-        this.disposeWslCredentialProjectScope();
-        this.routingOverridePersistence.dispose();
-        this.settingsWriter.dispose();
-        this.usageService.stop();
-        this.mcpProbeService.dispose();
-        this.lspManager.dispose();
-        await this._projectWatcher?.dispose();
-        const ptysExited = await this.threadSessionManager.dispose();
+        // Every disposal below is attempted even when a sibling fails; the
+        // failures are rethrown only after the whole teardown ran, so a bad
+        // step can no longer skip the wslexec/staging/git client retirement.
+        const failures: Error[] = [];
+        const recordFailure = (description: string, error: unknown): void => {
+          console.warn(`[supervisor] ${description}:`, error);
+          failures.push(error instanceof Error ? error : new Error(String(error)));
+        };
+        const attemptSync = (description: string, step: () => void): void => {
+          try {
+            step();
+          } catch (error) {
+            recordFailure(description, error);
+          }
+        };
+        const attempt = async (
+          description: string,
+          step: () => void | Promise<void>,
+        ): Promise<void> => {
+          try {
+            await step();
+          } catch (error) {
+            recordFailure(description, error);
+          }
+        };
+
+        attemptSync("supervisor preference disposal failed", () =>
+          this.disposeWindowsPowerShellPreference(),
+        );
+        attemptSync("WSL credential scope disposal failed", () =>
+          this.disposeWslCredentialProjectScope(),
+        );
+        attemptSync("routing override persistence dispose failed", () =>
+          this.routingOverridePersistence.dispose(),
+        );
+        attemptSync("settings writer dispose failed", () => this.settingsWriter.dispose());
+        attemptSync("usage service stop failed", () => this.usageService.stop());
+        attemptSync("MCP probe service dispose failed", () => this.mcpProbeService.dispose());
+        attemptSync("LSP manager dispose failed", () => this.lspManager.dispose());
+        try {
+          await this._projectWatcher?.dispose();
+        } catch (error) {
+          recordFailure("project watcher dispose failed", error);
+        }
+        let ptysExited = false;
+        try {
+          ptysExited = await this.threadSessionManager.dispose();
+        } catch (error) {
+          recordFailure("thread session manager dispose failed", error);
+        }
         // Subagent custody is owned by the run manager, not the thread session
         // manager: join/retry every child retirement still holding capacity
         // (bounded per child) before reporting shutdown.
@@ -1545,35 +1598,47 @@ export class SupervisorRuntime {
           console.warn("[supervisor] subagent retirement retry failed:", error);
         });
         if (!ptysExited) {
-          throw new Error("Supervisor PTY shutdown was not confirmed before the deadline.");
+          failures.push(
+            new Error("Supervisor PTY shutdown was not confirmed before the deadline."),
+          );
         }
-        await this.executorService.shutdown();
-        this.crossagentMcpIngress.dispose();
-        this.sharedSettingsCache.dispose();
-        await this.cliHookPluginCoordinator.dispose().catch((error) => {
-          console.warn("[supervisor] CLI hook plugin coordinator dispose failed:", error);
-        });
+        await attempt("executor service shutdown failed", () => this.executorService.shutdown());
+        await attempt("crossagent MCP ingress dispose failed", () =>
+          this.crossagentMcpIngress.dispose(),
+        );
+        await attempt("shared settings cache dispose failed", () =>
+          this.sharedSettingsCache.dispose(),
+        );
+        await attempt("CLI hook plugin coordinator dispose failed", () =>
+          this.cliHookPluginCoordinator.dispose(),
+        );
         // Join per-distro staging workers so no isolated filesystem handle
         // outlives the runtime that owned it.
-        await disposeWslStagingService().catch((error) => {
-          console.warn("[supervisor] WSL staging worker dispose failed:", error);
-        });
+        await attempt("WSL staging worker dispose failed", () => disposeWslStagingService());
         // wslfs daemons would exit on stdin EOF anyway; killing them here
         // just makes teardown prompt instead of pipe-latency-dependent.
-        this.wslfsClient?.dispose();
-        await disposeGitExecWorker().catch((error) => {
-          console.warn("[supervisor] Git execution worker dispose failed:", error);
+        await attempt("WSL filesystem client dispose failed", () => this.wslfsClient?.dispose());
+        // wslexec uses stdin EOF as its retirement trigger, so dispose sends
+        // shutdown and closes the channel instead of killing the wrapper.
+        await attempt("WSL execution client dispose failed", () => this.wslexecClient?.dispose());
+        await attempt("Git execution worker dispose failed", () => disposeGitExecWorker());
+        await attempt("native Git helper dispose failed", () => disposeNativeGitHelper());
+        await attempt("provider shutdown failed", async () => {
+          await Promise.all(
+            [...this.adapters.values()].map(async (adapter) => {
+              try {
+                await adapter.shutdown?.();
+              } catch (error) {
+                console.warn("[supervisor] provider shutdown failed:", adapter.kind, error);
+              }
+            }),
+          );
         });
-        disposeNativeGitHelper();
-        await Promise.all(
-          [...this.adapters.values()].map(async (adapter) => {
-            try {
-              await adapter.shutdown?.();
-            } catch (error) {
-              console.warn("[supervisor] provider shutdown failed:", adapter.kind, error);
-            }
-          }),
-        );
+        const [firstFailure] = failures;
+        if (firstFailure && failures.length === 1) throw firstFailure;
+        if (firstFailure) {
+          throw new AggregateError(failures, "Supervisor disposal did not complete cleanly.");
+        }
       },
     ]);
   }

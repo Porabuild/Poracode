@@ -559,3 +559,84 @@ it("uses only the unpacked packaged broker path", () => {
     brokerPath: join(unpacked, "ptyBroker.cjs"),
   });
 });
+
+const wslLocation = {
+  kind: "wsl" as const,
+  distro: "Ubuntu",
+  linuxPath: "/home/u/proj",
+  uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\u\\proj",
+};
+
+it("routes controlled WSL execution to an available distro executor", () => {
+  const f = fixture();
+  const direct = {} as IPty;
+  const openPty = vi.fn<() => IPty>(() => direct);
+  const args = [
+    "-d",
+    "Ubuntu",
+    "--cd",
+    "/home/u/proj",
+    "--exec",
+    "/bin/bash",
+    "-l",
+    "-i",
+    "-c",
+    "x",
+  ];
+  const pty = createSupervisorPtyFactory({ resourcesDirectory: f.resourcesDirectory }, undefined, {
+    isAvailable: (distro) => distro === "Ubuntu",
+    openPty,
+  })("wsl.exe", args, f.options, wslLocation, true, f.execution);
+  expect(pty).toBe(direct);
+  expect(openPty).toHaveBeenCalledExactlyOnceWith({
+    distro: "Ubuntu",
+    command: "wsl.exe",
+    args,
+    options: f.options,
+    execution: f.execution,
+    linuxPath: "/home/u/proj",
+  });
+  expect(spawn).not.toHaveBeenCalled();
+  expect(native).not.toHaveBeenCalled();
+  expect(execd).not.toHaveBeenCalled();
+});
+
+it("keeps the honest WSL refusal when no distro executor is available", () => {
+  const f = fixture();
+  const openPty = vi.fn<() => IPty>(() => ({}) as IPty);
+  const factory = createSupervisorPtyFactory(
+    { resourcesDirectory: f.resourcesDirectory },
+    undefined,
+    { isAvailable: () => false, openPty },
+  );
+  expect(() => factory("wsl.exe", [], f.options, wslLocation, true, f.execution)).toThrow(
+    "Linux-child retirement",
+  );
+  expect(() =>
+    createSupervisorPtyFactory({}, undefined, {
+      isAvailable: () => true,
+      openPty,
+    })("wsl.exe", [], f.options, wslLocation, true),
+  ).toThrow("authority was not established");
+  expect(openPty).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(native).not.toHaveBeenCalled();
+});
+
+it("routes an available distro executor only for a WSL location", () => {
+  const f = fixture();
+  const openPty = vi.fn<() => IPty>(() => ({}) as IPty);
+  const factory = createSupervisorPtyFactory(
+    { resourcesDirectory: f.resourcesDirectory },
+    undefined,
+    {
+      isAvailable: () => true,
+      openPty,
+    },
+  );
+  expect(() => factory("wsl.exe", [], f.options, f.location, true, f.execution)).toThrow(
+    "Linux-child retirement",
+  );
+  expect(openPty).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});

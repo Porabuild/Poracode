@@ -254,3 +254,164 @@ owns routing so failure domains and version negotiation stay explicit.
 - aarch64 musl linker availability on this host (copy git-helper's exact
   mechanism; if it cross-compiles in CI only, document and rely on CI for
   the arm64 artifact).
+
+# W2: distro-local process custody
+
+W2 unblocks controlled WSL terminal execution: the `ptyFactory` refusal
+becomes a capability gate. The binding decisions below rest on three
+primitives empirically proven on the local Ubuntu/systemd WSL2 distro:
+
+1. A `setsid`-detached process **survives** the exit of the wsl.exe session
+   that launched it (reparented, own session leader).
+2. A detached process serving a unix socket **can be re-contacted** by a
+   client spawned through a later, separate wsl.exe session (the W3
+   re-adoption primitive).
+3. A detached process that keeps its inherited stdin pipe open observes
+   **stdin EOF when the launching wsl.exe is killed** — a reliable
+   disconnect watchdog, validated with a forced `Stop-Process`.
+
+## Binding decisions for W2
+
+### 1. A separate focused binary, not a Linux backend of Windows execd
+
+`poracode-wslexec` — musl static, `x86_64` and `aarch64`, staged exactly
+like wslfs. Reusing the Windows execd binary was evaluated and rejected:
+its provisioning hard-requires a Windows named-pipe endpoint shape, its
+custody store schema carries Windows job-object identity columns, and W2
+needs none of the sqlite custody machinery (no re-adoption yet). Because
+W2 keeps no durable executor-side state, the binary has **no C
+dependencies** — `libc` FFI only — so the rust-lld musl cross-build from
+any host (the prepare-wslfs mechanism) keeps working. The protocol and
+semantics deliberately mirror the execd architecture (generations,
+fencing, bounded disconnect) so W3 can grow toward v4 parity without
+reinvention; the code is new.
+
+### 2. Disconnect means retire — never orphan
+
+W2 ships no reconnection. Therefore the executor must never leave a live
+execution behind: an orphaned Linux process group with no way back is
+exactly the bug the factory refusal exists to prevent. The executor
+spawns through `wsl.exe` and must escape the relay session before doing
+anything else — but the relay makes its payload a process-group leader,
+so a bare `setsid()` fails with EPERM (discovered in review: the
+swallowed failure let the daemon die with the session teardown, and a
+double-forked grandchild verifiably survived a force-killed `wsl.exe`).
+The executor therefore forks before touching stdio or spawning threads:
+the parent stays alive as a sacrificial anchor (the session lifetime is
+bound to the direct child `wsl.exe` launched — its exit would tear the
+session down instantly) while the child calls `setsid()` and hard-fails
+if that or the subreaper setup fails, because serving without them is
+dishonest custody. The inherited stdin/stdout pipes remain the control
+channel throughout. A watchdog thread reading stdin treats EOF — or any
+unframed garbage — as host death: it retires every live execution
+(SIGKILL subtree + reap + proof) and exits. This is the same
+bounded-custody shape as Windows execd's orphan handling, with the bound
+set to zero because re-adoption does not exist yet.
+
+### 3. Honest custody: subreaper + process groups + reaping proof
+
+Linux process groups are escapable — a grandchild can `setsid` itself out
+of the group — so group identity alone is not custody. The executor calls
+`PR_SET_CHILD_SUBREAPER` at startup: every orphaned descendant of any
+execution reparents to the executor instead of init, keeping the whole
+subtree enumerable and waitable. Custody per execution:
+
+- The child is spawned on its posix pty as a **session leader** of a new
+  session (`setsid` in the child pre-exec, `TIOCSCTTY` for the pty), so
+  its process group id equals its pid and job-control semantics are real.
+- Kill escalation mirrors interactive expectations: `SIGINT`/`SIGTERM` to
+  the foreground process group first on polite close, `SIGKILL` to every
+  pid in the execution's descendant set (enumerated through
+  `/proc` scanning confined to the executor's own subreaper family plus
+  the negative process group) on forced retirement.
+- Retirement is **proven**, not assumed: after SIGKILL, the executor
+  reaps every reparented descendant through `waitpid` and verifies no
+  surviving member of the descendant set exists (`kill(pid, 0)` ESRCH for
+  each, bounded recheck loop). Only then does it report `retired`.
+  Retirement failure is reported honestly as `retirement-unresolved` —
+  never a lie — matching the contract's honesty-over-availability rule.
+
+### 4. posix ptys without C dependencies
+
+`/dev/ptmx` opened with `O_RDWR|O_NOCTTY|O_CLOEXEC`; pty number and
+unlock through `TIOCGPTN`/`TIOCSPTLCK` ioctls (musl supports both; no
+`grantpt`/`ptsname` libc helpers needed). The slave path is
+`/dev/pts/<n>`. Winsize through `TIOCSWINSZ`; initial size comes from the
+spawn request. No `fork` — the executor is multi-threaded, so spawning
+uses `posix_spawn` with explicit file actions and attributes where they
+suffice, falling back to a careful fork/exec only for the setsid +
+controlling-terminal sequence if posix_spawn proves insufficient.
+(Output streaming detail: terminal output is binary; frames carry it
+base64-encoded exactly like wslfs file contents.)
+
+### 5. Protocol v1: versioned NDJSON over stdio, mirroring wslfs
+
+Same framing discipline as wslfs and the bridge: `--hello` prints the
+version line (`helper`, `helperVersion`, `protocolVersion` 1, `platform`,
+`arch`); then one request/response per line. Requests:
+`spawn` (command, argv, cwd, env, cols, rows) → `spawned` with execution
+id; `input` (execution id, base64 bytes); `resize` (cols, rows);
+`close` (execution id, polite|force); `shutdown`. Events the daemon emits
+unsolicited per execution: `output` (base64), `exited` (exit code or
+signal), `retired` (proof summary) or `retirement-unresolved`.
+Backpressure: if the stdout channel blocks, the executor suspends pty
+reads — the child blocks on a full pty exactly as against a slow
+terminal; nothing is ever silently dropped. There is no per-execution
+output retention beyond kernel buffers in W2: durability is W3, and the
+host renders what it receives live.
+
+### 6. TypeScript integration: the three gates grow WSL arms
+
+- A per-distro `WslExecdClient` in `src/supervisor/wsl/wslexec/` modeled
+  on `wslfs/client.ts`: lazy spawn, staging through the existing deploy
+  pipeline, arch selection, protocol-version pinning, daemon death →
+  honest error (never silent retry into a half-state).
+- `ptyFactory`'s WSL refusal becomes a capability gate: when a compatible
+  in-distro executor is available, controlled WSL terminal execution
+  routes to it; otherwise it keeps refusing with the same honesty.
+- The journal gate (`SupervisorClient.ts`) and the execution-authority
+  surface grow the WSL arm in the same change. Shell tabs stay
+  uncontrolled (`startShell` hardcodes `controlled: false`) — W2's
+  consumer is the controlled agent-terminal path only; expanding to
+  shell tabs is a product decision outside this slice.
+- The supervisor-side executor service is a sibling implementation of
+  the Windows execd service's interface subset (open/input/resize/close/
+  exit), so consumers of controlled execution observe one contract.
+
+### 7. Staging and versioning follow the established invariants
+
+`scripts/prepare-wslexec.mjs` mirrors prepare-wslfs (rust-lld cross-build,
+both arches, gitignored resources, chained into the wsl-helpers prepare).
+The versioning inventory gains the wslexec row in the same commit; the
+protocol version is independent of both wslfs and Windows execd.
+
+## Test and fixture matrix for W2
+
+1. **Rust unit/integration tests** (`#![cfg(target_os = "linux")]`, run
+   inside the real Ubuntu distro through the crate-copy harness): pty
+   spawn+echo round-trip; resize propagation; exit-code reporting for
+   exit 0/exit 42/signal death; polite close of a shell that exits;
+   forced kill of `sleep`-style stubborn execution; **the escape matrix**
+   — a child that double-forks, setsids, and detaches still gets killed
+   and reaped (subreaper proof); retirement proof reported only after the
+   descendant set is verifiably empty; stdin-EOF watchdog retires all
+   executions then exits.
+2. **End-to-end smoke inside Ubuntu**: real binary over real stdio,
+   scripted battery mirroring the wslfs smoke.
+3. **Real-chain probe from Windows**: spawn through real `wsl.exe`,
+   verify spawn/output/exit/kill and the watchdog behavior when wsl.exe
+   is force-killed (the probe-3 shape, driven through the real daemon).
+4. **TypeScript unit tests** with fake children: client lifecycle
+   (lazy spawn, id correlation, death honesty), gate behavior (capable →
+   route, incapable → refuse), no regression in the existing WSL suites.
+
+## Explicit non-goals for W2
+
+- No re-adoption, inventory, lease renewal, output retention/ack,
+  collect-final, or durable executor-side state — all W3.
+- No unix socket listener (W3 re-attach primitive, already validated).
+- No migration of ACP shell-tool terminals or `/v1/process/exec` onto
+  this custody (they have their own lifecycle honesty; unifying them is
+  a later consolidation decision).
+- No shell-tab custody (`startShell` stays uncontrolled).
+- No macOS/host-Linux application — WSL distros only.
