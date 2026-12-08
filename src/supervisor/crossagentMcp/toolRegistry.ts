@@ -41,6 +41,7 @@ import {
 } from "./toolResult";
 import { parseRunIds, parseSpawnRequests, readRuntimeVariant } from "./toolRequests";
 import { crewListDescription } from "./crewRoles";
+import { CREW_INSTRUCTIONS_ABSENT_TEXT, crewSetBriefText } from "./crewBrief";
 import { resolveSelectionArgs, spawnAgent } from "./toolSpawn";
 import { dispatchWorkflow } from "./toolWorkflow";
 import { steerAgent } from "./toolSteer";
@@ -64,13 +65,27 @@ const TOOL_SETUP_INSTRUCTIONS = [
   "Resolve crossagents-qualified tool names and only needed schemas together. Reuse loaded instructions and batch independent setup.",
   "Known selections can spawn directly; use get_agent for missing model details and list_agents only when the provider is unknown.",
 ];
+const CREW_INSTRUCTIONS_INSTRUCTION =
+  "If this thread has a crew, crew_instructions returns the current roster and delegation rules; call it before delegating.";
 
-/** Keep bootstrap small: some clients repeat initialize instructions in every tool description. */
-export const CROSSAGENT_MCP_INSTRUCTIONS_BASE = [
+const CROSSAGENT_MCP_INSTRUCTIONS_CORE = [
   AUTHORIZATION_INSTRUCTION,
   CORE_SKILL_INSTRUCTION,
   ...TOOL_SETUP_INSTRUCTIONS,
+];
+
+/** Keep bootstrap small: some clients repeat initialize instructions in every tool description. */
+export const CROSSAGENT_MCP_INSTRUCTIONS_BASE = [
+  ...CROSSAGENT_MCP_INSTRUCTIONS_CORE,
+  CREW_INSTRUCTIONS_INSTRUCTION,
 ].join(" ");
+
+/**
+ * The same bootstrap without the crew_instructions pointer, for a connection
+ * whose tool policy disables it: initialize must not advertise a filtered tool.
+ */
+export const CROSSAGENT_MCP_INSTRUCTIONS_BASE_WITHOUT_CREW_INSTRUCTIONS =
+  CROSSAGENT_MCP_INSTRUCTIONS_CORE.join(" ");
 
 /**
  * Crew threads carry their own delegation playbook in the crew brief, so the
@@ -83,11 +98,13 @@ export const CROSSAGENT_MCP_CREW_INSTRUCTIONS_BASE = [
 
 export function buildSubagentInstructions(
   routingGuide?: string,
-  options?: { crew?: boolean },
+  options?: { crew?: boolean; crewInstructions?: boolean },
 ): string {
   const base = options?.crew
     ? CROSSAGENT_MCP_CREW_INSTRUCTIONS_BASE
-    : CROSSAGENT_MCP_INSTRUCTIONS_BASE;
+    : options?.crewInstructions === false
+      ? CROSSAGENT_MCP_INSTRUCTIONS_BASE_WITHOUT_CREW_INSTRUCTIONS
+      : CROSSAGENT_MCP_INSTRUCTIONS_BASE;
   const guide = routingGuide?.trim();
   return guide ? `${base}\n\n${guide}` : base;
 }
@@ -298,6 +315,12 @@ const RAW_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "crew_instructions",
+    description:
+      "Return this thread's current crew roster, each role's purpose, and the full delegation rules, resolved at call time. Call it before the first delegation of a session, when unsure of the current roster, after any crew change, and when a spawn is refused or a role seems missing.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "spawn_agent",
     description:
       "Call only after the user explicitly asked to delegate in this thread; never spawn before it. Spawns one task or parallel tasks=[...] and waits by default (background=true returns run_id). With tasks=[...], root provider/model/reasoning/fast/permissions/role/user_requested are batch defaults. This also applies to runtimeVariant.",
@@ -465,6 +488,7 @@ const RAW_TOOLS: ToolSpec[] = [
 const READ_ONLY_TOOL_NAMES = new Set([
   "list_agents",
   "get_agent",
+  "crew_instructions",
   "list_routing_preferences",
   "wait_for_agent",
   "get_status",
@@ -859,6 +883,19 @@ export async function dispatchTool(
               ...(runtimeVariants ? { runtimeVariants } : {}),
             })
           : errorResult(`Unknown model value for ${id}: ${args.model}`);
+      }
+      case "crew_instructions": {
+        // Resolve the binding on every call: crews can change mid-session and
+        // the tool result is not bound by the initialize footprint.
+        const crew = ctx.getCrew?.();
+        return {
+          content: [
+            {
+              type: "text",
+              text: crew ? crewSetBriefText(crew) : CREW_INSTRUCTIONS_ABSENT_TEXT,
+            },
+          ],
+        };
       }
       case "list_routing_preferences":
         return ctx.listRoutingOverrides

@@ -477,6 +477,27 @@ describe("structured turn crew edit nudge", () => {
     ).toEqual({});
   });
 
+  it("keeps a reminder re-set by an edit made after the prompt was built", () => {
+    const target = leadTarget({ crewLeadEditedFiles: true, crewLeadEditGeneration: 1 });
+    const options = structuredTurnTextOptions(target, {
+      prompt: "next",
+      config: { model: "m", crew },
+    });
+    expect(options.turnContext).toBe(nudge);
+
+    // The provider admits the prompt only after its whole turn returns, so a
+    // lead edit made while that turn ran re-sets the flag after this build.
+    target.crewLeadEditedFiles = true;
+    target.crewLeadEditGeneration = 2;
+    options.onPromptSubmitted?.();
+
+    expect(target.crewLeadEditedFiles).toBe(true);
+    expect(
+      structuredTurnTextOptions(target, { prompt: "again", config: { model: "m", crew } })
+        .turnContext,
+    ).toBe(nudge);
+  });
+
   it("adds nothing when the lead did not edit files", () => {
     expect(
       structuredTurnTextOptions(leadTarget(), { prompt: "next", config: { model: "m", crew } }),

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { messageItemPayloadSchema } from "@/shared/contracts";
+import { crewFingerprint, threadCrewBinding, type ThreadCrewBinding } from "@/shared/crew";
 import type { SupervisorEvent } from "@/shared/ipc";
+import type { StructuredSessionHandle } from "../../agents/base";
 import type { SessionRuntime } from "../sessionTypes";
 import { StructuredTurnQueue, type StructuredTurnQueueContext } from "./structuredTurnQueue";
 import { createFollowUpQueueHarness } from "../threadSessionManager.followUpQueueTestHarness";
@@ -278,5 +280,49 @@ describe("StructuredTurnQueue automatic prompts", () => {
       h.finish();
       await h.manager.dispose();
     }
+  });
+});
+
+describe("StructuredTurnQueue queued launch prompts", () => {
+  it("applies the session's crew brief to a launch prompt queued until the agent was ready", () => {
+    const emit = vi.fn<StructuredTurnQueueContext["emit"]>();
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async () => undefined,
+    );
+    const crew: ThreadCrewBinding = {
+      version: 1,
+      name: "Ship crew",
+      policy: "crew-only",
+      roles: [
+        { id: "sidekick", label: "Sidekick", selection: { agentKind: "codex", model: "gpt-5.5" } },
+      ],
+    };
+    const session = {
+      threadId: "queued-launch",
+      instanceId: "queued-launch-instance",
+      presentationMode: "gui",
+      config: { model: "fixture-model", crew },
+      pendingLaunchPrompt: "Delegate the implementation",
+      mcpLaunchSnapshot: { mcpServers: [], disabledBuiltInMcpServerIds: [] },
+      adapter: { capabilities: { presentationMode: "gui", mcpScope: { gui: "launch" } } },
+      crossagentsMcpAttached: true,
+      crossagentsMcpAvailable: true,
+      structuredSession: { startTurn },
+    } as unknown as SessionRuntime;
+    const queue = createQueue(emit);
+
+    queue.startQueuedLaunchPrompt(session);
+
+    expect(session.pendingLaunchPrompt).toBeUndefined();
+    expect(startTurn).toHaveBeenCalledTimes(1);
+    expect(startTurn.mock.calls[0]?.[0]).toBe("Delegate the implementation");
+    const options = startTurn.mock.calls[0]?.[3];
+    expect(options?.inlineInstructions).toContain(
+      '[crew] The user gave this thread a Poracode crew named "Ship crew"',
+    );
+    // The brief is recorded only once the provider admits the queued prompt.
+    expect(session.crewBriefDelivered).toBeUndefined();
+    options?.onPromptSubmitted?.();
+    expect(session.crewBriefDelivered).toBe(crewFingerprint(threadCrewBinding({ crew })));
   });
 });

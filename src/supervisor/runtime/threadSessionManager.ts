@@ -392,6 +392,10 @@ export class ThreadSessionManager {
         this.followUpQueue.hasPendingInput(threadId) ||
         this.steerCoordinator.hasPendingSteerAdmission(threadId),
       otherWorkingSessions: (session) => countOtherWorkingSessions(this.sessions.values(), session),
+      onReminder: (event) => {
+        if (!process.env.PORACODE_CREW_DEBUG) return;
+        console.error(`[crew-lead-reminder] ${JSON.stringify(event)}`);
+      },
       ...(memberRunActivity ? { memberRunActivity } : {}),
       ...(readDirtySetSnapshot ? { readDirtySetSnapshot } : {}),
     });

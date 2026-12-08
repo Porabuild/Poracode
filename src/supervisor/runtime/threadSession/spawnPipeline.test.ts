@@ -13,7 +13,12 @@ const resolveAgentProjectLocation = vi.hoisted(() =>
 vi.mock("../../agents/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/base")>()),
   resolveAgentProjectLocation,
+  primeProjectShellEnv: vi.fn<(path: string) => Promise<Record<string, string> | undefined>>(
+    async () => undefined,
+  ),
 }));
+import type { AgentAdapter, StructuredSessionHandle } from "../../agents/base";
+import type { SessionRuntime } from "../sessionTypes";
 import {
   applyCrewCrossagentMcpFlag,
   applyAgentSettingsMcpFlags,
@@ -21,6 +26,7 @@ import {
   effectiveLaunchConfig,
   resolveThreadExecution,
   SpawnPipeline,
+  type SpawnPipelineContext,
   usesProviderSessionCrossagentRouting,
   workspaceLaunchConfig,
 } from "./spawnPipeline";
@@ -546,5 +552,214 @@ describe("composeResolvedMcpServers", () => {
     expect(servers[0]!.directTransport).toBeUndefined();
     for (const builtIn of servers.slice(1))
       expect(builtIn.directTransport).toEqual(builtIn.transport);
+  });
+});
+
+describe("startThreadInner initial dispatch", () => {
+  /** Only provider transport is absent; the pipeline, its argv prep, and the catch run for real. */
+  function terminalDispatchAdapter(
+    startTurn: NonNullable<StructuredSessionHandle["startTurn"]>,
+  ): AgentAdapter {
+    const handle: StructuredSessionHandle = {
+      launchOptions: {},
+      activate: async () => undefined,
+      openThread: async () => "provider-thread",
+      startTurn,
+      setListener: () => undefined,
+      dispose: async () => undefined,
+    };
+    return {
+      kind: "fixture-agent",
+      label: "fixture-agent",
+      binary: "fixture-agent",
+      capabilities: {
+        models: [],
+        efforts: [],
+        modelEfforts: {},
+        modes: [],
+        approvalPolicies: [],
+        sandboxModes: [],
+        supportsResume: true,
+        supportsDirectInput: true,
+        liveInputMode: "server",
+        presentationMode: "terminal",
+        presentationModes: ["terminal"],
+        settingDefs: [],
+      },
+      buildLaunchArgv: async () => ({ binary: "fixture-agent", args: [] }),
+      createStructuredSession: async () => handle,
+    } as unknown as AgentAdapter;
+  }
+
+  function contextFor(adapter: AgentAdapter, options: { deleteOnClose?: boolean } = {}) {
+    const sessions = new Map<string, SessionRuntime>();
+    const failStructuredSession = vi.fn<(session: SessionRuntime, error: unknown) => void>();
+    const ctx = {
+      options: {
+        adapters: new Map([[adapter.kind, adapter]]),
+        emit: vi.fn<() => void>(),
+        readDisableCliHookPlugin: () => false,
+      },
+      sessions,
+      pendingStartInterrupts: new Set<string>(),
+      pendingStartAborts: new Set<string>(),
+      // A real close retires the predecessor before the replacement publishes.
+      closeThread: async (payload: { threadId: string }) => {
+        if (options.deleteOnClose) sessions.delete(payload.threadId);
+      },
+      failStructuredSession,
+      isCurrentSession: (session: SessionRuntime) => sessions.get(session.threadId) === session,
+      resolveAgentSettings: () => ({}),
+      cliHookPlugin: {
+        resolveCliHookPluginExtras: async () => ({ extraArgs: [], env: {} }),
+      },
+      retirement: { abandonLease: async () => undefined },
+    } as unknown as SpawnPipelineContext;
+    return { ctx, sessions, failStructuredSession };
+  }
+
+  function publishSpawnedSession(pipeline: SpawnPipeline, sessions: Map<string, SessionRuntime>) {
+    vi.spyOn(pipeline, "spawnThread").mockImplementation((input) => {
+      const session = {
+        threadId: input.threadId,
+        crewLeadEditedFiles: input.crewLeadEditedFiles,
+      } as unknown as SessionRuntime;
+      sessions.set(input.threadId, session);
+      return session;
+    });
+  }
+
+  it("restores the predecessor's owed reminder when the initial dispatch fails", async () => {
+    let rejectDispatch!: (error: Error) => void;
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectDispatch = reject;
+        }),
+    );
+    const adapter = terminalDispatchAdapter(startTurn);
+    const { ctx, sessions, failStructuredSession } = contextFor(adapter, { deleteOnClose: true });
+    const threadId = "thread-dispatch-failure";
+    const predecessor = {
+      threadId,
+      crewLeadEditedFiles: true,
+    } as unknown as SessionRuntime;
+    sessions.set(threadId, predecessor);
+
+    const pipeline = new SpawnPipeline(ctx);
+    publishSpawnedSession(pipeline, sessions);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await pipeline.startThreadInner({
+        threadId,
+        projectLocation: { kind: "posix", path: "/repo" },
+        agentKind: adapter.kind,
+        config: { model: "fixture-model" },
+        prompt: "hello",
+        initialSize: { cols: 80, rows: 24 },
+        presentationMode: "terminal",
+      });
+
+      // The dispatch-owned first turn is still in flight, so the spawned
+      // session holds the reminder until the provider admits that prompt.
+      const dispatched = sessions.get(threadId)!;
+      expect(dispatched).not.toBe(predecessor);
+      expect(dispatched.crewLeadEditedFiles).toBe(true);
+
+      // The provider refuses the prompt before admission: the reminder must
+      // still be owed for the session's next prompt.
+      rejectDispatch(new Error("dispatch refused before admission"));
+      await vi.waitFor(() => expect(sessions.get(threadId)?.crewLeadEditedFiles).toBe(true));
+      expect(failStructuredSession).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("keeps the owed reminder when dispatch rejects before the session is published", async () => {
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => {
+      throw new Error("dispatch refused before publication");
+    });
+    const adapter = terminalDispatchAdapter(startTurn);
+    const { ctx, sessions } = contextFor(adapter, { deleteOnClose: true });
+    const threadId = "thread-dispatch-early-failure";
+    const predecessor = {
+      threadId,
+      crewLeadEditedFiles: true,
+    } as unknown as SessionRuntime;
+    sessions.set(threadId, predecessor);
+
+    const pipeline = new SpawnPipeline(ctx);
+    publishSpawnedSession(pipeline, sessions);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await pipeline.startThreadInner({
+        threadId,
+        projectLocation: { kind: "posix", path: "/repo" },
+        agentKind: adapter.kind,
+        config: { model: "fixture-model" },
+        prompt: "hello",
+        initialSize: { cols: 80, rows: 24 },
+        presentationMode: "terminal",
+      });
+
+      // The rejection landed while the predecessor was already retired and the
+      // replacement not yet published. The reminder must survive publication.
+      const dispatched = sessions.get(threadId)!;
+      expect(dispatched).not.toBe(predecessor);
+      expect(dispatched.crewLeadEditedFiles).toBe(true);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("does not restore a reminder the published dispatch already admitted", async () => {
+    let admit!: () => void;
+    let rejectDispatch!: (error: Error) => void;
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      (_prompt, _config, _segments, startOptions) => {
+        admit = () => startOptions?.onPromptSubmitted?.();
+        return new Promise<void>((_resolve, reject) => {
+          rejectDispatch = reject;
+        });
+      },
+    );
+    const adapter = terminalDispatchAdapter(startTurn);
+    const { ctx, sessions, failStructuredSession } = contextFor(adapter, { deleteOnClose: true });
+    const threadId = "thread-dispatch-admitted-failure";
+    const predecessor = {
+      threadId,
+      crewLeadEditedFiles: true,
+    } as unknown as SessionRuntime;
+    sessions.set(threadId, predecessor);
+
+    const pipeline = new SpawnPipeline(ctx);
+    publishSpawnedSession(pipeline, sessions);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const start = pipeline.startThreadInner({
+        threadId,
+        projectLocation: { kind: "posix", path: "/repo" },
+        agentKind: adapter.kind,
+        config: { model: "fixture-model" },
+        prompt: "hello",
+        initialSize: { cols: 80, rows: 24 },
+        presentationMode: "terminal",
+      });
+      await vi.waitFor(() => {
+        expect(sessions.get(threadId)).toBeDefined();
+        expect(sessions.get(threadId)).not.toBe(predecessor);
+      });
+
+      // The provider admitted the prompt, then the turn failed later. The
+      // admitted reminder must not be delivered a second time.
+      admit();
+      rejectDispatch(new Error("dispatch failed after admission"));
+      await start;
+      await vi.waitFor(() => expect(failStructuredSession).toHaveBeenCalledTimes(1));
+      expect(sessions.get(threadId)?.crewLeadEditedFiles).toBeUndefined();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });
