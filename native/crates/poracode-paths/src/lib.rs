@@ -219,6 +219,25 @@ impl ContainedRoot {
         Ok(ContainedDir { inner })
     }
 
+    /// Open a regular file for reading, following links that resolve
+    /// inside the root. Escaping links refuse; this is the race-free
+    /// equivalent of the realpath-and-read pattern because the link chain
+    /// resolves through handles, not strings.
+    pub fn open_file_follow_contained(
+        &self,
+        relative: &Path,
+    ) -> Result<std::fs::File, ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.open_file_follow_contained(&components)
+    }
+
+    /// Metadata of the target examined as itself: the final component is
+    /// never followed, so a link reports its own link metadata.
+    pub fn stat_no_follow(&self, relative: &Path) -> Result<std::fs::Metadata, ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.stat_no_follow(&components)
+    }
+
     /// Open the root itself as a contained directory.
     pub fn root_dir(&self) -> Result<ContainedDir, ContainmentError> {
         let inner = self.inner.open_root_dir()?;
@@ -307,6 +326,11 @@ impl ContainedDir {
         validate_component(name)?;
         let inner = self.inner.open_child_dir(name, policy)?;
         Ok(ContainedDir { inner })
+    }
+
+    /// Metadata of this directory, taken from the pinned handle.
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.inner.dir_metadata()
     }
 
     /// Open a child regular file by a single component name. Links are

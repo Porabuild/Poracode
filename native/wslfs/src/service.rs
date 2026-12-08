@@ -1,0 +1,340 @@
+//! Filesystem verb implementations. Every operation resolves through
+//! poracode-paths inside the distro namespace; no operation ever validates
+//! by canonicalize-and-prefix.
+
+use std::io::{Read as _, Write as _};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use poracode_paths::{ContainedRoot, ContainmentError, LinkPolicy, Refusal};
+use serde_json::{Value, json};
+
+use crate::protocol::FsRequest;
+
+pub struct WslfsService;
+
+pub struct VerbError {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl VerbError {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+fn errno_of(err: &ContainmentError) -> Option<i32> {
+    match err {
+        ContainmentError::Io(io) => io.raw_os_error(),
+        ContainmentError::Refused(_) => None,
+    }
+}
+
+fn map_error(err: ContainmentError) -> VerbError {
+    match &err {
+        ContainmentError::Refused(refusal) => match refusal {
+            Refusal::EscapesRoot | Refusal::NotRelative => {
+                VerbError::new(403, "ESCAPE", err.to_string())
+            }
+            Refusal::ReparsePoint | Refusal::DepthLimit => {
+                VerbError::new(403, "ELOOP", err.to_string())
+            }
+            Refusal::WrongKind => VerbError::new(400, "EKIND", err.to_string()),
+            _ => VerbError::new(400, "EINVAL", err.to_string()),
+        },
+        ContainmentError::Io(io) => match io.raw_os_error() {
+            Some(2) => VerbError::new(404, "ENOENT", err.to_string()),
+            Some(17) => VerbError::new(409, "EEXIST", err.to_string()),
+            Some(20) => VerbError::new(400, "ENOTDIR", err.to_string()),
+            Some(21) => VerbError::new(400, "EISDIR", err.to_string()),
+            Some(39) | Some(40) => VerbError::new(403, "ELOOP", err.to_string()),
+            _ => VerbError::new(500, "EIO", err.to_string()),
+        },
+    }
+}
+
+fn open_root(req: &FsRequest) -> Result<ContainedRoot, VerbError> {
+    let root = req
+        .project_root
+        .as_deref()
+        .ok_or_else(|| VerbError::new(400, "EINVAL", "missing projectRoot"))?;
+    if !root.starts_with('/') {
+        return Err(VerbError::new(
+            400,
+            "EINVAL",
+            "projectRoot must be absolute",
+        ));
+    }
+    ContainedRoot::open(Path::new(root))
+        .map_err(|e| VerbError::new(400, "EINVAL", format!("cannot open project root: {e}")))
+}
+
+fn rel(req: &FsRequest) -> Result<&Path, VerbError> {
+    let path = req
+        .path
+        .as_deref()
+        .ok_or_else(|| VerbError::new(400, "EINVAL", "missing path"))?;
+    Ok(Path::new(path))
+}
+
+fn mtime_ms(metadata: &std::fs::Metadata) -> f64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as f64 * 1000.0 + f64::from(d.subsec_nanos()) / 1e6)
+        .unwrap_or(0.0)
+}
+
+fn decode_content(req: &FsRequest) -> Result<Vec<u8>, VerbError> {
+    use base64::Engine as _;
+    let b64 = req
+        .content_base64
+        .as_deref()
+        .ok_or_else(|| VerbError::new(400, "EINVAL", "missing contentBase64"))?;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| VerbError::new(400, "EINVAL", format!("invalid base64: {e}")))
+}
+
+fn io_err(e: std::io::Error) -> VerbError {
+    map_error(ContainmentError::Io(e))
+}
+
+impl WslfsService {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn handle(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        match req.kind.as_str() {
+            "read" => self.read(req),
+            "write" => self.write(req),
+            "writeNew" => self.write_new(req),
+            "mkdir" => self.mkdir(req),
+            "rm" => self.rm(req),
+            "rename" => self.rename(req),
+            "stat" => self.stat(req),
+            "readdir" => self.readdir(req),
+            "home" => self.home(),
+            other => Err(VerbError::new(
+                400,
+                "EUNIMPLEMENTED",
+                format!("unsupported verb: {other}"),
+            )),
+        }
+    }
+
+    fn home(&self) -> Result<Value, VerbError> {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        Ok(json!({ "home": home }))
+    }
+
+    fn read(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let mut file = root
+            .open_file_follow_contained(rel(req)?)
+            .map_err(map_error)?;
+        let metadata = file.metadata().map_err(io_err)?;
+        let size = metadata.len();
+        if let Some(max) = req.max_bytes
+            && size > max {
+                return Ok(json!({ "tooLarge": true, "size": size }));
+            }
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).map_err(io_err)?;
+        use base64::Engine as _;
+        Ok(json!({
+            "contentBase64": base64::engine::general_purpose::STANDARD.encode(&buf),
+            "size": buf.len(),
+            "mtimeMs": mtime_ms(&metadata),
+        }))
+    }
+
+    fn write(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let content = decode_content(req)?;
+        let mut file = root.open_file_write(rel(req)?).map_err(map_error)?;
+        let before = file.metadata().map_err(io_err)?;
+        if before.is_dir() {
+            return Err(VerbError::new(400, "EISDIR", "target is a directory"));
+        }
+        if let Some(expected) = req.expected_mtime_ms {
+            let actual = mtime_ms(&before);
+            if (actual - expected).abs() > 1.0 {
+                return Err(VerbError::new(
+                    409,
+                    "EMTIME",
+                    format!("mtime mismatch: expected {expected}, actual {actual}"),
+                ));
+            }
+        }
+        file.write_all(&content).map_err(io_err)?;
+        file.set_len(content.len() as u64).map_err(io_err)?;
+        let after = file.metadata().map_err(io_err)?;
+        Ok(json!({ "mtimeMs": mtime_ms(&after), "size": after.len() }))
+    }
+
+    fn write_new(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let content = decode_content(req)?;
+        let mut file = root.create_file_new(rel(req)?).map_err(map_error)?;
+        file.write_all(&content).map_err(io_err)?;
+        let after = file.metadata().map_err(io_err)?;
+        Ok(json!({ "mtimeMs": mtime_ms(&after), "size": after.len() }))
+    }
+
+    fn mkdir(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        root.create_dir(rel(req)?, req.recursive.unwrap_or(false))
+            .map_err(map_error)?;
+        Ok(json!({}))
+    }
+
+    fn rm(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let path = rel(req)?;
+        if path.as_os_str().is_empty() {
+            return Err(VerbError::new(
+                400,
+                "EINVAL",
+                "refusing to remove the project root",
+            ));
+        }
+        let force = req.force.unwrap_or(false);
+        let recursive = req.recursive.unwrap_or(false);
+        // Classify the target: a directory opens as a directory; anything
+        // else removable is unlinked. Probes go through the reject walk, so
+        // a link at the target fails both probes and surfaces its refusal.
+        match root.open_dir(path, LinkPolicy::Reject) {
+            Ok(_) => {
+                if recursive {
+                    root.remove_dir_all(path).map_err(map_error)?;
+                } else {
+                    root.remove_dir(path).map_err(map_error)?;
+                }
+            }
+            Err(dir_err) => match root.remove_file(path) {
+                Ok(()) => {}
+                Err(file_err) => {
+                    if force && errno_of(&file_err) == Some(2) {
+                        return Ok(json!({}));
+                    }
+                    if errno_of(&dir_err) == Some(2) && errno_of(&file_err) == Some(2) {
+                        return Err(map_error(file_err));
+                    }
+                    return Err(map_error(file_err));
+                }
+            },
+        }
+        Ok(json!({}))
+    }
+
+    fn rename(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let from = req
+            .from
+            .as_deref()
+            .ok_or_else(|| VerbError::new(400, "EINVAL", "missing from"))?;
+        let to = req
+            .to
+            .as_deref()
+            .ok_or_else(|| VerbError::new(400, "EINVAL", "missing to"))?;
+        if from.is_empty() || to.is_empty() {
+            return Err(VerbError::new(
+                400,
+                "EINVAL",
+                "rename endpoints cannot be the root",
+            ));
+        }
+        root.rename(Path::new(from), Path::new(to))
+            .map_err(map_error)?;
+        Ok(json!({}))
+    }
+
+    fn stat(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let path = rel(req)?;
+        if req.follow.unwrap_or(true) {
+            // Follow contained links: file first, then directory.
+            if let Ok(file) = root.open_file_follow_contained(path) {
+                let md = file.metadata().map_err(io_err)?;
+                return Ok(stat_value(&md, false));
+            }
+            match root.open_dir(path, LinkPolicy::FollowContained) {
+                Ok(dir) => {
+                    let md = dir.metadata().map_err(io_err)?;
+                    return Ok(stat_value(&md, false));
+                }
+                Err(err) => {
+                    if errno_of(&err) == Some(2) {
+                        return Ok(json!({ "exists": false }));
+                    }
+                    if matches!(err, ContainmentError::Refused(Refusal::EscapesRoot)) {
+                        return Ok(json!({ "exists": false, "code": "ESCAPE" }));
+                    }
+                    return Err(map_error(err));
+                }
+            }
+        }
+        match root.stat_no_follow(path) {
+            Ok(md) => Ok(stat_value(&md, md.file_type().is_symlink())),
+            Err(err) => {
+                if errno_of(&err) == Some(2) {
+                    return Ok(json!({ "exists": false }));
+                }
+                Err(map_error(err))
+            }
+        }
+    }
+
+    fn readdir(&self, req: &FsRequest) -> Result<Value, VerbError> {
+        let root = open_root(req)?;
+        let path = rel(req)?;
+        let dir = if path.as_os_str().is_empty() {
+            root.root_dir().map_err(map_error)?
+        } else {
+            root.open_dir(path, LinkPolicy::FollowContained)
+                .map_err(map_error)?
+        };
+        let mut entries = Vec::new();
+        for entry in dir.entries().map_err(io_err)? {
+            if entry.name == ".git" {
+                continue;
+            }
+            let kind = match entry.kind {
+                poracode_paths::EntryKind::Directory => "directory",
+                poracode_paths::EntryKind::File => "file",
+                poracode_paths::EntryKind::Symlink => "symlink",
+                poracode_paths::EntryKind::Other => "other",
+            };
+            entries.push(json!({ "name": entry.name, "kind": kind }));
+        }
+        Ok(json!({ "entries": entries }))
+    }
+}
+
+fn stat_value(md: &std::fs::Metadata, symlinked: bool) -> Value {
+    let kind = if md.is_dir() {
+        "directory"
+    } else if md.file_type().is_symlink() {
+        "symlink"
+    } else if md.is_file() {
+        "file"
+    } else {
+        "other"
+    };
+    json!({
+        "exists": true,
+        "kind": kind,
+        "isSymlink": symlinked,
+        "size": md.len(),
+        "mtimeMs": mtime_ms(md),
+    })
+}

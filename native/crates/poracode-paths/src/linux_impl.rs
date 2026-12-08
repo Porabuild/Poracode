@@ -196,6 +196,12 @@ impl RootHandle {
 }
 
 impl DirHandle {
+    pub(crate) fn dir_metadata(&self) -> io::Result<std::fs::Metadata> {
+        let dup = rustix::io::dup(&self.fd)
+            .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
+        std::fs::File::from(dup).metadata()
+    }
+
     pub(crate) fn entries(&self) -> io::Result<Vec<ContainedEntry>> {
         // `read_from` reopens "." internally, giving this scan an independent
         // position without disturbing other enumerations of the directory.
@@ -535,6 +541,52 @@ impl RootHandle {
             cstring(to_last)?.as_c_str(),
         )
         .map_err(errno_io)
+    }
+}
+
+impl RootHandle {
+    pub(crate) fn open_file_follow_contained(
+        &self,
+        components: &[&str],
+    ) -> Result<std::fs::File, ContainmentError> {
+        // RESOLVE_BENEATH without NO_SYMLINKS: links resolve but the kernel
+        // confines resolution to the root hierarchy — escaping links fail
+        // inside the resolution itself.
+        let fd = if openat2_available() {
+            openat2_rooted(
+                &self.fd,
+                components,
+                OFlags::RDONLY | OFlags::CLOEXEC,
+                LinkPolicy::FollowContained,
+            )?
+        } else {
+            return Err(refused(Refusal::UnsupportedPlatform));
+        };
+        let kind = file_type_of(&fd)?;
+        if kind.is_dir() {
+            return Err(refused(Refusal::WrongKind));
+        }
+        Ok(std::fs::File::from(fd))
+    }
+
+    pub(crate) fn stat_no_follow(
+        &self,
+        components: &[&str],
+    ) -> Result<std::fs::Metadata, ContainmentError> {
+        let (parents, last) = split_final(components)?;
+        let parent = walk_dir(&self.fd, parents)?;
+        // O_PATH|O_NOFOLLOW opens the final component as itself — including
+        // a link — and fstat through the handle is the race-free lstat.
+        let fd = rustix::fs::openat(
+            &parent,
+            cstring(last)?.as_c_str(),
+            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(errno_io)?;
+        std::fs::File::from(fd)
+            .metadata()
+            .map_err(ContainmentError::Io)
     }
 }
 

@@ -570,6 +570,13 @@ impl RootHandle {
 }
 
 impl DirHandle {
+    pub(crate) fn dir_metadata(&self) -> io::Result<std::fs::Metadata> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported platform",
+        ))
+    }
+
     pub(crate) fn entries(&self) -> io::Result<Vec<ContainedEntry>> {
         let mut results = Vec::new();
         let mut buffer = vec![0u8; 64 * 1024];
@@ -722,6 +729,22 @@ impl RootHandle {
         _from_components: &[&str],
         _to_components: &[&str],
     ) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+}
+
+impl RootHandle {
+    pub(crate) fn open_file_follow_contained(
+        &self,
+        _components: &[&str],
+    ) -> Result<std::fs::File, ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn stat_no_follow(
+        &self,
+        _components: &[&str],
+    ) -> Result<std::fs::Metadata, ContainmentError> {
         Err(refused(Refusal::UnsupportedPlatform))
     }
 }
