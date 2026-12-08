@@ -1,6 +1,9 @@
 import type { ChildProcess } from "node:child_process";
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 import type { ProjectLocation } from "@/shared/contracts";
 import { terminateChildProcessTree } from "@/shared/processTree";
+import { nativeMuseDataHome } from "../paths";
 import { buildMuseServeArgs } from "./argv";
 import { MuseMspClient, spawnMuseServeHost } from "./client";
 import { MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION, parseMspModelListResult } from "./protocol";
@@ -33,22 +36,72 @@ export interface ProbeMuseModelCatalogOptions {
   clientVersion?: string;
   /**
    * Pause between `model/list` snapshots while the host's provider catalog
-   * finishes loading. Muse 1.0.x first answers from a stale 2-row cache
-   * (Spark 1.2 only), then expands to the live 1.3 catalog ~250ms later.
-   * v1 has no catalog subscription, so one immediate list can lock Settings
-   * onto the old rows. Tests set `0` to stay synchronous.
+   * finishes loading. Muse first answers from its on-disk catalog cache, then
+   * swaps in the network catalog. v1 has no catalog subscription, so one
+   * immediate list can lock Settings onto the old rows. Tests set `0`.
    */
   settleMs?: number;
+  /**
+   * How long to keep re-reading `model/list` for the host's background
+   * catalog refresh when the first snapshot has not changed. Tests shrink it.
+   */
+  refreshWindowMs?: number;
+  /**
+   * Upper bound for waiting when the refresh window passed with no change and
+   * Muse has not yet rewritten its catalog cache (a slow cold-start fetch).
+   * Always clamped to the probe timeout. Tests shrink it.
+   */
+  extendedRefreshWindowMs?: number;
+  /**
+   * Muse's catalog cache directory, watched only as a "refresh finished"
+   * signal. `undefined` resolves the native default; `null` disables the
+   * signal (WSL hosts, tests).
+   */
+  catalogCacheDir?: string | null;
   /** Seam for tests — defaults to spawning a real `muse serve` host. */
   spawnHost?: typeof spawnMuseServeHost;
 }
 
-/** Observed Muse 1.0.3 cache→network catalog expand is ~250ms. */
 const MUSE_CATALOG_SETTLE_MS = 200;
-const MUSE_CATALOG_SETTLE_BUDGET_MS = 1_200;
+/**
+ * Muse 1.4.x answers `model/list` from its cached catalog at once and swaps in
+ * the network catalog ~0.6–1.1s after `initialize` (1.0.3 took ~250ms). MSP v1
+ * has no catalog subscription or refresh method, so the probe holds the host
+ * open long enough for that refresh; ending earlier also aborts Muse's cache
+ * rewrite, which left the picker stale until a long-lived Muse run refreshed it.
+ */
+const MUSE_CATALOG_REFRESH_WINDOW_MS = 3_000;
+/** A cold start (first run of an updated binary, busy startup sweep) can take longer. */
+const MUSE_CATALOG_EXTENDED_REFRESH_WINDOW_MS = 6_000;
+/** Probe time kept back for `permissionProfile/list` (2s timeout) after the catalog. */
+const MUSE_PROBE_TAIL_RESERVE_MS = 2_500;
+
+/**
+ * Muse rewrites its provider catalog cache (`<data>/model-catalog/*.json`)
+ * after every completed refresh, even when nothing changed. The layout is
+ * Muse-internal, so it is only a hint for how long to wait, never a model source.
+ */
+function museCatalogCacheDir(location: ProjectLocation): string | null {
+  return location.kind === "wsl" ? null : join(nativeMuseDataHome(), "model-catalog");
+}
+
+async function museCatalogCacheWrittenSince(dir: string, sinceMs: number): Promise<boolean> {
+  // Floor to the second so coarse filesystem timestamps still count.
+  const threshold = Math.floor(sinceMs / 1_000) * 1_000;
+  try {
+    for (const name of await readdir(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const info = await stat(join(dir, name)).catch(() => undefined);
+      if (info && info.mtimeMs >= threshold) return true;
+    }
+  } catch {
+    // No cache directory yet: no signal, keep the time-based behavior.
+  }
+  return false;
+}
 
 function museCatalogKey(catalog: MuseProbedCatalog): string {
-  return catalog.models.map((model) => model.id).join("\0");
+  return JSON.stringify(catalog.models);
 }
 
 function parseMuseCatalog(result: Record<string, unknown>): MuseProbedCatalog {
@@ -69,7 +122,12 @@ function parseMuseCatalog(result: Record<string, unknown>): MuseProbedCatalog {
 }
 
 async function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal?.aborted) return;
+  if (signal?.aborted) return;
+  if (ms <= 0) {
+    // Still yield a macrotask so a zero-delay polling loop cannot starve timers.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return;
+  }
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
     if (typeof timer.unref === "function") timer.unref();
@@ -103,29 +161,64 @@ async function probeReadOnlyPermissionProfile(client: MuseMspClient): Promise<st
 }
 
 /**
- * Re-read `model/list` until two snapshots agree, or the settle budget
- * expires. Empty catalogs are returned immediately so unauthenticated
- * hosts still fall through to the static picker.
+ * Re-read `model/list` while the host refreshes its cached catalog. A changed
+ * snapshot is returned once it holds for one interval. An unchanged one is
+ * re-read until the refresh window ends, then, if Muse has not rewritten its
+ * catalog cache yet, until the refresh lands or the extended window ends.
+ * Empty first catalogs return immediately so unauthenticated hosts still fall
+ * through to the static picker; a transient empty snapshot later is ignored.
  */
 async function readSettledMuseCatalog(
   client: MuseMspClient,
-  options: { settleMs: number; signal?: AbortSignal },
+  options: {
+    settleMs: number;
+    refreshWindowMs: number;
+    extendedRefreshWindowMs: number;
+    /** Epoch ms by which the whole catalog read must finish. */
+    budgetDeadline: number;
+    refreshLanded?: () => Promise<boolean>;
+    signal?: AbortSignal;
+  },
 ): Promise<MuseProbedCatalog> {
   const list = async () => parseMuseCatalog(await client.request("model/list"));
-  let current = await list();
-  if (current.models.length === 0 || options.signal?.aborted) return current;
+  const first = await list();
+  if (first.models.length === 0 || options.signal?.aborted) return first;
 
-  const deadline = Date.now() + MUSE_CATALOG_SETTLE_BUDGET_MS;
-  while (Date.now() < deadline && !options.signal?.aborted) {
+  const firstKey = museCatalogKey(first);
+  let current = first;
+  const startedAt = Date.now();
+  const hardDeadline = Math.min(
+    options.budgetDeadline,
+    startedAt + Math.max(options.refreshWindowMs, options.extendedRefreshWindowMs),
+  );
+  let deadline = Math.min(startedAt + options.refreshWindowMs, hardDeadline);
+  let phase: "window" | "extended" | "landed" = "window";
+  for (;;) {
+    if (options.signal?.aborted) return current;
+    if (Date.now() >= deadline) {
+      const unchanged = museCatalogKey(current) === firstKey;
+      // Only a live provider catalog refreshes; bundled/config rows never land.
+      const refreshable = first.source === "providerCatalog" && options.refreshLanded;
+      if (phase !== "window" || !unchanged || !refreshable) break;
+      if (Date.now() >= hardDeadline || (await refreshable())) break;
+      phase = "extended";
+      deadline = hardDeadline;
+    }
     await delayMs(options.settleMs, options.signal);
     if (options.signal?.aborted) return current;
     const next = await list();
-    if (next.models.length > current.models.length) {
+    if (next.models.length === 0) continue;
+    if (museCatalogKey(next) !== museCatalogKey(current)) {
       current = next;
       continue;
     }
-    if (museCatalogKey(next) === museCatalogKey(current)) return next;
-    current = next;
+    // The host swapped in its refreshed catalog and it held for one interval.
+    if (museCatalogKey(current) !== firstKey) return current;
+    if (phase === "extended" && options.refreshLanded && (await options.refreshLanded())) {
+      // The cache write can precede the in-memory swap; read a little longer.
+      phase = "landed";
+      deadline = Math.min(hardDeadline, Date.now() + 2 * Math.max(options.settleMs, 50));
+    }
   }
   return current;
 }
@@ -137,7 +230,8 @@ async function readSettledMuseCatalog(
  * its persisted catalog without a network refresh. Unauthenticated hosts may
  * answer with bundled rows; failures (spawn error, timeout, abort) resolve to
  * `undefined` so detection falls back to the static list. Never touches
- * auth and writes nothing to disk (ephemeral host).
+ * auth; Poracode writes nothing, though the host may refresh Muse's own
+ * catalog cache while it runs.
  */
 export async function probeMuseModelCatalog(
   location: ProjectLocation,
@@ -157,6 +251,7 @@ export async function probeMuseModelCatalog(
   };
 
   try {
+    const hostStartedAt = Date.now();
     const spawned = await (options.spawnHost ?? spawnMuseServeHost)(location, {
       executablePath: options.executablePath,
       ...(options.probeEnv ? { extraEnv: options.probeEnv } : {}),
@@ -165,6 +260,11 @@ export async function probeMuseModelCatalog(
     });
     child = spawned.child;
     client = new MuseMspClient(spawned.transport);
+    const runStartedAt = Date.now();
+    const cacheDir =
+      options.catalogCacheDir === undefined
+        ? museCatalogCacheDir(location)
+        : options.catalogCacheDir;
 
     const run = (async (): Promise<MuseProbedCatalog> => {
       const init = await client!.initialize(
@@ -188,6 +288,13 @@ export async function probeMuseModelCatalog(
       const catalog = await readSettledMuseCatalog(client!, {
         ...(options.signal ? { signal: options.signal } : {}),
         settleMs: options.settleMs ?? MUSE_CATALOG_SETTLE_MS,
+        refreshWindowMs: options.refreshWindowMs ?? MUSE_CATALOG_REFRESH_WINDOW_MS,
+        extendedRefreshWindowMs:
+          options.extendedRefreshWindowMs ?? MUSE_CATALOG_EXTENDED_REFRESH_WINDOW_MS,
+        budgetDeadline: runStartedAt + timeoutMs - MUSE_PROBE_TAIL_RESERVE_MS,
+        ...(cacheDir
+          ? { refreshLanded: () => museCatalogCacheWrittenSince(cacheDir, hostStartedAt) }
+          : {}),
       });
       const readOnlyPermissionProfile = await probeReadOnlyPermissionProfile(client!);
       return {
