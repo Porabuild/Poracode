@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,7 +54,10 @@ struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.0.try_wait().is_ok_and(|status| status.is_none()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -122,11 +125,6 @@ fn send_frame(stdin: &mut impl Write, kind: &str, body: Value) {
     writeln!(stdin, "{}", envelope(kind, body)).unwrap();
     stdin.flush().unwrap();
 }
-fn read_frame(stdout: &mut impl BufRead) -> Value {
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
-}
 fn raw_service(dir: &Dir) -> (ChildGuard, ChildStdin, BufReader<ChildStdout>) {
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
@@ -140,11 +138,22 @@ fn raw_service(dir: &Dir) -> (ChildGuard, ChildStdin, BufReader<ChildStdout>) {
     );
     let mut stdin = child.0.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    assert_eq!(read_frame(&mut stdout)["type"], "service-ready");
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    assert_eq!(
+        read_before(&mut stdout, pipe, deadline, "service ready deadline")["type"],
+        "service-ready"
+    );
     send_frame(&mut stdin, "epoch-offer", authority(1, AUTHORITY));
-    assert_eq!(read_frame(&mut stdout)["type"], "epoch-barrier");
+    assert_eq!(
+        read_before(&mut stdout, pipe, deadline, "epoch barrier deadline")["type"],
+        "epoch-barrier"
+    );
     send_frame(&mut stdin, "epoch-open", authority(1, AUTHORITY));
-    assert_eq!(read_frame(&mut stdout)["type"], "epoch-opened");
+    assert_eq!(
+        read_before(&mut stdout, pipe, deadline, "epoch open deadline")["type"],
+        "epoch-opened"
+    );
     (child, stdin, stdout)
 }
 fn fill_stdout(stdout: &BufReader<ChildStdout>) -> (HANDLE, u32) {
@@ -169,16 +178,82 @@ fn read_before(
     deadline: Instant,
     detail: &str,
 ) -> Value {
+    let mut line = Vec::new();
     loop {
         // Check the bound before returning a frame too: a continuous stream of
         // unrelated output must not hide a missing target frame.
         assert!(Instant::now() < deadline, "{detail}");
+        let buffered = stdout.buffer();
+        if !buffered.is_empty() {
+            let newline = buffered.iter().position(|byte| *byte == b'\n');
+            let length = newline.map_or(buffered.len(), |index| index + 1);
+            line.extend_from_slice(&buffered[..length]);
+            assert!(line.len() <= 1024 * 1024, "oversized stdout frame");
+            stdout.consume(length);
+            if newline.is_some() {
+                return serde_json::from_slice(&line).unwrap();
+            }
+            continue;
+        }
         let mut available = 0;
         unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-        if !stdout.buffer().is_empty() || available > 0 {
-            return read_frame(stdout);
+        if available > 0 {
+            assert!(
+                !stdout.fill_buf().unwrap().is_empty(),
+                "unexpected stdout EOF"
+            );
+        } else {
+            thread::sleep(Duration::from_millis(5));
         }
-        thread::sleep(Duration::from_millis(5));
+    }
+}
+fn wait_before(child: &mut Child, deadline: Instant, detail: &str) -> ExitStatus {
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{detail}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+fn wait_for_retirement(dir: &Dir, child: &mut Child, target: &Value, deadline: Instant) {
+    // The owner holds an exclusive SQLite lock. An immutable read observes the
+    // durable file without taking that lock; retry during an in-flight commit.
+    let path = dir
+        .0
+        .join("custody.sqlite3")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let path = path
+        .trim_start_matches("//?/")
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    let uri = format!("file:/{path}?immutable=1");
+    loop {
+        let state = rusqlite::Connection::open_with_flags(
+            &uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .and_then(|db| {
+            db.query_row(
+                "SELECT state,proof FROM executions WHERE generation_id=?1",
+                [target["executionGenerationId"].as_str().unwrap()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+        });
+        if state
+            .as_ref()
+            .is_ok_and(|(state, proof)| state == "retired" && *proof)
+        {
+            break;
+        }
+        assert!(child.try_wait().unwrap().is_none(), "executor exited early");
+        assert!(
+            Instant::now() < deadline,
+            "retirement not recorded: {state:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
 }
 struct Service {
@@ -815,6 +890,476 @@ fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
 }
 
 #[test]
+fn frame_deadline_applies_to_a_partial_frame() {
+    let mut child = ChildGuard(
+        Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-Command",
+                "[Console]::Write('{'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let startup_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let mut available = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+        if available > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < startup_deadline,
+            "partial frame not written"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        read_before(
+            &mut stdout,
+            pipe,
+            started + Duration::from_millis(250),
+            "partial frame deadline",
+        )
+    }));
+    let panic = result.unwrap_err();
+    let detail = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(detail.contains("partial frame deadline"), "{detail}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn natural_completion_in_writer_queue_survives_slow_reader() {
+    let dir = Dir::new();
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let target = execution(1);
+    send_frame(
+        &mut stdin,
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), target.clone()),
+            json!({"scopeKey":"natural-writer", "command":"cmd.exe",
+                "args":["/d","/q","/v:on","/c",
+                    "set /p x=& echo NATURAL_FIRST_!x!& echo NATURAL_TAIL_!x!& exit /b 0"],
+                "cwd":std::env::current_dir().unwrap().to_string_lossy(),
+                "env":environment(),"cols":80,"rows":24}),
+        ),
+    );
+    let start_deadline = Instant::now() + Duration::from_secs(12);
+    let started = read_before(&mut stdout, pipe, start_deadline, "target start deadline");
+    assert_eq!(started["type"], "started");
+    assert_eq!(
+        started["executionGenerationId"],
+        target["executionGenerationId"]
+    );
+    let process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+    let mut cursor = 0u64;
+    let mut output = Vec::new();
+    send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+    let sample = loop {
+        let frame = read_before(&mut stdout, pipe, start_deadline, "inventory deadline");
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+        assert_eq!(
+            frame["executionGenerationId"],
+            target["executionGenerationId"]
+        );
+        append_output(&frame, &mut cursor, &mut output);
+    };
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let count = capacity as usize / (sample.to_string().len() + 1) + 2;
+    for _ in 0..count {
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (_, capacity) = fill_stdout(&stdout);
+    let token = format!("tok-{}", Uuid::new_v4());
+    send_frame(
+        &mut stdin,
+        "input",
+        merge(
+            target.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(format!("{token}\r\n"))}),
+        ),
+    );
+    assert_eq!(
+        unsafe { WaitForSingleObject(process.0, 5000) },
+        WAIT_OBJECT_0,
+        "target did not exit under backpressure"
+    );
+
+    wait_for_retirement(
+        &dir,
+        &mut child.0,
+        &target,
+        Instant::now() + Duration::from_secs(8),
+    );
+    send_frame(&mut stdin, "pause", target.clone());
+    let mut available = 0;
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(available > capacity, "writer was no longer backpressured");
+    // This exceeds the former seven-second deadline after the controller has
+    // retired and its completion is waiting behind stdout traffic.
+    thread::sleep(Duration::from_secs(9));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "executor exited while stdout was paused"
+    );
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(
+        available > capacity,
+        "stdout resumed while the reader was paused"
+    );
+
+    let mut exited = false;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let frame = read_before(&mut stdout, pipe, deadline, "completion delivery deadline");
+        if frame["executionGenerationId"] != target["executionGenerationId"] {
+            assert_eq!(frame["type"], "inventory");
+            continue;
+        }
+        match frame["type"].as_str().unwrap() {
+            "output" => {
+                assert!(!exited, "output after exited");
+                append_output(&frame, &mut cursor, &mut output);
+            }
+            "exited" => {
+                assert!(!exited);
+                assert_eq!(frame["exitCode"], 0);
+                let text = String::from_utf8_lossy(&output);
+                let first = text.find(&format!("NATURAL_FIRST_{token}")).unwrap();
+                let tail = text.find(&format!("NATURAL_TAIL_{token}")).unwrap();
+                assert!(first < tail, "tail output was out of order");
+                exited = true;
+            }
+            "retired" => {
+                assert!(exited, "retired before exited");
+                break;
+            }
+            other => panic!("unexpected target frame {other}"),
+        }
+    }
+    send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while read_before(&mut stdout, pipe, deadline, "shutdown deadline")["type"]
+        != "shutdown-complete"
+    {}
+    assert!(wait_before(&mut child.0, deadline, "executor exit deadline").success());
+}
+
+#[test]
+fn close_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseAfterRetirement);
+}
+
+#[test]
+fn matching_close_after_retirement_allows_delivery_and_shutdown() {
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseThenResume);
+}
+
+#[test]
+fn epoch_forced_retirement_remains_bounded_when_stdout_is_stalled() {
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::EpochWithLiveController);
+}
+
+#[test]
+fn epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::EpochAfterRetirement);
+}
+
+#[derive(Clone, Copy)]
+enum ForcedCompletion {
+    CloseAfterRetirement,
+    CloseThenResume,
+    EpochWithLiveController,
+    EpochAfterRetirement,
+}
+
+fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion) {
+    let dir = Dir::new();
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let target = execution(1);
+    send_frame(
+        &mut stdin,
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), target.clone()),
+            json!({"scopeKey":"forced-writer", "command":"cmd.exe",
+                "args":["/d","/q","/c","set /p x=& echo TAIL& exit /b 0"],
+                "cwd":std::env::current_dir().unwrap().to_string_lossy(),
+                "env":environment(),"cols":80,"rows":24}),
+        ),
+    );
+    let startup_deadline = Instant::now() + Duration::from_secs(12);
+    let started = read_before(&mut stdout, pipe, startup_deadline, "target start deadline");
+    assert_eq!(started["type"], "started");
+    assert_eq!(
+        started["executionGenerationId"],
+        target["executionGenerationId"]
+    );
+    let process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+    let mut cursor = 0;
+    let mut output = Vec::new();
+    send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+    let sample = loop {
+        let frame = read_before(&mut stdout, pipe, startup_deadline, "inventory deadline");
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "output");
+        assert_eq!(
+            frame["executionGenerationId"],
+            target["executionGenerationId"]
+        );
+        append_output(&frame, &mut cursor, &mut output);
+    };
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let count = capacity as usize / (sample.to_string().len() + 1) + 2;
+    for _ in 0..count {
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+        thread::sleep(Duration::from_millis(5));
+    }
+    fill_stdout(&stdout);
+    assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
+    let already_retired = !matches!(trigger, ForcedCompletion::EpochWithLiveController);
+    if already_retired {
+        send_frame(
+            &mut stdin,
+            "input",
+            merge(
+                target.clone(),
+                json!({"inputSeq":1,"data":STANDARD.encode(b"go\r\n")}),
+            ),
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.0, 5000) },
+            WAIT_OBJECT_0,
+            "target did not exit under backpressure"
+        );
+        wait_for_retirement(
+            &dir,
+            &mut child.0,
+            &target,
+            Instant::now() + Duration::from_secs(8),
+        );
+    }
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "executor exited before the deadline"
+    );
+    let mut available = 0;
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(available > capacity, "writer was no longer backpressured");
+    let forced_at = Instant::now();
+    let deadline = forced_at + Duration::from_secs(12);
+    match trigger {
+        ForcedCompletion::CloseAfterRetirement | ForcedCompletion::CloseThenResume => {
+            let mut close = target.clone();
+            for field in ["operationId", "executionGenerationId", "leaseId"] {
+                let value = close[field].as_str().unwrap().to_ascii_uppercase();
+                close[field] = json!(value);
+            }
+            send_frame(&mut stdin, "close", close);
+        }
+        ForcedCompletion::EpochWithLiveController | ForcedCompletion::EpochAfterRetirement => {
+            send_frame(&mut stdin, "epoch-offer", authority(2, AUTHORITY));
+        }
+    }
+    if matches!(trigger, ForcedCompletion::CloseThenResume) {
+        thread::sleep(Duration::from_millis(200));
+        let resume_deadline = forced_at + Duration::from_secs(5);
+        let mut exited = false;
+        loop {
+            let frame = read_before(
+                &mut stdout,
+                pipe,
+                resume_deadline,
+                "retirement delivery deadline",
+            );
+            assert_ne!(frame["type"], "error", "unexpected error: {frame}");
+            if frame["executionGenerationId"] != target["executionGenerationId"] {
+                assert_eq!(frame["type"], "inventory");
+                continue;
+            }
+            match frame["type"].as_str().unwrap() {
+                "output" => {
+                    assert!(!exited, "output after exited");
+                    append_output(&frame, &mut cursor, &mut output);
+                }
+                "exited" => {
+                    assert!(!exited);
+                    assert_eq!(frame["exitCode"], 0);
+                    assert!(String::from_utf8_lossy(&output).contains("TAIL"));
+                    exited = true;
+                }
+                "retired" => {
+                    assert!(exited, "retired before exited");
+                    break;
+                }
+                other => panic!("unexpected target frame {other}"),
+            }
+        }
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+        let inventory = read_before(&mut stdout, pipe, resume_deadline, "inventory deadline");
+        assert_eq!(
+            inventory["type"], "inventory",
+            "unexpected frame: {inventory}"
+        );
+        send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
+        let shutdown = read_before(&mut stdout, pipe, resume_deadline, "shutdown deadline");
+        assert_eq!(
+            shutdown["type"], "shutdown-complete",
+            "unexpected frame: {shutdown}"
+        );
+        assert!(wait_before(&mut child.0, resume_deadline, "executor exit deadline").success());
+        return;
+    }
+    if !already_retired {
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.0, 5000) },
+            WAIT_OBJECT_0,
+            "target did not exit under backpressure"
+        );
+        wait_for_retirement(&dir, &mut child.0, &target, deadline);
+    }
+    assert!(!wait_before(&mut child.0, deadline, "forced completion was not bounded").success());
+    assert!(
+        forced_at.elapsed() >= Duration::from_secs(5),
+        "executor exited before the forced deadline"
+    );
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let state: (String, bool) = db
+        .query_row("SELECT state,proof FROM executions", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(state, ("retired".into(), true));
+}
+
+#[test]
+fn failed_launch_remains_bounded_when_stdout_is_stalled() {
+    let dir = Dir::new();
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+    let sample = read_before(
+        &mut stdout,
+        pipe,
+        Instant::now() + Duration::from_secs(12),
+        "inventory deadline",
+    );
+    assert_eq!(sample["type"], "inventory");
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let count = capacity as usize / (sample.to_string().len() + 1) + 2;
+    for _ in 0..count {
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+        thread::sleep(Duration::from_millis(5));
+    }
+    fill_stdout(&stdout);
+    let target = execution(1);
+    send_frame(
+        &mut stdin,
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), target.clone()),
+            json!({"scopeKey":"failed-launch", "command":format!("execd-missing-{}.exe", Uuid::new_v4()),
+                "args":[], "cwd":std::env::current_dir().unwrap().to_string_lossy(),
+                "env":environment(),"cols":80,"rows":24}),
+        ),
+    );
+    wait_for_retirement(
+        &dir,
+        &mut child.0,
+        &target,
+        Instant::now() + Duration::from_secs(8),
+    );
+    assert!(
+        !wait_before(
+            &mut child.0,
+            Instant::now() + Duration::from_secs(10),
+            "failed launch completion was not bounded"
+        )
+        .success()
+    );
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let state: (String, bool, Option<u32>, Option<u32>) = db
+        .query_row(
+            "SELECT state,proof,pid,exit_code FROM executions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(state, ("retired".into(), true, None, None));
+}
+
+#[test]
+fn shutdown_remains_bounded_when_supervisor_stops_reading_stdout() {
+    let dir = Dir::new();
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+    let sample = read_before(
+        &mut stdout,
+        pipe,
+        Instant::now() + Duration::from_secs(12),
+        "inventory deadline",
+    );
+    assert_eq!(sample["type"], "inventory");
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let count = capacity as usize / (sample.to_string().len() + 1) + 2;
+    for _ in 0..count {
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
+        thread::sleep(Duration::from_millis(5));
+    }
+    fill_stdout(&stdout);
+    send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    assert!(
+        !wait_before(
+            &mut child.0,
+            Instant::now() + Duration::from_secs(10),
+            "blocked output prevented shutdown"
+        )
+        .success()
+    );
+}
+
+#[test]
 fn natural_exit_after_backpressure_delivers_output_before_retirement() {
     fn start(e: &Value, scope: &str, command: &str, args: Vec<String>) -> Value {
         merge(
@@ -827,6 +1372,8 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
 
     let dir = Dir::new();
     let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let start_deadline = Instant::now() + Duration::from_secs(12);
 
     let target = execution(1);
     send_frame(
@@ -845,7 +1392,7 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
             ],
         ),
     );
-    let target_started = read_frame(&mut stdout);
+    let target_started = read_before(&mut stdout, pipe, start_deadline, "target start deadline");
     assert_eq!(target_started["type"], "started");
     assert_eq!(
         target_started["executionGenerationId"],
@@ -879,7 +1426,7 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
         ),
     );
     loop {
-        let frame = read_frame(&mut stdout);
+        let frame = read_before(&mut stdout, pipe, start_deadline, "noisy start deadline");
         if frame["type"] == "started"
             && frame["executionGenerationId"] == noisy["executionGenerationId"]
         {
@@ -969,7 +1516,7 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
             break;
         }
     }
-    assert!(child.0.wait().unwrap().success());
+    assert!(wait_before(&mut child.0, shutdown_deadline, "executor exit deadline").success());
 }
 
 #[test]
@@ -1026,6 +1573,8 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
 
     let dir = Dir::new();
     let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let start_deadline = Instant::now() + Duration::from_secs(12);
 
     let active = execution(1);
     let active_ready = dir.0.join("active-ready");
@@ -1042,7 +1591,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             &active_marker,
         ),
     );
-    let active_started = read_frame(&mut stdout);
+    let active_started = read_before(&mut stdout, pipe, start_deadline, "active start deadline");
     assert_eq!(active_started["type"], "started");
     assert_eq!(
         active_started["executionGenerationId"],
@@ -1083,12 +1632,23 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         ),
     );
     // Multiplexed output from the active execution may interleave while this start is pending.
-    let mut first = read_frame(&mut stdout);
+    let noisy_start_deadline = Instant::now() + Duration::from_secs(12);
+    let mut first = read_before(
+        &mut stdout,
+        pipe,
+        noisy_start_deadline,
+        "noisy start deadline",
+    );
     while first["type"] == "output"
         && first["executionGenerationId"] == active["executionGenerationId"]
     {
         append_output(&first, &mut active_cursor, &mut active_output);
-        first = read_frame(&mut stdout);
+        first = read_before(
+            &mut stdout,
+            pipe,
+            noisy_start_deadline,
+            "noisy start deadline",
+        );
     }
     assert_eq!(first["type"], "started");
     assert_eq!(
@@ -1275,9 +1835,11 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         WAIT_TIMEOUT
     );
     send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    let shutdown_deadline = Instant::now() + Duration::from_secs(12);
     loop {
+        assert!(Instant::now() < shutdown_deadline, "shutdown deadline");
         let frame = frames
-            .recv_timeout(Duration::from_secs(12))
+            .recv_timeout(shutdown_deadline.saturating_duration_since(Instant::now()))
             .expect("shutdown deadline");
         if frame["type"] == "shutdown-complete" {
             break;
@@ -1288,8 +1850,12 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             canceled["executionGenerationId"]
         );
     }
-    assert!(child.0.wait().unwrap().success());
+    assert!(wait_before(&mut child.0, shutdown_deadline, "executor exit deadline").success());
     drop(stdin);
+    while !reader.is_finished() {
+        assert!(Instant::now() < shutdown_deadline, "reader exit deadline");
+        thread::sleep(Duration::from_millis(5));
+    }
     reader.join().unwrap();
     let mut restarted = Service::new(&dir, "open");
     let barrier = restarted.open(1);
@@ -1411,6 +1977,8 @@ fn late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail(
             break;
         }
     }
+    service.send("inventory", authority(1, AUTHORITY));
+    assert_eq!(service.next()["type"], "inventory");
     for (kind, fields) in [
         ("close", json!({})),
         (
@@ -1426,6 +1994,11 @@ fn late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail(
     }
     service.send("inventory", authority(1, AUTHORITY));
     assert_eq!(service.next()["type"], "inventory");
+    thread::sleep(Duration::from_secs(8));
+    assert!(
+        service.child.try_wait().unwrap().is_none(),
+        "acknowledged close armed a deadline"
+    );
     service.shutdown();
     drop(service);
     for field in [

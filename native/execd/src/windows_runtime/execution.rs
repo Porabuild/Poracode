@@ -26,6 +26,7 @@ pub(super) enum EventKind {
     Finished {
         retired: bool,
         workers_joined: bool,
+        natural_exit: bool,
     },
 }
 pub(super) struct Event {
@@ -39,7 +40,7 @@ pub(super) struct Controller {
     pub input_budget: InputBudget,
     next_input: u64,
     pub thread: Option<JoinHandle<()>>,
-    pub finished: Option<(bool, bool)>,
+    pub finished: Option<(bool, bool, bool)>,
     pub close_deadline: Option<Instant>,
     pub pressure_error: Option<&'static str>,
 }
@@ -89,6 +90,7 @@ impl Controller {
                     EventKind::Finished {
                         retired: false,
                         workers_joined: false,
+                        natural_exit: false,
                     },
                 );
             }
@@ -157,6 +159,22 @@ fn send(events: &mpsc::SyncSender<Event>, id: &Execution, kind: EventKind) -> bo
         .is_ok()
 }
 
+fn joined_completion(
+    retired: bool,
+    exit_sent: bool,
+    stop: &AtomicBool,
+    input_failed: &AtomicBool,
+) -> EventKind {
+    EventKind::Finished {
+        retired,
+        workers_joined: true,
+        natural_exit: retired
+            && exit_sent
+            && !stop.load(Ordering::Acquire)
+            && !input_failed.load(Ordering::Acquire),
+    }
+}
+
 fn run(
     id: Execution,
     start: Start,
@@ -182,6 +200,7 @@ fn run(
                 EventKind::Finished {
                     retired: matches!(failure, LaunchFailure::ConfirmedRetired),
                     workers_joined: true,
+                    natural_exit: false,
                 },
             );
             return;
@@ -194,6 +213,7 @@ fn run(
             EventKind::Finished {
                 retired: false,
                 workers_joined: true,
+                natural_exit: false,
             },
         );
         return;
@@ -416,13 +436,11 @@ fn run(
                 .ok_or(())
                 .and_then(|t| t.complete(run.job.0));
             if failed || complete != Ok(false) {
+                let retired = !failed && complete == Ok(true);
                 let _ = send(
                     &events,
                     &id,
-                    EventKind::Finished {
-                        retired: !failed && complete == Ok(true),
-                        workers_joined: true,
-                    },
+                    joined_completion(retired, exit_sent, stop, &input_failed),
                 );
                 return;
             }
@@ -439,6 +457,7 @@ fn run(
         EventKind::Finished {
             retired: false,
             workers_joined: false,
+            natural_exit: false,
         },
     );
 }
@@ -447,7 +466,11 @@ fn run(
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::os::windows::io::FromRawHandle;
     use std::time::Duration;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Pipes::CreatePipe;
 
     fn test_controller(
         capacity: usize,
@@ -472,6 +495,68 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn input_failure_after_exit_does_not_count_as_clean_natural_completion() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        assert!(matches!(
+            joined_completion(true, true, &stop, &failed),
+            EventKind::Finished {
+                retired: true,
+                workers_joined: true,
+                natural_exit: true
+            }
+        ));
+        let (mut reader, mut writer) = (HANDLE::default(), HANDLE::default());
+        unsafe {
+            CreatePipe(&mut reader, &mut writer, None, 0).unwrap();
+            CloseHandle(reader).unwrap();
+        }
+        let pipe = unsafe { File::from_raw_handle(writer.0) };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = input_thread(pipe, rx, stop.clone(), failed.clone());
+        let permit = InputBudget::default().reserve(1).unwrap();
+        assert!(
+            tx.send(InputChunk {
+                bytes: vec![1],
+                _permit: permit
+            })
+            .is_ok()
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "input worker did not finish");
+            thread::sleep(POLL);
+        }
+        worker.join().unwrap();
+        assert!(failed.load(Ordering::Acquire));
+        assert!(matches!(
+            joined_completion(true, true, &stop, &failed),
+            EventKind::Finished {
+                retired: true,
+                workers_joined: true,
+                natural_exit: false
+            }
+        ));
+        assert!(matches!(
+            joined_completion(false, true, &stop, &AtomicBool::new(false)),
+            EventKind::Finished {
+                retired: false,
+                workers_joined: true,
+                natural_exit: false
+            }
+        ));
+        stop.store(true, Ordering::Release);
+        assert!(matches!(
+            joined_completion(true, true, &stop, &AtomicBool::new(false)),
+            EventKind::Finished {
+                retired: true,
+                workers_joined: true,
+                natural_exit: false
+            }
+        ));
     }
 
     #[test]

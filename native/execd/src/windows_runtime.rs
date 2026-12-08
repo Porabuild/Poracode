@@ -232,7 +232,7 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
     let mut ready_actions = VecDeque::new();
     let mut held_control = None;
     let mut forced_starts = 0;
-    let mut pending_completions = HashMap::<String, Instant>::new();
+    let mut pending_completions = HashMap::<String, Option<Instant>>::new();
     let mut local_unresolved = HashSet::new();
     let mut unjoined_workers = false;
     let mut offered: Option<Authority> = None;
@@ -251,7 +251,7 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
         }
         let completion_timed_out = pending_completions
             .values()
-            .any(|deadline| Instant::now() >= *deadline);
+            .any(|deadline| deadline.is_some_and(|t| Instant::now() >= t));
         let close_timed_out = controllers.values().any(|controller| {
             controller
                 .close_deadline
@@ -291,7 +291,8 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             fatal = true;
             active = None;
             stop_all(&controllers);
-            deadline = Some(Instant::now() + Duration::from_secs(2));
+            let drain_deadline = Instant::now() + Duration::from_secs(2);
+            deadline = Some(deadline.map_or(drain_deadline, |current| current.min(drain_deadline)));
         }
         if writer_failed.load(Ordering::Acquire) {
             abort_writer = true;
@@ -464,9 +465,16 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                 active = None;
                                 offered = Some(authority);
                                 barrier_sent = false;
-                                stop_all(&controllers);
-                                deadline =
-                                    Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+                                let close_deadline =
+                                    Instant::now() + DRAIN_LIMIT + Duration::from_secs(2);
+                                for completion in pending_completions.values_mut() {
+                                    completion.get_or_insert(close_deadline);
+                                }
+                                for controller in controllers.values_mut() {
+                                    controller.gate.stop();
+                                    controller.close_deadline.get_or_insert(close_deadline);
+                                }
+                                deadline = Some(close_deadline);
                             }
                         }
                         Request::Open(authority) => {
@@ -676,6 +684,20 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                 invalid = store
                                     .records()
                                     .map(|records| {
+                                        if matches!(action, Action::Close)
+                                            && let Some(record) = records.iter().find(|record| {
+                                                record.state == "retired"
+                                                    && same_execution(&record.execution, &execution)
+                                            })
+                                            && let Some(deadline) = pending_completions
+                                                .get_mut(&record.execution.generation_id)
+                                        {
+                                            deadline.get_or_insert_with(|| {
+                                                Instant::now()
+                                                    + DRAIN_LIMIT
+                                                    + Duration::from_secs(2)
+                                            });
+                                        }
                                         records.iter().any(|record| {
                                             overlaps(&record.execution, &execution)
                                                 && !(same_execution(&record.execution, &execution)
@@ -784,7 +806,9 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                     if !ending && queue(&mut pending, &identity, "error", merge(id_fields, json!({"code":code,"detail":detail}))).is_err() { failed = true; }
                     if code == "protocol" { failed = true; }
                 }
-                EventKind::Finished { retired, workers_joined } => controller.finished = Some((retired, workers_joined)),
+                EventKind::Finished { retired, workers_joined, natural_exit } => {
+                    controller.finished = Some((retired, workers_joined, natural_exit));
+                }
             }
             if failed && !ending {
                 fatal = true;
@@ -808,7 +832,8 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 continue;
             };
             let panicked = join_finished(&mut controller.thread);
-            let (retired, workers_joined) = controller.finished.unwrap_or((false, false));
+            let (retired, workers_joined, natural_exit) =
+                controller.finished.unwrap_or((false, false, false));
             let retired = retired && workers_joined && !panicked;
             unjoined_workers |= !workers_joined || panicked;
             if !retired {
@@ -830,12 +855,14 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 deadline
                     .get_or_insert_with(|| Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
             } else if !ending {
-                pending_completions.insert(
-                    id,
-                    controller
-                        .close_deadline
-                        .unwrap_or_else(|| Instant::now() + DRAIN_LIMIT + Duration::from_secs(2)),
-                );
+                let completion_deadline = controller.close_deadline.or_else(|| {
+                    if retired && natural_exit && !controller.gate.is_stopped() {
+                        None
+                    } else {
+                        Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2))
+                    }
+                });
+                pending_completions.insert(id, completion_deadline);
             }
         }
         if !ending
