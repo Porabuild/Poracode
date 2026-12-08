@@ -224,8 +224,10 @@ describe("remote v3 native binding generator", () => {
         // Chunked attachment uploads add three routes and an optional capability.
         // The conversation read is additive and capability-negotiated on protocol 16.
         // Optional foreign-read eligibility on snapshots and resume events is ignored by older peers.
+        // Optional repliesFromCursor on ready results and baseline chunks moves
+        // the source hash and re-chunks Swift into one more shard.
         // Protocol stays 16; both hashes move and the schema inventory grows.
-        sourceHash: "sha256:9eab4fd28cc581e83365e70ed0e5eb6525b6b4c491cc7e939dd2ffaa0861dcb5",
+        sourceHash: "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c",
         manifestHash: "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
         counts: {
           routes: 136,

@@ -175,6 +175,41 @@ export async function handleReliableTerminalWatch(
     return;
   }
 
+  const repliesFromCursor =
+    result.processState === "running"
+      ? ctx.terminalLiveDelivery.repliesFromCursor(
+          terminalId,
+          result.generation,
+          result.fromCursor,
+          result.toCursor,
+        )
+      : undefined;
+  if (repliesFromCursor !== undefined) result = { ...result, repliesFromCursor };
+  const preBaselineThroughCursor = ctx.terminalCursorSync.markBaseline(
+    ws,
+    terminalId,
+    watchId,
+    epoch,
+    result.generation,
+    result.toCursor,
+  );
+  // Only mark bytes delivered once the baseline actually left the host: a
+  // v2 admission failure (or a failed send) must not consume repliesFromCursor,
+  // so the client's retry baseline can still answer those queries.
+  const markHandedOut = (): void => {
+    if (result.generation === null) return;
+    if (repliesFromCursor !== undefined) {
+      ctx.terminalLiveDelivery.markDelivered(terminalId, result.generation, result.toCursor);
+    }
+    if (preBaselineThroughCursor !== undefined) {
+      ctx.terminalLiveDelivery.markDelivered(
+        terminalId,
+        result.generation,
+        preBaselineThroughCursor,
+      );
+    }
+  };
+
   if (version === TERMINAL_CURSOR_SYNC_V2_VERSION) {
     // Chunked v2 delivery: pre-stream errors already ran through failSetup,
     // so from here the baseline reaches the client as ordered chunks under
@@ -216,8 +251,10 @@ export async function handleReliableTerminalWatch(
       finalCursor: stream.finalCursor,
       windowBytes: stream.windowBytes,
     });
+    markHandedOut();
     return;
   }
 
   ctx.send(ws, buildTerminalWatchResultMessage(terminalId, watchId, result));
+  markHandedOut();
 }

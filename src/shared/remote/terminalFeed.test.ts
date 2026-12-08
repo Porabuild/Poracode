@@ -241,6 +241,45 @@ describe("terminalFeed — cursor-sync baseline", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  it("delivers repliesFromCursor only on the installing snapshot, never to mid-session joiners", () => {
+    const h = createHarness();
+    connect(h);
+    const { listener, rec } = recordingListener({ snapshot: true });
+    h.feed.watch("t1", listener);
+
+    const baseline = ready({
+      generation: "g1",
+      fromCursor: 10,
+      toCursor: 15,
+      data: "abcde",
+      repliesFromCursor: 13,
+    });
+    sendResult(h.feed, "t1", "w1", baseline);
+
+    // The installing listener receives the host field verbatim (absolute).
+    expect(rec.snapshots).toEqual([baseline]);
+    expect(rec.snapshots[0]?.repliesFromCursor).toBe(13);
+
+    // A mid-session joiner is served the cache, which must not carry the
+    // field: the first listener already answered those queries.
+    const late = recordingListener({ snapshot: true });
+    h.feed.watch("t1", late.listener);
+    expect(late.rec.snapshots).toHaveLength(1);
+    expect(late.rec.snapshots[0]).toMatchObject({
+      fromCursor: 10,
+      toCursor: 15,
+      data: "abcde",
+    });
+    expect(late.rec.snapshots[0]).not.toHaveProperty("repliesFromCursor");
+
+    // Live appends do not resurrect it for later joiners either.
+    h.feed.handleServerMessage(tag("t1", "w1", "g1", 15, "fg"));
+    const later = recordingListener({ snapshot: true });
+    h.feed.watch("t1", later.listener);
+    expect(later.rec.snapshots[0]).toMatchObject({ data: "abcdefg", toCursor: 17 });
+    expect(later.rec.snapshots[0]).not.toHaveProperty("repliesFromCursor");
+  });
+
   it("reconciles by UTF-16 units, not code points", () => {
     const h = createHarness();
     connect(h);

@@ -21,7 +21,7 @@ public struct WebSocketServerMessageU2DOptionU2D9_8f58c1d1ac: Codable, Sendable,
   }
 }
 
-public enum WebSocketServerMessage_f714f08d91: Codable, Sendable {
+public enum WebSocketServerMessage_0689518486: Codable, Sendable {
   case option1(WebSocketServerMessageU2DOptionU2D1_08fe992bc2)
   case option2(WebSocketServerMessageU2DOptionU2D2_7500e2ccc0)
   case option3(WebSocketServerMessageU2DOptionU2D3_48916cddaa)
@@ -33,12 +33,12 @@ public enum WebSocketServerMessage_f714f08d91: Codable, Sendable {
   case option9(WebSocketServerMessageU2DOptionU2D9_8f58c1d1ac)
   case option10(WebSocketServerMessageU2DOptionU2D10_0ad133ee58)
   case option11(WebSocketServerMessageU2DOptionU2D11_603f34fb30)
-  case option12(WebSocketServerMessageU2DOptionU2D12_ae488cfbae)
-  case option13(WebSocketServerMessageU2DOptionU2D13_be70182f42)
+  case option12(WebSocketServerMessageU2DOptionU2D12_3bb130ec71)
+  case option13(WebSocketServerMessageU2DOptionU2D13_6f3e43ed76)
   case option14(WebSocketServerMessageU2DOptionU2D14_f1c1581e17)
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
-    var matches: [(Int, WebSocketServerMessage_f714f08d91)] = []
+    var matches: [(Int, WebSocketServerMessage_0689518486)] = []
     if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("cross-host-read-request")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D1_08fe992bc2.self) {
       matches.append((1, .option1(value)))
     }
@@ -72,18 +72,18 @@ public enum WebSocketServerMessage_f714f08d91: Codable, Sendable {
     if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-output")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D11_603f34fb30.self) {
       matches.append((11, .option11(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-result")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D12_ae488cfbae.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-result")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D12_3bb130ec71.self) {
       matches.append((12, .option12(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-baseline-chunk")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D13_be70182f42.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("terminal-watch-baseline-chunk")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D13_6f3e43ed76.self) {
       matches.append((13, .option13(value)))
     }
     if RemoteUnionProbe.matchesProperty(decoder, property: "type", literals: [.string("desktop-event")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D14_f1c1581e17.self) {
       matches.append((14, .option14(value)))
     }
     guard matches.count == 1 else {
-      let detail = matches.isEmpty ? "No union option matched WebSocketServerMessage_f714f08d91" : "Ambiguous union WebSocketServerMessage_f714f08d91 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
-      throw DecodingError.typeMismatch(WebSocketServerMessage_f714f08d91.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
+      let detail = matches.isEmpty ? "No union option matched WebSocketServerMessage_0689518486" : "Ambiguous union WebSocketServerMessage_0689518486 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
+      throw DecodingError.typeMismatch(WebSocketServerMessage_0689518486.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
     }
     self = matches[0].1
   }

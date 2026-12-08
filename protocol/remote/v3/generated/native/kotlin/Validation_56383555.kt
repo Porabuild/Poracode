@@ -285,6 +285,10 @@ internal val schema_8850f6c7f12f8eb8: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("kind", "path"), properties = mapOf("kind" to schema_835d30ad470a686c, "path" to schema_bd85a52dd25effae, "remoteServerId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_88518c0bb7a380e0: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("result", "version", "watchId"), properties = mapOf("result" to schema_f8daaeba0e756ed4, "version" to schema_7f9f5a0d72de0d9a, "watchId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_885827b9aadf94b6: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("liveAgents", "phases", "plannedAgents"), properties = mapOf("description" to schema_dfc3f3726c991dbe, "liveAgents" to schema_b3a77940d8c895cb, "phases" to schema_551ce3acbcef8dec, "plannedAgents" to schema_b3a77940d8c895cb, "runId" to schema_3cdb2ff0de916278, "transcriptDir" to schema_dfc3f3726c991dbe), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -391,10 +395,6 @@ internal val schema_8c04d0a06a161126: RemoteSchema by lazy {
 
 internal val schema_8c108b5dbef930ae: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("items", "version"), properties = mapOf("items" to schema_a4137ea22114c1ba, "version" to schema_cf69e7793fd482bf), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_8c167fc288dbae7f: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("data", "fromCursor", "generation", "processState", "status", "terminalSize", "toCursor"), properties = mapOf("columnChanges" to schema_6fad2fc28fc6e3d6, "data" to schema_bf0b727f7b1c6d07, "fromCursor" to schema_56aa0e45cbdce0d0, "generation" to schema_df704162f3d15808, "processState" to schema_f156a9bc12c3639a, "status" to schema_0200f968d21b338b, "terminalSize" to schema_2d2a48957e54670a, "toCursor" to schema_56aa0e45cbdce0d0), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP, semanticIds = listOf("terminal.cursor.ready-range-utf16"))
 }
 
 internal val schema_8c20a3e2d150dfcf: RemoteSchema by lazy {

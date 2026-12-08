@@ -578,6 +578,16 @@ export const remoteTerminalWatchResultReadySchema = z
     processState: z.enum(["running", "exited"]),
     terminalSize: terminalSizeSchema.nullable(),
     /**
+     * `repliesFromCursor` — optional absolute output cursor (same JS UTF-16
+     * code-unit space as fromCursor/toCursor). Baseline bytes at absolute
+     * cursor >= repliesFromCursor were never streamed live to any client and
+     * are recent, so the client parses them as live output (terminal query
+     * replies enabled). Bytes before it are historical (replies suppressed).
+     * Absent means legacy behavior: the whole baseline is historical. Clients
+     * must clamp it to [fromCursor, toCursor].
+     */
+    repliesFromCursor: remoteTerminalCursorSchema.optional(),
+    /**
      * Additive width history copied from the supervisor snapshot: each entry
      * marks the columns in effect from its `fromCursor` until the next entry,
      * with `columns: null` an unknown span. Same shape and bound as
@@ -668,6 +678,16 @@ export const remoteTerminalWatchBaselineChunkSchema = z
     data: z.string(),
     processState: z.enum(["running", "exited"]),
     terminalSize: terminalSizeSchema.nullable(),
+    /**
+     * `repliesFromCursor` — optional absolute output cursor (same JS UTF-16
+     * code-unit space as fromCursor/toCursor). Baseline bytes at absolute
+     * cursor >= repliesFromCursor were never streamed live to any client and
+     * are recent, so the client parses them as live output (terminal query
+     * replies enabled). Bytes before it are historical (replies suppressed).
+     * Absent means legacy behavior: the whole baseline is historical. Clients
+     * must clamp it to [fromCursor, toCursor].
+     */
+    repliesFromCursor: remoteTerminalCursorSchema.optional(),
     /** True = delta from the client's resume cursor; false = full window. */
     resumeServed: z.boolean(),
     /**

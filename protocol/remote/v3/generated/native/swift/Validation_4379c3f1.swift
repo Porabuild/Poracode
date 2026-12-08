@@ -25,10 +25,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_f714f08d913c9ae5 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_08fe992bc2984a3b, RemoteSchemas.schema_7500e2ccc0cfb175, RemoteSchemas.schema_48916cddaaeb3b09, RemoteSchemas.schema_dade9637aede6170, RemoteSchemas.schema_3897f50212cb0b25, RemoteSchemas.schema_a633f9a256d1d0c9, RemoteSchemas.schema_17b50a5a251b31ce, RemoteSchemas.schema_bd23acb1d60bc91b, RemoteSchemas.schema_8f58c1d1acd8bc3c, RemoteSchemas.schema_0ad133ee5894107b, RemoteSchemas.schema_603f34fb30f27dd4, RemoteSchemas.schema_ae488cfbae55d2ab, RemoteSchemas.schema_be70182f42f8818b, RemoteSchemas.schema_f1c1581e1729d48e], unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_f7164d030c9bbeaf = RemoteSchema(type: "integer", minimum: 2.0, maximum: 6.0, unknownPolicy: .strip)
 }
 
@@ -78,6 +74,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_f8ba039a2f32fad1 = RemoteSchema(type: "number", literals: [.int(2)], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_f8daaeba0e756ed4 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_7f8b8046a7f344ab, RemoteSchemas.schema_b9d24da8425fcc77], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

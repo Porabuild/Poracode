@@ -180,6 +180,7 @@ export async function finishDispose(host: RemoteAccessServerHost): Promise<void>
   host.clientLiveness.clear();
   host.terminalWatches.clear();
   host.terminalCursorSync.clearAll();
+  host.terminalLiveDelivery.clear();
   host.terminalBaselineStreams.clearAll();
   host.desktopInternalClients.clear();
   host.desktopReplayingClients.clear();

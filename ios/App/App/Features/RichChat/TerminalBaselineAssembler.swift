@@ -23,6 +23,9 @@ struct TerminalBaselineChunk: Sendable, Equatable {
   let resumeServed: Bool
   /// Observed PTY width for this chunk's homogeneous span; nil = unknown.
   var terminalColumns: Int? = nil
+  /// Optional absolute cursor from which baseline bytes are live; the
+  /// completion frame carries it from the final chunk only.
+  var repliesFromCursor: Int64? = nil
 }
 
 /**
@@ -139,7 +142,8 @@ struct TerminalBaselineAssembler: Sendable {
         fromCursor: done.fromCursor,
         toCursor: done.toCursor,
         data: done.parts.joined(),
-        columnChanges: changes.contains { $0.columns != nil } ? changes : []
+        columnChanges: changes.contains { $0.columns != nil } ? changes : [],
+        repliesFromCursor: chunk.repliesFromCursor
       ),
       throughCursor: chunk.toCursor
     )

@@ -1,12 +1,34 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
-public struct WebSocketServerMessageU2DOptionU2D12_ae488cfbae: Codable, Sendable, RemoteModelMetadata {
-  public var cursorSync: WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5
+public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSync_88518c0bb7: Codable, Sendable, RemoteModelMetadata {
+  public var result: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e
+  public var version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72
+  public var watchId: String
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "result", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "version", typeName: "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "watchId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case result = "result"
+    case version = "version"
+    case watchId = "watchId"
+  }
+}
+
+public enum WebSocketServerMessageU2DOptionU2D12U2DType_0797160858: String, Codable, Sendable {
+  case `terminalU2DWatchU2DResult` = "terminal-watch-result"
+}
+
+public struct WebSocketServerMessageU2DOptionU2D12_3bb130ec71: Codable, Sendable, RemoteModelMetadata {
+  public var cursorSync: WebSocketServerMessageU2DOptionU2D12U2DCursorSync_88518c0bb7
   public var id: String
   public var typeValue: WebSocketServerMessageU2DOptionU2D12U2DType_0797160858
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "cursorSync", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "cursorSync", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSync_88518c0bb7", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "id", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "type", typeName: "WebSocketServerMessageU2DOptionU2D12U2DType_0797160858", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
@@ -18,13 +40,14 @@ public struct WebSocketServerMessageU2DOptionU2D12_ae488cfbae: Codable, Sendable
   }
 }
 
-public struct WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547: Codable, Sendable, RemoteModelMetadata {
+public struct WebSocketServerMessageU2DOptionU2D13U2DCursorSync_c0fd39c0bd: Codable, Sendable, RemoteModelMetadata {
   public var chunkCount: Int64
   public var chunkIndex: Int64
   public var data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var fromCursor: Int64
   public var generation: RemoteField<String>
   public var processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12
+  public var repliesFromCursor: RemoteField<Int64> = .missing
   public var resumeServed: Bool
   public var terminalColumns: RemoteField<Int64> = .missing
   public var terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>
@@ -39,6 +62,7 @@ public struct WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547: Coda
     .init(wireName: "fromCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "generation", typeName: "String", required: true, nullable: true, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "processState", typeName: "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "repliesFromCursor", typeName: "Int64", required: false, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "resumeServed", typeName: "Bool", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "terminalColumns", typeName: "Int64", required: false, nullable: false, minimum: 20, maximum: 400, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "terminalSize", typeName: "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", required: true, nullable: true, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -54,6 +78,7 @@ public struct WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547: Coda
     case fromCursor = "fromCursor"
     case generation = "generation"
     case processState = "processState"
+    case repliesFromCursor = "repliesFromCursor"
     case resumeServed = "resumeServed"
     case terminalColumns = "terminalColumns"
     case terminalSize = "terminalSize"
@@ -67,13 +92,13 @@ public enum WebSocketServerMessageU2DOptionU2D13U2DType_114549e732: String, Coda
   case `terminalU2DWatchU2DBaselineU2DChunk` = "terminal-watch-baseline-chunk"
 }
 
-public struct WebSocketServerMessageU2DOptionU2D13_be70182f42: Codable, Sendable, RemoteModelMetadata {
-  public var cursorSync: WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547
+public struct WebSocketServerMessageU2DOptionU2D13_6f3e43ed76: Codable, Sendable, RemoteModelMetadata {
+  public var cursorSync: WebSocketServerMessageU2DOptionU2D13U2DCursorSync_c0fd39c0bd
   public var id: String
   public var typeValue: WebSocketServerMessageU2DOptionU2D13U2DType_114549e732
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "cursorSync", typeName: "WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: ["terminal.cursor.baseline-chunk-utf16"]),
+    .init(wireName: "cursorSync", typeName: "WebSocketServerMessageU2DOptionU2D13U2DCursorSync_c0fd39c0bd", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: ["terminal.cursor.baseline-chunk-utf16"]),
     .init(wireName: "id", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "type", typeName: "WebSocketServerMessageU2DOptionU2D13U2DType_114549e732", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]

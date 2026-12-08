@@ -56,6 +56,10 @@ export interface TerminalFeedListener {
    * Explicit history opt-in, for display or current-command completion checks.
    * Never called for legacy-mode watches, and never
    * routed through {@link onOutput}.
+   * `repliesFromCursor` is present only on the snapshot delivered when the
+   * host baseline installs, never on snapshots replayed to later listeners
+   * from the client cache (`currentSnapshot()`), so only the first consumer
+   * answers those queries.
    */
   readonly onSnapshot?: (snapshot: RemoteTerminalWatchResultReady) => void;
   /**

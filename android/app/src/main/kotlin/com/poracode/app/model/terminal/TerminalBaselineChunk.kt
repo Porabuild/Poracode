@@ -22,6 +22,10 @@ data class TerminalBaselineChunk(
     val resumeServed: Boolean,
     /** Observed PTY width for this chunk's homogeneous span; null = unknown. */
     val terminalColumns: Int? = null,
+    /** Absolute cursor from which baseline bytes were never streamed live and
+     * are recent enough to answer terminal queries; null = whole baseline
+     * is historical. */
+    val repliesFromCursor: Long? = null,
 ) {
     init {
         require(terminalId.isNotEmpty()) { "terminalId must not be empty" }

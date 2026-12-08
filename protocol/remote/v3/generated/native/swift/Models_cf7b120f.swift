@@ -334,12 +334,13 @@ public struct WebSocketServerMessageU2DOptionU2D11_603f34fb30: Codable, Sendable
   }
 }
 
-public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288: Codable, Sendable, RemoteModelMetadata {
+public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7: Codable, Sendable, RemoteModelMetadata {
   public var columnChanges: RemoteField<[ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2DItem_fc33becf88]> = .missing
   public var data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var fromCursor: Int64
   public var generation: RemoteField<String>
   public var processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12
+  public var repliesFromCursor: RemoteField<Int64> = .missing
   public var status: ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2
   public var terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>
   public var toCursor: Int64
@@ -350,6 +351,7 @@ public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptio
     .init(wireName: "fromCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "generation", typeName: "String", required: true, nullable: true, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "processState", typeName: "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "repliesFromCursor", typeName: "Int64", required: false, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "status", typeName: "ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "terminalSize", typeName: "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", required: true, nullable: true, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "toCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -361,6 +363,7 @@ public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptio
     case fromCursor = "fromCursor"
     case generation = "generation"
     case processState = "processState"
+    case repliesFromCursor = "repliesFromCursor"
     case status = "status"
     case terminalSize = "terminalSize"
     case toCursor = "toCursor"
@@ -394,21 +397,21 @@ public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptio
   }
 }
 
-public enum WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f: Codable, Sendable {
-  case option1(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288)
+public enum WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e: Codable, Sendable {
+  case option1(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7)
   case option2(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842)
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
-    var matches: [(Int, WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f)] = []
-    if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("ready")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288.self) {
+    var matches: [(Int, WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e)] = []
+    if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("ready")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7.self) {
       matches.append((1, .option1(value)))
     }
     if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("error")]), let value = try? container.decode(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842.self) {
       matches.append((2, .option2(value)))
     }
     guard matches.count == 1 else {
-      let detail = matches.isEmpty ? "No union option matched WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f" : "Ambiguous union WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f matched options " + matches.map { String($0.0) }.joined(separator: ", ")
-      throw DecodingError.typeMismatch(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
+      let detail = matches.isEmpty ? "No union option matched WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e" : "Ambiguous union WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e matched options " + matches.map { String($0.0) }.joined(separator: ", ")
+      throw DecodingError.typeMismatch(WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
     }
     self = matches[0].1
   }
@@ -419,26 +422,4 @@ public enum WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9
     case .option2(let value): try container.encode(value)
     }
   }
-}
-
-public struct WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5: Codable, Sendable, RemoteModelMetadata {
-  public var result: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f
-  public var version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72
-  public var watchId: String
-  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
-  public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "result", typeName: "WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "version", typeName: "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "watchId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-  ]
-  public static let semanticValidatorIds: [String] = []
-  private enum CodingKeys: String, CodingKey {
-    case result = "result"
-    case version = "version"
-    case watchId = "watchId"
-  }
-}
-
-public enum WebSocketServerMessageU2DOptionU2D12U2DType_0797160858: String, Codable, Sendable {
-  case `terminalU2DWatchU2DResult` = "terminal-watch-result"
 }

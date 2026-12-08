@@ -86,6 +86,13 @@ enum RichJSON: Sendable, Equatable, Codable {
     return Decimal(candidate) == number ? candidate : nil
   }
 
+  /// Exact integer value when non-negative; negative and non-integer values
+  /// (and non-numbers) decode as nil.
+  var optionalNonNegativeInt64: Int64? {
+    guard let value = exactInt64Value, value >= 0 else { return nil }
+    return value
+  }
+
   static func decode(_ data: Data) throws -> RichJSON {
     try JSONDecoder().decode(RichJSON.self, from: data)
   }

@@ -288,12 +288,13 @@ data class WebSocketServerMessageU2DOptionU2D11_603f34fb30(
 }
 
 @Serializable
-data class WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288(
+data class WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7(
     @SerialName("columnChanges") val columnChanges: RemoteField<List<ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2DItem_fc33becf88>> = RemoteField.Missing,
     @SerialName("data") val data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
     @SerialName("fromCursor") val fromCursor: Long,
     @SerialName("generation") val generation: RemoteField<String>,
     @SerialName("processState") val processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12,
+    @SerialName("repliesFromCursor") val repliesFromCursor: RemoteField<Long> = RemoteField.Missing,
     @SerialName("status") val status: ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2,
     @SerialName("terminalSize") val terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>,
     @SerialName("toCursor") val toCursor: Long,
@@ -305,6 +306,7 @@ data class WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2
             RemoteFieldDescriptor("fromCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("generation", "String", true, true, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("processState", "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("repliesFromCursor", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("status", "ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("terminalSize", "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", true, true, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("toCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
@@ -336,95 +338,27 @@ data class WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2
     }
 }
 
-@Serializable(with = WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f.Serializer::class)
-sealed interface WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f {
-    data class Option1(val value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288) : WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f
-    data class Option2(val value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842) : WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f
-    object Serializer : KSerializer<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f> {
-        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f")
-        override fun deserialize(decoder: Decoder): WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f {
-            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f supports JSON only")
+@Serializable(with = WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e.Serializer::class)
+sealed interface WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e {
+    data class Option1(val value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7) : WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e
+    data class Option2(val value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842) : WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e
+    object Serializer : KSerializer<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e")
+        override fun deserialize(decoder: Decoder): WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e {
+            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e supports JSON only")
             val element = jsonDecoder.decodeJsonElement()
-            val matches = mutableListOf<RemoteUnionMatch<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f>>()
-            RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("ready")))) { Option1(jsonDecoder.json.decodeFromJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288>(element)) }
+            val matches = mutableListOf<RemoteUnionMatch<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e>>()
+            RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("ready")))) { Option1(jsonDecoder.json.decodeFromJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7>(element)) }
             RemoteUnionCodec.tryOption(matches, 2, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("error")))) { Option2(jsonDecoder.json.decodeFromJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842>(element)) }
-            return RemoteUnionCodec.single("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f", matches)
+            return RemoteUnionCodec.single("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e", matches)
         }
-        override fun serialize(encoder: Encoder, value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f) {
-            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f supports JSON only")
+        override fun serialize(encoder: Encoder, value: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e) {
+            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_f8daaeba0e supports JSON only")
             val element = when (value) {
-                is Option1 -> jsonEncoder.json.encodeToJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_8c167fc288>(value.value)
+                is Option1 -> jsonEncoder.json.encodeToJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D1_7f8b8046a7>(value.value)
                 is Option2 -> jsonEncoder.json.encodeToJsonElement<WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResultU2DOptionU2D2_b9d24da842>(value.value)
             }
             jsonEncoder.encodeJsonElement(element)
         }
-    }
-}
-
-@Serializable
-data class WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5(
-    @SerialName("result") val result: WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f,
-    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72,
-    @SerialName("watchId") val watchId: String,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("result", "WebSocketServerMessageU2DOptionU2D12U2DCursorSyncU2DResult_5fa6bc3b9f", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("watchId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
-enum class WebSocketServerMessageU2DOptionU2D12U2DType_0797160858 {
-    @SerialName("terminal-watch-result") TERMINALU2DWATCHU2DRESULT,
-}
-
-@Serializable
-data class WebSocketServerMessageU2DOptionU2D12_ae488cfbae(
-    @SerialName("cursorSync") val cursorSync: WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5,
-    @SerialName("id") val id: String,
-    @SerialName("type") val type: WebSocketServerMessageU2DOptionU2D12U2DType_0797160858,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("cursorSync", "WebSocketServerMessageU2DOptionU2D12U2DCursorSync_e8eddc5ea5", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("id", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("type", "WebSocketServerMessageU2DOptionU2D12U2DType_0797160858", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
-data class WebSocketServerMessageU2DOptionU2D13U2DCursorSync_b09ca5e547(
-    @SerialName("chunkCount") val chunkCount: Long,
-    @SerialName("chunkIndex") val chunkIndex: Long,
-    @SerialName("data") val data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
-    @SerialName("fromCursor") val fromCursor: Long,
-    @SerialName("generation") val generation: RemoteField<String>,
-    @SerialName("processState") val processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12,
-    @SerialName("resumeServed") val resumeServed: Boolean,
-    @SerialName("terminalColumns") val terminalColumns: RemoteField<Long> = RemoteField.Missing,
-    @SerialName("terminalSize") val terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>,
-    @SerialName("toCursor") val toCursor: Long,
-    @SerialName("version") val version: ProcedureworkflowAgentChatResultU2DItemPresentationsU2DOptionU2D1U2DItemsU2DItemU2DOptionU2D2U2DVersion_f8ba039a2f,
-    @SerialName("watchId") val watchId: String,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("chunkCount", "Long", true, false, null, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("chunkIndex", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("data", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("fromCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("generation", "String", true, true, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("processState", "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("resumeServed", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("terminalColumns", "Long", false, false, 20.0, 400.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("terminalSize", "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", true, true, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("toCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureworkflowAgentChatResultU2DItemPresentationsU2DOptionU2D1U2DItemsU2DItemU2DOptionU2D2U2DVersion_f8ba039a2f", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("watchId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-        ), listOf("terminal.cursor.baseline-chunk-utf16"))
     }
 }

@@ -111,6 +111,90 @@ describe("TerminalCursorSyncRegistry", () => {
     expect(registry.isCurrent(wsA, "t1", "shared", epochA2)).toBe(true);
     expect(registry.isCurrent(wsB, "t1", "shared", epochB)).toBe(true);
   });
+
+  it("streams live only past a marked baseline for the same generation", () => {
+    const registry = new TerminalCursorSyncRegistry();
+    const ws = {} as import("ws").WebSocket;
+    const epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w1" });
+
+    // No baseline marked yet: nothing counts as post-baseline live output.
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+
+    // Stale epoch / wrong watchId cannot mark.
+    registry.markBaseline(ws, "t1", "w1", epoch + 1, "gen", 10);
+    registry.markBaseline(ws, "t1", "other", epoch, "gen", 10);
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+
+    registry.markBaseline(ws, "t1", "w1", epoch, "gen", 10);
+    expect(registry.recordSent(ws, "t1", "gen", 9)).toBe(false);
+    expect(registry.recordSent(ws, "t1", "gen", 10)).toBe(false);
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(true);
+    expect(registry.recordSent(ws, "t1", "other-gen", 11)).toBe(false);
+
+    // A null-generation baseline never streams live into a named generation.
+    registry.markBaseline(ws, "t1", "w1", epoch, null, 10);
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+
+    // Replacement registration drops the old marker.
+    registry.markBaseline(ws, "t1", "w1", epoch, "gen", 10);
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(true);
+    registry.setReliable(ws, "t1", { version: 1, watchId: "w2" });
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+
+    // Clearing the registration drops it too.
+    const epoch3 = registry.setReliable(ws, "t1", { version: 1, watchId: "w3" });
+    registry.markBaseline(ws, "t1", "w3", epoch3, "gen", 10);
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(true);
+    registry.clearReliable(ws, "t1");
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+  });
+
+  it("returns the farthest pre-baseline sent cursor from markBaseline", () => {
+    const registry = new TerminalCursorSyncRegistry();
+    const ws = {} as import("ws").WebSocket;
+    const epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w1" });
+
+    // Frames sent after setReliable but before the baseline are not live
+    // yet; the farthest cursor per generation is remembered.
+    expect(registry.recordSent(ws, "t1", "gen", 15)).toBe(false);
+    expect(registry.recordSent(ws, "t1", "gen", 12)).toBe(false);
+    expect(registry.recordSent(ws, "t1", "gen", 18)).toBe(false);
+
+    expect(registry.markBaseline(ws, "t1", "w1", epoch, "gen", 10)).toBe(18);
+    // Past the marked baseline the same frames now count as live.
+    expect(registry.recordSent(ws, "t1", "gen", 19)).toBe(true);
+  });
+
+  it("markBaseline reports no pre-baseline cursor across generations or at/below the baseline", () => {
+    const registry = new TerminalCursorSyncRegistry();
+    const ws = {} as import("ws").WebSocket;
+
+    // Pre-baseline frame not past the baseline.
+    let epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w1" });
+    registry.recordSent(ws, "t1", "gen", 10);
+    expect(registry.markBaseline(ws, "t1", "w1", epoch, "gen", 10)).toBeUndefined();
+
+    // Pre-baseline frame for a different generation.
+    epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w2" });
+    registry.recordSent(ws, "t1", "other-gen", 99);
+    expect(registry.markBaseline(ws, "t1", "w2", epoch, "gen", 10)).toBeUndefined();
+
+    // A null-generation baseline never reports a named generation's frames.
+    epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w3" });
+    registry.recordSent(ws, "t1", "gen", 99);
+    expect(registry.markBaseline(ws, "t1", "w3", epoch, null, 10)).toBeUndefined();
+
+    // A stale mark reports nothing and does not install the baseline.
+    epoch = registry.setReliable(ws, "t1", { version: 1, watchId: "w4" });
+    registry.recordSent(ws, "t1", "gen", 99);
+    expect(registry.markBaseline(ws, "t1", "w4", epoch + 1, "gen", 10)).toBeUndefined();
+    expect(registry.recordSent(ws, "t1", "gen", 11)).toBe(false);
+
+    // Replacement registration drops the recorded pre-baseline frame.
+    registry.setReliable(ws, "t1", { version: 1, watchId: "w5" });
+    const epoch5 = registry.getReliable(ws, "t1")!.epoch;
+    expect(registry.markBaseline(ws, "t1", "w5", epoch5, "gen", 10)).toBeUndefined();
+  });
 });
 
 describe("terminal cursor helpers", () => {

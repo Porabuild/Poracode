@@ -5,6 +5,7 @@ import type { AuthenticatedRemoteSession } from "./auth";
 import { outboundFrameBytes } from "./server/outboundBudget";
 import type { PrincipalAdmissionController } from "./server/principalAdmission";
 import type { TerminalCursorSyncRegistry } from "./server/terminalCursorSync";
+import type { TerminalLiveDeliveryTracker } from "./server/terminalLiveDelivery";
 import type { RemoteAccessServerOptions } from "./remoteAccessServerTypes";
 import { reportEventInterestFailures } from "./server/eventInterestFailures";
 
@@ -31,6 +32,7 @@ export interface OutboundFrameHost {
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   readonly principalAdmission: PrincipalAdmissionController;
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
+  readonly terminalLiveDelivery: TerminalLiveDeliveryTracker;
   readonly gitStateInterests: Map<WebSocket, readonly GitStateInterest[]>;
   readonly itemInterests: Map<WebSocket, ReadonlySet<string>>;
   /** B1: connections that declared `notices=v1` (see `server/noticeGate.ts`). */
