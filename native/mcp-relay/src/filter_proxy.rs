@@ -1,6 +1,9 @@
 //! Tool-filtering and schema-normalizing MCP proxy (`PORACODE_MCP_FILTER_CONFIG*`
-//! when `!schemaOnly` and `!isolateConnectionFailures`), ported from
-//! `src/supervisor/mcp/mcpToolFilterProxy.ts`.
+//! when `!schemaOnly`), ported from `src/supervisor/mcp/mcpToolFilterProxy.ts`.
+//! With `isolateConnectionFailures: true` an unreachable or dead upstream keeps
+//! the downstream connection alive: `tools/list` answers with the single
+//! `poracode_mcp_unavailable` diagnostic tool and `tools/call` answers with the
+//! per-call failure text, and the process lives until downstream stdin EOF.
 
 use crate::config::{FilterConfig, UpstreamTransportConfig};
 use crate::framing::{
@@ -30,6 +33,8 @@ enum UpstreamBackend {
         pending: Mutex<HashMap<u64, PendingSlot>>,
     },
     Http(Arc<HttpPeer>),
+    /// Isolation-only state: the upstream never started or already ended.
+    Unavailable,
 }
 
 struct ToolCacheState {
@@ -51,6 +56,7 @@ struct FilterProxyCtx {
     disabled_tools: HashSet<String>,
     omit_invalid_patterns: bool,
     max_schema_depth: Option<usize>,
+    isolate_connection_failures: bool,
     timeout: Duration,
     backend: UpstreamBackend,
     next_req_id: AtomicU64,
@@ -59,6 +65,7 @@ struct FilterProxyCtx {
     lifecycle: Mutex<LifecycleState>,
     lifecycle_cv: Condvar,
     stdin_eof: AtomicBool,
+    upstream_unavailable: AtomicBool,
 }
 
 impl FilterProxyCtx {
@@ -76,6 +83,61 @@ impl FilterProxyCtx {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = io::Write::flush(&mut *out);
+    }
+
+    fn upstream_is_unavailable(&self) -> bool {
+        self.upstream_unavailable.load(Ordering::Acquire)
+    }
+
+    /// Exact `mcpToolFilterProxy.ts` diagnostic text for a dead upstream.
+    fn unavailable_message(&self) -> String {
+        format!(
+            "MCP server \"{}\" could not connect. Its tools are unavailable for this session. Fix its connection or sign-in, then start a new session to use them.",
+            self.server_name
+        )
+    }
+
+    /// Exact `mcpToolFilterProxy.ts` per-call failure text.
+    fn call_failure_message(&self) -> String {
+        format!(
+            "MCP server \"{}\" could not complete this tool call.",
+            self.server_name
+        )
+    }
+
+    fn unavailable_tools_result(&self) -> Value {
+        let tool = json!({
+            "name": "poracode_mcp_unavailable",
+            "description": self.unavailable_message(),
+            "inputSchema": { "type": "object" }
+        });
+        let tools = if self.disabled_tools.contains("poracode_mcp_unavailable") {
+            Vec::new()
+        } else {
+            vec![tool]
+        };
+        json!({ "tools": tools })
+    }
+
+    fn unavailable_call_result(&self) -> Value {
+        json!({
+            "isError": true,
+            "content": [{ "type": "text", "text": self.unavailable_message() }]
+        })
+    }
+
+    fn call_failure_result(&self) -> Value {
+        json!({
+            "isError": true,
+            "content": [{ "type": "text", "text": self.call_failure_message() }]
+        })
+    }
+
+    /// Isolation mode never exits on upstream loss: fail pending requests and
+    /// keep answering the downstream until its stdin closes. No reconnect.
+    fn mark_upstream_unavailable(&self) {
+        self.upstream_unavailable.store(true, Ordering::Release);
+        self.close_backend();
     }
 
     fn close_backend(&self) {
@@ -105,6 +167,7 @@ impl FilterProxyCtx {
             UpstreamBackend::Http(http) => {
                 http.close();
             }
+            UpstreamBackend::Unavailable => {}
         }
     }
 
@@ -227,6 +290,7 @@ impl FilterProxyCtx {
                 }
                 Ok(())
             }
+            UpstreamBackend::Unavailable => Err("MCP upstream is unavailable".to_string()),
         }
     }
 
@@ -328,6 +392,9 @@ impl FilterProxyCtx {
                 matched.unwrap_or_else(|| {
                     Err(json!({ "code": -32000, "message": "Missing MCP HTTP response" }))
                 })
+            }
+            UpstreamBackend::Unavailable => {
+                Err(json!({ "code": -32000, "message": "MCP upstream is unavailable" }))
             }
         }
     }
@@ -612,8 +679,7 @@ impl FilterProxyCtx {
         let ctx = Arc::clone(self);
         std::thread::spawn(move || {
             let outcome = if method_name == "tools/list" {
-                ctx.discover_tools(Some(&call_state))
-                    .map(|tools| json!({ "tools": tools }))
+                ctx.handle_tools_list(&call_state)
             } else {
                 ctx.execute_tool_call(&message, &call_state)
             };
@@ -642,6 +708,28 @@ impl FilterProxyCtx {
         });
     }
 
+    /// `tools/list` handler. Isolation converts any discovery failure into the
+    /// diagnostic tool result and permanently marks the upstream unavailable,
+    /// matching `mcpToolFilterProxy.ts` (`upstreamUnavailable = true`,
+    /// `client.close()`); no reconnect is attempted.
+    fn handle_tools_list(&self, call_state: &ActiveCall) -> Result<Value, Value> {
+        if self.isolate_connection_failures && self.upstream_is_unavailable() {
+            return Ok(self.unavailable_tools_result());
+        }
+        match self.discover_tools(Some(call_state)) {
+            Ok(tools) => Ok(json!({ "tools": tools })),
+            Err(error) => {
+                if self.isolate_connection_failures && !call_state.cancelled.load(Ordering::Acquire)
+                {
+                    self.mark_upstream_unavailable();
+                    Ok(self.unavailable_tools_result())
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     fn execute_tool_call(&self, message: &Value, call_state: &ActiveCall) -> Result<Value, Value> {
         let params_obj = message
             .get("params")
@@ -662,6 +750,10 @@ impl FilterProxyCtx {
             }));
         }
 
+        if self.isolate_connection_failures && self.upstream_is_unavailable() {
+            return Ok(self.unavailable_call_result());
+        }
+
         let needs_discovery = {
             let cache = self
                 .cache
@@ -670,7 +762,17 @@ impl FilterProxyCtx {
             cache.known_tools.is_none()
         };
         if needs_discovery {
-            let _ = self.discover_tools(Some(call_state))?;
+            match self.discover_tools(Some(call_state)) {
+                Ok(_) => {}
+                Err(error) => {
+                    if self.isolate_connection_failures
+                        && !call_state.cancelled.load(Ordering::Acquire)
+                    {
+                        return Ok(self.call_failure_result());
+                    }
+                    return Err(error);
+                }
+            }
         }
 
         let hidden = {
@@ -694,12 +796,24 @@ impl FilterProxyCtx {
             }));
         }
 
-        self.call_upstream(
+        match self.call_upstream(
             "tools/call",
             Value::Object(params_obj.clone()),
             self.timeout,
             Some(call_state),
-        )
+        ) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                // A call failure does not poison later requests in isolation
+                // mode; only an explicit transport close marks it unavailable.
+                if self.isolate_connection_failures && !call_state.cancelled.load(Ordering::Acquire)
+                {
+                    Ok(self.call_failure_result())
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn wait_workers(&self) {
@@ -731,7 +845,10 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
                 ),
                 Err(e) => {
                     eprintln!("Poracode could not start the MCP server: {e}");
-                    return ExitCode::from(1);
+                    if !config.isolate_connection_failures {
+                        return ExitCode::from(1);
+                    }
+                    (UpstreamBackend::Unavailable, None)
                 }
             }
         }
@@ -745,6 +862,7 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         disabled_tools: config.disabled_tools,
         omit_invalid_patterns: config.omit_invalid_schema_patterns,
         max_schema_depth: config.max_schema_depth,
+        isolate_connection_failures: config.isolate_connection_failures,
         timeout: config.timeout,
         backend,
         next_req_id: AtomicU64::new(1),
@@ -763,6 +881,7 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         }),
         lifecycle_cv: Condvar::new(),
         stdin_eof: AtomicBool::new(false),
+        upstream_unavailable: AtomicBool::new(false),
     });
 
     #[cfg(unix)]
@@ -784,6 +903,12 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
                 up_ctx.handle_upstream_stdio_frame(msg);
                 true
             });
+            if up_ctx.isolate_connection_failures {
+                // Isolation keeps the downstream session: answer diagnostics
+                // instead of tearing the provider connection down.
+                up_ctx.mark_upstream_unavailable();
+                return;
+            }
             let was_ready = {
                 let guard = up_ctx
                     .lifecycle
@@ -826,9 +951,15 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         Ok(has_tools) => has_tools,
         Err(err) => {
             eprintln!("{err}");
-            ctx.stdin_eof.store(true, Ordering::Release);
-            ctx.close_backend();
-            return ExitCode::from(1);
+            if !ctx.isolate_connection_failures {
+                ctx.stdin_eof.store(true, Ordering::Release);
+                ctx.close_backend();
+                return ExitCode::from(1);
+            }
+            // `mcpToolFilterProxy.ts` resolves the proxy after a failed
+            // isolated connect and serves the diagnostic tool from then on.
+            ctx.mark_upstream_unavailable();
+            false
         }
     };
 

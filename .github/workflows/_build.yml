@@ -251,11 +251,22 @@ jobs:
           overwrite: true
           retention-days: 1
 
+      - name: Upload Linux arm64 MCP relay for Windows WSL
+        if: matrix.platform == 'linux' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-relay-linux-arm64
+          path: resources/wsl-helpers/mcp-relay/linux-arm64/poracode-mcp-relay
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
       - name: Stage Linux MCP relay for WSL
         if: matrix.platform == 'win'
         run: |
-          rm -rf resources/wsl-helpers/mcp-relay/linux-x64
+          rm -rf resources/wsl-helpers/mcp-relay/linux-x64 resources/wsl-helpers/mcp-relay/linux-arm64
           node scripts/wait-for-run-artifact.mjs mcp-relay-linux-x64 resources/wsl-helpers/mcp-relay/linux-x64 "build / build (dist-linux)"
+          node scripts/wait-for-run-artifact.mjs mcp-relay-linux-arm64 resources/wsl-helpers/mcp-relay/linux-arm64 "build / build (dist-linux-arm64)"
           node scripts/prepare-mcp-relay.mjs --platform win --require
         shell: bash
         env:

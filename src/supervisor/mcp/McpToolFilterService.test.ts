@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServer, ResolvedMcpServer } from "@/shared/contracts";
-import { nativeRelayTargetId, prepareMcpToolFilters } from "./McpToolFilterService";
+import {
+  nativeRelaySupportsConnectionIsolation,
+  nativeRelaySupportsExtendedModes,
+  nativeRelayTargetId,
+  prepareMcpToolFilters,
+} from "./McpToolFilterService";
 
 const wslMocks = vi.hoisted(() => ({
   resolveNodeForDistro: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
@@ -366,8 +371,12 @@ describe("host endpoint relays", () => {
       return path;
     };
 
-    const wslLinuxBinary = (root: string, helperVersion = "0.2.0") => {
-      const dir = join(root, "mcp-relay", "linux-x64");
+    const wslLinuxBinary = (
+      root: string,
+      helperVersion = "0.2.0",
+      arch: "x64" | "arm64" = "x64",
+    ) => {
+      const dir = join(root, "mcp-relay", `linux-${arch}`);
       mkdirSync(dir, { recursive: true });
       const path = join(dir, "poracode-mcp-relay");
       writeFileSync(path, "");
@@ -475,6 +484,61 @@ describe("host endpoint relays", () => {
       expect(isolated!.transport.args).toEqual([join(root, "mcp-filter.mjs")]);
     });
 
+    it("selects the native filter for failure isolation only from 0.2.2, keeping https/sse on JS", async () => {
+      const root = helpersRoot();
+      const binary = nativeBinary(root, "0.2.2");
+      const location = { kind: "posix" as const, path: "/project" };
+      const plainHttp = {
+        ...server,
+        transport: { type: "http" as const, url: "http://127.0.0.1:8123/mcp", headers: {} },
+      };
+
+      const [isolatedStdio, isolatedHttp, isolatedHttps, isolatedSse] = await prepareMcpToolFilters(
+        [
+          server,
+          plainHttp,
+          {
+            ...server,
+            transport: { type: "http" as const, url: "https://example.test/mcp", headers: {} },
+          },
+          {
+            ...server,
+            transport: { type: "sse" as const, url: "http://127.0.0.1:8123/sse", headers: {} },
+          },
+        ],
+        location,
+        { isolateConnectionFailures: true },
+      );
+      if (
+        isolatedStdio!.transport.type !== "stdio" ||
+        isolatedHttp!.transport.type !== "stdio" ||
+        isolatedHttps!.transport.type !== "stdio" ||
+        isolatedSse!.transport.type !== "stdio"
+      ) {
+        throw new Error("expected stdio");
+      }
+      expect(isolatedStdio!.transport.command).toBe(binary);
+      expect(isolatedHttp!.transport.command).toBe(binary);
+      expect(readMcpToolFilterConfig(isolatedStdio!.transport.env)).toMatchObject({
+        version: 1,
+        isolateConnectionFailures: true,
+      });
+      expect(isolatedHttps!.transport.args).toEqual([join(root, "mcp-filter.mjs")]);
+      expect(isolatedSse!.transport.args).toEqual([join(root, "mcp-filter.mjs")]);
+    });
+
+    it("keeps 0.2.1 isolation on the JavaScript filter", async () => {
+      const root = helpersRoot();
+      nativeBinary(root, "0.2.1");
+      const [isolated] = await prepareMcpToolFilters(
+        [server],
+        { kind: "posix", path: "/project" },
+        { isolateConnectionFailures: true },
+      );
+      if (isolated!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(isolated!.transport.args).toEqual([join(root, "mcp-filter.mjs")]);
+    });
+
     it("falls back to JS for stdio and filter modes when an older 0.1.0 relay binary is staged", async () => {
       const root = helpersRoot();
       writeFileSync(join(root, "mcp-stdio.mjs"), "");
@@ -557,7 +621,36 @@ describe("host endpoint relays", () => {
       expect(wslMocks.resolveNodeForDistro).not.toHaveBeenCalled();
     });
 
-    it("falls back to the deployed JavaScript helper in WSL on arm64, missing linux-x64 binary, or chmod failure", async () => {
+    it("deploys the linux-arm64 binary inside arm64 WSL without resolving Node", async () => {
+      const root = helpersRoot();
+      wslLinuxBinary(root, "0.2.0", "arm64");
+      const wslLocation = {
+        kind: "wsl" as const,
+        distro: "Ubuntu-Arm",
+        linuxPath: "/repo",
+        uncPath: "\\\\wsl$\\Ubuntu-Arm\\repo",
+      };
+      wslMocks.resolveDistroArch.mockResolvedValueOnce("arm64");
+      const [relayedEndpoint] = await prepareMcpToolFilters([endpoint], wslLocation, {
+        remoteViaStdio: true,
+      });
+      if (relayedEndpoint!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(relayedEndpoint!.transport.command).toBe(
+        "/home/u/.poracode/poracode-mcp-filter-test/mcp-filter/poracode-mcp-relay",
+      );
+      expect(wslMocks.deployFilesToWslTempBase).toHaveBeenCalledWith(
+        "Ubuntu-Arm",
+        expect.any(String),
+        expect.arrayContaining([
+          expect.objectContaining({
+            src: join(root, "mcp-relay", "linux-arm64", "poracode-mcp-relay"),
+          }),
+        ]),
+      );
+      expect(wslMocks.resolveNodeForDistro).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the deployed JavaScript helper in WSL for an unstaged distro arch or chmod failure", async () => {
       const wslLocation = {
         kind: "wsl" as const,
         distro: "Ubuntu",
@@ -576,7 +669,8 @@ describe("host endpoint relays", () => {
         "/home/u/.poracode/poracode-mcp-filter-test/mcp-filter/mcp-relay.mjs",
       ]);
 
-      // arm64 WSL distro.
+      // arm64 distro with only the linux-x64 binary staged: never run the
+      // wrong ELF, fall back honestly instead.
       const armRoot = helpersRoot();
       wslLinuxBinary(armRoot, "0.2.0");
       wslMocks.resolveDistroArch.mockResolvedValueOnce("arm64");
@@ -585,6 +679,25 @@ describe("host endpoint relays", () => {
       });
       if (armWrapped!.transport.type !== "stdio") throw new Error("expected stdio");
       expect(armWrapped!.transport.command).toBe("/opt/node/bin/node");
+
+      // x64 distro with only the linux-arm64 binary staged.
+      const x64Root = helpersRoot();
+      wslLinuxBinary(x64Root, "0.2.0", "arm64");
+      const [x64Wrapped] = await prepareMcpToolFilters([endpoint], wslLocation, {
+        remoteViaStdio: true,
+      });
+      if (x64Wrapped!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(x64Wrapped!.transport.command).toBe("/opt/node/bin/node");
+
+      // An unknown distro arch is never guessed.
+      const unknownArchRoot = helpersRoot();
+      wslLinuxBinary(unknownArchRoot, "0.2.0");
+      wslMocks.resolveDistroArch.mockResolvedValueOnce(null);
+      const [unknownArch] = await prepareMcpToolFilters([endpoint], wslLocation, {
+        remoteViaStdio: true,
+      });
+      if (unknownArch!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(unknownArch!.transport.command).toBe("/opt/node/bin/node");
 
       // chmod / executable check failure.
       const chmodFailRoot = helpersRoot();
@@ -599,6 +712,80 @@ describe("host endpoint relays", () => {
       expect(chmodFallback!.transport.args).toEqual([
         "/home/u/.poracode/poracode-mcp-filter-test/mcp-filter/mcp-filter.mjs",
       ]);
+    });
+
+    it("falls back to the deployed JavaScript helper when staging the native relay fails", async () => {
+      const wslLocation = {
+        kind: "wsl" as const,
+        distro: "Ubuntu",
+        linuxPath: "/repo",
+        uncPath: "\\\\wsl$\\Ubuntu\\repo",
+      };
+
+      // A failed native deploy on x64 retries with only the JS helper.
+      const x64Root = helpersRoot();
+      wslLinuxBinary(x64Root, "0.2.0");
+      wslMocks.deployFilesToWslTempBase.mockClear();
+      wslMocks.deployFilesToWslTempBase.mockResolvedValueOnce(null);
+      const [x64Wrapped] = await prepareMcpToolFilters([endpoint], wslLocation, {
+        remoteViaStdio: true,
+      });
+      if (x64Wrapped!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(x64Wrapped!.transport.command).toBe("/opt/node/bin/node");
+      expect(x64Wrapped!.transport.args).toEqual([
+        "/home/u/.poracode/poracode-mcp-filter-test/mcp-filter/mcp-relay.mjs",
+      ]);
+      expect(wslMocks.markDistroBinaryExecutable).not.toHaveBeenCalled();
+      expect(wslMocks.deployFilesToWslTempBase.mock.calls[0]?.[2]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            src: join(x64Root, "mcp-relay", "linux-x64", "poracode-mcp-relay"),
+          }),
+        ]),
+      );
+      expect(wslMocks.deployFilesToWslTempBase).toHaveBeenLastCalledWith(
+        "Ubuntu",
+        expect.any(String),
+        [
+          {
+            src: join(x64Root, "mcp-relay.mjs"),
+            relDest: "mcp-filter/mcp-relay.mjs",
+          },
+        ],
+      );
+
+      // The arm64 path shares that deployment branch and must fall back too.
+      const armRoot = helpersRoot();
+      wslLinuxBinary(armRoot, "0.2.0", "arm64");
+      wslMocks.resolveDistroArch.mockResolvedValueOnce("arm64");
+      wslMocks.deployFilesToWslTempBase.mockClear();
+      wslMocks.deployFilesToWslTempBase.mockResolvedValueOnce(null);
+      const [armWrapped] = await prepareMcpToolFilters([endpoint], wslLocation, {
+        remoteViaStdio: true,
+      });
+      if (armWrapped!.transport.type !== "stdio") throw new Error("expected stdio");
+      expect(armWrapped!.transport.command).toBe("/opt/node/bin/node");
+      expect(armWrapped!.transport.args).toEqual([
+        "/home/u/.poracode/poracode-mcp-filter-test/mcp-filter/mcp-relay.mjs",
+      ]);
+      expect(wslMocks.markDistroBinaryExecutable).not.toHaveBeenCalled();
+      expect(wslMocks.deployFilesToWslTempBase.mock.calls[0]?.[2]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            src: join(armRoot, "mcp-relay", "linux-arm64", "poracode-mcp-relay"),
+          }),
+        ]),
+      );
+      expect(wslMocks.deployFilesToWslTempBase).toHaveBeenLastCalledWith(
+        "Ubuntu",
+        expect.any(String),
+        [
+          {
+            src: join(armRoot, "mcp-relay.mjs"),
+            relDest: "mcp-filter/mcp-relay.mjs",
+          },
+        ],
+      );
     });
 
     it("does not re-wrap a native relay entry on a second pass", async () => {
@@ -652,6 +839,36 @@ describe("host endpoint relays", () => {
         "Ubuntu",
         "/tmp/poracode-mcp-filter-restaged/mcp-filter/poracode-mcp-relay",
       );
+    });
+
+    it("gates native modes on parsed helper versions", () => {
+      const root = mkdtempSync(join(tmpdir(), "poracode-mcp-test-"));
+      roots.push(root);
+      const writeVersion = (helperVersion: unknown) => {
+        mkdirSync(join(root, "mcp-relay"), { recursive: true });
+        writeFileSync(
+          join(root, "mcp-relay", "manifest.json"),
+          JSON.stringify({ helper: "poracode-mcp-relay", helperVersion, relayConfigVersion: 1 }),
+        );
+      };
+      writeVersion("0.1.0");
+      expect(nativeRelaySupportsExtendedModes(root)).toBe(false);
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(false);
+      writeVersion("0.2.0");
+      expect(nativeRelaySupportsExtendedModes(root)).toBe(true);
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(false);
+      writeVersion("0.2.1");
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(false);
+      writeVersion("0.2.2");
+      expect(nativeRelaySupportsExtendedModes(root)).toBe(true);
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(true);
+      writeVersion("1.0.0");
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(true);
+      writeVersion("0.2");
+      expect(nativeRelaySupportsExtendedModes(root)).toBe(false);
+      writeVersion("0.2.x");
+      expect(nativeRelaySupportsConnectionIsolation(root)).toBe(false);
+      expect(nativeRelaySupportsExtendedModes(join(root, "missing"))).toBe(false);
     });
 
     it("resolves staged target ids for x64 and arm64 Linux hosts", () => {
