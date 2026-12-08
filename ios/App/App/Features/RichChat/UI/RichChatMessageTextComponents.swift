@@ -5,19 +5,25 @@ struct RichChatMessageText: View {
   let text: AttributedString
   let role: PoracodeChatTextRole
   let collapses: Bool
+  /// Caps the expanded height and scrolls beyond it. Nil keeps expansion unbounded.
+  var expandedMaxHeight: CGFloat? = nil
 
   @State private var expanded = false
   @Environment(\.richChatFindHighlight) private var find
   @State private var fullHeight: CGFloat = 0
   @State private var collapsedHeight: CGFloat = 0
+  @ScaledMetric(relativeTo: .caption) private var captionScale: CGFloat = 1
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
-      find.text(text, part: .body)
-        .poracodeChatText(role)
-        .lineLimit(expanded || !collapses || find.revealsItem ? nil : 4)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      if expanded && collapses && !find.revealsItem, let maxHeight = expandedMaxHeight {
+        ScrollView {
+          visibleText(lineLimit: nil)
+        }
+        .frame(maxHeight: maxHeight * captionScale)
+      } else {
+        visibleText(lineLimit: expanded || !collapses || find.revealsItem ? nil : 4)
+      }
 
       if collapses && isOverflowing && !find.revealsItem {
         Button(action: toggleExpanded) {
@@ -46,6 +52,14 @@ struct RichChatMessageText: View {
 
   private var isOverflowing: Bool {
     fullHeight > collapsedHeight + 0.5
+  }
+
+  private func visibleText(lineLimit: Int?) -> some View {
+    find.text(text, part: .body)
+      .poracodeChatText(role)
+      .lineLimit(lineLimit)
+      .textSelection(.enabled)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func styledText(lineLimit: Int?) -> some View {
