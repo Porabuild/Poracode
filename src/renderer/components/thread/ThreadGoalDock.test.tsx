@@ -24,9 +24,39 @@ vi.mock("@heroui/react", async (importOriginal) => {
   return { ...actual, Tooltip };
 });
 
+class MockResizeObserver {
+  static instances = new Set<MockResizeObserver>();
+  private target: Element | null = null;
+
+  constructor(private callback: ResizeObserverCallback) {
+    MockResizeObserver.instances.add(this);
+  }
+
+  observe(target: Element) {
+    this.target = target;
+  }
+
+  disconnect() {
+    MockResizeObserver.instances.delete(this);
+  }
+
+  static notify(target: Element) {
+    for (const observer of MockResizeObserver.instances) {
+      if (observer.target === target) {
+        observer.callback(
+          [{ target } as ResizeObserverEntry],
+          observer as unknown as ResizeObserver,
+        );
+      }
+    }
+  }
+}
+
 describe("ThreadGoalDock", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    MockResizeObserver.instances.clear();
     bridgeMock.controlThreadGoal.mockClear();
   });
 
@@ -95,6 +125,178 @@ describe("ThreadGoalDock", () => {
     expect(section).toHaveAttribute("data-collapsed", "true");
     expect(screen.queryByText(/Waiting for checks/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Goal" })).toHaveTextContent("Ship goal dock");
+  });
+
+  it("does not offer an evaluation toggle when the text fits", () => {
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    render(
+      <AppProvider>
+        <ThreadGoalDock
+          threadId="thread-1"
+          state={{
+            sourceItemId: "goal-1",
+            itemState: "completed",
+            objective: "Ship goal dock",
+            status: "active",
+            action: "set",
+            lastReason: "Waiting for checks",
+          }}
+          placement="right"
+        />
+      </AppProvider>,
+    );
+
+    const evaluation = screen.getByText(/Waiting for checks/);
+    Object.defineProperties(evaluation, {
+      scrollHeight: { configurable: true, value: 48 },
+      clientHeight: { configurable: true, value: 48 },
+    });
+    act(() => MockResizeObserver.notify(evaluation));
+
+    expect(evaluation).toHaveClass("line-clamp-4");
+    expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    "remeasures after fonts load with ResizeObserver available: %s",
+    (hasResizeObserver) => {
+      vi.stubGlobal("ResizeObserver", hasResizeObserver ? MockResizeObserver : undefined);
+      const fonts = new EventTarget();
+      const addListener = vi.spyOn(fonts, "addEventListener");
+      const removeListener = vi.spyOn(fonts, "removeEventListener");
+      const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+      Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+
+      try {
+        const { unmount } = render(
+          <AppProvider>
+            <ThreadGoalDock
+              threadId="thread-1"
+              state={{
+                sourceItemId: "goal-1",
+                itemState: "completed",
+                objective: "Ship goal dock",
+                status: "active",
+                action: "set",
+                lastReason: "Waiting for checks",
+              }}
+              placement="right"
+            />
+          </AppProvider>,
+        );
+
+        const evaluation = screen.getByText(/Waiting for checks/);
+        let fullHeight = 64;
+        Object.defineProperties(evaluation, {
+          scrollHeight: { configurable: true, get: () => fullHeight },
+          clientHeight: { configurable: true, value: 64 },
+        });
+        if (hasResizeObserver) act(() => MockResizeObserver.notify(evaluation));
+        expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+
+        fullHeight = 96;
+        act(() => {
+          fonts.dispatchEvent(new Event("loadingdone"));
+        });
+        expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
+
+        const listener = addListener.mock.calls.find(([type]) => type === "loadingdone")?.[1];
+        expect(listener).toBeDefined();
+        unmount();
+        expect(removeListener).toHaveBeenCalledWith("loadingdone", listener);
+      } finally {
+        if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);
+        else Reflect.deleteProperty(document, "fonts");
+      }
+    },
+  );
+
+  it("toggles overflowing evaluations and resets when the reason changes", () => {
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    const renderDock = (lastReason: string) => (
+      <AppProvider>
+        <ThreadGoalDock
+          threadId="thread-1"
+          state={{
+            sourceItemId: "goal-1",
+            itemState: "completed",
+            objective: "Ship goal dock",
+            status: "active",
+            action: "set",
+            lastReason,
+          }}
+          placement="right"
+        />
+      </AppProvider>
+    );
+    const { rerender } = render(renderDock("The first long evaluation"));
+    let fullHeight = 96;
+    const mockHeight = (element: HTMLElement) => {
+      Object.defineProperties(element, {
+        scrollHeight: { configurable: true, get: () => fullHeight },
+        clientHeight: {
+          configurable: true,
+          get: () =>
+            element.classList.contains("line-clamp-4") ? Math.min(fullHeight, 64) : fullHeight,
+        },
+      });
+    };
+    const evaluation = screen.getByText(/The first long evaluation/);
+    mockHeight(evaluation);
+    act(() => MockResizeObserver.notify(evaluation));
+
+    const showMore = screen.getByRole("button", { name: "Show more" });
+    expect(showMore).toHaveAttribute("aria-expanded", "false");
+    expect(showMore).toHaveAttribute("aria-controls", evaluation.id);
+    expect(evaluation).toHaveClass("line-clamp-4");
+    expect(evaluation.parentElement).not.toHaveClass("overflow-y-auto");
+    expect(evaluation.parentElement).not.toHaveAttribute("tabindex");
+
+    fireEvent.click(showMore);
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(evaluation).not.toHaveClass("line-clamp-4");
+    expect(evaluation.parentElement).toHaveClass(
+      "max-h-[min(12rem,32vh)]",
+      "overflow-y-auto",
+      "focus-visible:focus-ring",
+    );
+    expect(evaluation.parentElement).toHaveAttribute("tabindex", "0");
+    act(() => MockResizeObserver.notify(evaluation));
+    expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(evaluation).toHaveClass("line-clamp-4");
+    expect(evaluation.parentElement).not.toHaveClass("overflow-y-auto");
+    expect(evaluation.parentElement).not.toHaveAttribute("tabindex");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    fullHeight = 48;
+    act(() => MockResizeObserver.notify(evaluation));
+    expect(screen.queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+    expect(evaluation).toHaveClass("line-clamp-4");
+    fullHeight = 96;
+    act(() => MockResizeObserver.notify(evaluation));
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+
+    rerender(renderDock("A different long evaluation"));
+    const nextEvaluation = screen.getByText(/A different long evaluation/);
+    expect(nextEvaluation).toHaveClass("line-clamp-4");
+    mockHeight(nextEvaluation);
+    act(() => MockResizeObserver.notify(nextEvaluation));
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 
   it("offers Codex edit, pause, and clear controls and sends direct goal actions", async () => {

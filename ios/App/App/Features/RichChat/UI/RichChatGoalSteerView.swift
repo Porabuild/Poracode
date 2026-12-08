@@ -55,7 +55,11 @@ struct RichChatGoalSteerView: View {
         .poracodeChatText(.body)
       RichChatGoalMetadata(goal: goal)
       if let reason = goal.lastReason, !reason.isEmpty {
-        Text(reason).poracodeChatText(.metadata).foregroundStyle(.secondary).textSelection(.enabled)
+        RichChatMessageText(
+          text: AttributedString(reason), role: .metadata, collapses: true, expandedMaxHeight: 192
+        )
+        .foregroundStyle(.secondary)
+        .id(reason)
       }
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) {
