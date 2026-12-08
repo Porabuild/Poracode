@@ -415,3 +415,172 @@ protocol version is independent of both wslfs and Windows execd.
   a later consolidation decision).
 - No shell-tab custody (`startShell` stays uncontrolled).
 - No macOS/host-Linux application — WSL distros only.
+
+# W3: continuity for WSL executions
+
+W3 gives controlled WSL executions the continuity Windows execd proved in
+R4/R5: a host disconnect stops being a death sentence. Re-adoption replays
+exactly the output the host does not durably have, custody survives the
+transport that carried it, and nothing is ever silently lost or duplicated.
+The R4/R5 documents (`execd-r4-protocol.md`, `execd-r5-protocol.md`) are the
+semantic contract; this section binds only what differs inside a distro.
+
+## Binding decisions for W3
+
+### 1. What continuity covers — and what it cannot
+
+- **Covered: host disconnect and host restart while the daemon and distro
+  survive.** The daemon is long-lived and session-independent; a new
+  `wsl.exe`-spawned client re-attaches through the distro-local unix socket
+  and re-adopts live executions. This is the common case: app reload,
+  supervisor crash, accidental terminal close.
+- **Not covered, honestly reported: daemon crash and distro death.** When
+  the distro stops (`wsl --shutdown`, Windows logoff, VM idle expiry) every
+  process inside it dies; there is nothing to re-adopt and the host records
+  the executions as lost. Daemon crash with surviving children leaves
+  orphans the restarted daemon cannot yet reconcile — bounded by
+  pty-master-close SIGHUP for well-behaved children, admitted as a residual
+  gap. Executor-side durable reconciliation (the sqlite custody store
+  analogue) is deferred to a later slice; it is additive because the wire
+  inventory shape already exists. The docs must never imply continuity
+  across distro death.
+
+### 2. Two-process shape: anchor launcher + detached daemon
+
+W2's single daemon owns both custody and the control channel, so its death
+retires everything — correct when disconnect meant retire, wrong for
+continuity. W3 splits the roles:
+
+- **The daemon** (`--daemon-v2` or equivalent internal mode): fully detached
+  (double-fork + setsid; the first child stays only until the grandchild is
+  ready, since nothing anchors it to a session any more), stdio redirected
+  away from the inherited pipes, SIGHUP immune. It owns all custody state,
+  the unix socket listener, retention rings, and the fencing machinery. It
+  never exits because a client disconnects.
+- **The launcher** (`--serve-v2`, what `wsl.exe` spawns): stays in the
+  relay session as a thin stdio↔socket bridge. It connects to the daemon's
+  socket — spawning the daemon first when absent (wake-on-connect with a
+  pidfile/`O_EXCL` lock against races) — then shuttles bytes both ways.
+  Launcher death is meaningless: the daemon and every execution survive;
+  the host spawns a fresh launcher to re-attach. One launcher per host
+  connection; concurrent launchers are how multi-client attach works.
+- The socket lives at `~/.poracode/wslexec/<instance>.sock` (persistent
+  filesystem, never `/mnt/*` — DrvFs `bind` fails with `EOPNOTSUPP`;
+  `sun_path` is 108 bytes so the path stays short). `unlink` before
+  `bind`, `chmod 0600`, and every accepted connection is verified with
+  `SO_PEERCRED` against the distro user uid — a client from another uid
+  is refused before any frame is read. Stale socket files from a dead
+  daemon are detected by connect failure (`ECONNREFUSED`) and unlinked by
+  the spawning launcher.
+
+### 3. Protocol v2: the execd custody vocabulary over NDJSON
+
+v2 extends v1 rather than reinventing — the frames v1 already has keep
+their exact shapes so the W2 client surface degrades cleanly. New surface,
+mirroring the execd semantics with names adapted to the NDJSON envelope:
+
+- **Connection-scoped hello/auth**: the launcher forwards the daemon hello
+  carrying `protocolVersion` 2, an `executorInstanceId` (uuid per daemon
+  birth), and the current `(epoch, incarnation)`. Client attaches with an
+  `attach` frame; the daemon answers `attached` with an inventory barrier.
+- **Inventory barrier**: the first response on any new attachment carries
+  the full execution inventory (per execution: id, state, pid, generation,
+  retained range `[F, T)`, exit/retirement status). This is how a reattached
+  host learns what survived — same role as the Windows inventory barrier.
+- **Epoch/incarnation fencing**: the host supplies a monotonically
+  increasing epoch (persisted host-side per distro) plus a random
+  incarnation per connection; a new attachment with a higher `(epoch,
+  incarnation)` fences any older attachment — its frames are dead letters.
+  Within a single attachment, input/close frames are accepted; across
+  generations, only the newest writes. HMAC authentication is **omitted**
+  because the socket is kernel-credentialed (`SO_PEERCRED` + 0600 +
+  per-user home) — the Windows pipe needed HMAC because its endpoint is
+  system-wide named; here the transport authenticates. Documented as a
+  deliberate divergence, not an omission.
+- **Retention and output-ack**: the daemon retains all output per execution
+  from birth in bounded rings (same budget shape as R5: per-execution and
+  per-daemon caps), suspending pty reads under pressure instead of dropping.
+  The host acknowledges durable bytes (`output-ack` carrying the ledger
+  high-water); the daemon releases only acknowledged prefixes. A full ring
+  blocks the child exactly like a slow terminal — never silent loss.
+- **readopt/readopted**: carries the host ledger high-water `H`; the daemon
+  replies with the retained range and replays exactly `[H, T)` before live
+  output. Preservation verdict iff `F <= H` and generation matches;
+  replacement otherwise — byte-for-byte the R5 rules, including forced
+  replacement when `F > H` proves host rollback.
+- **Lease**: attachments carry a lease the host renews; expiry without any
+  live attachment does **not** retire — unlike W2, orphaning is now the
+  designed state because re-adoption exists. Lease expiry only retires
+  executions when the daemon itself shuts down. (This is a deliberate
+  divergence from Windows execd's bounded orphan retirement: the Windows
+  executor is user-machine-permanent and must not leak work across days;
+  the distro daemon's lifetime is already bounded by the distro. Documented
+  divergence; revisit if evidence shows abandoned work accumulating.)
+- **collect-final**: exited-while-orphaned executions keep final output
+  under the same ack discipline; inventory classifies them; the host
+  collects, acknowledges, and the daemon releases — same as R5 decision 7.
+- v1 clients: the daemon refuses `protocolVersion` 1 attaches with
+  `EPROTOCOL`; the v2 client refuses a v1 daemon likewise. Cross-version
+  mating is forbidden exactly as in R5 decision 8.
+
+### 4. TypeScript integration: generalize, don't duplicate
+
+The R4/R5 host machinery is platform-shaped but conceptually generic. W3
+un-gates it rather than writing a parallel implementation:
+
+- `executionAuthority` attach/collect-final/inventory currently require a
+  Windows location (`supervisorRuntime.ts`); the gate becomes
+  capability-based (Windows-execd OR wslexec-v2 for the location).
+- The terminal stream ledger (`terminalStreamLedgerStore`) is host-local
+  and already platform-agnostic — no change beyond admitting WSL execution
+  identities.
+- The stream authority (UTF-8 boundary scanning, ack derivation) is
+  byte-level and platform-agnostic by design; verify no Windows-only
+  assumption hides in its composition wiring.
+- The wslexec client grows connection lifecycle: epoch persistence per
+  distro (host db or journal — reuse wherever Windows persists its epoch,
+  keyed by distro), re-attach with backoff, inventory reconciliation on
+  attach, and generation-preserving readopt driving the same renderer
+  continuity R5 proved on Windows.
+- The launcher lifecycle is the W2 spawn path unchanged: same staging,
+  same `spawnWslLineChild` shape, just `--serve-v2`. Daemon death of the
+  LAUNCHER is now routine and quiet (reconnect), while DAEMON death remains
+  the honest total-loss event — distinguishable because only the daemon
+  owns the instance id the inventory carries.
+
+### 5. Custody carries over unchanged
+
+Everything W2 proved — subreaper attribution, pidfd pinning, retirement
+proof, escape reconciliation — applies identically. The only change: the
+daemon no longer exits on client disconnect, so its lifetime extends
+indefinitely; the fd-hygiene and registry-drop discipline reworked in W2
+becomes load-bearing for a long-lived process and must be re-audited in
+the v2 diff.
+
+## Test and fixture matrix for W3
+
+1. **Rust integration (real Ubuntu)**: retention ring + backpressure
+   suspension; ack-release; readopt replay exactness `[H, T)` byte-for-byte
+   across a fixture matrix including partial UTF-8 sequences at the seam;
+   replacement on generation mismatch and on `F > H` rollback; fencing —
+   stale-epoch writes are dead letters; inventory barrier correctness after
+   mixed live/exited/retiring states; collect-final lifecycle.
+2. **End-to-end inside the distro**: kill the launcher mid-stream — output
+   continues buffering; re-attach with a new launcher and verify byte-exact
+   continuation; kill `wsl.exe` entirely and re-attach from a new session
+   (the probe-validated primitive) with the same proof.
+3. **TypeScript**: ledger/ack integration through the generalized authority
+   with fake children; reconciliation of inventory vs host state; epoch
+   persistence; renderer-visible continuity (generation preserved) vs
+   replacement.
+4. **Soak**: a long-running execution with continuous output surviving
+   repeated attach/detach cycles without fd or memory growth — the
+   long-lived-daemon audit.
+
+## Explicit non-goals for W3
+
+- No executor-side durable store (daemon-crash reconciliation) — admitted
+  residual gap, documented above.
+- No migration of shell tabs or ACP tool terminals onto continuity.
+- No multi-distro shared state; each distro is an independent continuity
+  domain exactly as the contract's per-namespace rule requires.
