@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWslexecPty, type WslExecOpenRequest, type WslexecPtyClient } from "./pty";
+import {
+  createAdoptedWslexecPty,
+  createWslexecPty,
+  type WslExecOpenRequest,
+  type WslexecPtyClient,
+} from "./pty";
 import type { WslexecExecutionContinuity } from "./clientV2";
 import type { WslexecExecutionEvent, WslexecResponse } from "./protocol";
 
@@ -291,6 +296,69 @@ describe("WslexecPty v2 continuity", () => {
     expect(fake.raw.spawnExecution).toHaveBeenCalledOnce();
     fake.emit({ type: "retired" });
     await pty.closed;
+  });
+
+  it("adoption seeds the durable high-water and emits only the replay tail", async () => {
+    const fake = makeContinuityClient();
+    const pty = createAdoptedWslexecPty(
+      fake.client,
+      {
+        distro: "Ubuntu",
+        executionId: "generation-1",
+        scopeKey: "thread-1",
+        cols: 100,
+        rows: 30,
+      },
+      { pid: 4242, highWater: 5, streamGenerationId: "gen-1" },
+    );
+    await pty.ready;
+    const data: string[] = [];
+    pty.onData((chunk) => data.push(chunk));
+
+    expect(fake.raw.spawnExecution).not.toHaveBeenCalled();
+    expect(pty.pid).toBe(4242);
+    // Overlap at or below the ledger high-water is never re-emitted.
+    pty.dispatch(output("hello", 0));
+    expect(data).toEqual([]);
+    pty.dispatch(output(" world", 5));
+    expect(data.join("")).toBe(" world");
+    expect(pty.streamCommit()).toMatchObject({
+      executionGenerationId: "generation-1",
+      streamGenerationId: "gen-1",
+      highWaterByte: 11,
+    });
+    pty.dispatch({ type: "retired" });
+    await pty.closed;
+    expect(pty.exitConfirmed).toBe(true);
+  });
+
+  it("adoption accepts a replacement generation at its own origin", async () => {
+    const fake = makeContinuityClient();
+    const pty = createAdoptedWslexecPty(
+      fake.client,
+      { distro: "Ubuntu", executionId: "generation-1", scopeKey: "thread-1", cols: 80, rows: 24 },
+      { pid: 7, highWater: 5, streamGenerationId: "gen-1" },
+    );
+    await pty.ready;
+    const data: string[] = [];
+    pty.onData((chunk) => data.push(chunk));
+
+    fake.setGeneration("gen-2");
+    pty.dispatch({
+      type: "stream-replaced",
+      streamGenerationId: "gen-2",
+      retainedFrom: 9,
+      retainedTo: 13,
+    });
+    pty.dispatch(output("repl", 9));
+    expect(data.join("")).toBe("repl");
+    expect(pty.streamCommit()).toMatchObject({
+      streamGenerationId: "gen-2",
+      highWaterByte: 13,
+    });
+    pty.dispatch({ type: "retired" });
+    await pty.closed;
+    expect(pty.exitConfirmed).toBe(true);
   });
 
   it("surfaces fencing without claiming execution loss", async () => {

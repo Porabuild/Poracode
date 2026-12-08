@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -133,7 +134,10 @@ function makeV2Harness(options?: {
       fakes.push(fake);
       return fake.child;
     },
-    deploy: async () => ({ home: "/home/u", linuxBaseDir: "/home/u/.poracode" }),
+    deploy: async () => ({
+      home: "/home/u",
+      linuxBaseDir: "/home/u/.poracode",
+    }),
     probeArch: async () => "x64",
     helpersDir: helpersRoot,
     requestTimeoutMs: 500,
@@ -169,6 +173,16 @@ async function waitForRequest(
 ): Promise<ParsedRequest> {
   await vi.waitFor(() => expect(parsed(fake).some((entry) => entry.request.op === op)).toBe(true));
   return parsed(fake).find((entry) => entry.request.op === op)!;
+}
+
+/** Answer the adoption final-record probe for a live execution. */
+async function declineFinalRecord(fake: ReturnType<typeof makeFakeChild>): Promise<void> {
+  const probe = await waitForRequest(fake, "collect-final");
+  fake.respond({
+    id: probe.id,
+    ok: false,
+    error: { code: "EINVAL", detail: "no collectable final record" },
+  });
 }
 
 function inventoryItem(overrides: Record<string, unknown> = {}) {
@@ -207,7 +221,11 @@ async function startExecution(
   const first = fakes[0]!;
   first.hello(instance);
   const attach = await waitForRequest(first, "attach");
-  first.respond({ id: attach.id, ok: true, result: { executorInstanceId: instance, inventory } });
+  first.respond({
+    id: attach.id,
+    ok: true,
+    result: { executorInstanceId: instance, inventory },
+  });
   const spawn = await waitForRequest(first, "spawn");
   first.respond({
     id: spawn.id,
@@ -244,7 +262,10 @@ describe("WslexecV2Client", () => {
 
   it("survives launcher death, re-attaches with a higher epoch, and re-adopts at the high-water", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1", highWater: 5 });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+      highWater: 5,
+    });
     fakes[0]!.event({
       event: "output",
       executionId: "exec-1",
@@ -266,7 +287,10 @@ describe("WslexecV2Client", () => {
     fakes[1]!.respond({
       id: attach.id,
       ok: true,
-      result: { executorInstanceId: "instance-a", inventory: [inventoryItem()] },
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [inventoryItem()],
+      },
     });
     const readopt = await waitForRequest(fakes[1]!, "readopt");
     expect(readopt.request).toMatchObject({
@@ -341,7 +365,9 @@ describe("WslexecV2Client", () => {
 
   it("declares total loss when a reconnect greets with a different executor instance id", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1" });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+    });
     fakes[0]!.die();
     await vi.waitFor(() => expect(fakes).toHaveLength(2));
     fakes[1]!.hello("instance-b");
@@ -389,7 +415,10 @@ describe("WslexecV2Client", () => {
       },
     });
     const readopt = await waitForRequest(fakes[1]!, "readopt");
-    expect(readopt.request).toMatchObject({ streamGenerationId: "exec-1", highWater: 3 });
+    expect(readopt.request).toMatchObject({
+      streamGenerationId: "exec-1",
+      highWater: 3,
+    });
     fakes[1]!.respond({
       id: readopt.id,
       ok: true,
@@ -414,7 +443,10 @@ describe("WslexecV2Client", () => {
 
   it("accepts a replacement replay past the old cursor without declaring a continuity loss", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-old", highWater: 4 });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-old",
+      highWater: 4,
+    });
     fakes[0]!.event({
       event: "output",
       executionId: "exec-1",
@@ -434,7 +466,11 @@ describe("WslexecV2Client", () => {
       result: {
         executorInstanceId: "instance-a",
         inventory: [
-          inventoryItem({ streamGenerationId: "gen-new", retainedFrom: 20, retainedTo: 26 }),
+          inventoryItem({
+            streamGenerationId: "gen-new",
+            retainedFrom: 20,
+            retainedTo: 26,
+          }),
         ],
       },
     });
@@ -486,7 +522,10 @@ describe("WslexecV2Client", () => {
 
   it("never acknowledges pre-replacement positions against the replacement generation", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-old", highWater: 4 });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-old",
+      highWater: 4,
+    });
     fakes[0]!.event({
       event: "output",
       executionId: "exec-1",
@@ -508,7 +547,11 @@ describe("WslexecV2Client", () => {
       result: {
         executorInstanceId: "instance-a",
         inventory: [
-          inventoryItem({ streamGenerationId: "gen-new", retainedFrom: 20, retainedTo: 26 }),
+          inventoryItem({
+            streamGenerationId: "gen-new",
+            retainedFrom: 20,
+            retainedTo: 26,
+          }),
         ],
       },
     });
@@ -546,13 +589,19 @@ describe("WslexecV2Client", () => {
     );
     expect(client.acknowledgeOutput("exec-1", 24)).toBe(true);
     const ack = await waitForRequest(fakes[1]!, "output-ack");
-    expect(ack.request).toEqual({ op: "output-ack", executionId: "exec-1", highWater: 24 });
+    expect(ack.request).toEqual({
+      op: "output-ack",
+      executionId: "exec-1",
+      highWater: 24,
+    });
     await client.dispose();
   });
 
   it("clamps an output acknowledgement to the positions actually received", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1" });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+    });
     fakes[0]!.event({
       event: "output",
       executionId: "exec-1",
@@ -564,7 +613,11 @@ describe("WslexecV2Client", () => {
 
     expect(client.acknowledgeOutput("exec-1", 64)).toBe(true);
     const ack = await waitForRequest(fakes[0]!, "output-ack");
-    expect(ack.request).toEqual({ op: "output-ack", executionId: "exec-1", highWater: 8 });
+    expect(ack.request).toEqual({
+      op: "output-ack",
+      executionId: "exec-1",
+      highWater: 8,
+    });
 
     // An acknowledgement that does not advance the durable floor is dropped.
     expect(client.acknowledgeOutput("exec-1", 8)).toBe(true);
@@ -572,9 +625,429 @@ describe("WslexecV2Client", () => {
     await client.dispose();
   });
 
+  it("adopts a surviving execution and buffers replay until the recovered pty is attached", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    expect(readopt.request).toMatchObject({
+      executionId: "exec-1",
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    fakes[0]!.event({
+      event: "output",
+      executionId: "exec-1",
+      dataBase64: Buffer.from(" world").toString("base64"),
+      from: 5,
+      to: 11,
+    });
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    const result = await adopting;
+    expect(result.ok).toBe(true);
+    const released: WslexecExecutionEvent[] = [];
+    expect(client.releaseAdoptedExecution("exec-1", (event) => released.push(event))).toBe(true);
+    expect(released).toContainEqual(expect.objectContaining({ type: "output", from: 5, to: 11 }));
+    expect(client.streamIdentity("exec-1")).toMatchObject({
+      streamGenerationId: "gen-1",
+      rootId: "instance-a",
+    });
+    expect(client.activeExecutions).toEqual(["exec-1"]);
+    await client.dispose();
+  });
+
+  it("forces replacement when the ledger row is missing and orders it before the replay", async () => {
+    const { client, fakes } = makeV2Harness();
+    const missingGeneration = randomUUID();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 0,
+      streamGenerationId: missingGeneration,
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-real",
+            retainedFrom: 4,
+            retainedTo: 10,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    expect(readopt.request).toMatchObject({
+      highWater: 0,
+      streamGenerationId: missingGeneration,
+    });
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "replaced",
+        streamGenerationId: "gen-real",
+        retainedFrom: 4,
+        retainedTo: 10,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    fakes[0]!.event({
+      event: "output",
+      executionId: "exec-1",
+      dataBase64: Buffer.from("tail").toString("base64"),
+      from: 4,
+      to: 8,
+    });
+    const result = await adopting;
+    expect(result.ok).toBe(true);
+    const released: WslexecExecutionEvent[] = [];
+    expect(client.releaseAdoptedExecution("exec-1", (event) => released.push(event))).toBe(true);
+    expect(released[0]).toMatchObject({
+      type: "stream-replaced",
+      streamGenerationId: "gen-real",
+    });
+    expect(released[1]).toMatchObject({ type: "output", from: 4 });
+    expect(client.streamIdentity("exec-1")?.streamGenerationId).toBe("gen-real");
+    await client.dispose();
+  });
+
+  it("releases a fully durable final range with the durable high-water", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 12,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    expect((await adopting).ok).toBe(true);
+    const ackPromise = client.acknowledgeFinalRange("Ubuntu", "exec-1", 12);
+    const ack = await waitForRequest(fakes[0]!, "output-ack");
+    expect(ack.request).toMatchObject({ executionId: "exec-1", highWater: 12 });
+    fakes[0]!.respond({ id: ack.id, ok: true });
+    expect(await ackPromise).toMatchObject({ ok: true });
+    await client.dispose();
+  });
+
+  it("refuses to adopt an execution the daemon inventory does not contain", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 0,
+      streamGenerationId: randomUUID(),
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: { executorInstanceId: "instance-a", inventory: [] },
+    });
+    const result = await adopting;
+    expect(result).toMatchObject({
+      ok: false,
+      response: { error: { code: "ENOEXECUTION" } },
+    });
+    expect(client.activeExecutions).toEqual([]);
+    await client.dispose();
+  });
+
+  it("seeds the adoption durable floor so only new bytes can be acknowledged", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    expect((await adopting).ok).toBe(true);
+    // Nothing at or below the ledger floor can be a new acknowledgement.
+    expect(client.acknowledgeOutput("exec-1", 5)).toBe(true);
+    expect(client.acknowledgeOutput("exec-1", 8)).toBe(true);
+    expect(parsed(fakes[0]!).filter((entry) => entry.request.op === "output-ack")).toHaveLength(0);
+    fakes[0]!.event({
+      event: "output",
+      executionId: "exec-1",
+      dataBase64: Buffer.from(" world").toString("base64"),
+      from: 5,
+      to: 11,
+    });
+    await vi.waitFor(() => {
+      client.acknowledgeOutput("exec-1", 8);
+      expect(parsed(fakes[0]!).some((entry) => entry.request.op === "output-ack")).toBe(true);
+    });
+    expect(client.releaseAdoptedExecution("exec-1", () => {})).toBe(true);
+    expect(client.acknowledgeOutput("exec-1", 11)).toBe(true);
+    await client.dispose();
+  });
+
+  it("collects a final record when the readopt proves the execution retired", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    // The execution exited and retired after the inventory snapshot; the
+    // daemon serves the readopt from its final record and emits the terminal
+    // events before the collect-final ack.
+    fakes[0]!.event({ event: "exited", executionId: "exec-1", exitCode: 0 });
+    fakes[0]!.event({ event: "retired", executionId: "exec-1" });
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    const probe = await waitForRequest(fakes[0]!, "collect-final");
+    fakes[0]!.respond({ id: probe.id, ok: true });
+    const result = await adopting;
+    expect(result).toMatchObject({
+      ok: true,
+      adoption: { final: { retired: true, exitCode: 0 } },
+    });
+    expect(client.activeExecutions).toEqual(["exec-1"]);
+    await client.dispose();
+  });
+
+  it("does not reconcile an adoption in flight as a stale entry", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    // A launcher reconciliation samples the same inventory while the adoption
+    // owns the id. It must skip the half-built entry, not readopt it again or
+    // report it as foreign.
+    const internals = client as unknown as {
+      stateFor(distro: string): unknown;
+      states: Map<string, { session: unknown }>;
+      reconcileInventory(state: unknown, session: unknown, inventory: unknown[]): Promise<void>;
+    };
+    const state = internals.stateFor("Ubuntu");
+    await internals.reconcileInventory(state, internals.states.get("Ubuntu")!.session, [
+      inventoryItem({
+        pid: 11,
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      }),
+    ]);
+    expect(parsed(fakes[0]!).filter((entry) => entry.request.op === "readopt")).toHaveLength(1);
+    expect(parsed(fakes[0]!).filter((entry) => entry.request.op === "collect-final")).toHaveLength(
+      0,
+    );
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    expect(await adopting).toMatchObject({ ok: true });
+    expect(client.activeExecutions).toEqual(["exec-1"]);
+    await client.dispose();
+  });
+
+  it("releases the client-side hold when an adoption fails", async () => {
+    const { client, fakes } = makeV2Harness();
+    const adopting = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() => expect(fakes).toHaveLength(1));
+    fakes[0]!.hello("instance-a");
+    const attach = await waitForRequest(fakes[0]!, "attach");
+    fakes[0]!.respond({
+      id: attach.id,
+      ok: true,
+      result: {
+        executorInstanceId: "instance-a",
+        inventory: [
+          inventoryItem({
+            pid: 11,
+            streamGenerationId: "gen-1",
+            retainedFrom: 0,
+            retainedTo: 12,
+          }),
+        ],
+      },
+    });
+    const readopt = await waitForRequest(fakes[0]!, "readopt");
+    fakes[0]!.respond({
+      id: readopt.id,
+      ok: false,
+      error: { code: "EDAEMON", detail: "launcher lost during adoption" },
+    });
+    expect(await adopting).toMatchObject({ ok: false });
+    expect(client.activeExecutions).toEqual([]);
+    // A retry must be able to own the id: the failed adoption left no
+    // reservation or half-initialized live entry behind.
+    const retry = client.adoptExecution("Ubuntu", "exec-1", {
+      highWater: 5,
+      streamGenerationId: "gen-1",
+    });
+    await vi.waitFor(() =>
+      expect(parsed(fakes[0]!).filter((entry) => entry.request.op === "readopt")).toHaveLength(2),
+    );
+    const retryReadopt = parsed(fakes[0]!).filter((entry) => entry.request.op === "readopt")[1]!;
+    fakes[0]!.respond({
+      id: retryReadopt.id,
+      ok: true,
+      result: {
+        verdict: "preserved",
+        streamGenerationId: "gen-1",
+        retainedFrom: 0,
+        retainedTo: 12,
+      },
+    });
+    await declineFinalRecord(fakes[0]!);
+    expect(await retry).toMatchObject({ ok: true });
+    expect(client.activeExecutions).toEqual(["exec-1"]);
+    await client.dispose();
+  });
+
   it("reports an execution missing from the inventory as lost, not as continuity", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1" });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+    });
     fakes[0]!.die();
     await vi.waitFor(() => expect(fakes).toHaveLength(2));
     fakes[1]!.hello("instance-a");
@@ -595,7 +1068,10 @@ describe("WslexecV2Client", () => {
 
   it("delivers an inventory-recorded exit only after the replay tail", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1", highWater: 5 });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+      highWater: 5,
+    });
     fakes[0]!.die();
     await vi.waitFor(() => expect(fakes).toHaveLength(2));
     fakes[1]!.hello("instance-a");
@@ -650,7 +1126,10 @@ describe("WslexecV2Client", () => {
 
   it("collects the retained final range of an execution that retired while disconnected", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1", highWater: 5 });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+      highWater: 5,
+    });
     fakes[0]!.die();
     await vi.waitFor(() => expect(fakes).toHaveLength(2));
     fakes[1]!.hello("instance-a");
@@ -672,7 +1151,10 @@ describe("WslexecV2Client", () => {
       },
     });
     const collect = await waitForRequest(fakes[1]!, "collect-final");
-    expect(collect.request).toEqual({ op: "collect-final", executionId: "exec-1" });
+    expect(collect.request).toEqual({
+      op: "collect-final",
+      executionId: "exec-1",
+    });
     // The daemon emits the replay tail and terminal events before the ack.
     fakes[1]!.event({
       event: "output",
@@ -694,7 +1176,9 @@ describe("WslexecV2Client", () => {
 
   it("surfaces EFENCED writes and reconnects with a higher epoch", async () => {
     const { client, fakes } = makeV2Harness();
-    const { events } = await startExecution(client, fakes, { generation: "gen-1" });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+    });
     expect(client.input("Ubuntu", "exec-1", Buffer.from("x"))).toBe(true);
     const input = await waitForRequest(fakes[0]!, "input");
     fakes[0]!.respond({
@@ -717,7 +1201,9 @@ describe("WslexecV2Client", () => {
       reconnectDelaysMs: [1, 1],
       failSpawnsAfter: 1,
     });
-    const { events } = await startExecution(client, fakes, { generation: "gen-1" });
+    const { events } = await startExecution(client, fakes, {
+      generation: "gen-1",
+    });
     fakes[0]!.die();
     await vi.waitFor(
       () => expect(events.some((event) => event.type === "daemon-lost")).toBe(true),
@@ -776,11 +1262,18 @@ describe("WslexecV2Client", () => {
     await vi.waitFor(() => expect(received.some((event) => event.type === "output")).toBe(true));
     expect(client.acknowledgeOutput("exec-1", 9)).toBe(true);
     const ack = await waitForRequest(fakes[0]!, "output-ack");
-    expect(ack.request).toEqual({ op: "output-ack", executionId: "exec-1", highWater: 9 });
+    expect(ack.request).toEqual({
+      op: "output-ack",
+      executionId: "exec-1",
+      highWater: 9,
+    });
 
     expect(client.collectFinal("exec-2", (event) => collected.push(event))).toBe(true);
     const collect = await waitForRequest(fakes[0]!, "collect-final");
-    expect(collect.request).toEqual({ op: "collect-final", executionId: "exec-2" });
+    expect(collect.request).toEqual({
+      op: "collect-final",
+      executionId: "exec-2",
+    });
     fakes[0]!.respond({ id: collect.id, ok: true });
     fakes[0]!.event({
       event: "output",

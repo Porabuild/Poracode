@@ -356,15 +356,19 @@ export class BackendHostCore {
         recoverExecutorSession: (threadId) => {
           const thread = dbGetThread(threadId);
           const project = thread && dbGetProject(thread.projectId);
+          if (!thread || !project?.location || thread.presentationMode === "gui") return undefined;
+          const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
+          if (projectLocation.kind !== "windows" && projectLocation.kind !== "wsl")
+            return undefined;
+          // A Windows project pinned to a WSL execution environment is not a
+          // controlled WSL pty today (the pty factory requires a WSL location),
+          // so it stays outside host-restart recovery instead of being handed
+          // to the wrong executor transport.
           if (
-            !thread ||
-            !project?.location ||
-            thread.presentationMode === "gui" ||
+            projectLocation.kind === "windows" &&
             thread.config.executionEnvironment?.kind === "wsl"
           )
             return undefined;
-          const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-          if (projectLocation.kind !== "windows") return undefined;
           this.terminalScrollbackPersistence.flush();
           const history = dbGetThreadTerminalScrollbackRecord(threadId);
           const fenced = thread.errorMessage === EXECUTION_CUSTODY_ERROR;

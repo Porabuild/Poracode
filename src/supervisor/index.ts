@@ -31,10 +31,17 @@ import {
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
 import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
 import { EXECD_CONTROL_VERSION, type ExecdControlLost } from "@/shared/execdControl";
+import { WSL_EXECUTION_AUTHORITY_REQUEST } from "./wsl/wslexec/recovery";
 
 interface ExecdAuthorityIpcRequest {
   id: string;
   type: typeof EXECD_AUTHORITY_REQUEST;
+  payload: unknown;
+}
+
+interface WslExecutionAuthorityIpcRequest {
+  id: string;
+  type: typeof WSL_EXECUTION_AUTHORITY_REQUEST;
   payload: unknown;
 }
 
@@ -202,10 +209,16 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
 }
 
 async function handleRequest(
-  request: SupervisorRequest | ThreadWorkspaceRuntimeRequest | ExecdAuthorityIpcRequest,
+  request:
+    | SupervisorRequest
+    | ThreadWorkspaceRuntimeRequest
+    | ExecdAuthorityIpcRequest
+    | WslExecutionAuthorityIpcRequest,
 ): Promise<unknown> {
   await runtime.whenReady();
   if (request.type === EXECD_AUTHORITY_REQUEST) return runtime.executionAuthority(request.payload);
+  if (request.type === WSL_EXECUTION_AUTHORITY_REQUEST)
+    return runtime.wslExecutionAuthority(request.payload);
   if (isThreadWorkspaceRuntimeRequest(request))
     return workspaceRequest(request.payload, request.type);
   const handler: (payload: never) => unknown = handlers[request.type];
@@ -275,7 +288,8 @@ process.on("message", (message: SupervisorRequest | unknown) => {
   const request = message as
     | SupervisorRequest
     | ThreadWorkspaceRuntimeRequest
-    | ExecdAuthorityIpcRequest;
+    | ExecdAuthorityIpcRequest
+    | WslExecutionAuthorityIpcRequest;
   void handleRequest(request)
     .then((data): SupervisorReply => ({
       replyTo: request.id,

@@ -81,7 +81,18 @@ describe("execution custody journal", () => {
     return new Database(path, resolveBetterSqliteNativeBindingOptions());
   }
 
+  function downgradeToV5(db: Database.Database): void {
+    db.exec(`DROP TABLE wsl_recovery_distros;
+      ALTER TABLE execution_claims DROP COLUMN wsl_daemon_instance_id;
+      ALTER TABLE execution_claims DROP COLUMN wsl_process_start;
+      ALTER TABLE execution_claims DROP COLUMN wsl_pid;
+      ALTER TABLE execution_claims DROP COLUMN wsl_distro;
+      ALTER TABLE execution_claims DROP COLUMN executor_kind;
+      PRAGMA user_version = 5`);
+  }
+
   function downgradeToV4(db: Database.Database): void {
+    downgradeToV5(db);
     db.exec(`DROP TABLE executor_provisions;
       ALTER TABLE execution_operations DROP COLUMN controller_incarnation;
       ALTER TABLE execution_operations DROP COLUMN lease_id;
@@ -1965,7 +1976,7 @@ describe("execution custody journal", () => {
     new Database(path, resolveBetterSqliteNativeBindingOptions()).close();
     const first = open();
     const db = (first as unknown as { db: Database.Database }).db;
-    expect(db.pragma("user_version", { simple: true })).toBe(5);
+    expect(db.pragma("user_version", { simple: true })).toBe(6);
     expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(db.pragma("synchronous", { simple: true })).toBe(2);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
@@ -2079,7 +2090,7 @@ describe("execution custody journal", () => {
   it("refuses future, unknown unversioned, damaged and invalid schemas without takeover", () => {
     const future = sqlite();
     future.exec("CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('keep')");
-    future.pragma("user_version = 6");
+    future.pragma("user_version = 7");
     future.close();
     const bytes = readFileSync(path);
     expect(() => open()).toThrow(/Unsupported.*version/u);
@@ -2772,7 +2783,7 @@ describe("execution custody journal", () => {
     expect(next.isScopeBlocked(launch.threadId)).toBe(true);
     expect(next.isScopeBlocked("unrelated")).toBe(false);
     const db = sqlite();
-    expect(db.pragma("user_version", { simple: true })).toBe(5);
+    expect(db.pragma("user_version", { simple: true })).toBe(6);
     db.close();
   });
 

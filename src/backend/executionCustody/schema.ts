@@ -6,7 +6,10 @@ import type Database from "better-sqlite3";
 // V4 separates resolvable rejected-inventory constraints from permanent contradiction scopes.
 // V4 validation checks existing evidence and constraints without changing the stored shape.
 // V5 stores reconnect credentials and the pending lease for journaled re-adoption.
-export const EXECUTION_CUSTODY_SCHEMA_VERSION = 5;
+// V6 adds WSL wslexec-v2 claim identity beside the Windows job shape and the
+// per-distro daemon witness used for host-restart recovery. All additions are
+// nullable/append-only so V5 Windows rows stay valid unchanged.
+export const EXECUTION_CUSTODY_SCHEMA_VERSION = 6;
 export const LEGACY_UNVERIFIED_PREDISPATCH = "legacy-unverified-predispatch-v2";
 export const RETIREMENT_OUTCOME = "retirement-proof-v1";
 
@@ -283,6 +286,38 @@ const schemaV5 = [
   ...provisioningAdditions,
 ];
 
+const wslRecoveryAdditions = [
+  [
+    "table",
+    "wsl_recovery_distros",
+    `CREATE TABLE wsl_recovery_distros (
+    root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+    distro TEXT NOT NULL,
+    daemon_instance_id TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (root_id, distro)
+  ) STRICT`,
+  ],
+] as const;
+
+// V6 is additive: existing Windows claims keep executor_kind NULL until a
+// dispatch proves otherwise, and every WSL evidence column is nullable.
+const schemaV6 = [
+  ...schemaV5.map(([type, name, sql]) => {
+    if (name === "execution_claims")
+      return [
+        type,
+        name,
+        sql.replace(
+          /\n  \) STRICT$/u,
+          ", executor_kind TEXT CHECK (executor_kind IS NULL OR executor_kind IN ('windows-execd','wslexec-v2')), wsl_distro TEXT, wsl_pid INTEGER, wsl_process_start TEXT, wsl_daemon_instance_id TEXT\n  ) STRICT",
+        ),
+      ] as const;
+    return [type, name, sql] as const;
+  }),
+  ...wslRecoveryAdditions,
+];
+
 function normalizedSql(sql: string): string {
   return sql
     .trim()
@@ -507,7 +542,9 @@ export function readAndValidateSchema(db: Database.Database): number {
           ? schemaV3
           : version === 4
             ? schemaV4
-            : schemaV5),
+            : version === 5
+              ? schemaV5
+              : schemaV6),
   ].sort(([at, an], [bt, bn]) => (at === bt ? an.localeCompare(bn) : at.localeCompare(bt)));
   if (
     actual.length !== expected.length ||
@@ -562,6 +599,7 @@ export function createSchema(db: Database.Database): void {
   migrateV2Schema(db);
   migrateV3Schema(db);
   migrateV4Schema(db);
+  migrateV5Schema(db);
 }
 
 export function migrateV1Schema(db: Database.Database): void {
@@ -618,5 +656,24 @@ export function migrateV4Schema(db: Database.Database): void {
   db.exec(`UPDATE execution_operations SET lease_id = (SELECT lease_id FROM execution_claims c
     WHERE c.execution_generation_id = execution_operations.execution_generation_id) WHERE kind = 'launch'`);
   for (const [, , sql] of provisioningAdditions) db.exec(sql);
+  db.pragma("user_version = 5");
+}
+
+export function migrateV5Schema(db: Database.Database): void {
+  // V5 -> V6: WSL claim identity sits beside the Windows job shape. Existing
+  // authenticated Windows claims are labeled from their executor evidence;
+  // every other V5 claim remains unclassified until the host's recovery pass
+  // resolves its thread location (never guessed here).
+  db.exec(
+    "ALTER TABLE execution_claims ADD COLUMN executor_kind TEXT CHECK (executor_kind IS NULL OR executor_kind IN ('windows-execd','wslexec-v2'))",
+  );
+  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_distro TEXT");
+  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_pid INTEGER");
+  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_process_start TEXT");
+  db.exec("ALTER TABLE execution_claims ADD COLUMN wsl_daemon_instance_id TEXT");
+  for (const [, , sql] of wslRecoveryAdditions) db.exec(sql);
+  db.prepare(
+    "UPDATE execution_claims SET executor_kind = 'windows-execd' WHERE executor_instance_id IS NOT NULL",
+  ).run();
   db.pragma(`user_version = ${EXECUTION_CUSTODY_SCHEMA_VERSION}`);
 }

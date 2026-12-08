@@ -31,7 +31,12 @@ const expected = z.strictObject({
   creationTicks: z.string().regex(/^[1-9][0-9]{0,19}$/u),
   bootId: z.uuid(),
 });
-const session = z
+/**
+ * Exported for the WSL wslexec-v2 recovery transport, which carries the same
+ * persisted-session payload beside a WSL executor identity instead of an execd
+ * execution identity. The shape is unchanged and remains the single schema.
+ */
+export const execdRecoverySessionSchema = z
   .strictObject({
     threadId: z.string().min(1).max(200),
     agentKind: z.string().min(1),
@@ -71,7 +76,7 @@ export const execdControlRequestSchema = z.discriminatedUnion("action", [
     version,
     action: z.literal("attach"),
     executionGenerationId: z.uuid(),
-    session,
+    session: execdRecoverySessionSchema,
   }),
   z.strictObject({
     version,
@@ -84,7 +89,7 @@ export const execdControlRequestSchema = z.discriminatedUnion("action", [
     committedHighWaterByte: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     finalToByte: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     exitCode: z.int(),
-    session,
+    session: execdRecoverySessionSchema,
   }),
 ]);
 export const execdControlReplySchema = z.union([
@@ -98,4 +103,4 @@ export const execdControlReplySchema = z.union([
   z.strictObject({ version, collected: z.literal(true) }),
 ]);
 export type ExecdControlRequest = z.infer<typeof execdControlRequestSchema>;
-export type ExecdRecoverySession = z.infer<typeof session>;
+export type ExecdRecoverySession = z.infer<typeof execdRecoverySessionSchema>;

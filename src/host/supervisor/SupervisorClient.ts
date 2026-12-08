@@ -22,10 +22,12 @@ import {
 } from "@/shared/contracts/threadExecution";
 import {
   retirementOperationId,
+  type ExecutionClaim,
   type ExecutionCustodyChangedScopes,
   type ExecutionCustodyJournal,
   type JournalEntry,
   type RetirementProof,
+  type WslRecoveryClaim,
 } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import {
   EXECD_AUTHORITY_REQUEST,
@@ -41,6 +43,15 @@ import {
 } from "@/shared/execdControl";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import { hasStagedWslexecHelper } from "@/supervisor/wsl/wslexec/binary";
+import {
+  WSL_EXECUTION_AUTHORITY_REQUEST,
+  WSL_RECOVERY_PROTOCOL_VERSION,
+  WSL_RECOVERY_REQUEST_TIMEOUT_MS,
+  wslExecutionAuthorityReplySchema,
+  type WslExecutionAuthorityReply,
+  type WslExecutionAuthorityRequest,
+} from "@/supervisor/wsl/wslexec/recovery";
+import { DEFAULT_TERMINAL_SIZE } from "@/shared/contracts/thread";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
   IpcProcedurePayload,
@@ -110,7 +121,11 @@ interface ExecutorOutcomeJournal {
   ): JournalEntry;
   completeExecutorRetirement?(
     operationId: string,
-    proof: RetirementProof & { executorInstanceId: string; operationSeq: number; leaseId: string },
+    proof: RetirementProof & {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+    },
   ): JournalEntry;
 }
 
@@ -465,7 +480,9 @@ export class SupervisorClient {
         this.options.executionCustody?.markOwnerLost(operationId);
         this.controlledLaunchChildren.delete(operationId);
       } catch (custodyError) {
-        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(custodyError, {
+          "poracode.feature_area": "supervisor",
+        });
       }
     }
   }
@@ -483,7 +500,9 @@ export class SupervisorClient {
       }
       journal.forgetExecutorInstance(binding.executorInstanceId);
     } catch (error) {
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
       return;
     }
     this.executorBinding = undefined;
@@ -499,7 +518,9 @@ export class SupervisorClient {
       });
     this.executorHandshake = { child, promise: recovery };
     void recovery.catch((error) =>
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" }),
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      }),
     );
   }
 
@@ -510,7 +531,9 @@ export class SupervisorClient {
           this.executorBinding.executorInstanceId,
         );
       } catch (custodyError) {
-        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(custodyError, {
+          "poracode.feature_area": "supervisor",
+        });
       }
       this.executorBinding = undefined;
     }
@@ -632,7 +655,9 @@ export class SupervisorClient {
             "[poracode] failed to lower supervisor process priority:",
             error instanceof Error ? error.message : String(error),
           );
-          this.options.reportError?.(error, { "poracode.feature_area": "process-lifecycle" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "process-lifecycle",
+          });
         }
       }
       void this.options.assignPid?.(child.pid).catch((error) => {
@@ -641,7 +666,9 @@ export class SupervisorClient {
           "[poracode] failed to assign supervisor to Windows Job Object:",
           error instanceof Error ? error.message : String(error),
         );
-        this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
       });
     }
 
@@ -727,7 +754,9 @@ export class SupervisorClient {
           try {
             this.options.onCanonicalAdmission?.(message);
           } catch (error) {
-            this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+            this.options.reportError?.(error, {
+              "poracode.feature_area": "supervisor",
+            });
           }
           return;
         }
@@ -761,13 +790,17 @@ export class SupervisorClient {
                 else journal.observeScopeExit(publicEvent.threadId);
               }
             } catch (custodyError) {
-              this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+              this.options.reportError?.(custodyError, {
+                "poracode.feature_area": "supervisor",
+              });
             }
           }
           if (custody) this.options.onEvent(publicEvent, custody);
           else this.options.onEvent(publicEvent);
         } catch (error) {
-          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
         }
       },
     );
@@ -781,12 +814,16 @@ export class SupervisorClient {
       if (!this.disposed && this.retiringChild !== child && code !== 0) {
         const error = new Error(`Supervisor exited with code ${code ?? "unknown"}`);
         console.error(`[poracode] ${error.message}, restarting…`);
-        this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
         this.restartTimer = setTimeout(() => {
           this.restartTimer = null;
           if (!this.disposed && !this.child) {
             void this.start().catch((restartError) =>
-              this.options.reportError?.(restartError, { "poracode.feature_area": "supervisor" }),
+              this.options.reportError?.(restartError, {
+                "poracode.feature_area": "supervisor",
+              }),
             );
           }
         }, 1000);
@@ -795,7 +832,9 @@ export class SupervisorClient {
     child.on("error", (error) => {
       if (this.child !== child) return;
       this.rejectPendingRequests(error);
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
     });
     if (
       this.executorEnabledChildren.has(child) &&
@@ -805,7 +844,26 @@ export class SupervisorClient {
       setImmediate(() => {
         if (this.child !== child || this.disposed || this.stopPromise) return;
         void this.executorAuthority(child).catch((error) =>
-          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" }),
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          }),
+        );
+      });
+    }
+    // W3b: WSL executions survive a host/supervisor restart in the detached
+    // daemon. Recover them in the same scheduling turn as the Windows executor
+    // so the 30 s orphan lease is spend on re-adoption, not a timer.
+    if (
+      this.wslRecoveryAvailable() &&
+      this.options.recoverExecutorSession &&
+      this.options.executionCustody
+    ) {
+      setImmediate(() => {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        void this.recoverWslExecutions(child).catch((error) =>
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          }),
         );
       });
     }
@@ -902,7 +960,11 @@ export class SupervisorClient {
       if (ackSeq <= this.sentAckSeq) return;
       if (this.child !== child || this.peerCanonicalFlowGeneration !== generation) return;
       this.sentAckSeq = ackSeq;
-      this.sendFlowControl({ control: "ack-canonical-flow", ackSeq, generation });
+      this.sendFlowControl({
+        control: "ack-canonical-flow",
+        ackSeq,
+        generation,
+      });
     });
     this.ackScheduled.unref?.();
   }
@@ -1014,11 +1076,15 @@ export class SupervisorClient {
       child.send(message, (error) => {
         if (this.child !== child) return;
         if (error) {
-          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
         }
       });
     } catch (error) {
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
     }
   }
 
@@ -1171,6 +1237,348 @@ export class SupervisorClient {
     return hasStagedWslexecHelper(this.options.wslHelpersDir);
   }
 
+  /** W3b recovery is only meaningful on a Windows host with a staged helper. */
+  private wslRecoveryAvailable(): boolean {
+    return process.platform === "win32" && this.wslExecutionContinuityAvailable();
+  }
+
+  private async requestWslRecovery(
+    child: ChildProcess,
+    request: WslExecutionAuthorityRequest,
+  ): Promise<WslExecutionAuthorityReply> {
+    const reply = await this.sendRequest<unknown>(
+      child,
+      WSL_EXECUTION_AUTHORITY_REQUEST,
+      request,
+      WSL_RECOVERY_REQUEST_TIMEOUT_MS,
+    );
+    const parsed = wslExecutionAuthorityReplySchema.safeParse(reply);
+    if (!parsed.success) throw new Error("Invalid WSL recovery reply.");
+    return parsed.data;
+  }
+
+  /**
+   * W3b host-restart recovery pass. It mirrors the Windows sequence: the
+   * journal was already taken over at boot (running -> reconciling), the
+   * daemon inventory is the authoritative live set, and each claim is either
+   * readopt+attached at the durable ledger high-water, collected from its
+   * retired final record, or fenced unresolved. No step fabricates continuity
+   * or retirement.
+   */
+  private async recoverWslExecutions(child: ChildProcess): Promise<void> {
+    const journal = this.options.executionCustody;
+    const resolveSession = this.options.recoverExecutorSession;
+    if (!journal || !resolveSession || this.child !== child) return;
+    const candidates = new Map<
+      string,
+      { claim: ExecutionClaim; distro: string; session: ExecdRecoverySession }
+    >();
+    for (const entry of journal.listRecoveryClaims()) {
+      const session = resolveSession(entry.claim.scopeKey);
+      if (!session || session.projectLocation.kind !== "wsl") continue;
+      let claim = entry.claim;
+      const distro = claim.wslDistro ?? session.projectLocation.distro;
+      if (claim.executorKind !== "wslexec-v2" || claim.wslDistro !== distro) {
+        try {
+          claim = journal.classifyWslClaim(claim.executionGenerationId, distro);
+        } catch (error) {
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+          // A claim already attributed to WSL whose recorded distro contradicts
+          // the persisted thread location is an identity contradiction: fence
+          // it rather than guessing which executor owns it.
+          if (entry.claim.executorKind === "wslexec-v2")
+            journal.markWslUnresolved(entry.claim.executionGenerationId);
+          continue;
+        }
+      }
+      candidates.set(claim.executionGenerationId, { claim, distro, session });
+    }
+    const distros = new Set<string>([...candidates.values()].map((entry) => entry.distro));
+    for (const distro of journal.getWslRecoveryDistros()) distros.add(distro);
+    for (const distro of distros) {
+      if (this.child !== child || this.disposed || this.stopPromise) return;
+      let inventory: Extract<WslExecutionAuthorityReply, { ok: true; action: "inventory" }>;
+      try {
+        const reply = await this.requestWslRecovery(child, {
+          version: WSL_RECOVERY_PROTOCOL_VERSION,
+          action: "inventory",
+          distro,
+        });
+        if (!reply.ok) {
+          if (reply.code !== "EUNAVAIL" && reply.code !== "EPROTOCOL")
+            this.options.reportError?.(
+              new Error(`WSL recovery inventory for "${distro}" was refused: ${reply.detail}`),
+              { "poracode.feature_area": "supervisor" },
+            );
+          // Without an authoritative inventory these claims cannot be
+          // re-adopted or retired; fence them instead of leaving them
+          // reconciling forever on a stale snapshot.
+          this.fenceWslRecoveryDistro(journal, candidates, distro);
+          continue;
+        }
+        if (reply.action !== "inventory") {
+          this.fenceWslRecoveryDistro(journal, candidates, distro);
+          continue;
+        }
+        inventory = reply;
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+        // A timed-out inventory must never fall through to readopt: the daemon
+        // may already have retired these executions and attaching stale
+        // claims would resurrect a dead pty.
+        this.fenceWslRecoveryDistro(journal, candidates, distro);
+        continue;
+      }
+      let reconciled;
+      try {
+        reconciled = journal.reconcileWslInventory({
+          rootId: journal.authority.rootId,
+          distro,
+          daemonInstanceId: inventory.executorInstanceId,
+          items: inventory.items,
+        });
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+        this.fenceWslRecoveryDistro(journal, candidates, distro);
+        continue;
+      }
+      for (const entry of reconciled.live) {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        const executionId = entry.claim.executionGenerationId;
+        const session =
+          candidates.get(executionId)?.session ?? resolveSession(entry.claim.scopeKey);
+        const item = inventory.items.find((value) => value.executionId === executionId);
+        if (!session || !item) {
+          journal.markWslUnresolved(executionId);
+          continue;
+        }
+        const ledger = this.options.readStreamHighWater?.(executionId);
+        const highWater = ledger?.highWaterByte ?? 0;
+        // A missing ledger row never means continuity: a random generation can
+        // never match the daemon, so the readopt answers "replaced".
+        const streamGenerationId = ledger?.streamGenerationId ?? randomUUID();
+        let operationId: string;
+        try {
+          const prepared = journal.prepareWslReAdoption({
+            executionGenerationId: executionId,
+            distro,
+            daemonInstanceId: inventory.executorInstanceId,
+            highWater,
+            streamGenerationId,
+          });
+          operationId = prepared.operation.operationId;
+          journal.markWslReAdoptionDispatching(operationId);
+        } catch (error) {
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+          journal.markWslUnresolved(executionId);
+          continue;
+        }
+        try {
+          const readopted = await this.requestWslRecovery(child, {
+            version: WSL_RECOVERY_PROTOCOL_VERSION,
+            action: "readopt",
+            distro,
+            executionId,
+            highWater,
+            streamGenerationId,
+          });
+          if (!readopted.ok || readopted.action !== "readopt") {
+            journal.rejectWslReAdoption(operationId);
+            journal.markWslUnresolved(executionId);
+            continue;
+          }
+          if (
+            readopted.executorInstanceId !== inventory.executorInstanceId ||
+            readopted.pid !== item.pid ||
+            (readopted.processStart !== undefined &&
+              item.processStart !== undefined &&
+              readopted.processStart !== item.processStart)
+          ) {
+            journal.rejectWslReAdoption(operationId);
+            journal.markWslUnresolved(executionId);
+            continue;
+          }
+          if (readopted.state === "final") {
+            // The execution retired after the inventory snapshot. The readopt
+            // was served from the daemon's final record, so a live attach
+            // would own a pty with no lifecycle. Reconcile the daemon's final
+            // evidence through the inventory rules, then collect the record.
+            journal.rejectWslReAdoption(operationId);
+            const finalItem = readopted.finalItem;
+            if (!finalItem) {
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            let settled: ReturnType<ExecutionCustodyJournal["reconcileWslInventory"]>;
+            try {
+              settled = journal.reconcileWslInventory({
+                rootId: journal.authority.rootId,
+                distro,
+                daemonInstanceId: inventory.executorInstanceId,
+                items: inventory.items.map((value) =>
+                  value.executionId === executionId ? finalItem : value,
+                ),
+              });
+            } catch (error) {
+              this.options.reportError?.(error, {
+                "poracode.feature_area": "supervisor",
+              });
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            const finalEntry = settled.finals.find(
+              (value) => value.claim.executionGenerationId === executionId,
+            );
+            if (!finalEntry) {
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            await this.collectWslFinal(
+              child,
+              distro,
+              finalEntry,
+              session,
+              highWater,
+              readopted.streamGenerationId,
+            );
+            continue;
+          }
+          const attached = await this.requestWslRecovery(child, {
+            version: WSL_RECOVERY_PROTOCOL_VERSION,
+            action: "attach",
+            distro,
+            executionId,
+            highWater,
+            streamGenerationId: readopted.streamGenerationId,
+            operationSeq: entry.operationSeq ?? 1,
+            leaseId: entry.claim.leaseId ?? executionId,
+            scopeKey: entry.claim.scopeKey,
+            pid: readopted.pid,
+            ...(readopted.processStart ? { processStart: readopted.processStart } : {}),
+            cols: DEFAULT_TERMINAL_SIZE.cols,
+            rows: DEFAULT_TERMINAL_SIZE.rows,
+            session,
+          });
+          if (!attached.ok) {
+            journal.markWslReAdoptionAmbiguous(operationId);
+            this.options.reportError?.(
+              new Error(
+                `WSL recovered session for "${entry.claim.scopeKey}" was not attached: ${attached.detail}`,
+              ),
+              { "poracode.feature_area": "supervisor" },
+            );
+            continue;
+          }
+          journal.completeWslReAdoption(operationId, {
+            daemonInstanceId: inventory.executorInstanceId,
+            pid: readopted.pid,
+            ...(readopted.processStart ? { processStart: readopted.processStart } : {}),
+            verdict: readopted.verdict,
+            streamGenerationId: readopted.streamGenerationId,
+            highWater,
+          });
+        } catch (error) {
+          journal.markWslReAdoptionAmbiguous(operationId);
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+        }
+      }
+      for (const entry of reconciled.finals) {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        const executionId = entry.claim.executionGenerationId;
+        const session =
+          candidates.get(executionId)?.session ?? resolveSession(entry.claim.scopeKey);
+        if (!session) continue;
+        const ledger = this.options.readStreamHighWater?.(executionId);
+        const highWater = ledger?.highWaterByte ?? 0;
+        const streamGenerationId = ledger?.streamGenerationId ?? randomUUID();
+        await this.collectWslFinal(child, distro, entry, session, highWater, streamGenerationId);
+      }
+    }
+  }
+
+  /**
+   * Fence every claim this recovery pass could have offered to the daemon for
+   * one distro. Missing or timed-out inventory is not evidence of anything:
+   * the claims become unresolved and can never be re-adopted from the stale
+   * snapshot.
+   */
+  private fenceWslRecoveryDistro(
+    journal: ExecutionCustodyJournal,
+    candidates: ReadonlyMap<string, { distro: string }>,
+    distro: string,
+  ): void {
+    const executionIds = new Set<string>();
+    try {
+      for (const entry of journal.listRecoveryClaims()) {
+        const executionId = entry.claim.executionGenerationId;
+        if (entry.claim.wslDistro === distro || candidates.get(executionId)?.distro === distro)
+          executionIds.add(executionId);
+      }
+    } catch (error) {
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
+    }
+    for (const executionId of executionIds) {
+      try {
+        journal.markWslUnresolved(executionId);
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+      }
+    }
+  }
+
+  private async collectWslFinal(
+    child: ChildProcess,
+    distro: string,
+    entry: WslRecoveryClaim,
+    session: ExecdRecoverySession,
+    highWater: number,
+    streamGenerationId: string,
+  ): Promise<void> {
+    try {
+      const collected = await this.requestWslRecovery(child, {
+        version: WSL_RECOVERY_PROTOCOL_VERSION,
+        action: "collect-final",
+        distro,
+        executionId: entry.claim.executionGenerationId,
+        highWater,
+        streamGenerationId,
+        operationSeq: entry.operationSeq ?? 1,
+        leaseId: entry.claim.leaseId ?? entry.claim.executionGenerationId,
+        scopeKey: entry.claim.scopeKey,
+        cols: DEFAULT_TERMINAL_SIZE.cols,
+        rows: DEFAULT_TERMINAL_SIZE.rows,
+        session,
+      });
+      // An already-released final record is idempotent success for the host:
+      // the claim is retired by the inventory and nothing is lost.
+      if (!collected.ok && collected.code !== "ENOEXECUTION")
+        this.options.reportError?.(
+          new Error(
+            `WSL final record for "${entry.claim.scopeKey}" was not collected: ${collected.detail}`,
+          ),
+          { "poracode.feature_area": "supervisor" },
+        );
+    } catch (error) {
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
+    }
+  }
+
   private executorAuthority(child: ChildProcess): Promise<string | undefined> {
     if (!this.executorEnabledChildren.has(child)) return Promise.resolve(undefined);
     if (this.executorHandshake?.child === child) return this.executorHandshake.promise;
@@ -1216,7 +1624,11 @@ export class SupervisorClient {
         previous?.pipeEndpoint ??
         `\\\\.\\pipe\\poracode-execd-${authority.rootId}-${executorInstanceId}`;
       const controlKey = previous?.controlKey ?? randomBytes(32).toString("hex");
-      journal.recordExecutorBinding({ executorInstanceId, pipeEndpoint, controlKey });
+      journal.recordExecutorBinding({
+        executorInstanceId,
+        pipeEndpoint,
+        controlKey,
+      });
       const incarnation = journal.mintControllerIncarnation(executorInstanceId);
       const storeMode = journal.getExecutorWitness() ? "open" : "create";
       const response = await request({
@@ -1270,7 +1682,11 @@ export class SupervisorClient {
           authorityInstanceId: next.authorityInstanceId,
         };
       }
-      const offered = await request({ version: EXECD_CONTROL_VERSION, action: "offer", authority });
+      const offered = await request({
+        version: EXECD_CONTROL_VERSION,
+        action: "offer",
+        authority,
+      });
       if (!("barrier" in offered) || offered.barrier.type !== "barrier")
         throw new Error("Executor did not establish its inventory barrier.");
       const barrier = offered.barrier;
@@ -1284,7 +1700,11 @@ export class SupervisorClient {
         bootId: ready.bootId,
         creationTicks: ready.creationTicks,
       });
-      this.executorBinding = { child, executorInstanceId: ready.executorInstanceId, ready };
+      this.executorBinding = {
+        child,
+        executorInstanceId: ready.executorInstanceId,
+        ready,
+      };
       if (barrier.items.some((item) => item.operationSeq > barrier.highestAdmittedOperationSeq))
         throw new Error("Invalid executor inventory item.");
       if (
@@ -1315,7 +1735,11 @@ export class SupervisorClient {
         highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
         items: barrier.items,
       });
-      const opened = await request({ version: EXECD_CONTROL_VERSION, action: "open", authority });
+      const opened = await request({
+        version: EXECD_CONTROL_VERSION,
+        action: "open",
+        authority,
+      });
       if (
         !("opened" in opened) ||
         opened.opened.type !== "opened" ||
@@ -1544,7 +1968,10 @@ export class SupervisorClient {
       controlled?.action === "cancel"
         ? { operationId: controlled.operationId }
         : reservation?.action === "cancel"
-          ? { operationId: reservation.operationId, threadId: reservation.threadId }
+          ? {
+              operationId: reservation.operationId,
+              threadId: reservation.threadId,
+            }
           : undefined;
     if (journal && retirement) {
       const { operationId } = retirement;
@@ -1578,7 +2005,10 @@ export class SupervisorClient {
       const pending = this.pendingControlledStarts.get(operationId);
       if (pending && pending.threadId !== controlledStart.launch.threadId)
         throw new Error("Controlled launch operation identity conflicts with another thread.");
-      const entry = pending ?? { threadId: controlledStart.launch.threadId, count: 0 };
+      const entry = pending ?? {
+        threadId: controlledStart.launch.threadId,
+        count: 0,
+      };
       entry.count++;
       this.pendingControlledStarts.set(operationId, entry);
       try {
@@ -1861,12 +2291,18 @@ export class SupervisorClient {
           ? AGENT_UPDATE_REQUEST_TIMEOUT_MS
           : REQUEST_TIMEOUT_MS),
       journalControlledLaunch
-        ? { operationId: controlledStart!.operationId, launch: controlledPreparedLaunch! }
+        ? {
+            operationId: controlledStart!.operationId,
+            launch: controlledPreparedLaunch!,
+          }
         : undefined,
       controlled?.action === "cancel"
         ? { operationId: controlled.operationId }
         : reservation?.action === "cancel"
-          ? { operationId: reservation.operationId, threadId: reservation.threadId }
+          ? {
+              operationId: reservation.operationId,
+              threadId: reservation.threadId,
+            }
           : undefined,
       preparedLaunch?.threadId,
       executorInstanceId,
@@ -1884,7 +2320,10 @@ export class SupervisorClient {
     type: string,
     payload: unknown,
     timeoutMs: number,
-    launch?: { operationId: string; launch: { threadId: string; workspaceScope?: unknown } },
+    launch?: {
+      operationId: string;
+      launch: { threadId: string; workspaceScope?: unknown };
+    },
     retirement?: { operationId: string; threadId?: string },
     launchThreadId?: string,
     executorInstanceId?: string,
@@ -1920,7 +2359,10 @@ export class SupervisorClient {
       } finally {
         try {
           if (next.dispatched && !next.settled) {
-            this.executorAdmissionPoisoned = { child, operationId: launch.operationId };
+            this.executorAdmissionPoisoned = {
+              child,
+              operationId: launch.operationId,
+            };
             this.clearResolvedExecutorAdmission(child);
           }
         } finally {
@@ -1954,9 +2396,18 @@ export class SupervisorClient {
       )
         throw new Error("Controlled launch does not match the execution claim.");
       assertLaunchCurrent?.();
+      const launchConfig = request.launch.config;
+      const launchLocation = request.launch.projectLocation;
+      const wslDistro =
+        launchLocation.kind === "wsl"
+          ? launchLocation.distro
+          : launchConfig.executionEnvironment?.kind === "wsl"
+            ? launchConfig.executionEnvironment.distro
+            : undefined;
       const entry = journal.prepareControlledLaunch({
         ...launch,
         executionGenerationId: operationId,
+        ...(wslDistro !== undefined ? { executorKind: "wslexec-v2" as const, wslDistro } : {}),
       });
       if (!entry.canDispatch)
         throw new Error("Controlled launch was already dispatched or retired.");
@@ -1990,7 +2441,12 @@ export class SupervisorClient {
           type,
           {
             ...request,
-            executionIdentity: { operationSeq, executionGenerationId, leaseId, scopeKey },
+            executionIdentity: {
+              operationSeq,
+              executionGenerationId,
+              leaseId,
+              scopeKey,
+            },
           },
           timeoutMs,
         );
@@ -2012,7 +2468,11 @@ export class SupervisorClient {
           await this.sendWithExecutionCustody(
             child,
             "controlThreadExecution",
-            { version: THREAD_EXECUTION_CONTROL_VERSION, action: "cancel", operationId },
+            {
+              version: THREAD_EXECUTION_CONTROL_VERSION,
+              action: "cancel",
+              operationId,
+            },
             timeoutMs,
             undefined,
             { operationId },
@@ -2219,7 +2679,11 @@ export class SupervisorClient {
           child,
           executorOwned ? "controlThreadExecution" : type,
           executorOwned
-            ? { version: THREAD_EXECUTION_CONTROL_VERSION, action: "cancel", operationId }
+            ? {
+                version: THREAD_EXECUTION_CONTROL_VERSION,
+                action: "cancel",
+                operationId,
+              }
             : payload,
           timeoutMs,
         );
@@ -2270,7 +2734,11 @@ export class SupervisorClient {
             journal.markRetirementAmbiguous(operationId);
             throw new Error("Executor retirement evidence is unavailable.");
           }
-          const identity = { executorInstanceId: owningExecutorId, operationSeq, leaseId };
+          const identity = {
+            executorInstanceId: owningExecutorId,
+            operationSeq,
+            leaseId,
+          };
           try {
             if (outcome === "not-attempted") {
               if (!outcomeJournal.recordSupervisorNotAttempted)
@@ -2287,7 +2755,10 @@ export class SupervisorClient {
                 launchEffectsFenced: true,
               });
             } else if (outcomeJournal.completeExecutorRetirement) {
-              outcomeJournal.completeExecutorRetirement(operationId, { ...proof, ...identity });
+              outcomeJournal.completeExecutorRetirement(operationId, {
+                ...proof,
+                ...identity,
+              });
             } else {
               throw new Error("Executor retirement witness journal integration is unavailable.");
             }

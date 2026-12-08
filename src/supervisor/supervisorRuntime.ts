@@ -111,6 +111,23 @@ import { WslBridgeServer } from "./wsl/bridge";
 import { WslBridgeClient } from "./wsl/bridge/client";
 import { WslfsClient, WslfsRoutingClient } from "./wsl/wslfs";
 import { WslexecV2Client } from "./wsl/wslexec";
+import {
+  WSL_RECOVERY_PROTOCOL_VERSION,
+  readWslProcessStartTime,
+  readWslProcessStartTimes,
+  wslExecutionAuthorityRequestSchema,
+  wslRecoveryFailure,
+  type WslExecutionAuthorityReply,
+  type WslExecutionAuthorityRequest,
+  type WslRecoveryInventoryItem,
+} from "./wsl/wslexec/recovery";
+import {
+  createAdoptedWslexecPty,
+  type WslexecPty,
+  type WslexecPtyAdoption,
+} from "./wsl/wslexec/pty";
+import type { ControlledPtyExecution } from "./pty/managedPty";
+import type { WslexecReadoptResult } from "./wsl/wslexec/protocol";
 import { resolveWslHelpersDir } from "./wsl/wslDeploy";
 import { resolveWslHostAccess } from "./wsl/hostAccess";
 import { disposeWslStagingService } from "./wsl/staging";
@@ -130,6 +147,30 @@ import { captureExperimentResponseSnapshot } from "./experimentResponseSnapshot"
 import { resolveLinkMetadata as resolveChatLinkMetadata } from "./linkMetadata";
 
 export { detectWslAgentStatuses, writeSubmittedPrompt };
+
+/**
+ * One readopted WSL execution waiting for its recovered pty/session attach.
+ * Replay is already buffered inside the wslexec client; this holds the durable
+ * readopt verdict and the late-bound continuity provider used if the launcher
+ * is lost again before the attach completes.
+ */
+interface WslPendingAdoption {
+  distro: string;
+  executionId: string;
+  highWater: number;
+  pid: number;
+  processStart?: string;
+  readopted: WslexecReadoptResult;
+  executorInstanceId: string;
+  holder: { pty?: WslexecPty | undefined };
+  /**
+   * The daemon served the readopt from a final record: the execution retired
+   * after the inventory snapshot. The adoption probe already collected the
+   * terminal tail into the client buffer, so the attach path must not request
+   * the final record a second time and the live `attach` action is refused.
+   */
+  finalRecord?: boolean;
+}
 
 function toPublicExperimentSnapshot(
   snapshot: CapturedExperimentSnapshot,
@@ -271,6 +312,7 @@ export class SupervisorRuntime {
   private wslBridgeClient: WslBridgeClient | undefined;
   private wslfsClient: WslfsClient | undefined;
   private wslexecClient: WslexecV2Client | undefined;
+  private readonly wslPendingAdoptions = new Map<string, WslPendingAdoption>();
 
   constructor(
     private readonly emit: SupervisorRuntimeEmit,
@@ -600,7 +642,10 @@ export class SupervisorRuntime {
       },
       listRoutingOverrides: () => this.sharedSettingsCache.read().crossagentRoutingOverrides,
       setRoutingOverride: (override) => {
-        return this.routingOverridePersistence.persist({ action: "set", override });
+        return this.routingOverridePersistence.persist({
+          action: "set",
+          override,
+        });
       },
       removeRoutingOverride: (tags) => {
         return this.routingOverridePersistence.persist({
@@ -833,7 +878,10 @@ export class SupervisorRuntime {
       settings.installedPlugins,
       { pluginDataRoot: this.pluginDataDir, hostPlatform: process.platform },
     ).servers;
-    return resolveChatLinkMetadata(url, { mcpServers: settings.mcpServers, pluginServers });
+    return resolveChatLinkMetadata(url, {
+      mcpServers: settings.mcpServers,
+      pluginServers,
+    });
   }
 
   getResourceAdmissionStatus(): HostResourceAdmissionStatus {
@@ -996,13 +1044,17 @@ export class SupervisorRuntime {
   }
 
   async getCrossagentSpawnableAgents(contextTags: readonly string[] = []) {
-    const { windows } = await this.agentStatusService.getAgentStatuses({ wslDistros: [] });
+    const { windows } = await this.agentStatusService.getAgentStatuses({
+      wslDistros: [],
+    });
     const settings: CrossagentVisibilitySettings = this.sharedSettingsCache.read();
     return buildSpawnableAgents(this.adapters, windows, settings, contextTags);
   }
 
   async getCrossagentRoutingSnapshot(): Promise<CrossagentRoutingState> {
-    const { windows } = await this.agentStatusService.getAgentStatuses({ wslDistros: [] });
+    const { windows } = await this.agentStatusService.getAgentStatuses({
+      wslDistros: [],
+    });
     const settings = this.sharedSettingsCache.read();
     return {
       ranked: crossagentRoutingSnapshot(
@@ -1398,17 +1450,19 @@ export class SupervisorRuntime {
   }
 
   /**
-   * Host-driven recovered-execution authority is native-Windows only today.
-   * WSL v2 continuity is owned inside the supervisor (launcher reconnect and
-   * daemon re-adoption happen in `WslexecV2Client` without the host), and the
-   * host authority wire carries no WSL readopt high-water or inventory
-   * identities. WSL is therefore refused here with its capability named,
-   * rather than misrouting it through the Windows executor.
+   * Recovered-execution authority is capability-based: the Windows execd path
+   * and the WSL wslexec-v2 path both own durable executions across a host
+   * restart. The returned kind is the routing decision; the capability witness
+   * for WSL is the staged helper plus a v2 continuity client.
    */
-  private hasRecoveredExecutionAuthority(
-    location: ProjectLocation,
-  ): location is ProjectLocation & { kind: "windows" } {
-    return location.kind === "windows";
+  private hasRecoveredExecutionAuthority(location: ProjectLocation): "windows" | "wsl" | undefined {
+    if (location.kind === "windows") return "windows";
+    if (
+      location.kind === "wsl" &&
+      this.wslexecClient?.isContinuityAvailable(location.distro) === true
+    )
+      return "wsl";
+    return undefined;
   }
 
   /** WSL v2 continuity exists but is daemon-owned, not host-driven. */
@@ -1416,6 +1470,347 @@ export class SupervisorRuntime {
     return (
       location.kind === "wsl" && this.wslexecClient?.isContinuityAvailable(location.distro) === true
     );
+  }
+
+  /**
+   * Host-restart recovery for wslexec-v2 executions. This mirrors the Windows
+   * executionAuthority actions but replaces the transport and identity steps:
+   * attach inventory -> per-claim readopt at the ledger high-water -> adopted
+   * pty -> recovered-session attach. Finals are readopt-then-collect-final.
+   * Replay is buffered by the client until the recovered pty is attached, so no
+   * byte is decoded into a pty with no listener.
+   */
+  async wslExecutionAuthority(input: unknown): Promise<WslExecutionAuthorityReply> {
+    const parsed = wslExecutionAuthorityRequestSchema.safeParse(input);
+    if (!parsed.success)
+      throw new Error("Invalid WSL execution authority request version or shape.");
+    const request = parsed.data;
+    const client = this.wslexecClient;
+    if (!client || !client.isContinuityAvailable(request.distro))
+      return wslRecoveryFailure(
+        "EUNAVAIL",
+        `wslexec-v2 continuity is unavailable for distro "${request.distro}"`,
+      );
+    switch (request.action) {
+      case "inventory":
+        return this.wslInventory(client, request.distro);
+      case "readopt":
+        return this.wslReadopt(client, request);
+      case "attach": {
+        const pending = this.wslPendingAdoptions.get(request.executionId);
+        if (!pending)
+          return wslRecoveryFailure(
+            "ERECOVERY",
+            `execution "${request.executionId}" has no pending re-adoption`,
+          );
+        if (pending.finalRecord)
+          return wslRecoveryFailure(
+            "ERECOVERY",
+            `execution "${request.executionId}" retired since inventory; collect its final record`,
+          );
+        const attached = this.attachWslAdoption(client, pending, request);
+        if (!attached.ok) return attached.reply;
+        return {
+          version: WSL_RECOVERY_PROTOCOL_VERSION,
+          ok: true,
+          action: "attach",
+          executorInstanceId: pending.executorInstanceId,
+        };
+      }
+      case "collect-final":
+        return this.wslCollectFinal(client, request);
+    }
+  }
+
+  private async wslInventory(
+    client: WslexecV2Client,
+    distro: string,
+  ): Promise<WslExecutionAuthorityReply> {
+    const attached = await client.ensureAttached(distro);
+    if (!attached)
+      return wslRecoveryFailure(
+        "EUNAVAIL",
+        `wslexec-v2 attach inventory is unavailable for "${distro}"`,
+      );
+    for (const item of attached.inventory) {
+      if (
+        !Number.isSafeInteger(item.pid) ||
+        item.pid <= 0 ||
+        !["running", "exited", "retired", "unresolved"].includes(item.state)
+      )
+        return wslRecoveryFailure(
+          "EPROTOCOL",
+          `wslexec-v2 inventory item "${item.executionId}" is malformed`,
+        );
+    }
+    // Only a live candidate needs `/proc` identity evidence, and all probes
+    // share one fixed budget. Serial probing let a slow distro spend the
+    // daemon's lease one pid at a time; this reply must stay bounded no matter
+    // how many orphans the distro reports.
+    const livePids = attached.inventory
+      .filter(
+        (item) => item.retired !== true && (item.state === "running" || item.state === "exited"),
+      )
+      .map((item) => item.pid);
+    const processStarts = await readWslProcessStartTimes(distro, livePids);
+    const items: Extract<WslExecutionAuthorityReply, { ok: true; action: "inventory" }>["items"] =
+      attached.inventory.map((item) => {
+        const processStart = processStarts.get(item.pid);
+        return {
+          executionId: item.executionId,
+          state: item.state as "running" | "exited" | "retired" | "unresolved",
+          pid: item.pid,
+          streamGenerationId: item.streamGenerationId,
+          retainedFrom: item.retainedFrom,
+          retainedTo: item.retainedTo,
+          ...(item.exitCode !== undefined ? { exitCode: item.exitCode } : {}),
+          ...(item.signal !== undefined ? { signal: item.signal } : {}),
+          ...(item.retired === true ? { retired: true } : {}),
+          ...(processStart ? { processStart } : {}),
+        };
+      });
+    return {
+      version: WSL_RECOVERY_PROTOCOL_VERSION,
+      ok: true,
+      action: "inventory",
+      executorInstanceId: attached.executorInstanceId,
+      items,
+    };
+  }
+
+  private async wslReadopt(
+    client: WslexecV2Client,
+    request: Extract<WslExecutionAuthorityRequest, { action: "readopt" }>,
+  ): Promise<WslExecutionAuthorityReply> {
+    if (this.wslPendingAdoptions.has(request.executionId))
+      return wslRecoveryFailure(
+        "ERECOVERY",
+        `execution "${request.executionId}" already has a pending re-adoption`,
+      );
+    const attached = await client.ensureAttached(request.distro);
+    if (!attached)
+      return wslRecoveryFailure(
+        "EUNAVAIL",
+        `wslexec-v2 attach inventory is unavailable for "${request.distro}"`,
+      );
+    const item = attached.inventory.find((entry) => entry.executionId === request.executionId);
+    if (!item)
+      return wslRecoveryFailure(
+        "ENOEXECUTION",
+        `execution "${request.executionId}" is absent from the daemon inventory`,
+      );
+    const holder: { pty?: WslexecPty | undefined } = {};
+    const continuity = {
+      readoptHighWater: () => holder.pty?.streamCommit()?.highWaterByte ?? request.highWater,
+    };
+    const result = await client.adoptExecution(
+      request.distro,
+      request.executionId,
+      {
+        highWater: request.highWater,
+        streamGenerationId: request.streamGenerationId,
+      },
+      continuity,
+    );
+    if (!result.ok)
+      return wslRecoveryFailure(
+        result.response.error?.code === "ENOEXECUTION" ? "ENOEXECUTION" : "ERECOVERY",
+        result.response.error?.detail ?? "wslexec-v2 re-adoption was refused",
+      );
+    const readopted = result.adoption.readopted;
+    const final = result.adoption.final;
+    // A final record needs no live pid identity; probing a retired pid would
+    // only spend recovery budget on a /proc read that can never succeed.
+    const processStart = final
+      ? undefined
+      : await readWslProcessStartTime(request.distro, item.pid);
+    let finalItem: WslRecoveryInventoryItem | undefined;
+    if (final) {
+      // The daemon served this readopt from a final record: the execution
+      // retired after the inventory snapshot. Report the daemon's own final
+      // evidence so the host reconciles the claim through its existing
+      // retirement rules instead of completing a live re-adoption.
+      finalItem = {
+        executionId: request.executionId,
+        state: final.retired ? "retired" : "unresolved",
+        pid: item.pid,
+        streamGenerationId: readopted.streamGenerationId,
+        retainedFrom: readopted.retainedFrom,
+        retainedTo: readopted.retainedTo,
+        ...(final.exitCode !== undefined ? { exitCode: final.exitCode } : {}),
+        ...(final.signal !== undefined ? { signal: final.signal } : {}),
+        ...(final.retired ? { retired: true } : {}),
+      };
+    }
+    const pending: WslPendingAdoption = {
+      distro: request.distro,
+      executionId: request.executionId,
+      highWater: request.highWater,
+      pid: item.pid,
+      ...(processStart ? { processStart } : {}),
+      readopted,
+      executorInstanceId: result.adoption.executorInstanceId ?? attached.executorInstanceId,
+      holder,
+      ...(final ? { finalRecord: true } : {}),
+    };
+    this.wslPendingAdoptions.set(request.executionId, pending);
+    return {
+      version: WSL_RECOVERY_PROTOCOL_VERSION,
+      ok: true,
+      action: "readopt",
+      executorInstanceId: pending.executorInstanceId,
+      pid: pending.pid,
+      ...(pending.processStart ? { processStart: pending.processStart } : {}),
+      verdict: pending.readopted.verdict,
+      streamGenerationId: pending.readopted.streamGenerationId,
+      retainedFrom: pending.readopted.retainedFrom,
+      retainedTo: pending.readopted.retainedTo,
+      state: final ? "final" : "live",
+      ...(finalItem ? { finalItem } : {}),
+    };
+  }
+
+  private attachWslAdoption(
+    client: WslexecV2Client,
+    pending: WslPendingAdoption,
+    request: Extract<WslExecutionAuthorityRequest, { action: "attach" }>,
+  ):
+    | { ok: true; pty: WslexecPty }
+    | { ok: false; reply: Extract<WslExecutionAuthorityReply, { ok: false }> } {
+    if (
+      request.distro !== pending.distro ||
+      request.session.threadId !== request.scopeKey ||
+      request.streamGenerationId !== pending.readopted.streamGenerationId ||
+      request.pid !== pending.pid ||
+      request.highWater !== pending.highWater
+    ) {
+      this.wslPendingAdoptions.delete(request.executionId);
+      client.forgetExecution(request.executionId);
+      return {
+        ok: false,
+        reply: wslRecoveryFailure(
+          "EIDENTITY",
+          "WSL recovered execution identity does not match its re-adoption",
+        ),
+      };
+    }
+    const execution: ControlledPtyExecution = {
+      operationId: request.executionId,
+      operationSeq: request.operationSeq,
+      executionGenerationId: request.executionId,
+      leaseId: request.leaseId,
+      scopeKey: request.scopeKey,
+    };
+    const adoption: WslexecPtyAdoption = {
+      pid: pending.pid,
+      highWater: pending.highWater,
+      streamGenerationId: pending.readopted.streamGenerationId,
+    };
+    let pty: WslexecPty | undefined;
+    try {
+      pty = createAdoptedWslexecPty(
+        client,
+        {
+          distro: request.distro,
+          executionId: request.executionId,
+          scopeKey: request.scopeKey,
+          cols: request.cols,
+          rows: request.rows,
+        },
+        adoption,
+      );
+      pending.holder.pty = pty;
+      this.threadSessionManager.attachRecoveredExecution(
+        request.session,
+        pty,
+        execution,
+        pending.readopted.streamGenerationId,
+      );
+      if (!client.releaseAdoptedExecution(request.executionId, (event) => pty!.dispatch(event)))
+        throw new Error("wslexec adopted execution was lost before its replay was released.");
+    } catch (error) {
+      this.wslPendingAdoptions.delete(request.executionId);
+      client.forgetExecution(request.executionId);
+      void pty?.close().catch(() => {});
+      return {
+        ok: false,
+        reply: wslRecoveryFailure(
+          "EATTACH",
+          error instanceof Error ? error.message : "recovered WSL session could not be attached",
+        ),
+      };
+    }
+    this.wslPendingAdoptions.delete(request.executionId);
+    return { ok: true, pty };
+  }
+
+  private async wslCollectFinal(
+    client: WslexecV2Client,
+    request: Extract<WslExecutionAuthorityRequest, { action: "collect-final" }>,
+  ): Promise<WslExecutionAuthorityReply> {
+    let pending = this.wslPendingAdoptions.get(request.executionId);
+    if (!pending) {
+      const readopted = await this.wslReadopt(client, {
+        version: WSL_RECOVERY_PROTOCOL_VERSION,
+        action: "readopt",
+        distro: request.distro,
+        executionId: request.executionId,
+        highWater: request.highWater,
+        streamGenerationId: request.streamGenerationId,
+      });
+      if (!readopted.ok) return readopted;
+      pending = this.wslPendingAdoptions.get(request.executionId);
+      if (!pending)
+        return wslRecoveryFailure(
+          "ERECOVERY",
+          `execution "${request.executionId}" has no pending final re-adoption`,
+        );
+    }
+    const executorInstanceId = pending.executorInstanceId;
+    const attached = this.attachWslAdoption(client, pending, {
+      version: WSL_RECOVERY_PROTOCOL_VERSION,
+      action: "attach",
+      distro: request.distro,
+      executionId: request.executionId,
+      highWater: request.highWater,
+      streamGenerationId: pending.readopted.streamGenerationId,
+      operationSeq: request.operationSeq,
+      leaseId: request.leaseId,
+      scopeKey: request.scopeKey,
+      pid: pending.pid,
+      ...(pending.processStart ? { processStart: pending.processStart } : {}),
+      cols: request.cols,
+      rows: request.rows,
+      session: request.session,
+    });
+    if (!attached.ok) return attached.reply;
+    // A readopt that was served from a final record already collected the
+    // terminal tail into the adoption buffer; requesting collect-final again
+    // would replay the same terminal events.
+    const collected = pending.finalRecord
+      ? { ok: true as const }
+      : await client.requestCollectFinal(request.executionId);
+    if (!collected.ok) {
+      // A final record that is already released cannot be reproduced. Close
+      // the adopted pty honestly instead of leaving a session that can never
+      // receive its recorded exit.
+      void attached.pty.close().catch(() => {});
+      return wslRecoveryFailure(
+        collected.error?.code === "ENOEXECUTION" ? "ENOEXECUTION" : "ERECOVERY",
+        collected.error?.detail ?? "wslexec-v2 final record collection was refused",
+      );
+    }
+    // A fully durable final range replays nothing, so the normal write-back
+    // acknowledgement never fires. Release the daemon's final record with the
+    // durable ledger high-water now that the terminal events were delivered.
+    if (request.highWater >= pending.readopted.retainedTo)
+      await client.acknowledgeFinalRange(request.distro, request.executionId, request.highWater);
+    return {
+      version: WSL_RECOVERY_PROTOCOL_VERSION,
+      ok: true,
+      action: "collect-final",
+      executorInstanceId,
+    };
   }
 
   async executionAuthority(input: unknown): Promise<unknown> {
@@ -1466,12 +1861,15 @@ export class SupervisorRuntime {
           readopted: await this.executorService.readopt(request.request),
         };
       case "attach": {
-        if (!this.hasRecoveredExecutionAuthority(request.session.projectLocation))
+        if (this.hasRecoveredExecutionAuthority(request.session.projectLocation) !== "windows")
           throw new Error(
             this.refusedWslRecovery(request.session.projectLocation)
-              ? "WSL execution continuity is daemon-owned inside the supervisor; host-driven re-adoption is unavailable."
+              ? "WSL execution continuity uses the wslexec recovery transport."
               : "Recovered terminal metadata is unavailable.",
           );
+        const windowsLocation = request.session.projectLocation;
+        if (windowsLocation.kind !== "windows")
+          throw new Error("Recovered terminal metadata is unavailable.");
         const {
           request: adoption,
           result,
@@ -1505,7 +1903,7 @@ export class SupervisorRuntime {
               name: "xterm-color",
               cols: result.cols,
               rows: result.rows,
-              cwd: command.cwd ?? request.session.projectLocation.path,
+              cwd: command.cwd ?? windowsLocation.path,
               env: {},
             },
             execution,
@@ -1527,10 +1925,10 @@ export class SupervisorRuntime {
         }
       }
       case "collect-final": {
-        if (!this.hasRecoveredExecutionAuthority(request.session.projectLocation))
+        if (this.hasRecoveredExecutionAuthority(request.session.projectLocation) !== "windows")
           throw new Error(
             this.refusedWslRecovery(request.session.projectLocation)
-              ? "WSL final-output collection is daemon-owned inside the supervisor; host-driven collection is unavailable."
+              ? "WSL final-output collection uses the wslexec recovery transport."
               : "Recovered final output could not be collected.",
           );
         const execution = {

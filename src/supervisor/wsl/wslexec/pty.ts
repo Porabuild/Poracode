@@ -43,6 +43,27 @@ export interface WslExecOpenRequest {
 }
 
 /**
+ * Host-restart adoption state. The pty attaches to an execution the daemon
+ * already owns instead of spawning: byte accounting starts at the host's
+ * durable ledger high-water so only the missing replay tail is emitted, and
+ * the daemon's own pid is reported as the process identity.
+ */
+export interface WslexecPtyAdoption {
+  pid: number;
+  highWater: number;
+  streamGenerationId: string;
+}
+
+/** Minimal identity an adopted pty needs; the daemon owns command/cwd/env. */
+export interface WslExecAdoptRequest {
+  distro: string;
+  executionId: string;
+  scopeKey: string;
+  cols: number;
+  rows: number;
+}
+
+/**
  * The execution surface the pty consumes. Both the v1 stdio client and the v2
  * continuity client satisfy it; `streamIdentity` is the v2-only witness that
  * absolute output positions and durable write-back are available.
@@ -97,6 +118,38 @@ export function createWslexecPty(
       cwd: launch.cwd,
     },
     request.options,
+  );
+}
+
+/**
+ * Construct the pty half of a host-restart re-adoption. The daemon already
+ * owns the process, command, cwd, and environment, so no launch line is
+ * resolved or validated here; the recovered session metadata supplies the
+ * adapter/status context and this pty supplies input/resize/close/output.
+ */
+export function createAdoptedWslexecPty(
+  client: WslexecPtyClient,
+  request: WslExecAdoptRequest,
+  adoption: WslexecPtyAdoption,
+): WslexecPty {
+  return new WslexecPty(
+    client,
+    {
+      distro: request.distro,
+      executionId: request.executionId,
+      scopeKey: request.scopeKey,
+      command: "",
+      argv: [],
+      cwd: "",
+    },
+    {
+      name: "xterm-color",
+      cols: request.cols,
+      rows: request.rows,
+      cwd: "/",
+      env: {},
+    },
+    adoption,
   );
 }
 
@@ -237,6 +290,7 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
     private readonly client: WslexecPtyClient,
     private readonly launch: WslexecLaunch,
     options: IWindowsPtyForkOptions,
+    adoption?: WslexecPtyAdoption,
   ) {
     this.columns = options.cols ?? 80;
     this.lines = options.rows ?? 24;
@@ -255,7 +309,30 @@ export class WslexecPty implements IPty, ManagedPtyCustody {
       throw new Error("Unsupported WSL executor PTY launch options.");
     registerManagedPty(this, this);
     void this.ready.catch(() => {});
-    void this.initialize();
+    if (adoption) {
+      if (!this.absolutePositions)
+        throw new Error("WSL execution adoption requires absolute stream positions.");
+      // The daemon already owns the process. Byte accounting starts at the
+      // host's durable ledger high-water: only the replay tail beyond it is
+      // emitted, and a replacement generation resets the floor when it is
+      // announced by the buffered adoption events.
+      this.started = true;
+      this.spawnDispatched = true;
+      this.processId = adoption.pid;
+      this.outputCursor = adoption.highWater;
+      this.commitHighWaterByte = adoption.highWater;
+      this.readyResult.resolve();
+    } else {
+      void this.initialize();
+    }
+  }
+
+  /**
+   * Deliver one buffered recovery event after the adopted pty has been attached
+   * to its recovered session. Ordinary spawned ptys route events directly.
+   */
+  dispatch(event: WslexecExecutionEvent): void {
+    this.onEvent(event);
   }
 
   get pid(): number {

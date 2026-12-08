@@ -122,6 +122,8 @@ interface LiveExecution {
   continuity?: WslexecExecutionContinuity;
   streamGenerationId: string;
   rootId?: string | undefined;
+  /** Daemon-reported pid for the execution, when known. */
+  pid?: number | undefined;
   /** Highest host-durable (ledger-acknowledged) execution-absolute byte position. */
   ackedHighWater: number;
   /**
@@ -130,11 +132,48 @@ interface LiveExecution {
    * origin, because pre-replacement positions no longer describe that stream.
    */
   outputCursor: number;
+  /**
+   * Recovery adoption buffers every event until the caller has reconstructed
+   * the pty and attached the recovered session; replay must never be decoded
+   * into a pty with no data listeners.
+   */
+  adoptionBuffer?: WslexecExecutionEvent[] | undefined;
   /** Inventory-recorded exit delivered only after its replay tail arrived. */
   exitAfter?: { exitCode?: number; signal?: number | string; to: number } | undefined;
   /** Writes buffered while the launcher is being replaced; bounded. */
   pendingWrites: WslexecRequestFields[];
 }
+
+/** Optional durable-stream state supplied by host-restart recovery. */
+export interface WslexecAdoptOptions {
+  /** Host ledger high-water; a missing ledger row passes 0 with a random generation. */
+  highWater: number;
+  /** Ledger generation; a missing row passes a random id so the daemon replaces. */
+  streamGenerationId: string;
+}
+
+export interface WslexecFinalRecord {
+  /** The daemon's final record ended with a retirement proof (not unresolved). */
+  retired: boolean;
+  exitCode?: number | undefined;
+  signal?: number | string | undefined;
+}
+
+export interface WslexecAdoption {
+  readopted: Extract<WslexecReadoptResult, { verdict: "preserved" | "replaced" }>;
+  executorInstanceId?: string | undefined;
+  pid?: number | undefined;
+  /**
+   * Set when the daemon served the readopt from a final record: the execution
+   * retired after the inventory snapshot. The caller must collect the final
+   * record instead of attaching a live pty.
+   */
+  final?: WslexecFinalRecord | undefined;
+}
+
+export type WslexecAdoptResult =
+  | { ok: true; adoption: WslexecAdoption }
+  | { ok: false; response: WslexecResponse };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const ACK_TIMEOUT_MS = 10_000;
@@ -155,6 +194,12 @@ function clampHighWater(value: number): number {
 export class WslexecV2Client {
   private readonly states = new Map<string, DistroState>();
   private readonly live = new Map<string, LiveExecution>();
+  /**
+   * Execution ids owned by an in-flight host-restart adoption. The id is
+   * reserved before any await so a launcher reconnect cannot reconcile the
+   * half-built entry as a stale or foreign execution.
+   */
+  private readonly adopting = new Set<string>();
   private readonly pending = new Map<number, PendingRequest>();
   private readonly unsupported = new Set<string>();
   private nextId = 1;
@@ -407,7 +452,12 @@ export class WslexecV2Client {
       response = await this.writeRequest(
         session,
         this.nextId++,
-        { op: "attach", protocolVersion: WSLEXEC_PROTOCOL_VERSION_V2, epoch, incarnation },
+        {
+          op: "attach",
+          protocolVersion: WSLEXEC_PROTOCOL_VERSION_V2,
+          epoch,
+          incarnation,
+        },
         this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       );
       if (response.ok || response.error?.code !== "EFENCED" || attempt >= 2) break;
@@ -469,6 +519,10 @@ export class WslexecV2Client {
     const byId = new Map(inventory.map((item) => [item.executionId, item]));
     for (const execution of [...this.live.values()]) {
       if (execution.distro !== state.distro) continue;
+      // An in-flight host-restart adoption owns this id until its readopt and
+      // final-record probe settle; reconciliation must not race a second
+      // readopt or decide the half-built entry is foreign.
+      if (this.adopting.has(execution.executionId)) continue;
       const item = byId.get(execution.executionId);
       if (!item) {
         this.live.delete(execution.executionId);
@@ -613,7 +667,7 @@ export class WslexecV2Client {
     this.log(
       `[wslexec-v2] execution "${execution.executionId}" was re-adopted with a replacement stream generation`,
     );
-    execution.listener({
+    this.emitEvent(execution, {
       type: "stream-replaced",
       streamGenerationId: readopted.streamGenerationId,
       retainedFrom: readopted.retainedFrom,
@@ -682,8 +736,8 @@ export class WslexecV2Client {
   private declareDaemonLoss(state: DistroState, error: Error): void {
     for (const execution of [...this.live.values()]) {
       if (execution.distro !== state.distro) continue;
-      this.live.delete(execution.executionId);
-      execution.listener({ type: "daemon-lost", error });
+      this.emitEvent(execution, { type: "daemon-lost", error });
+      if (!execution.adoptionBuffer) this.live.delete(execution.executionId);
     }
     state.inventory = [];
     state.executorInstanceId = undefined;
@@ -740,7 +794,7 @@ export class WslexecV2Client {
       this.log(`[wslexec-v2] connection was fenced in "${state.distro}": ${response.error.detail}`);
       for (const execution of this.live.values()) {
         if (execution.distro !== state.distro) continue;
-        execution.listener({
+        this.emitEvent(execution, {
           type: "fenced",
           detail: response.error.detail,
         });
@@ -780,7 +834,12 @@ export class WslexecV2Client {
           );
           return;
         }
-        execution.listener({ type: "output", data, from: output.from, to: output.to });
+        this.emitEvent(execution, {
+          type: "output",
+          data,
+          from: output.from,
+          to: output.to,
+        });
         execution.outputCursor = Math.max(execution.outputCursor, output.to);
         if (execution.exitAfter && output.to >= execution.exitAfter.to)
           this.deliverPendingExit(execution);
@@ -789,7 +848,7 @@ export class WslexecV2Client {
       case "exited": {
         const exited = event as { exitCode?: unknown; signal?: unknown };
         execution.exitAfter = undefined;
-        execution.listener({
+        this.emitEvent(execution, {
           type: "exited",
           ...(typeof exited.exitCode === "number" ? { exitCode: exited.exitCode } : {}),
           ...(typeof exited.signal === "number" || typeof exited.signal === "string"
@@ -800,13 +859,15 @@ export class WslexecV2Client {
       }
       case "retired":
         this.deliverPendingExit(execution);
-        this.live.delete(event.executionId);
-        execution.listener({ type: "retired" });
+        this.emitEvent(execution, { type: "retired" });
+        // An adoption keeps the entry addressable until the recovered pty is
+        // released; its finish path forgets the execution afterwards.
+        if (!execution.adoptionBuffer) this.live.delete(event.executionId);
         return;
       case "retirement-unresolved": {
         this.deliverPendingExit(execution);
         const detail = (event as { detail?: unknown }).detail;
-        execution.listener({
+        this.emitEvent(execution, {
           type: "retirement-unresolved",
           detail:
             typeof detail === "string"
@@ -818,11 +879,21 @@ export class WslexecV2Client {
     }
   }
 
+  /**
+   * Deliver one event to the execution's consumer, or buffer it while a
+   * host-restart adoption is reconstructing the pty and recovered session.
+   */
+  private emitEvent(execution: LiveExecution, event: WslexecExecutionEvent): void {
+    const buffer = execution.adoptionBuffer;
+    if (buffer) buffer.push(event);
+    else execution.listener(event);
+  }
+
   private deliverPendingExit(execution: LiveExecution): void {
     const pending = execution.exitAfter;
     if (!pending) return;
     execution.exitAfter = undefined;
-    execution.listener({
+    this.emitEvent(execution, {
       type: "exited",
       ...(pending.exitCode !== undefined ? { exitCode: pending.exitCode } : {}),
       ...(pending.signal !== undefined ? { signal: pending.signal } : {}),
@@ -922,6 +993,7 @@ export class WslexecV2Client {
           streamGenerationId,
           ...(continuity ? { continuity } : {}),
           ...(state.executorInstanceId ? { rootId: state.executorInstanceId } : {}),
+          ...(typeof reply.result?.pid === "number" ? { pid: reply.result.pid } : {}),
           ackedHighWater: 0,
           outputCursor: 0,
           pendingWrites: [],
@@ -948,6 +1020,258 @@ export class WslexecV2Client {
     return response;
   }
 
+  /**
+   * Attach once and expose the daemon inventory barrier to host-restart
+   * recovery. This is an explicit attach, not a spawn: executions are only
+   * claimed by the daemon when a readopt follows, so an inventory read cannot
+   * steal custody from another attachment.
+   */
+  async ensureAttached(
+    distro: string,
+  ): Promise<
+    { executorInstanceId: string; inventory: readonly WslexecInventoryItem[] } | undefined
+  > {
+    if (this.disposed || !this.isSupported(distro)) return undefined;
+    const session = await this.ensureSession(distro);
+    if (!session?.attached || !session.hello) return undefined;
+    return {
+      executorInstanceId: session.hello.executorInstanceId,
+      inventory: session.inventory,
+    };
+  }
+
+  /**
+   * Recover one execution that the host already owned before its process
+   * restarted. The ledger high-water and generation are the host's durable
+   * truth; a missing ledger row is represented by `highWater: 0` plus a random
+   * generation, which the daemon answers with a replacement (never continuity).
+   *
+   * Events, including the replacement notice and the replay frames that follow
+   * the readopt response, are buffered until `releaseAdoptedExecution` is
+   * called. That ordering is what lets the supervisor rebuild the pty and
+   * rehydrate the recovered session without dropping or duplicating replay.
+   */
+  async adoptExecution(
+    distro: string,
+    executionId: string,
+    options: WslexecAdoptOptions,
+    continuity?: WslexecExecutionContinuity,
+  ): Promise<WslexecAdoptResult> {
+    if (this.live.has(executionId) || this.adopting.has(executionId)) {
+      return {
+        ok: false,
+        response: errorResponse(
+          0,
+          "EIDENTITY",
+          `wslexec execution "${executionId}" is already tracked`,
+        ),
+      };
+    }
+    // Reserve before any await: a reconnect's inventory reconciliation must
+    // never treat this id as a foreign entry while its readopt is in flight.
+    this.adopting.add(executionId);
+    try {
+      const state = this.stateFor(distro);
+      const session = await this.ensureSession(distro);
+      if (!session || !this.isSupported(distro)) {
+        return {
+          ok: false,
+          response: errorResponse(
+            0,
+            this.isSupported(distro) ? "EUNAVAIL" : "EPROTOCOL",
+            `wslexec is unavailable for distro "${distro}"`,
+          ),
+        };
+      }
+      const item = session.inventory.find((entry) => entry.executionId === executionId);
+      if (!item) {
+        return {
+          ok: false,
+          response: errorResponse(
+            0,
+            "ENOEXECUTION",
+            `wslexec execution "${executionId}" is absent from the daemon inventory`,
+          ),
+        };
+      }
+      const highWater = clampHighWater(options.highWater);
+      const buffer: WslexecExecutionEvent[] = [];
+      const execution: LiveExecution = {
+        executionId,
+        distro,
+        listener: (event) => {
+          buffer.push(event);
+        },
+        adoptionBuffer: buffer,
+        ...(continuity ? { continuity } : {}),
+        streamGenerationId: options.streamGenerationId,
+        ...(state.executorInstanceId ? { rootId: state.executorInstanceId } : {}),
+        pid: item.pid,
+        ackedHighWater: highWater,
+        outputCursor: highWater,
+        pendingWrites: [],
+      };
+      this.live.set(executionId, execution);
+      try {
+        const response = await this.writeRequest(
+          session,
+          this.nextId++,
+          {
+            op: "readopt",
+            executionId,
+            highWater,
+            streamGenerationId: options.streamGenerationId,
+          },
+          this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          (reply) => {
+            if (!reply.ok) return;
+            const readopted = parseWslexecReadoptResult(reply.result);
+            if (!readopted) return;
+            if (readopted.verdict === "replaced") this.adoptReplacementStream(execution, readopted);
+            else execution.streamGenerationId = readopted.streamGenerationId;
+          },
+        );
+        if (session.closed || !response.ok) {
+          this.live.delete(executionId);
+          return { ok: false, response };
+        }
+        const readopted = parseWslexecReadoptResult(response.result);
+        if (!readopted) {
+          this.live.delete(executionId);
+          return {
+            ok: false,
+            response: errorResponse(
+              response.id,
+              "EPROTOCOL",
+              "wslexec re-adoption returned a malformed verdict",
+            ),
+          };
+        }
+        // A readopt served from a final record is indistinguishable in the
+        // verdict alone: the daemon retired the execution after the inventory
+        // snapshot and will never attach a live lifecycle. Probe the final
+        // record now. `EINVAL` is the daemon's "no collectable record" answer
+        // for a live execution; every other failure means the state is
+        // unproven and the adoption must not pretend otherwise.
+        const probe = await this.writeRequest(
+          session,
+          this.nextId++,
+          { op: "collect-final", executionId },
+          this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+        );
+        if (session.closed || (!probe.ok && probe.error?.code !== "EINVAL")) {
+          this.live.delete(executionId);
+          return { ok: false, response: probe };
+        }
+        let final: WslexecFinalRecord | undefined;
+        if (probe.ok) {
+          let exitCode: number | undefined;
+          let signal: number | string | undefined;
+          let retired = false;
+          for (const event of buffer) {
+            if (event.type === "exited") {
+              exitCode = event.exitCode;
+              signal = event.signal;
+            } else if (event.type === "retired") retired = true;
+          }
+          final = {
+            retired,
+            ...(exitCode !== undefined ? { exitCode } : {}),
+            ...(signal !== undefined ? { signal } : {}),
+          };
+        }
+        return {
+          ok: true,
+          adoption: {
+            readopted,
+            ...(session.hello ? { executorInstanceId: session.hello.executorInstanceId } : {}),
+            ...(item.pid ? { pid: item.pid } : {}),
+            ...(final ? { final } : {}),
+          },
+        };
+      } catch (error) {
+        // A failed adoption must leave no half-owned entry behind: the id is
+        // released even when the failure escapes request handling.
+        this.live.delete(executionId);
+        return {
+          ok: false,
+          response: errorResponse(
+            0,
+            "ERECOVERY",
+            error instanceof Error ? error.message : "wslexec re-adoption failed",
+          ),
+        };
+      }
+    } finally {
+      this.adopting.delete(executionId);
+    }
+  }
+
+  /**
+   * Flush the buffered adoption replay to the recovered execution surface.
+   * Must be called only after the adopted pty has data listeners attached.
+   */
+  releaseAdoptedExecution(
+    executionId: string,
+    listener: (event: WslexecExecutionEvent) => void,
+  ): boolean {
+    const execution = this.live.get(executionId);
+    if (!execution) return false;
+    const buffer = execution.adoptionBuffer;
+    execution.adoptionBuffer = undefined;
+    execution.listener = listener;
+    if (buffer) {
+      // New events route directly once the buffer is detached; a synchronous
+      // finish inside a flushed terminal event may forget the execution.
+      for (const event of buffer) listener(event);
+    }
+    return true;
+  }
+
+  /** Awaitable final-record collection for recovery; events use the live listener. */
+  requestCollectFinal(executionId: string): Promise<WslexecResponse> {
+    const execution = this.live.get(executionId);
+    if (!execution)
+      return Promise.resolve(
+        errorResponse(0, "ENOEXECUTION", `wslexec execution "${executionId}" is not tracked`),
+      );
+    const session = this.stateFor(execution.distro).session;
+    if (!session?.attached)
+      return Promise.resolve(
+        errorResponse(0, "EDAEMON", `wslexec execution "${executionId}" is detached`),
+      );
+    return this.writeRequest(
+      session,
+      this.nextId++,
+      { op: "collect-final", executionId },
+      ACK_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Release a final record whose entire retained range is already durable on
+   * the host (nothing was replayed, so no data delivery will produce a normal
+   * write-back acknowledgement). Only recovery calls this, and only with the
+   * durable ledger high-water.
+   */
+  acknowledgeFinalRange(
+    distro: string,
+    executionId: string,
+    highWater: number,
+  ): Promise<WslexecResponse> {
+    const session = this.stateFor(distro).session;
+    if (!session?.attached)
+      return Promise.resolve(
+        errorResponse(0, "EDAEMON", `wslexec execution "${executionId}" is detached`),
+      );
+    return this.writeRequest(
+      session,
+      this.nextId++,
+      { op: "output-ack", executionId, highWater: clampHighWater(highWater) },
+      ACK_TIMEOUT_MS,
+    );
+  }
+
   input(distro: string, executionId: string, data: Buffer): boolean {
     return this.executionRequest(distro, executionId, {
       op: "input",
@@ -966,7 +1290,11 @@ export class WslexecV2Client {
   }
 
   close(distro: string, executionId: string, mode: "polite" | "force"): boolean {
-    return this.executionRequest(distro, executionId, { op: "close", executionId, mode });
+    return this.executionRequest(distro, executionId, {
+      op: "close",
+      executionId,
+      mode,
+    });
   }
 
   private executionRequest(
@@ -1096,6 +1424,7 @@ export class WslexecV2Client {
   }
 
   forgetExecution(executionId: string): void {
+    this.adopting.delete(executionId);
     this.live.delete(executionId);
   }
 
@@ -1131,6 +1460,7 @@ export class WslexecV2Client {
     // v2 custody survives a client disconnect: this is a transport detach, not
     // a retirement. No daemon-lost event is fabricated for live executions.
     this.live.clear();
+    this.adopting.clear();
   }
 
   openPty(request: WslExecOpenRequest): WslexecPty {

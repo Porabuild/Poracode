@@ -197,7 +197,7 @@ export class ThreadSessionManager {
     if (
       !registeredAdapter ||
       !custody ||
-      input.projectLocation.kind !== "windows" ||
+      (input.projectLocation.kind !== "windows" && input.projectLocation.kind !== "wsl") ||
       input.threadId !== execution.scopeKey ||
       input.outputLength < input.scrollback.length
     )

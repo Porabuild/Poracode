@@ -9,6 +9,7 @@ import {
   migrateV2Schema,
   migrateV3Schema,
   migrateV4Schema,
+  migrateV5Schema,
   readAndValidateSchema,
 } from "./schema";
 
@@ -78,6 +79,16 @@ export interface ExecutionClaim {
   pid: number | null;
   creationTicks: string | null;
   jobName: string | null;
+  /** V6: which executor family owns this claim; NULL means legacy/unclassified. */
+  executorKind: "windows-execd" | "wslexec-v2" | null;
+  /** V6: WSL distro and daemon-reported process evidence (beside the job shape). */
+  wslDistro: string | null;
+  wslPid: number | null;
+  wslProcessStart: string | null;
+  wslDaemonInstanceId: string | null;
+  /** Last re-adoption's daemon stream generation and durable high-water. */
+  streamGenerationId: string | null;
+  outputByteHighWater: number;
   state: ClaimState;
   desiredState: "run" | "retire";
 }
@@ -185,6 +196,32 @@ export interface InventoryReconciliation {
   unclaimed: string[];
 }
 
+/** One host-owned WSL claim offered to the W3b recovery pass. */
+export interface WslRecoveryClaim {
+  claim: ExecutionClaim;
+  launchOperationId: string;
+  operationSeq: number | null;
+}
+
+/** One authenticated daemon inventory item reduced to recovery evidence. */
+export interface WslInventoryEvidenceItem {
+  executionId: string;
+  state: "running" | "exited" | "retired" | "unresolved";
+  pid: number;
+  streamGenerationId: string;
+  retainedFrom: number;
+  retainedTo: number;
+  processStart?: string | undefined;
+  exitCode?: number | undefined;
+  signal?: number | string | undefined;
+  retired?: boolean | undefined;
+}
+
+export interface WslInventoryReconciliation {
+  live: WslRecoveryClaim[];
+  finals: WslRecoveryClaim[];
+}
+
 /** Null means a global change; an empty array means no scope projection changed. */
 export type ExecutionCustodyChangedScopes = readonly string[] | null;
 
@@ -201,6 +238,9 @@ const claimSelect = `SELECT execution_generation_id AS executionGenerationId, ro
   scope_kind AS scopeKind, scope_key AS scopeKey, launch_digest AS launchDigest,
   root_epoch AS rootEpoch, lease_id AS leaseId, executor_instance_id AS executorInstanceId,
   os_pid AS pid, os_creation_time AS creationTicks, job_name AS jobName,
+  executor_kind AS executorKind, wsl_distro AS wslDistro, wsl_pid AS wslPid,
+  wsl_process_start AS wslProcessStart, wsl_daemon_instance_id AS wslDaemonInstanceId,
+  stream_generation_id AS streamGenerationId, output_byte_high_water AS outputByteHighWater,
   state, desired_state AS desiredState FROM execution_claims`;
 const operationSelect = `SELECT operation_id AS operationId, execution_generation_id AS executionGenerationId,
   scope_kind AS scopeKind, scope_key AS scopeKey, kind, request_digest AS requestDigest, root_epoch AS rootEpoch,
@@ -211,6 +251,8 @@ const INVENTORY_NOT_ADMITTED_OUTCOME = "executor-inventory-not-admitted-v1";
 const NOT_ATTEMPTED_OUTCOME = "supervisor-not-attempted-v1";
 const EXECUTOR_RETIREMENT_OUTCOME = "executor-retirement-proof-v1";
 const INVENTORY_RETIREMENT_OUTCOME = "executor-inventory-retired-v1";
+/** WSL retirement is proven only by the daemon inventory's retired record. */
+const WSL_INVENTORY_RETIREMENT_OUTCOME = "wslexec-inventory-retired-v1";
 
 /** Lease changes are valid only when a dispatched journal operation accounts for them. */
 function leaseHistory(
@@ -218,10 +260,12 @@ function leaseHistory(
   witness = Number.MAX_SAFE_INTEGER,
 ): Map<string, string[]> {
   const operations = db
-    .prepare(`${operationSelect} WHERE kind IN ('launch', 're-adopt')
+    .prepare(
+      `${operationSelect} WHERE kind IN ('launch', 're-adopt')
       AND lease_id IS NOT NULL AND (kind = 'launch' OR state IN
         ('dispatching', 'acknowledged', 'ambiguous', 'completed'))
-      ORDER BY operation_seq`)
+      ORDER BY operation_seq`,
+    )
     .all() as ExecutionOperation[];
   const histories = new Map<string, string[]>();
   for (const operation of operations) {
@@ -428,8 +472,10 @@ export class ExecutionCustodyJournal {
             version === 0
               ? undefined
               : (db
-                  .prepare(`SELECT root_id AS rootId, root_epoch AS rootEpoch
-          FROM execution_authority WHERE id = 1`)
+                  .prepare(
+                    `SELECT root_id AS rootId, root_epoch AS rootEpoch
+          FROM execution_authority WHERE id = 1`,
+                  )
                   .get() as { rootId: string; rootEpoch: number } | undefined);
           if (version === 0) createSchema(db);
           else {
@@ -437,6 +483,7 @@ export class ExecutionCustodyJournal {
             if (version <= 2) migrateV2Schema(db);
             if (version <= 3) migrateV3Schema(db);
             if (version <= 4) migrateV4Schema(db);
+            if (version <= 5) migrateV5Schema(db);
           }
           const rootEpoch = (current?.rootEpoch ?? 0) + 1;
           if (!Number.isSafeInteger(rootEpoch))
@@ -450,14 +497,10 @@ export class ExecutionCustodyJournal {
           };
           const now = Date.now();
           if (current)
-            db.prepare(`UPDATE execution_authority SET root_epoch = ?, authority_instance_id = ?,
-          owner_generation = ?, writer_generation = ?, updated_at = ? WHERE id = 1`).run(
-              rootEpoch,
-              next.authorityInstanceId,
-              ownerGeneration,
-              writerGeneration,
-              now,
-            );
+            db.prepare(
+              `UPDATE execution_authority SET root_epoch = ?, authority_instance_id = ?,
+          owner_generation = ?, writer_generation = ?, updated_at = ? WHERE id = 1`,
+            ).run(rootEpoch, next.authorityInstanceId, ownerGeneration, writerGeneration, now);
           else
             db.prepare(`INSERT INTO execution_authority VALUES (1, ?, ?, ?, ?, ?, ?, ?)`).run(
               next.rootId,
@@ -478,23 +521,29 @@ export class ExecutionCustodyJournal {
           );
           // A prepared launch cannot have reached IPC: dispatch is committed
           // first. Retire that old intent atomically with the new authority.
-          db.prepare(`UPDATE execution_claims SET state = 'retired', desired_state = 'retire', updated_at = ?
+          db.prepare(
+            `UPDATE execution_claims SET state = 'retired', desired_state = 'retire', updated_at = ?
             WHERE execution_generation_id IN (SELECT execution_generation_id FROM execution_operations
-              WHERE kind = 'launch' AND state = 'prepared')`).run(now);
-          db.prepare(`UPDATE execution_operations SET state = 'rejected', updated_at = ?
+              WHERE kind = 'launch' AND state = 'prepared')`,
+          ).run(now);
+          db.prepare(
+            `UPDATE execution_operations SET state = 'rejected', updated_at = ?
             WHERE state = 'prepared' AND execution_generation_id IN
-              (SELECT execution_generation_id FROM execution_claims WHERE state = 'retired')`).run(
-            now,
-          );
+              (SELECT execution_generation_id FROM execution_claims WHERE state = 'retired')`,
+          ).run(now);
           // A prepared re-adoption was never sent; an interrupted dispatch may
           // have rotated the executor lease and must be reconciled, not retried.
-          db.prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+          db.prepare(
+            `UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
             THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE kind = 're-adopt'
-            AND state IN ('prepared', 'dispatching', 'acknowledged')`).run(now);
+            AND state IN ('prepared', 'dispatching', 'acknowledged')`,
+          ).run(now);
           // A new authority has no live supervisor-child identity for prior
           // running or exited claims. They stay blocked pending reconciliation.
-          db.prepare(`UPDATE execution_claims SET state = 'reconciling', updated_at = ?
-            WHERE state IN ('running', 'exit_observed')`).run(now);
+          db.prepare(
+            `UPDATE execution_claims SET state = 'reconciling', updated_at = ?
+            WHERE state IN ('running', 'exit_observed')`,
+          ).run(now);
           ExecutionCustodyJournal.quarantineConflictingInventory(db);
           if (version === 3)
             ExecutionCustodyJournal.migrateRejectedInventoryConstraints(db, next.rootId);
@@ -532,9 +581,11 @@ export class ExecutionCustodyJournal {
     if (this.closed) throw new Error("Execution custody journal is closed");
     this.options.assertActive?.();
     const row = this.db
-      .prepare(`SELECT root_id AS rootId, root_epoch AS rootEpoch,
+      .prepare(
+        `SELECT root_id AS rootId, root_epoch AS rootEpoch,
       authority_instance_id AS authorityInstanceId, owner_generation AS ownerGeneration,
-      writer_generation AS writerGeneration FROM execution_authority WHERE id = 1`)
+      writer_generation AS writerGeneration FROM execution_authority WHERE id = 1`,
+      )
       .get() as ExecutionAuthority | undefined;
     if (
       !row ||
@@ -595,14 +646,18 @@ export class ExecutionCustodyJournal {
   ): number {
     let sanitizedEvidence = JSON.stringify(evidence) ?? "null";
     const keys = this.db
-      .prepare(`SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
-      UNION SELECT control_key AS key FROM executor_provisions`)
+      .prepare(
+        `SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
+      UNION SELECT control_key AS key FROM executor_provisions`,
+      )
       .all() as { key: string }[];
     for (const { key } of keys) sanitizedEvidence = sanitizedEvidence.replaceAll(key, "[redacted]");
     this.db
-      .prepare(`INSERT INTO executor_contradictions
+      .prepare(
+        `INSERT INTO executor_contradictions
         (executor_instance_id, root_epoch, global, reason, evidence, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)`)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+      )
       .run(
         executorInstanceId,
         this.authority.rootEpoch,
@@ -628,16 +683,21 @@ export class ExecutionCustodyJournal {
         .prepare("SELECT 1 FROM executor_quarantined_scopes WHERE scope_key = ?")
         .get(scopeKey) !== undefined ||
       this.db
-        .prepare(`SELECT 1 FROM executor_rejected_constraints WHERE scope_key = ?
-          AND (? IS NULL OR execution_generation_id <> ?) LIMIT 1`)
+        .prepare(
+          `SELECT 1 FROM executor_rejected_constraints WHERE scope_key = ?
+          AND (? IS NULL OR execution_generation_id <> ?) LIMIT 1`,
+        )
         .get(scopeKey, excludedRejectedGeneration ?? null, excludedRejectedGeneration ?? null) !==
         undefined ||
       this.db
-        .prepare(`SELECT 1 FROM executor_contradictions c WHERE (? = 1 AND c.global = 1) OR EXISTS
-        (SELECT 1 FROM executor_contradiction_scopes s WHERE s.contradiction_id = c.id AND s.scope_key = ?) LIMIT 1`)
+        .prepare(
+          `SELECT 1 FROM executor_contradictions c WHERE (? = 1 AND c.global = 1) OR EXISTS
+        (SELECT 1 FROM executor_contradiction_scopes s WHERE s.contradiction_id = c.id AND s.scope_key = ?) LIMIT 1`,
+        )
         .get(includeGlobal ? 1 : 0, scopeKey) !== undefined ||
       this.db
-        .prepare(`SELECT 1 FROM execution_claims c JOIN execution_operations o
+        .prepare(
+          `SELECT 1 FROM execution_claims c JOIN execution_operations o
         ON o.execution_generation_id = c.execution_generation_id AND o.kind = 'launch'
         WHERE c.scope_key = ? AND c.state = 'retired' AND NOT (
           (o.state = 'rejected' AND o.operation_seq IS NULL AND c.executor_instance_id IS NULL
@@ -650,11 +710,13 @@ export class ExecutionCustodyJournal {
             AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL) OR
           (o.state = 'completed' AND COALESCE(o.outcome, '') = ? AND c.executor_instance_id IS NOT NULL
             AND o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL) OR
+          (o.state = 'completed' AND COALESCE(o.outcome, '') = ? AND c.executor_kind = 'wslexec-v2') OR
           (o.state <> 'rejected' AND EXISTS (SELECT 1 FROM execution_operations r
             WHERE r.execution_generation_id = c.execution_generation_id AND r.kind = 'retire'
               AND r.state = 'completed' AND r.outcome = CASE WHEN c.executor_instance_id IS NULL THEN ? ELSE ? END)
             AND (c.executor_instance_id IS NULL OR (o.operation_seq IS NOT NULL AND c.lease_id IS NOT NULL AND c.root_epoch IS NOT NULL)))
-        ) LIMIT 1`)
+        ) LIMIT 1`,
+        )
         .get(
           scopeKey,
           LEGACY_UNVERIFIED_PREDISPATCH,
@@ -662,6 +724,7 @@ export class ExecutionCustodyJournal {
           NOT_ATTEMPTED_OUTCOME,
           INVENTORY_NOT_ADMITTED_OUTCOME,
           INVENTORY_RETIREMENT_OUTCOME,
+          WSL_INVENTORY_RETIREMENT_OUTCOME,
           RETIREMENT_OUTCOME,
           EXECUTOR_RETIREMENT_OUTCOME,
         ) !== undefined
@@ -670,9 +733,11 @@ export class ExecutionCustodyJournal {
 
   private assertExecutorWitnessCoversClaims(witness: number): void {
     const maximum = this.db
-      .prepare(`SELECT MAX(o.operation_seq) AS value FROM execution_operations o
+      .prepare(
+        `SELECT MAX(o.operation_seq) AS value FROM execution_operations o
         JOIN execution_claims c ON c.execution_generation_id = o.execution_generation_id
-        WHERE c.executor_instance_id IS NOT NULL AND o.kind = 'launch' AND o.state <> 'rejected'`)
+        WHERE c.executor_instance_id IS NOT NULL AND o.kind = 'launch' AND o.state <> 'rejected'`,
+      )
       .get() as { value: number | null };
     // A dispatch may have reached the executor even if its reply was lost. A
     // possibly-unreceived dispatch therefore blocks later executor admission:
@@ -872,11 +937,10 @@ export class ExecutionCustodyJournal {
               hasRetirementProof(candidate.proof),
           );
           if (retired && accepted.provenRetiredOrphanOperationSeqs.includes(item.operationSeq))
-            db.prepare(`DELETE FROM executor_rejected_constraints
-              WHERE contradiction_id = ? AND execution_generation_id = ?`).run(
-              row.id,
-              item.executionGenerationId,
-            );
+            db.prepare(
+              `DELETE FROM executor_rejected_constraints
+              WHERE contradiction_id = ? AND execution_generation_id = ?`,
+            ).run(row.id, item.executionGenerationId);
         }
       }
     }
@@ -889,7 +953,8 @@ export class ExecutionCustodyJournal {
     if (item.state !== "retired" || !hasRetirementProof(item.proof)) return false;
     return (
       db
-        .prepare(`SELECT 1 FROM execution_claims c JOIN execution_operations o
+        .prepare(
+          `SELECT 1 FROM execution_claims c JOIN execution_operations o
       ON o.execution_generation_id = c.execution_generation_id AND o.kind = 'launch'
       WHERE c.execution_generation_id = ? AND c.state = 'retired' AND c.desired_state = 'retire'
         AND c.executor_instance_id IS NOT NULL AND c.root_epoch IS NOT NULL
@@ -900,7 +965,8 @@ export class ExecutionCustodyJournal {
           (o.state <> 'rejected' AND EXISTS (SELECT 1 FROM execution_operations r
             WHERE r.execution_generation_id = c.execution_generation_id AND r.kind = 'retire'
               AND r.state = 'completed' AND r.outcome = ?))
-        ) LIMIT 1`)
+        ) LIMIT 1`,
+        )
         .get(
           item.executionGenerationId,
           item.scopeKey,
@@ -963,16 +1029,24 @@ export class ExecutionCustodyJournal {
       throw new Error("Invalid executor provisioning");
     this.commit("executor-binding", () => {
       const instance = this.db
-        .prepare(`SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
-          FROM executor_instances WHERE executor_instance_id = ?`)
+        .prepare(
+          `SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
+          FROM executor_instances WHERE executor_instance_id = ?`,
+        )
         .get(executorInstanceId) as
-        | { rootId: string; pipeEndpoint: string | null; controlKey: string | null }
+        | {
+            rootId: string;
+            pipeEndpoint: string | null;
+            controlKey: string | null;
+          }
         | undefined;
       const existing =
         instance ??
         (this.db
-          .prepare(`SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
-          FROM executor_provisions WHERE executor_instance_id = ?`)
+          .prepare(
+            `SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
+          FROM executor_provisions WHERE executor_instance_id = ?`,
+          )
           .get(executorInstanceId) as typeof instance);
       if (
         existing &&
@@ -985,13 +1059,17 @@ export class ExecutionCustodyJournal {
         throw new Error("Executor was not provisioned before startup");
       if (instance)
         this.db
-          .prepare(`UPDATE executor_instances SET pipe_endpoint = ?, control_key = ?, updated_at = ?
-          WHERE executor_instance_id = ?`)
+          .prepare(
+            `UPDATE executor_instances SET pipe_endpoint = ?, control_key = ?, updated_at = ?
+          WHERE executor_instance_id = ?`,
+          )
           .run(input.pipeEndpoint, input.controlKey, Date.now(), executorInstanceId);
       else if (!existing)
         this.db
-          .prepare(`INSERT INTO executor_provisions
-          (executor_instance_id, root_id, pipe_endpoint, control_key) VALUES (?, ?, ?, ?)`)
+          .prepare(
+            `INSERT INTO executor_provisions
+          (executor_instance_id, root_id, pipe_endpoint, control_key) VALUES (?, ?, ?, ?)`,
+          )
           .run(executorInstanceId, this.authority.rootId, input.pipeEndpoint, input.controlKey);
     });
   }
@@ -1000,14 +1078,16 @@ export class ExecutionCustodyJournal {
     this.assertCurrent();
     const id = uuid(executorInstanceId);
     return this.db
-      .prepare(`SELECT executor_instance_id AS executorInstanceId, root_id AS rootId,
+      .prepare(
+        `SELECT executor_instance_id AS executorInstanceId, root_id AS rootId,
       pipe_endpoint AS pipeEndpoint, control_key AS controlKey,
       highest_minted_controller_incarnation AS highestMintedControllerIncarnation,
       executor_store_id AS executorStoreId, pid, boot_id AS bootId, process_creation_time AS creationTicks
       FROM executor_instances WHERE executor_instance_id = ? AND root_id = ? AND pipe_endpoint IS NOT NULL AND control_key IS NOT NULL
       UNION ALL SELECT executor_instance_id, root_id, pipe_endpoint, control_key,
       highest_minted_controller_incarnation, NULL, NULL, NULL, NULL
-      FROM executor_provisions WHERE executor_instance_id = ? AND root_id = ?`)
+      FROM executor_provisions WHERE executor_instance_id = ? AND root_id = ?`,
+      )
       .get(id, this.authority.rootId, id, this.authority.rootId) as ExecutorBinding | undefined;
   }
 
@@ -1015,9 +1095,11 @@ export class ExecutionCustodyJournal {
   getRecoveryExecutorBinding(): ExecutorBinding | undefined {
     this.assertCurrent();
     const row = this.db
-      .prepare(`SELECT executor_instance_id AS id FROM executor_instances
+      .prepare(
+        `SELECT executor_instance_id AS id FROM executor_instances
         WHERE root_id = ? AND pipe_endpoint IS NOT NULL AND control_key IS NOT NULL
-          AND process_creation_time IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+          AND process_creation_time IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
       .get(this.authority.rootId) as { id: string } | undefined;
     return row ? this.getExecutorBinding(row.id) : undefined;
   }
@@ -1025,8 +1107,10 @@ export class ExecutionCustodyJournal {
   getAmbiguousReAdoption(executionGenerationId: string): ExecutionOperation | undefined {
     this.assertCurrent();
     return this.db
-      .prepare(`${operationSelect} WHERE execution_generation_id = ? AND kind = 're-adopt'
-        AND state = 'ambiguous' ORDER BY operation_seq DESC LIMIT 1`)
+      .prepare(
+        `${operationSelect} WHERE execution_generation_id = ? AND kind = 're-adopt'
+        AND state = 'ambiguous' ORDER BY operation_seq DESC LIMIT 1`,
+      )
       .get(uuid(executionGenerationId)) as ExecutionOperation | undefined;
   }
 
@@ -1040,8 +1124,10 @@ export class ExecutionCustodyJournal {
       if (!Number.isSafeInteger(next)) throw new Error("Controller incarnation exhausted");
       const table = binding.pid === null ? "executor_provisions" : "executor_instances";
       this.db
-        .prepare(`UPDATE ${table} SET highest_minted_controller_incarnation = ?
-        WHERE executor_instance_id = ? AND root_id = ?`)
+        .prepare(
+          `UPDATE ${table} SET highest_minted_controller_incarnation = ?
+        WHERE executor_instance_id = ? AND root_id = ?`,
+        )
         .run(next, id, this.authority.rootId);
       return next;
     });
@@ -1066,13 +1152,17 @@ export class ExecutionCustodyJournal {
         .prepare("SELECT MAX(highest_accepted_epoch) AS value FROM executor_instances")
         .get() as { value: number | null };
       const previous = this.db
-        .prepare(`SELECT executor_store_id AS storeId,
-        MAX(highest_admitted_operation_seq) AS witness FROM executor_instances`)
+        .prepare(
+          `SELECT executor_store_id AS storeId,
+        MAX(highest_admitted_operation_seq) AS witness FROM executor_instances`,
+        )
         .get() as { storeId: string | null; witness: number | null };
       const existing = this.db
-        .prepare(`SELECT root_id AS rootId, authority_instance_id AS authorityInstanceId,
+        .prepare(
+          `SELECT root_id AS rootId, authority_instance_id AS authorityInstanceId,
         pid, boot_id AS bootId, executor_store_id AS storeId, process_creation_time AS creationTicks,
-        control_key IS NOT NULL AS provisioned FROM executor_instances WHERE executor_instance_id = ?`)
+        control_key IS NOT NULL AS provisioned FROM executor_instances WHERE executor_instance_id = ?`,
+        )
         .get(executorInstanceId) as
         | {
             rootId: string;
@@ -1132,14 +1222,17 @@ export class ExecutionCustodyJournal {
       }
       const now = Date.now();
       const provision = this.db
-        .prepare(`SELECT pipe_endpoint AS pipeEndpoint, control_key AS controlKey,
+        .prepare(
+          `SELECT pipe_endpoint AS pipeEndpoint, control_key AS controlKey,
         highest_minted_controller_incarnation AS incarnation FROM executor_provisions
-        WHERE executor_instance_id = ? AND root_id = ?`)
+        WHERE executor_instance_id = ? AND root_id = ?`,
+        )
         .get(executorInstanceId, this.authority.rootId) as
         | { pipeEndpoint: string; controlKey: string; incarnation: number }
         | undefined;
       this.db
-        .prepare(`INSERT INTO executor_instances
+        .prepare(
+          `INSERT INTO executor_instances
         (executor_instance_id, root_id, authority_instance_id, root_epoch, highest_accepted_epoch,
          executor_store_id, highest_admitted_operation_seq, pid, boot_id, created_at, updated_at,
          pipe_endpoint, control_key, highest_minted_controller_incarnation, process_creation_time)
@@ -1147,7 +1240,8 @@ export class ExecutionCustodyJournal {
         ON CONFLICT(executor_instance_id) DO UPDATE SET root_epoch = excluded.root_epoch, authority_instance_id = excluded.authority_instance_id,
           highest_accepted_epoch = excluded.highest_accepted_epoch,
           highest_admitted_operation_seq = excluded.highest_admitted_operation_seq, updated_at = excluded.updated_at,
-          process_creation_time = COALESCE(executor_instances.process_creation_time, excluded.process_creation_time)`)
+          process_creation_time = COALESCE(executor_instances.process_creation_time, excluded.process_creation_time)`,
+        )
         .run(
           executorInstanceId,
           this.authority.rootId,
@@ -1170,9 +1264,11 @@ export class ExecutionCustodyJournal {
           .prepare("DELETE FROM executor_provisions WHERE executor_instance_id = ?")
           .run(executorInstanceId);
       this.db
-        .prepare(`INSERT INTO executor_instance_events (executor_instance_id, root_epoch,
+        .prepare(
+          `INSERT INTO executor_instance_events (executor_instance_id, root_epoch,
         authority_instance_id, highest_accepted_epoch, executor_store_id, highest_admitted_operation_seq, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
         .run(
           executorInstanceId,
           this.authority.rootEpoch,
@@ -1222,9 +1318,11 @@ export class ExecutionCustodyJournal {
     | undefined {
     this.assertCurrent();
     return this.db
-      .prepare(`SELECT executor_store_id AS executorStoreId,
+      .prepare(
+        `SELECT executor_store_id AS executorStoreId,
       MAX(highest_admitted_operation_seq) AS highestAdmittedOperationSeq FROM executor_instances
-      HAVING COUNT(*) > 0`)
+      HAVING COUNT(*) > 0`,
+      )
       .get() as { executorStoreId: string; highestAdmittedOperationSeq: number } | undefined;
   }
 
@@ -1256,9 +1354,11 @@ export class ExecutionCustodyJournal {
           throw new Error("Executor incarnation acknowledgement is stale");
       }
       const instance = this.db
-        .prepare(`SELECT highest_accepted_epoch AS highest,
+        .prepare(
+          `SELECT highest_accepted_epoch AS highest,
         executor_store_id AS storeId, highest_admitted_operation_seq AS witness
-        FROM executor_instances WHERE executor_instance_id = ?`)
+        FROM executor_instances WHERE executor_instance_id = ?`,
+        )
         .get(executorInstanceId) as
         | { highest: number; storeId: string; witness: number }
         | undefined;
@@ -1269,13 +1369,17 @@ export class ExecutionCustodyJournal {
         throw new Error("Executor inventory must be reconciled before admission");
       const now = Date.now();
       this.db
-        .prepare(`UPDATE executor_instances SET root_epoch = ?, highest_accepted_epoch = ?, updated_at = ?
-        WHERE executor_instance_id = ?`)
+        .prepare(
+          `UPDATE executor_instances SET root_epoch = ?, highest_accepted_epoch = ?, updated_at = ?
+        WHERE executor_instance_id = ?`,
+        )
         .run(input.rootEpoch, input.rootEpoch, now, executorInstanceId);
       this.db
-        .prepare(`INSERT INTO executor_instance_events (executor_instance_id, root_epoch,
+        .prepare(
+          `INSERT INTO executor_instance_events (executor_instance_id, root_epoch,
         authority_instance_id, highest_accepted_epoch, executor_store_id, highest_admitted_operation_seq, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
         .run(
           executorInstanceId,
           input.rootEpoch,
@@ -1335,8 +1439,10 @@ export class ExecutionCustodyJournal {
       )
         throw new Error("Execution process identity conflict");
       this.db
-        .prepare(`UPDATE execution_claims SET os_pid = ?, os_creation_time = ?, job_name = ?, updated_at = ?
-        WHERE execution_generation_id = ?`)
+        .prepare(
+          `UPDATE execution_claims SET os_pid = ?, os_creation_time = ?, job_name = ?, updated_at = ?
+        WHERE execution_generation_id = ?`,
+        )
         .run(
           input.pid,
           input.creationTicks,
@@ -1345,8 +1451,10 @@ export class ExecutionCustodyJournal {
           claim.executionGenerationId,
         );
       const updated = this.db
-        .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
-        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`)
+        .prepare(
+          `UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`,
+        )
         .run(
           entry.operation.operationSeq,
           Date.now(),
@@ -1448,8 +1556,10 @@ export class ExecutionCustodyJournal {
     });
     const inventoryText = JSON.stringify(items);
     const keys = this.db
-      .prepare(`SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
-      UNION SELECT control_key AS key FROM executor_provisions`)
+      .prepare(
+        `SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
+      UNION SELECT control_key AS key FROM executor_provisions`,
+      )
       .all() as { key: string }[];
     if (keys.some(({ key }) => inventoryText.includes(key)))
       throw new Error("Invalid executor inventory evidence");
@@ -1458,8 +1568,10 @@ export class ExecutionCustodyJournal {
       "inventory",
       (): InventoryReconciliation | { contradiction: string } => {
         const instance = this.db
-          .prepare(`SELECT highest_accepted_epoch AS highest, executor_store_id AS storeId FROM executor_instances
-        WHERE executor_instance_id = ?`)
+          .prepare(
+            `SELECT highest_accepted_epoch AS highest, executor_store_id AS storeId FROM executor_instances
+        WHERE executor_instance_id = ?`,
+          )
           .get(executorInstanceId) as { highest: number; storeId: string } | undefined;
         // The store identity is part of authenticating the snapshot against ready.
         if (!instance || instance.storeId !== executorStoreId)
@@ -1646,16 +1758,20 @@ export class ExecutionCustodyJournal {
             ]);
         }
         const rejected = this.db
-          .prepare(`SELECT o.operation_seq AS sequence, o.outcome AS outcome FROM execution_operations o
+          .prepare(
+            `SELECT o.operation_seq AS sequence, o.outcome AS outcome FROM execution_operations o
           JOIN execution_claims c ON c.execution_generation_id = o.execution_generation_id
           WHERE o.kind = 'launch' AND o.state = 'rejected' AND o.operation_seq IS NOT NULL
-          AND o.operation_seq <= ? AND c.executor_instance_id IS NOT NULL`)
+          AND o.operation_seq <= ? AND c.executor_instance_id IS NOT NULL`,
+          )
           .all(witness) as { sequence: number; outcome: string | null }[];
         const nonExecutor = this.db
-          .prepare(`SELECT o.operation_seq AS sequence FROM execution_operations o
+          .prepare(
+            `SELECT o.operation_seq AS sequence FROM execution_operations o
           JOIN execution_claims c ON c.execution_generation_id = o.execution_generation_id
           WHERE o.kind = 'launch' AND o.operation_seq IS NOT NULL AND o.operation_seq <= ?
-          AND c.executor_instance_id IS NULL`)
+          AND c.executor_instance_id IS NULL`,
+          )
           .all(witness) as { sequence: number }[];
         const nonExecutorOperationSeqs = nonExecutor.map(({ sequence }) => {
           const item = bySequence.get(sequence);
@@ -1975,9 +2091,11 @@ export class ExecutionCustodyJournal {
           items,
         });
         this.db
-          .prepare(`INSERT INTO executor_inventory (executor_instance_id, root_id, root_epoch, authority_instance_id,
+          .prepare(
+            `INSERT INTO executor_inventory (executor_instance_id, root_id, root_epoch, authority_instance_id,
         highest_accepted_epoch, executor_store_id, highest_admitted_operation_seq, evidence, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
           .run(
             executorInstanceId,
             rootId,
@@ -2025,8 +2143,10 @@ export class ExecutionCustodyJournal {
             (known.state === "retired" && !historicalRetirements.has(item))
           )
             this.db
-              .prepare(`INSERT OR IGNORE INTO executor_quarantined_scopes
-            (scope_key, execution_generation_id, inventory_id, created_at) VALUES (?, ?, ?, ?)`)
+              .prepare(
+                `INSERT OR IGNORE INTO executor_quarantined_scopes
+            (scope_key, execution_generation_id, inventory_id, created_at) VALUES (?, ?, ?, ?)`,
+              )
               .run(item.scopeKey, item.executionGenerationId, inventoryId.id, Date.now());
         }
         ExecutionCustodyJournal.quarantineConflictingInventory(this.db);
@@ -2131,8 +2251,10 @@ export class ExecutionCustodyJournal {
             result.noEffect.push(claim.executionGenerationId);
           } else if (retired) {
             this.db
-              .prepare(`UPDATE execution_claims SET os_pid = ?, os_creation_time = ?, job_name = ?, updated_at = ?
-              WHERE execution_generation_id = ?`)
+              .prepare(
+                `UPDATE execution_claims SET os_pid = ?, os_creation_time = ?, job_name = ?, updated_at = ?
+              WHERE execution_generation_id = ?`,
+              )
               .run(
                 item.pid,
                 item.creationTicks,
@@ -2177,8 +2299,10 @@ export class ExecutionCustodyJournal {
             result.unclaimed.push(item.executionGenerationId);
         });
         this.db
-          .prepare(`UPDATE executor_instances SET highest_accepted_epoch = ?, highest_admitted_operation_seq = ?,
-        root_epoch = ?, updated_at = ? WHERE executor_instance_id = ?`)
+          .prepare(
+            `UPDATE executor_instances SET highest_accepted_epoch = ?, highest_admitted_operation_seq = ?,
+        root_epoch = ?, updated_at = ? WHERE executor_instance_id = ?`,
+          )
           .run(highest, witness, rootEpoch, Date.now(), executorInstanceId);
         this.db
           .prepare(
@@ -2263,6 +2387,12 @@ export class ExecutionCustodyJournal {
       .prepare("SELECT outcome FROM execution_operations WHERE operation_id = ?")
       .pluck()
       .get(operation.operationId);
+    // WSL retirement is proven only by the daemon inventory record, recorded
+    // as the launch outcome by the recovery reconciliation. The Windows
+    // job/lease/root-epoch evidence below remains untouched.
+    if (claim.executorKind === "wslexec-v2") {
+      return operation.state === "completed" && launchOutcome === WSL_INVENTORY_RETIREMENT_OUTCOME;
+    }
     if (
       operation.state === "rejected" &&
       operation.operationSeq === null &&
@@ -2336,6 +2466,9 @@ export class ExecutionCustodyJournal {
     operationId: string;
     executionGenerationId?: string;
     leaseId?: string;
+    /** Present for W3b journaled WSL terminal launches; Windows stays NULL here. */
+    executorKind?: "wslexec-v2" | undefined;
+    wslDistro?: string | undefined;
     launch: T;
   }): JournalEntry {
     const operationId = uuid(input.operationId);
@@ -2372,12 +2505,26 @@ export class ExecutionCustodyJournal {
       const leaseId = requestedLease ?? randomUUID();
       const now = Date.now();
       this.db
-        .prepare(`INSERT INTO execution_claims (execution_generation_id, root_id, scope_kind, scope_key, launch_digest, launch_schema_version, lease_id, state, desired_state, created_at, updated_at)
-        VALUES (?, ?, 'controlled-windows-terminal', ?, ?, 1, ?, 'prepared', 'run', ?, ?)`)
-        .run(generation, this.authority.rootId, input.launch.threadId, digest, leaseId, now, now);
+        .prepare(
+          `INSERT INTO execution_claims (execution_generation_id, root_id, scope_kind, scope_key, launch_digest, launch_schema_version, lease_id, executor_kind, wsl_distro, state, desired_state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, ?, 1, ?, ?, ?, 'prepared', 'run', ?, ?)`,
+        )
+        .run(
+          generation,
+          this.authority.rootId,
+          input.launch.threadId,
+          digest,
+          leaseId,
+          input.executorKind ?? null,
+          input.wslDistro ?? null,
+          now,
+          now,
+        );
       this.db
-        .prepare(`INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, lease_id, state, created_at, updated_at)
-        VALUES (?, ?, 'controlled-windows-terminal', ?, 'launch', ?, ?, 'prepared', ?, ?)`)
+        .prepare(
+          `INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, lease_id, state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, 'launch', ?, ?, 'prepared', ?, ?)`,
+        )
         .run(operationId, generation, input.launch.threadId, digest, leaseId, now, now);
       return this.entry(operationId);
     });
@@ -2419,13 +2566,20 @@ export class ExecutionCustodyJournal {
       if (executorInstanceId !== undefined) {
         const instanceId = uuid(executorInstanceId);
         const instance = this.db
-          .prepare(`SELECT highest_accepted_epoch AS highest,
+          .prepare(
+            `SELECT highest_accepted_epoch AS highest,
           highest_admitted_operation_seq AS witness,
           highest_minted_controller_incarnation AS incarnation,
           control_key IS NOT NULL AS provisioned FROM executor_instances
-          WHERE executor_instance_id = ?`)
+          WHERE executor_instance_id = ?`,
+          )
           .get(instanceId) as
-          | { highest: number; witness: number; incarnation: number; provisioned: number }
+          | {
+              highest: number;
+              witness: number;
+              incarnation: number;
+              provisioned: number;
+            }
           | undefined;
         if (
           instanceId !== this.currentExecutorInstanceId ||
@@ -2440,8 +2594,10 @@ export class ExecutionCustodyJournal {
         if (this.currentExecutorInventoryRequired)
           throw new Error("Executor inventory must be reconciled before admission");
         this.db
-          .prepare(`UPDATE execution_claims SET root_epoch = ?, executor_instance_id = ?
-          WHERE execution_generation_id = ?`)
+          .prepare(
+            `UPDATE execution_claims SET root_epoch = ?, executor_instance_id = ?
+          WHERE execution_generation_id = ?`,
+          )
           .run(this.authority.rootEpoch, instanceId, entry.claim.executionGenerationId);
         this.db
           .prepare("UPDATE execution_operations SET root_epoch = ? WHERE operation_id = ?")
@@ -2586,24 +2742,30 @@ export class ExecutionCustodyJournal {
         throw new Error("Execution scope has quarantined executor evidence");
       if (
         this.db
-          .prepare(`SELECT 1 FROM execution_claims WHERE lease_id = ? UNION ALL
-        SELECT 1 FROM execution_operations WHERE lease_id = ? LIMIT 1`)
+          .prepare(
+            `SELECT 1 FROM execution_claims WHERE lease_id = ? UNION ALL
+        SELECT 1 FROM execution_operations WHERE lease_id = ? LIMIT 1`,
+          )
           .get(leaseId, leaseId)
       )
         throw new Error("Re-adoption lease is not fresh");
       if (
         this.db
-          .prepare(`SELECT 1 FROM execution_operations WHERE execution_generation_id = ?
-        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged', 'ambiguous')`)
+          .prepare(
+            `SELECT 1 FROM execution_operations WHERE execution_generation_id = ?
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged', 'ambiguous')`,
+          )
           .get(executionGenerationId)
       )
         throw new Error("Re-adoption already requires reconciliation");
       const now = Date.now();
       this.db
-        .prepare(`INSERT INTO execution_operations
+        .prepare(
+          `INSERT INTO execution_operations
         (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest,
          root_epoch, lease_id, controller_incarnation, state, created_at, updated_at)
-        VALUES (?, ?, 'controlled-windows-terminal', ?, 're-adopt', ?, ?, ?, ?, 'prepared', ?, ?)`)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, 're-adopt', ?, ?, ?, ?, 'prepared', ?, ?)`,
+        )
         .run(
           operationId,
           executionGenerationId,
@@ -2725,13 +2887,17 @@ export class ExecutionCustodyJournal {
         )
           throw new Error("Re-adoption outcome does not match the dispatched claim");
         this.db
-          .prepare(`UPDATE execution_claims SET lease_id = ?, state = 'running', desired_state = 'run',
-        updated_at = ? WHERE execution_generation_id = ?`)
+          .prepare(
+            `UPDATE execution_claims SET lease_id = ?, state = 'running', desired_state = 'run',
+        updated_at = ? WHERE execution_generation_id = ?`,
+          )
           .run(entry.operation.leaseId, Date.now(), entry.claim.executionGenerationId);
         this.setOperation(entry.operation.operationId, "completed");
         this.db
-          .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
-        updated_at = ? WHERE executor_instance_id = ?`)
+          .prepare(
+            `UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+        updated_at = ? WHERE executor_instance_id = ?`,
+          )
           .run(entry.operation.operationSeq, Date.now(), entry.claim.executorInstanceId);
         return this.entry(operationId);
       },
@@ -2855,8 +3021,10 @@ export class ExecutionCustodyJournal {
           .run(entry.operation.leaseId, Date.now(), entry.claim.executionGenerationId);
       if (evidence.rotationApplied)
         this.db
-          .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
-          updated_at = ? WHERE executor_instance_id = ?`)
+          .prepare(
+            `UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+          updated_at = ? WHERE executor_instance_id = ?`,
+          )
           .run(entry.operation.operationSeq, Date.now(), entry.claim.executorInstanceId);
       this.setOperation(
         entry.operation.operationId,
@@ -2886,9 +3054,11 @@ export class ExecutionCustodyJournal {
       if (launch.claim.state === "reconciling") this.recoveryScopes.add(launch.claim.scopeKey);
       const now = Date.now();
       this.db
-        .prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+        .prepare(
+          `UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
         THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE execution_generation_id = ?
-        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`)
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`,
+        )
         .run(now, launch.claim.executionGenerationId);
       const digest = controlledLaunchDigest({
         kind: "retire",
@@ -2897,8 +3067,10 @@ export class ExecutionCustodyJournal {
         scopeKey: launch.claim.scopeKey,
       });
       this.db
-        .prepare(`INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, state, created_at, updated_at)
-        VALUES (?, ?, 'controlled-windows-terminal', ?, 'retire', ?, 'prepared', ?, ?)`)
+        .prepare(
+          `INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, 'retire', ?, 'prepared', ?, ?)`,
+        )
         .run(
           operationId,
           launch.claim.executionGenerationId,
@@ -3033,8 +3205,10 @@ export class ExecutionCustodyJournal {
         .prepare("UPDATE execution_operations SET outcome = ? WHERE operation_id = ?")
         .run(NOT_ADMITTED_OUTCOME, launch.operation.operationId);
       const updated = this.db
-        .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
-        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`)
+        .prepare(
+          `UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`,
+        )
         .run(
           launch.operation.operationSeq,
           Date.now(),
@@ -3093,8 +3267,10 @@ export class ExecutionCustodyJournal {
         .prepare("UPDATE execution_operations SET outcome = ? WHERE operation_id = ?")
         .run(EXECUTOR_RETIREMENT_OUTCOME, retirement.operation.operationId);
       const updated = this.db
-        .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
-        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`)
+        .prepare(
+          `UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+        updated_at = ? WHERE executor_instance_id = ? AND root_id = ? AND authority_instance_id = ?`,
+        )
         .run(
           launch.operation.operationSeq,
           Date.now(),
@@ -3147,6 +3323,441 @@ export class ExecutionCustodyJournal {
     });
   }
 
+  /**
+   * Every claim a host restart could still re-adopt. Retired and already
+   * retiring claims are excluded; a claim whose desired state is retire is
+   * never resurrected. The host classifies legacy (V5) claims from their
+   * persisted thread location before offering them to the WSL pass.
+   */
+  listRecoveryClaims(): WslRecoveryClaim[] {
+    this.assertCurrent();
+    const claims = this.db
+      .prepare(
+        `${claimSelect} WHERE state <> 'retired' AND desired_state = 'run'
+        AND state IN ('dispatching','running','exit_observed','reconciling')
+        ORDER BY created_at, rowid`,
+      )
+      .all() as ExecutionClaim[];
+    return claims.flatMap((claim) => {
+      const launch = this.db
+        .prepare(`${operationSelect} WHERE execution_generation_id = ? AND kind = 'launch'`)
+        .get(claim.executionGenerationId) as ExecutionOperation | undefined;
+      return launch
+        ? [
+            {
+              claim,
+              launchOperationId: launch.operationId,
+              operationSeq: launch.operationSeq,
+            },
+          ]
+        : [];
+    });
+  }
+
+  /** Distros with a persisted recovery witness for the current root. */
+  getWslRecoveryDistros(): string[] {
+    this.assertCurrent();
+    return (
+      this.db
+        .prepare("SELECT distro FROM wsl_recovery_distros WHERE root_id = ? ORDER BY distro")
+        .all(this.authority.rootId) as { distro: string }[]
+    ).map((row) => row.distro);
+  }
+
+  /**
+   * Bind a legacy or freshly journaled claim to WSL recovery evidence without
+   * touching Windows identity columns. The distro is derived from the persisted
+   * thread location; a mismatch with an existing classification refuses.
+   */
+  classifyWslClaim(executionGenerationId: string, distro: string): ExecutionClaim {
+    const generation = uuid(executionGenerationId);
+    if (distro.length === 0 || distro.length > 256 || distro.includes("\0"))
+      throw new Error("Invalid WSL recovery distro");
+    return this.commit("claim", () => {
+      const claim = this.getClaim(generation);
+      if (!claim || claim.state === "retired" || claim.desiredState !== "run")
+        throw new Error("WSL recovery claim is unavailable");
+      if (claim.executorKind === "windows-execd")
+        throw new Error("WSL recovery cannot reclassify a Windows executor claim");
+      if (claim.wslDistro !== null && claim.wslDistro !== distro)
+        throw new Error("WSL recovery distro contradicts the recorded claim");
+      this.db
+        .prepare(
+          `UPDATE execution_claims SET executor_kind = 'wslexec-v2', wsl_distro = ?, updated_at = ?
+          WHERE execution_generation_id = ?`,
+        )
+        .run(distro, Date.now(), generation);
+      return this.getClaim(generation)!;
+    });
+  }
+
+  /**
+   * Reconcile one distro's authenticated daemon inventory against non-retired
+   * WSL claims. Retirement is taken only from the daemon's retired inventory
+   * record; absence and `unresolved` become `unresolved`, never fabricated
+   * retirement. A changed daemon instance proves every prior claim on that
+   * distro was lost and fences them; identity evidence mismatches do the same.
+   */
+  reconcileWslInventory(input: {
+    rootId: string;
+    distro: string;
+    daemonInstanceId: string;
+    items: readonly WslInventoryEvidenceItem[];
+  }): WslInventoryReconciliation {
+    this.assertCurrent();
+    const rootId = uuid(input.rootId);
+    if (rootId !== this.authority.rootId)
+      throw new Error("WSL inventory does not match the current authority");
+    if (
+      input.distro.length === 0 ||
+      input.distro.length > 256 ||
+      input.distro.includes("\0") ||
+      input.daemonInstanceId.length === 0 ||
+      input.daemonInstanceId.length > 256
+    )
+      throw new Error("Invalid WSL recovery inventory identity");
+    const items = input.items.map((item) => {
+      const executionId = uuid(item.executionId);
+      const processStart = item.processStart;
+      if (
+        !Number.isSafeInteger(item.pid) ||
+        item.pid <= 0 ||
+        item.pid > 0xffff_ffff ||
+        !Number.isSafeInteger(item.retainedFrom) ||
+        !Number.isSafeInteger(item.retainedTo) ||
+        item.retainedFrom < 0 ||
+        item.retainedTo < item.retainedFrom ||
+        !["running", "exited", "retired", "unresolved"].includes(item.state) ||
+        (processStart !== undefined && !/^[0-9]{1,20}$/u.test(processStart))
+      )
+        throw new Error("Invalid WSL recovery inventory item");
+      return { ...item, executionId };
+    });
+    const live: WslRecoveryClaim[] = [];
+    const finals: WslRecoveryClaim[] = [];
+    this.commit("inventory", () => {
+      const stored = this.db
+        .prepare(
+          "SELECT daemon_instance_id AS daemonInstanceId FROM wsl_recovery_distros WHERE root_id = ? AND distro = ?",
+        )
+        .get(rootId, input.distro) as { daemonInstanceId: string | null } | undefined;
+      const upsertDistro = (): void => {
+        this.db
+          .prepare(
+            `INSERT INTO wsl_recovery_distros (root_id, distro, daemon_instance_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(root_id, distro) DO UPDATE SET
+              daemon_instance_id = excluded.daemon_instance_id, updated_at = excluded.updated_at`,
+          )
+          .run(rootId, input.distro, input.daemonInstanceId, Date.now());
+      };
+      const claims = this.db
+        .prepare(
+          `${claimSelect} WHERE root_id = ? AND state IN
+          ('dispatching','running','exit_observed','reconciling','retiring','retired')
+          AND executor_kind = 'wslexec-v2' AND wsl_distro = ? ORDER BY created_at, rowid`,
+        )
+        .all(rootId, input.distro) as ExecutionClaim[];
+      if (stored?.daemonInstanceId && stored.daemonInstanceId !== input.daemonInstanceId) {
+        for (const claim of claims) {
+          if (claim.state === "retired") continue;
+          this.setClaim(claim.executionGenerationId, "unresolved", "run");
+          this.recoveryScopes.add(claim.scopeKey);
+        }
+        upsertDistro();
+        return;
+      }
+      upsertDistro();
+      const byExecution = new Map(items.map((item) => [item.executionId, item]));
+      for (const claim of claims) {
+        const item = byExecution.get(claim.executionGenerationId);
+        const retired = claim.state === "retired";
+        if (!item) {
+          if (!retired && claim.desiredState === "run") {
+            this.setClaim(claim.executionGenerationId, "unresolved", "run");
+            this.recoveryScopes.add(claim.scopeKey);
+          }
+          continue;
+        }
+        const settlesFinal =
+          item.state === "retired" || item.state === "unresolved" || item.retired === true;
+        if (!retired && !settlesFinal && item.processStart === undefined) {
+          // A live candidate without fresh `/proc` start-time evidence cannot
+          // be re-adopted: the bare numeric pid is not identity. A timed-out
+          // or budget-truncated probe therefore fences instead of accepting a
+          // pid reuse, even when COALESCE still holds an older start time.
+          this.setClaim(claim.executionGenerationId, "unresolved", "run");
+          this.recoveryScopes.add(claim.scopeKey);
+          continue;
+        }
+        if (
+          !retired &&
+          ((claim.wslPid !== null && claim.wslPid !== item.pid) ||
+            (claim.wslProcessStart !== null &&
+              item.processStart !== undefined &&
+              claim.wslProcessStart !== item.processStart) ||
+            (claim.wslDaemonInstanceId !== null &&
+              claim.wslDaemonInstanceId !== input.daemonInstanceId))
+        ) {
+          this.setClaim(claim.executionGenerationId, "unresolved", "run");
+          this.recoveryScopes.add(claim.scopeKey);
+          continue;
+        }
+        this.db
+          .prepare(
+            `UPDATE execution_claims SET wsl_pid = ?, wsl_process_start = COALESCE(?, wsl_process_start),
+            wsl_daemon_instance_id = ?, updated_at = ? WHERE execution_generation_id = ?`,
+          )
+          .run(
+            item.pid,
+            item.processStart ?? null,
+            input.daemonInstanceId,
+            Date.now(),
+            claim.executionGenerationId,
+          );
+        const launch = this.db
+          .prepare(`${operationSelect} WHERE execution_generation_id = ? AND kind = 'launch'`)
+          .get(claim.executionGenerationId) as ExecutionOperation | undefined;
+        const recoveryClaim: WslRecoveryClaim = {
+          claim: this.getClaim(claim.executionGenerationId)!,
+          launchOperationId: launch?.operationId ?? claim.executionGenerationId,
+          operationSeq: launch?.operationSeq ?? null,
+        };
+        if (item.state === "retired" || item.retired === true) {
+          if (!retired) {
+            if (!launch || launch.state === "rejected") {
+              this.setClaim(claim.executionGenerationId, "unresolved", "run");
+              this.recoveryScopes.add(claim.scopeKey);
+              continue;
+            }
+            this.setClaim(claim.executionGenerationId, "retired", "retire");
+            this.recoveryScopes.delete(claim.scopeKey);
+            this.db
+              .prepare(
+                `UPDATE execution_operations SET state = 'completed', outcome = ?, updated_at = ?
+                WHERE operation_id = ? AND kind = 'launch'`,
+              )
+              .run(WSL_INVENTORY_RETIREMENT_OUTCOME, Date.now(), launch.operationId);
+          }
+          // The final record may still be uncollected after a crash between
+          // retirement and collect-final; it stays in the finals list until the
+          // daemon releases it.
+          finals.push(recoveryClaim);
+          continue;
+        }
+        if (item.state === "unresolved") {
+          if (!retired) {
+            this.setClaim(claim.executionGenerationId, "unresolved", "run");
+            this.recoveryScopes.add(claim.scopeKey);
+          }
+          finals.push(recoveryClaim);
+          continue;
+        }
+        if (!retired) live.push(recoveryClaim);
+      }
+    });
+    return { live, finals };
+  }
+
+  /** Journal one WSL re-adoption attempt before its readopt is dispatched. */
+  prepareWslReAdoption(input: {
+    executionGenerationId: string;
+    distro: string;
+    daemonInstanceId: string;
+    highWater: number;
+    streamGenerationId: string;
+  }): JournalEntry {
+    const generation = uuid(input.executionGenerationId);
+    if (
+      input.distro.length === 0 ||
+      input.daemonInstanceId.length === 0 ||
+      !Number.isSafeInteger(input.highWater) ||
+      input.highWater < 0
+    )
+      throw new Error("Invalid WSL re-adoption request");
+    const streamGenerationId = uuid(input.streamGenerationId);
+    return this.commit("readopt-prepare", () => {
+      const claim = this.getClaim(generation);
+      if (
+        !claim ||
+        claim.executorKind !== "wslexec-v2" ||
+        claim.wslDistro !== input.distro ||
+        claim.desiredState !== "run" ||
+        !["reconciling", "dispatching"].includes(claim.state) ||
+        claim.leaseId === null ||
+        this.isScopeQuarantined(claim.scopeKey)
+      )
+        throw new Error("WSL re-adoption does not match a recoverable claim");
+      const operationId = randomUUID();
+      const digest = controlledLaunchDigest({
+        kind: "re-adopt",
+        executorKind: "wslexec-v2",
+        rootId: this.authority.rootId,
+        executionGenerationId: generation,
+        scopeKey: claim.scopeKey,
+        launchDigest: claim.launchDigest,
+        distro: input.distro,
+        daemonInstanceId: input.daemonInstanceId,
+        highWater: input.highWater,
+        streamGenerationId,
+      });
+      const now = Date.now();
+      this.db
+        .prepare(
+          `INSERT INTO execution_operations
+          (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest,
+           root_epoch, lease_id, controller_incarnation, state, created_at, updated_at)
+          VALUES (?, ?, 'controlled-windows-terminal', ?, 're-adopt', ?, ?, ?, NULL, 'prepared', ?, ?)`,
+        )
+        .run(
+          operationId,
+          generation,
+          claim.scopeKey,
+          digest,
+          this.authority.rootEpoch,
+          claim.leaseId,
+          now,
+          now,
+        );
+      return this.entry(operationId);
+    });
+  }
+
+  markWslReAdoptionDispatching(operationId: string): JournalEntry {
+    return this.commit("readopt-dispatch", () => {
+      const entry = this.entry(operationId);
+      if (
+        entry.operation.kind !== "re-adopt" ||
+        entry.operation.state !== "prepared" ||
+        entry.claim.executorKind !== "wslexec-v2" ||
+        entry.claim.desiredState !== "run" ||
+        !["reconciling", "dispatching"].includes(entry.claim.state) ||
+        this.isScopeQuarantined(entry.claim.scopeKey)
+      )
+        throw new Error("WSL re-adoption cannot be dispatched");
+      const current = this.db
+        .prepare("SELECT highest_assigned AS value FROM execution_sequence WHERE id = 1")
+        .get() as { value: number };
+      const operationSeq = current.value + 1;
+      if (!Number.isSafeInteger(operationSeq))
+        throw new Error("Execution operation sequence exhausted");
+      this.db
+        .prepare("UPDATE execution_sequence SET highest_assigned = ? WHERE id = 1")
+        .run(operationSeq);
+      this.db
+        .prepare(
+          "UPDATE execution_operations SET operation_seq = ?, state = 'dispatching', updated_at = ? WHERE operation_id = ?",
+        )
+        .run(operationSeq, Date.now(), entry.operation.operationId);
+      if (entry.claim.state === "dispatching")
+        this.setClaim(entry.claim.executionGenerationId, "reconciling", "run");
+      return this.entry(operationId);
+    });
+  }
+
+  completeWslReAdoption(
+    operationId: string,
+    evidence: {
+      daemonInstanceId: string;
+      pid: number;
+      processStart?: string;
+      verdict: "preserved" | "replaced";
+      streamGenerationId: string;
+      highWater: number;
+    },
+  ): JournalEntry {
+    if (
+      !Number.isSafeInteger(evidence.pid) ||
+      evidence.pid <= 0 ||
+      evidence.pid > 0xffff_ffff ||
+      !Number.isSafeInteger(evidence.highWater) ||
+      evidence.highWater < 0 ||
+      (evidence.processStart !== undefined && !/^[0-9]{1,20}$/u.test(evidence.processStart))
+    )
+      throw new Error("Invalid WSL re-adoption evidence");
+    const streamGenerationId = uuid(evidence.streamGenerationId);
+    return this.commit(
+      "readopt-complete",
+      () => {
+        const entry = this.entry(operationId);
+        if (
+          entry.operation.kind !== "re-adopt" ||
+          !["dispatching", "acknowledged", "ambiguous"].includes(entry.operation.state) ||
+          entry.claim.executorKind !== "wslexec-v2" ||
+          !["reconciling", "dispatching"].includes(entry.claim.state) ||
+          entry.claim.wslDistro === null ||
+          this.isScopeQuarantined(entry.claim.scopeKey)
+        )
+          throw new Error("WSL re-adoption outcome does not match the dispatched claim");
+        this.db
+          .prepare(
+            `UPDATE execution_claims SET state = 'running', desired_state = 'run',
+            wsl_pid = ?, wsl_process_start = COALESCE(?, wsl_process_start),
+            wsl_daemon_instance_id = ?, stream_generation_id = ?, output_byte_high_water = ?,
+            updated_at = ? WHERE execution_generation_id = ?`,
+          )
+          .run(
+            evidence.pid,
+            evidence.processStart ?? null,
+            evidence.daemonInstanceId,
+            streamGenerationId,
+            evidence.highWater,
+            Date.now(),
+            entry.claim.executionGenerationId,
+          );
+        this.setOperation(entry.operation.operationId, "completed");
+        return this.entry(operationId);
+      },
+      undefined,
+      (entry) => {
+        if (entry.claim.state === "running") this.recoveryScopes.delete(entry.claim.scopeKey);
+      },
+    );
+  }
+
+  markWslReAdoptionAmbiguous(operationId: string): JournalEntry {
+    return this.commit("readopt-ambiguous", () => {
+      const entry = this.entry(operationId);
+      if (
+        entry.operation.kind !== "re-adopt" ||
+        !["dispatching", "acknowledged"].includes(entry.operation.state) ||
+        entry.claim.executorKind !== "wslexec-v2" ||
+        !["reconciling", "dispatching"].includes(entry.claim.state)
+      )
+        throw new Error("WSL re-adoption cannot become ambiguous");
+      this.setOperation(entry.operation.operationId, "ambiguous");
+      return this.entry(operationId);
+    });
+  }
+
+  rejectWslReAdoption(operationId: string): JournalEntry {
+    return this.commit("readopt-fail", () => {
+      const entry = this.entry(operationId);
+      if (entry.operation.kind !== "re-adopt") throw new Error("Expected re-adoption operation");
+      if (entry.operation.state === "rejected") return entry;
+      if (!["prepared", "dispatching"].includes(entry.operation.state))
+        throw new Error("WSL re-adoption may already have taken effect");
+      this.setOperation(entry.operation.operationId, "rejected");
+      return this.entry(operationId);
+    });
+  }
+
+  /**
+   * Fence a WSL claim whose daemon record is absent or contradicts its
+   * evidence. Unresolved is a fence, never a fabricated retirement.
+   */
+  markWslUnresolved(executionGenerationId: string): ExecutionClaim {
+    const generation = uuid(executionGenerationId);
+    const claim = this.getClaim(generation);
+    if (claim && claim.state !== "retired") this.recoveryScopes.add(claim.scopeKey);
+    return this.commit("claim", () => {
+      const current = this.getClaim(generation);
+      if (!current) throw new Error("Unknown WSL recovery claim");
+      if (current.state !== "retired") this.setClaim(generation, "unresolved", "run");
+      return this.getClaim(generation)!;
+    });
+  }
+
   observeScopeExit(threadId: string): ExecutionClaim | undefined {
     return this.commit("scope-exit", () => {
       const claim = this.getScopeClaim(threadId);
@@ -3172,9 +3783,11 @@ export class ExecutionCustodyJournal {
         this.setOperation(retirement.operationId, "ambiguous");
       }
       this.db
-        .prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+        .prepare(
+          `UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
         THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE execution_generation_id = ?
-        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`)
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`,
+        )
         .run(Date.now(), launch.claim.executionGenerationId);
       if (["dispatching", "running", "exit_observed", "retiring"].includes(launch.claim.state)) {
         this.setClaim(launch.claim.executionGenerationId, "reconciling", launch.claim.desiredState);

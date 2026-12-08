@@ -151,5 +151,5 @@ export function readAndValidateSchema(db: Database.Database): number {
 
 export function createSchema(db: Database.Database): void {
   for (const [, , sql] of schema) db.exec(sql);
-  db.pragma(`user_version = ${EXECUTION_CUSTODY_SCHEMA_VERSION}`);
+  db.pragma("user_version = 1");
 }

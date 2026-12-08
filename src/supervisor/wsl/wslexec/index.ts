@@ -1,7 +1,11 @@
 export { WslexecClient, type WslexecClientOptions } from "./client";
 export {
   WslexecV2Client,
+  type WslexecAdoptOptions,
+  type WslexecAdoptResult,
+  type WslexecAdoption,
   type WslexecExecutionContinuity,
+  type WslexecFinalRecord,
   type WslexecV2ClientOptions,
 } from "./clientV2";
 export { hasStagedWslexecHelper, wslExecBinaryPath } from "./binary";
@@ -31,8 +35,29 @@ export {
 } from "./protocol";
 export {
   WslexecPty,
+  createAdoptedWslexecPty,
   wslExecLaunchFromCommand,
+  type WslExecAdoptRequest,
   type WslExecOpenRequest,
   type WslExecPtyHost,
+  type WslexecPtyAdoption,
   type WslexecPtyClient,
 } from "./pty";
+export {
+  WSL_EXECUTION_AUTHORITY_REQUEST,
+  WSL_RECOVERY_INVENTORY_PROBE_BUDGET_MS,
+  WSL_RECOVERY_INVENTORY_PROBE_CONCURRENCY,
+  WSL_RECOVERY_LEASE_BUDGET_MS,
+  WSL_RECOVERY_PROTOCOL_VERSION,
+  WSL_RECOVERY_REQUEST_TIMEOUT_MS,
+  parseProcStartTime,
+  readWslProcessStartTime,
+  readWslProcessStartTimes,
+  wslExecutionAuthorityReplySchema,
+  wslExecutionAuthorityRequestSchema,
+  wslRecoveryFailure,
+  wslRecoveryInventoryItemSchema,
+  type WslExecutionAuthorityReply,
+  type WslExecutionAuthorityRequest,
+  type WslRecoveryInventoryItem,
+} from "./recovery";
