@@ -1475,6 +1475,29 @@ export const DATABASE_MIGRATIONS = [
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "thread_terminal_scrollback", "generation_boundaries", "TEXT"),
   },
+  {
+    version: 83,
+    name: "terminal stream write-back ledger",
+    // Additive ledger table only: pre-upgrade rows simply have no ledger
+    // entries, which the continuity decision matrix already treats as a
+    // generation replacement (never fabricated continuity).
+    rollback: "rollback-compatible",
+    migrate: (sqlite) =>
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS thread_terminal_stream_ledger (
+          execution_generation_id TEXT NOT NULL,
+          stream_generation_id TEXT NOT NULL,
+          scope_key TEXT NOT NULL,
+          root_id TEXT NOT NULL,
+          committed_high_water_byte INTEGER NOT NULL CHECK(committed_high_water_byte >= 0),
+          commit_seq INTEGER NOT NULL CHECK(commit_seq > 0),
+          committed_at TEXT NOT NULL,
+          PRIMARY KEY (execution_generation_id, stream_generation_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_stream_ledger_scope
+          ON thread_terminal_stream_ledger (scope_key);
+      `),
+  },
 ] as const satisfies readonly DatabaseMigration[];
 
 // Worktree link reconciliation refreshes existing path/branch columns from Git;

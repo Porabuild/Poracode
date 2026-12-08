@@ -21,9 +21,9 @@ fn hello_is_the_versioned_native_helper_contract() {
     };
     assert_eq!(
         actual,
-        serde_json::json!({"helper":"poracode-execd", "helperVersion":"0.3.0", "protocolVersion":3, "platform":platform, "arch":arch,
+        serde_json::json!({"helper":"poracode-execd", "helperVersion":"0.4.0", "protocolVersion":4, "platform":platform, "arch":arch,
           "capabilities":["windows-conpty-v2","executor-inventory-v2","epoch-barrier-v1","named-job-custody-v1",
-            "named-pipe-custody-v1","mutual-hmac-v1","lease-renewal-v1","execution-readoption-v1"]})
+            "named-pipe-custody-v1","mutual-hmac-v1","lease-renewal-v1","execution-readoption-v1","stream-writeback-v1"]})
     );
     assert!(output.stderr.is_empty());
 }
@@ -43,7 +43,7 @@ fn non_windows_serve_reports_unsupported() {
         .expect("run helper");
     writeln!(child.stdin.take().expect("stdin"), "{}", serde_json::json!({"rootId":root,
         "executorInstanceId":instance,"pipeEndpoint":format!(r"\\.\pipe\poracode-execd-{root}-{instance}"),
-        "controlKey":"ab".repeat(32),"protocolVersion":3,"storeMode":"open"})).expect("provision");
+        "controlKey":"ab".repeat(32),"protocolVersion":4,"storeMode":"open"})).expect("provision");
     let output = child.wait_with_output().expect("wait for helper");
     assert!(!output.status.success());
     let frame: serde_json::Value =

@@ -45,6 +45,7 @@ const capabilities = [
   "mutual-hmac-v1",
   "lease-renewal-v1",
   "execution-readoption-v1",
+  "stream-writeback-v1",
 ];
 const bootEvidence = {
   pid: 123,
@@ -101,6 +102,8 @@ const readopt = {
   creationTicks: "123456",
   incarnation: 2,
   newLeaseId: randomUUID(),
+  committedHighWaterByte: 105,
+  preservedStreamGenerationId: randomUUID(),
 };
 const item = {
   operationId,
@@ -113,6 +116,9 @@ const item = {
   creationTicks: "123456",
   jobName: `Local\\poracode-execd-${rootId}-${operationId}`,
   remainingLeaseMs: 20_000,
+  exitCode: null,
+  finalFromByte: null,
+  finalToByte: null,
   proof: null,
 };
 const inventory = {
@@ -132,13 +138,15 @@ const readopted = {
   retainedFromByte: 110,
   retainedToByte: 120,
   disconnectByte: 100,
+  replayFromByte: 110,
+  continuity: "replaced",
   highestInputSeq: 5,
   cols: 80,
   rows: 24,
 };
 const encoder = new TextEncoder();
 
-describe("executor service v3 contracts", () => {
+describe("executor service v4 contracts", () => {
   it("round-trips the one-shot provisioning frame and rejects invalid identities or keys", () => {
     expect(execdProvisioningSchema.parse(JSON.parse(JSON.stringify(provisioning)))).toEqual(
       provisioning,
@@ -163,6 +171,8 @@ describe("executor service v3 contracts", () => {
       start,
       readopt,
       { ...service, ...execution, type: "renew" },
+      { ...service, ...execution, type: "output-ack", committedHighWaterByte: 105 },
+      { ...service, ...execution, type: "collect-final", committedHighWaterByte: 105 },
       { ...service, ...execution, type: "input", inputSeq: 1, data: "YQ==" },
       { ...service, ...execution, type: "resize", cols: 80, rows: 24 },
       ...["pause", "resume", "clear", "close"].map((type) => ({ ...service, ...execution, type })),
@@ -265,7 +275,7 @@ describe("executor service v3 contracts", () => {
         items: [{ ...item, remainingLeaseMs: null }],
       },
       { ...service, ...authority, ...inventory, type: "barrier", items: Array(4097).fill(item) },
-      { ...readopted, disconnectByte: 111 },
+      { ...readopted, disconnectByte: 121 },
       { ...readopted, retainedToByte: 109 },
       { ...readopted, highestInputSeq: -1 },
       { ...service, ...execution, type: "renewed", remainingLeaseMs: -1 },
@@ -288,6 +298,56 @@ describe("executor service v3 contracts", () => {
         ],
       }).success,
     ).toBe(true);
+  });
+
+  it("accepts real executor inventory shapes and rejects impossible final ranges", () => {
+    const proof = {
+      executorConfirmed: true,
+      kernelEmpty: true,
+      resourcesJoined: true,
+      launchEffectsFenced: true,
+    } as const;
+    const retired = {
+      ...item,
+      state: "retired" as const,
+      remainingLeaseMs: null,
+      exitCode: 7,
+      proof,
+    };
+    const frame = (items: unknown[]) => ({
+      ...service,
+      ...authority,
+      ...inventory,
+      type: "inventory",
+      items,
+    });
+    for (const accepted of [
+      // Every exited execution carries an exit code, acknowledged or not.
+      { ...retired, finalFromByte: null, finalToByte: null },
+      { ...retired, finalFromByte: 4, finalToByte: 14 },
+      // Forced retirement can complete without an exit event or exit code.
+      { ...retired, exitCode: null, finalFromByte: 4, finalToByte: 14 },
+      {
+        ...retired,
+        state: "unresolved" as const,
+        exitCode: null,
+        proof: null,
+        finalFromByte: 4,
+        finalToByte: 14,
+      },
+      { ...item, state: "running" as const },
+      item,
+    ])
+      expect(execdServiceReplySchema.safeParse(frame([accepted])).success).toBe(true);
+    for (const rejected of [
+      { ...retired, finalFromByte: 4, finalToByte: null },
+      { ...retired, finalFromByte: null, finalToByte: 14 },
+      { ...retired, finalFromByte: 14, finalToByte: 4 },
+      { ...retired, state: "exited" as const, finalFromByte: 4, finalToByte: 14 },
+      { ...item, finalFromByte: 4, finalToByte: 14 },
+      { ...item, state: "running" as const, exitCode: 7 },
+    ])
+      expect(execdServiceReplySchema.safeParse(frame([rejected])).success).toBe(false);
   });
 
   it("rejects v2 service frames and v2 staged manifests without changing layout version", () => {
@@ -321,7 +381,7 @@ describe("executor service v3 contracts", () => {
       execdManifestSchema.safeParse({ ...manifest, protocolVersion: 2, helperVersion: "0.2.0" })
         .success,
     ).toBe(false);
-    expect(execdManifestSchema.safeParse({ ...manifest, protocolVersion: 4 }).success).toBe(false);
+    expect(execdManifestSchema.safeParse({ ...manifest, protocolVersion: 5 }).success).toBe(false);
   });
 
   it("refuses the pre-upgrade supervisor directive without provisioning before spawn", () => {
@@ -342,6 +402,49 @@ describe("executor service v3 contracts", () => {
         reconnect: false,
       }).success,
     ).toBe(true);
+  });
+
+  it("accepts a collect-final control request and its acknowledgement", () => {
+    const session = {
+      threadId: "thread-1",
+      agentKind: "neutral",
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      config: { model: "test" },
+      status: "working",
+      attention: "working",
+      canResumeWithConfig: false,
+      scrollback: "prior output",
+      outputLength: 12,
+    };
+    expect(
+      execdControlRequestSchema.safeParse({
+        version: 2,
+        action: "collect-final",
+        executionGenerationId: execution.executionGenerationId,
+        operationId,
+        operationSeq: execution.operationSeq,
+        leaseId: execution.leaseId,
+        streamGenerationId: execution.streamGenerationId,
+        committedHighWaterByte: 4,
+        finalToByte: 14,
+        exitCode: 0,
+        session,
+      }).success,
+    ).toBe(true);
+    expect(
+      execdControlRequestSchema.safeParse({
+        version: 2,
+        action: "collect-final",
+        executionGenerationId: execution.executionGenerationId,
+        operationId,
+        operationSeq: execution.operationSeq,
+        leaseId: execution.leaseId,
+        streamGenerationId: execution.streamGenerationId,
+        committedHighWaterByte: 4,
+        finalToByte: 14,
+        exitCode: 0,
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects duplicate keys at any depth, invalid UTF-8 and oversized frames", () => {

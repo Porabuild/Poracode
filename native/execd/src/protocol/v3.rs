@@ -1,12 +1,12 @@
 //! Closed v3 provisioning, handshake and control messages.
 use super::{
     Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, dimension,
-    positive, take_number, take_string, text_valid, uuid,
+    cursor, positive, take_number, take_string, text_valid, uuid,
 };
 use base64::Engine as _;
 
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 9] = [
     "windows-conpty-v2",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -15,6 +15,7 @@ pub const CAPABILITIES: [&str; 8] = [
     "mutual-hmac-v1",
     "lease-renewal-v1",
     "execution-readoption-v1",
+    "stream-writeback-v1",
 ];
 
 fn object(bytes: &[u8]) -> Result<Map<String, Value>, ()> {
@@ -175,8 +176,18 @@ pub enum Request {
         creation_ticks: String,
         incarnation: u64,
         new_lease_id: String,
+        committed_high_water_byte: u64,
+        preserved_stream_generation_id: String,
     },
     Renew(Execution),
+    OutputAck {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
+    CollectFinal {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
     Action {
         execution: Execution,
         action: Action,
@@ -250,6 +261,8 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
             if new_lease_id.eq_ignore_ascii_case(&execution.lease_id) {
                 return Err(());
             }
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            let preserved_stream_generation_id = uuid(&mut f, "preservedStreamGenerationId")?;
             Request::Readopt {
                 authority,
                 execution,
@@ -259,9 +272,27 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
                 creation_ticks,
                 incarnation,
                 new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
             }
         }
         "renew" => Request::Renew(execution(&mut f)?),
+        "output-ack" => {
+            let execution = execution(&mut f)?;
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            Request::OutputAck {
+                execution,
+                committed_high_water_byte,
+            }
+        }
+        "collect-final" => {
+            let execution = execution(&mut f)?;
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            Request::CollectFinal {
+                execution,
+                committed_high_water_byte,
+            }
+        }
         "input" | "resize" | "pause" | "resume" | "clear" | "close" => {
             let execution = execution(&mut f)?;
             let action = match kind.as_str() {
@@ -310,7 +341,7 @@ mod tests {
         let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
         let mut frame = json!({"rootId": ROOT, "executorInstanceId": INSTANCE,
             "pipeEndpoint": endpoint, "controlKey": "ab".repeat(32),
-            "protocolVersion": 3, "storeMode": "create"});
+            "protocolVersion": 4, "storeMode": "create"});
         let provision = Provisioning::parse(frame.to_string().as_bytes()).unwrap();
         assert_eq!(provision.control_key, [0xab; 32]);
         frame["pipeEndpoint"] = json!("\\\\.\\pipe\\wrong");
@@ -318,7 +349,7 @@ mod tests {
         frame["pipeEndpoint"] = json!(format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}"));
         frame["protocolVersion"] = json!(2);
         assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
-        frame["protocolVersion"] = json!(3);
+        frame["protocolVersion"] = json!(4);
         frame["rootId"] = json!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
         let duplicate = format!(r#"{{"rootId":"{ROOT}","rootId":"{ROOT}"}}"#);
@@ -360,7 +391,7 @@ mod tests {
             "executionGenerationId":INSTANCE,"leaseId":ROOT,"streamGenerationId":ROOT});
         let mut frame = execution;
         frame.as_object_mut().unwrap().extend(
-            json!({"v":3,"rootId":ROOT,"type":"renew"})
+            json!({"v":4,"rootId":ROOT,"type":"renew"})
                 .as_object()
                 .unwrap()
                 .clone(),
@@ -372,7 +403,7 @@ mod tests {
         frame["v"] = json!(2);
         frame["serviceNonce"] = json!("a".repeat(48));
         assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
-        frame["v"] = json!(3);
+        frame["v"] = json!(4);
         frame.as_object_mut().unwrap().remove("serviceNonce");
         frame["streamGenerationId"] = json!(1);
         assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());

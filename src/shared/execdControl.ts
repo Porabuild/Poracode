@@ -73,6 +73,19 @@ export const execdControlRequestSchema = z.discriminatedUnion("action", [
     executionGenerationId: z.uuid(),
     session,
   }),
+  z.strictObject({
+    version,
+    action: z.literal("collect-final"),
+    executionGenerationId: z.uuid(),
+    operationId: z.uuid(),
+    operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+    leaseId: z.uuid(),
+    streamGenerationId: z.uuid(),
+    committedHighWaterByte: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    finalToByte: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    exitCode: z.int(),
+    session,
+  }),
 ]);
 export const execdControlReplySchema = z.union([
   z.strictObject({ version, unavailable: z.literal(true) }),
@@ -82,6 +95,7 @@ export const execdControlReplySchema = z.union([
   z.strictObject({ version, inventory: execdServiceReplySchema }),
   z.strictObject({ version, readopted: execdServiceReplySchema }),
   z.strictObject({ version, attached: z.literal(true) }),
+  z.strictObject({ version, collected: z.literal(true) }),
 ]);
 export type ExecdControlRequest = z.infer<typeof execdControlRequestSchema>;
 export type ExecdRecoverySession = z.infer<typeof session>;

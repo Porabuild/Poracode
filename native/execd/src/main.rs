@@ -90,6 +90,6 @@ mod tests {
     use super::*;
     #[test]
     fn hello_contract_is_exact() {
-        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.3.0", "protocolVersion":3, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
+        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.4.0", "protocolVersion":4, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
     }
 }

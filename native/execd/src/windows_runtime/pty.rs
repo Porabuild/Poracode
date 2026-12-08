@@ -811,6 +811,7 @@ mod reconciliation_tests {
             job: name,
             session: "22222222222222222222222222222222:3:100".into(),
             proof: false,
+            exit_code: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         assert!(reconcile(&record, current, deadline).is_ok());
@@ -908,6 +909,7 @@ mod reconciliation_tests {
             job: name,
             session: session.clone(),
             proof: false,
+            exit_code: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         assert!(reconcile(&record, &session, deadline).is_err());
@@ -1044,6 +1046,7 @@ mod reconciliation_tests {
             job: name,
             session: session.clone(),
             proof: false,
+            exit_code: None,
         };
         assert!(service_identity_live(child.0.id(), &actual_creation, &session, &session).unwrap());
         assert!(!service_identity_live(child.0.id(), &wrong_creation, &session, &session).unwrap());

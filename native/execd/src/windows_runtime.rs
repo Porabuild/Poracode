@@ -142,20 +142,28 @@ struct DeferredStart {
 }
 struct Replay {
     execution: Execution,
+    position: u64,
+    /// The fixed snapshot end: the retained end at re-adoption time. Output
+    /// past this position flows live through the controller's emit path, so
+    /// replaying beyond it would duplicate those bytes.
+    end: u64,
+}
+/// An exited execution's final output held under acknowledgement discipline
+/// (decision 7): the bytes survive retirement until the host has committed
+/// them, so a reconnecting host collects the tail byte-exactly instead of
+/// losing everything past its last acknowledgement.
+struct FinalRecord {
+    execution: Execution,
     output: retention::RetainedOutput,
 }
 
 fn orphan(
     controllers: &mut HashMap<String, Controller>,
-    budget: &Arc<Mutex<retention::RetentionBudget>>,
     replays: &mut VecDeque<Replay>,
 ) {
-    for replay in replays.drain(..) {
-        budget
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release(&replay.output);
-    }
+    // In-flight replays die with the connection; the bytes stay retained
+    // and replay afresh from the host's high-water at the next re-adoption.
+    replays.clear();
     for controller in controllers.values_mut() {
         controller.paused.store(false, Ordering::Release);
         if !controller.orphaned && controller.finished.is_none() {
@@ -165,12 +173,9 @@ fn orphan(
                 .unwrap_or_else(|e| e.into_inner());
             if !state.orphaned {
                 let disconnect = controller.output_cursor.load(Ordering::Acquire);
-                state.retained = Some(
-                    budget
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .claim(disconnect),
-                );
+                if let Some(retained) = state.retained.as_mut() {
+                    retained.disconnect_byte = disconnect;
+                }
                 state.orphaned = true;
             }
             controller.orphaned = true;
@@ -178,11 +183,15 @@ fn orphan(
     }
 }
 
-fn inventory(store: &Store, controllers: &HashMap<String, Controller>) -> Result<Value, ()> {
+fn inventory(
+    store: &Store,
+    controllers: &HashMap<String, Controller>,
+    finals: &HashMap<String, FinalRecord>,
+) -> Result<Value, ()> {
     let mut inventory = store.inventory()?;
     let items = inventory["items"].as_array_mut().ok_or(())?;
     for item in items {
-        let Some(id) = item["executionGenerationId"].as_str() else {
+        let Some(id) = item["executionGenerationId"].as_str().map(str::to_owned) else {
             return Err(());
         };
         if let Some(controller) = controllers.get(&id.to_ascii_lowercase()) {
@@ -203,6 +212,13 @@ fn inventory(store: &Store, controllers: &HashMap<String, Controller>) -> Result
             {
                 item["state"] = json!("orphaned");
             }
+        }
+        // Final records report their retained byte range so the host knows
+        // the tail is still collectable; the range disappears when its
+        // acknowledgement completes and the record releases.
+        if let Some(record) = finals.get(&id.to_ascii_lowercase()) {
+            item["finalFromByte"] = json!(record.output.from);
+            item["finalToByte"] = json!(record.output.to);
         }
     }
     Ok(inventory)
@@ -350,7 +366,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
     let (events_tx, events_rx) = mpsc::sync_channel::<Event>(16);
     let mut pending = VecDeque::new();
     let ready = identity.frame("service-ready", json!({"executorVersion":env!("CARGO_PKG_VERSION"),
-        "protocolVersion":3,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
+        "protocolVersion":crate::protocol::PROTOCOL_VERSION,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
         "bootId":boot,"executorInstanceId":instance,"executorStoreId":store.store_id,
         "highestAcceptedEpoch":store.highest_epoch,"highestAdmittedOperationSeq":store.highest_seq,
         "capabilities":v3::CAPABILITIES}));
@@ -361,6 +377,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         }
     }
     let mut controllers = HashMap::<String, Controller>::new();
+    let mut finals = HashMap::<String, FinalRecord>::new();
     let mut current_connection = None;
     let mut offered_incarnation = 0;
     let mut incoming = VecDeque::<Control>::new();
@@ -393,7 +410,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
         }
         if current_connection.is_some_and(|id| active_connection.load(Ordering::Acquire) != id) {
-            orphan(&mut controllers, &retention_budget, &mut replays);
+            orphan(&mut controllers, &mut replays);
             current_connection = None;
             active = None;
             offered = None;
@@ -483,17 +500,15 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         let mut expiry_failed = false;
         for controller in controllers.values_mut() {
             if controller.close_deadline.is_none() && Instant::now() >= controller.lease_deadline {
-                if let Some(output) = controller
+                if let Some(mut output) = controller
                     .retention
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .retained
                     .take()
                 {
-                    retention_budget
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .release(&output);
+                    let mut budget = retention_budget.lock().unwrap_or_else(|e| e.into_inner());
+                    output.acknowledge(output.to, &mut budget);
                 }
                 if controller.started
                     && store
@@ -763,7 +778,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 && !(barrier_sent && offered.as_ref() == Some(&authority))
                             {
                                 invalid = true;
-                            } else if let Ok(inventory) = inventory(&store, &controllers) {
+                            } else if let Ok(inventory) = inventory(&store, &controllers, &finals) {
                                 if queue(
                                     &mut pending,
                                     &identity,
@@ -972,6 +987,8 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             creation_ticks,
                             incarnation,
                             new_lease_id,
+                            committed_high_water_byte,
+                            preserved_stream_generation_id,
                         } => {
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -1032,16 +1049,42 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 {
                                     invalid = reject_control(&mut pending, &identity, &execution)
                                         .is_err();
-                                } else if let Some(output) = state.retained.take() {
+                                } else if let Some(output) = state.retained.as_ref() {
                                     evidence
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner())
                                         .highest_seq = store.highest_seq;
+                                    // v4 verdict: continuity is preserved iff
+                                    // the executor still holds every byte the
+                                    // host has not durably committed (its
+                                    // floor covers the ledger high-water) and
+                                    // the generation identity matches. The
+                                    // replay range is identical either way;
+                                    // only generation continuity differs.
+                                    let preserved = output.from <= committed_high_water_byte
+                                        && controller.execution.stream_id.eq_ignore_ascii_case(
+                                            &preserved_stream_generation_id,
+                                        );
+                                    let replay_from = committed_high_water_byte.max(output.from);
+                                    // Copy the scalar retention positions up
+                                    // front so the state borrow can end before
+                                    // the orphan flags flip below.
+                                    let (retained_from, retained_to, disconnect_byte) =
+                                        (output.from, output.to, output.disconnect_byte);
                                     let dims = controller.dimensions.load(Ordering::Acquire);
                                     let mut reply = execution.clone();
                                     reply.lease_id = new_lease_id.clone();
+                                    // The echoed generation must agree with
+                                    // the verdict: preservation keeps the
+                                    // preserved generation, replacement uses
+                                    // the freshly minted candidate.
+                                    if preserved {
+                                        reply.stream_id = preserved_stream_generation_id.clone();
+                                    } else {
+                                        controller.execution.stream_id =
+                                            execution.stream_id.clone();
+                                    }
                                     controller.execution.lease_id = new_lease_id;
-                                    controller.execution.stream_id = execution.stream_id.clone();
                                     controller
                                         .stream_ids
                                         .insert(execution.stream_id.to_ascii_lowercase());
@@ -1050,16 +1093,19 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                         .store(connection, Ordering::Release);
                                     controller.lease_deadline =
                                         Instant::now() + Duration::from_secs(30);
-                                    controller.skip_before = Some(output.to);
+                                    controller.skip_before = Some(retained_to);
                                     controller.orphaned = false;
                                     state.orphaned = false;
                                     invalid = queue(&mut pending, &identity, "readopted", merge(reply.fields(), json!({
-                                        "retainedFromByte":output.from,"retainedToByte":output.to,
-                                        "disconnectByte":output.disconnect_byte,"highestInputSeq":controller.highest_input_seq(),
+                                        "retainedFromByte":retained_from,"retainedToByte":retained_to,
+                                        "disconnectByte":disconnect_byte,"replayFromByte":replay_from,
+                                        "continuity":if preserved { "preserved" } else { "replaced" },
+                                        "highestInputSeq":controller.highest_input_seq(),
                                         "cols":dims >> 16,"rows":dims & 0xffff}))).is_err();
                                     replays.push_back(Replay {
                                         execution: controller.execution.clone(),
-                                        output,
+                                        position: replay_from,
+                                        end: retained_to,
                                     });
                                 }
                             } else {
@@ -1117,6 +1163,93 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             } else {
                                 invalid =
                                     reject_control(&mut pending, &identity, &execution).is_err();
+                            }
+                        }
+                        Request::OutputAck {
+                            execution,
+                            committed_high_water_byte,
+                        } => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
+                            // Acknowledgements are loss-tolerant control flow:
+                            // stale generations, unknown executions, and
+                            // duplicates are expected noise and never errors.
+                            // Positions are execution-absolute, so a high-water
+                            // stays valid across lease and stream replacements.
+                            let key = execution.generation_id.to_ascii_lowercase();
+                            if let Some(controller) = controllers.get_mut(&key) {
+                                if !same_launch(&controller.execution, &execution) {
+                                    invalid = true;
+                                } else if controller.owner_connection.load(Ordering::Acquire)
+                                    == current_connection.unwrap_or(0)
+                                {
+                                    let mut state = controller
+                                        .retention
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if let Some(output) = state.retained.as_mut() {
+                                        let mut budget = retention_budget
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        output.acknowledge(committed_high_water_byte, &mut budget);
+                                    }
+                                }
+                            } else if let Some(record) = finals.get_mut(&key) {
+                                // Final records release exactly when their
+                                // acknowledgement covers the stream end: the
+                                // host provably holds every remaining byte.
+                                if !same_launch(&record.execution, &execution) {
+                                    invalid = true;
+                                } else {
+                                    let mut budget = retention_budget
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    record
+                                        .output
+                                        .acknowledge(committed_high_water_byte, &mut budget);
+                                    if record.output.acknowledged >= record.output.to {
+                                        finals.remove(&key);
+                                    }
+                                }
+                            }
+                        }
+                        Request::CollectFinal {
+                            execution,
+                            committed_high_water_byte,
+                        } => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
+                            // Final-record collection streams the retained tail
+                            // exactly like a re-adoption replay, but the source
+                            // is a finished execution's final record. Unknown
+                            // or already-released records are inert: the host
+                            // reconciles absence through the inventory.
+                            if let Some(record) =
+                                finals.get(&execution.generation_id.to_ascii_lowercase())
+                            {
+                                if !same_launch(&record.execution, &execution) {
+                                    invalid = true;
+                                } else {
+                                    let position =
+                                        committed_high_water_byte.max(record.output.from);
+                                    if position < record.output.to {
+                                        replays.push_back(Replay {
+                                            execution: record.execution.clone(),
+                                            position,
+                                            end: record.output.to,
+                                        });
+                                    }
+                                }
                             }
                         }
                         Request::Action { execution, action } => {
@@ -1255,14 +1388,37 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             let Some(mut replay) = replays.pop_front() else {
                 break;
             };
-            if replay.output.from == replay.output.to {
-                retention_budget
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .release(&replay.output);
+            // Replay copies out of the source retention; bytes stay
+            // retained until the host acknowledges them, so a second
+            // collection before acknowledgement replays the same range.
+            // Live executions serve from controller retention; finished
+            // executions serve from their final record.
+            if replay.position >= replay.end {
+                // Snapshot fully replayed; output past the end flows live.
                 continue;
             }
-            let (from, data) = replay.output.take_chunk(48 * 1024);
+            let limit = (replay.end - replay.position).min(48 * 1024) as usize;
+            let key = replay.execution.generation_id.to_ascii_lowercase();
+            let chunk = if let Some(controller) = controllers.get(&key) {
+                let state = controller.retention.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .retained
+                    .as_ref()
+                    .map(|output| output.copy_chunk(replay.position, limit))
+            } else {
+                finals
+                    .get(&key)
+                    .map(|record| record.output.copy_chunk(replay.position, limit))
+            };
+            let Some((from, data)) = chunk else {
+                continue;
+            };
+            if data.is_empty() {
+                // Retention below the snapshot end was acknowledged away
+                // mid-replay: nothing more is owed for this range.
+                continue;
+            }
+            replay.position = from + data.len() as u64;
             if queue(&mut pending, &identity, "output", merge(replay.execution.fields(),
                 json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() {
                 fatal = true;
@@ -1420,17 +1576,30 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 local_unresolved.insert(id.clone());
             }
             let suppress = ending || active.is_none() || controller.orphaned;
-            if let Some(output) = controller
+            if let Some(mut output) = controller
                 .retention
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retained
                 .take()
             {
-                retention_budget
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .release(&output);
+                // Exited executions keep unacknowledged output as a final
+                // record (decision 7): the host collects the tail through
+                // collect-final and the record releases only when its
+                // acknowledgement covers the stream end. Fully acknowledged
+                // output has nothing left to preserve.
+                if output.len() > 0 && !ending {
+                    finals.insert(
+                        id.clone(),
+                        FinalRecord {
+                            execution: controller.execution.clone(),
+                            output,
+                        },
+                    );
+                } else {
+                    let mut budget = retention_budget.lock().unwrap_or_else(|e| e.into_inner());
+                    output.acknowledge(output.to, &mut budget);
+                }
             }
             if finish_execution(
                 &store,
@@ -1471,7 +1640,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 fatal = true;
                 ending = true;
                 deadline = Some(Instant::now() + DRAIN_LIMIT);
-            } else if let Ok(inventory) = inventory(&store, &controllers) {
+            } else if let Ok(inventory) = inventory(&store, &controllers, &finals) {
                 if queue(
                     &mut pending,
                     &identity,

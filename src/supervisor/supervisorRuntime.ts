@@ -1360,6 +1360,18 @@ export class SupervisorRuntime {
     void this.disposeAsync();
   }
 
+  /**
+   * Forward one durable write-back acknowledgement toward the executor.
+   * Loss-tolerant by contract — see execd-r5-protocol.md decision 3.
+   */
+  acknowledgeExecutionOutput(executionGenerationId: string, committedHighWaterByte: number): void {
+    try {
+      this.executorService.sendOutputAck(executionGenerationId, committedHighWaterByte);
+    } catch {
+      // A dropped acknowledgement permits retransmission, never release.
+    }
+  }
+
   async executionAuthority(input: unknown): Promise<unknown> {
     const parsed = execdControlRequestSchema.safeParse(input);
     if (!parsed.success) throw new Error("Invalid executor authority request version or shape.");
@@ -1464,6 +1476,35 @@ export class SupervisorRuntime {
         } catch {
           this.executorService.fail(new Error("Recovered terminal session could not be attached."));
           throw new Error("Recovered terminal session could not be attached.");
+        }
+      }
+      case "collect-final": {
+        const execution = {
+          operationId: request.operationId,
+          operationSeq: request.operationSeq,
+          executionGenerationId: request.executionGenerationId,
+          leaseId: request.leaseId,
+          scopeKey: request.session.threadId,
+        };
+        try {
+          const collector = this.executorService.collectFinal({
+            execution,
+            streamGenerationId: request.streamGenerationId,
+            startByte: request.committedHighWaterByte,
+            finalToByte: request.finalToByte,
+            exitCode: request.exitCode,
+          });
+          this.threadSessionManager.attachRecoveredExecution(
+            request.session,
+            collector,
+            execution,
+            request.streamGenerationId,
+          );
+          this.executorService.beginCollectFinal(collector);
+          return { version: EXECD_CONTROL_VERSION, collected: true };
+        } catch {
+          this.executorService.fail(new Error("Recovered final output could not be collected."));
+          throw new Error("Recovered final output could not be collected.");
         }
       }
     }

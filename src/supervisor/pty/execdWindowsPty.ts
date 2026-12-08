@@ -20,6 +20,11 @@ import {
   type ManagedPtyCustody,
 } from "./managedPty";
 import type { ExecdExecutorService } from "./execdExecutorService";
+import {
+  scanUtf8CommitHighWater,
+  utf8ScanInitialState,
+  type Utf8ScanState,
+} from "./utf8StreamBoundary";
 
 type ExecutionReply = Extract<ExecdServiceReply, { executionGenerationId: string }>;
 type Readopted = Extract<ExecdServiceReply, { type: "readopted" }>;
@@ -51,6 +56,13 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   private inputInFlight = false;
   private inputSeq = 0;
   private outputCursor = 0;
+  // Ephemeral UTF-8 commit scanning mirrors this instance's decoder exactly:
+  // both start empty and consume the same verified contiguous byte frames, so
+  // the scan's clean positions are precisely the decoder-empty boundaries the
+  // durable stream ledger may commit. Never persisted — re-adoption restarts
+  // both at the replay boundary, which is clean by construction.
+  private readonly scanState: Utf8ScanState = utf8ScanInitialState();
+  private commitHighWaterByte = 0;
   private columns: number;
   private lines: number;
   private flowControl: boolean;
@@ -141,7 +153,14 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       this.columns = adoption.result.cols;
       this.lines = adoption.result.rows;
       this.inputSeq = adoption.result.highestInputSeq;
-      this.outputCursor = adoption.result.retainedFromByte;
+      // The executor's own replay start is authoritative for every version:
+      // v4 executors replay exactly [H, T) at the host's ledger high-water,
+      // while older executors report their full retained range here. Bytes
+      // below this position are never retransmitted precisely because they
+      // are already durable, so it is the correct initial scan floor for
+      // commit metadata as well as the expected position of the first frame.
+      this.outputCursor = adoption.result.replayFromByte;
+      this.commitHighWaterByte = adoption.result.replayFromByte;
       this.readyResult.resolve();
     } else queueMicrotask(() => this.initialize());
   }
@@ -160,6 +179,28 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   }
   get exitConfirmed(): boolean {
     return this.confirmed;
+  }
+  /**
+   * Stream-authority commit position for durable write-back. Exact when read
+   * synchronously inside an onData listener: the scan runs before the decode
+   * in the same frame processing, so the returned high-water is precisely the
+   * byte position through which the emitted text is durably decodable. See
+   * execd-r5-protocol.md decision 6.
+   */
+  streamCommit(): {
+    executionGenerationId: string;
+    streamGenerationId: string;
+    scopeKey: string;
+    rootId: string;
+    highWaterByte: number;
+  } {
+    return {
+      executionGenerationId: this.execution.executionGenerationId,
+      streamGenerationId: this.service.streamGeneration(this.execution),
+      scopeKey: this.execution.scopeKey,
+      rootId: this.authority.rootId,
+      highWaterByte: this.commitHighWaterByte,
+    };
   }
   get handleFlowControl(): boolean {
     return this.flowControl;
@@ -389,6 +430,8 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
         )
           return this.service.fail(new Error("Windows PTY executor output cursor differs."));
         this.outputCursor = frame.toByte;
+        const cleanPosition = scanUtf8CommitHighWater(bytes, frame.fromByte, this.scanState);
+        if (cleanPosition !== -1) this.commitHighWaterByte = cleanPosition;
         const decoded = this.decoder.write(bytes);
         if (decoded) for (const listener of this.dataListeners) listener(decoded);
         return;
@@ -400,7 +443,14 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
         this.closeRequested = true;
         this.exitCode = frame.exitCode;
         const tail = this.decoder.end();
-        if (tail) for (const listener of this.dataListeners) listener(tail);
+        // End-of-stream is itself a commit boundary: the flush resolves every
+        // held byte permanently, so the full stream length becomes durable the
+        // moment the tail persists.
+        if (tail) {
+          this.commitHighWaterByte = this.outputCursor;
+          this.scanState.needed = 0;
+          for (const listener of this.dataListeners) listener(tail);
+        }
         this.pendingInput.length = 0;
         this.discardControls();
         this.armRetirementTimeout();
@@ -476,4 +526,16 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       this.exitListeners.clear();
     }
   }
+}
+
+/**
+ * Read the stream-commit authority of a pty when it is executor-backed.
+ * Exact only inside a synchronous onData listener callback; see execd-r5.
+ */
+export function execdStreamCommitOf(
+  pty: object,
+): ReturnType<ExecdWindowsPty["streamCommit"]> | undefined {
+  const candidate = (pty as { streamCommit?: unknown }).streamCommit;
+  if (typeof candidate !== "function") return undefined;
+  return (candidate as ExecdWindowsPty["streamCommit"]).call(pty);
 }

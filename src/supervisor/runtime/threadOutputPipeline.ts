@@ -6,6 +6,7 @@ import { knownTerminalColumns } from "@/shared/terminalColumnHistory";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
 import { isThreadConfigEqual, isThreadTurnActive } from "@/shared/contracts";
 import type { TerminalStatusHint } from "../agents/base";
+import { execdStreamCommitOf } from "../pty/execdWindowsPty";
 import { BufferedLogWriter } from "./bufferedLogWriter";
 import type {
   SessionRuntime,
@@ -368,6 +369,12 @@ export class ThreadOutputPipeline {
       this.options.logWriter.append(this.options.resolveLogPath(session.threadId), data);
     }
 
+    // Executor-backed streams carry their durable commit position with the
+    // chunk. Synchronous emission order makes the read exact: the scan runs
+    // before decode in the same frame processing, so this position is the
+    // byte boundary through which the chunk's text is durably decodable.
+    const streamCommit = session.pty ? execdStreamCommitOf(session.pty) : undefined;
+
     this.options.emit({
       type: "thread-output",
       threadId: session.threadId,
@@ -375,6 +382,7 @@ export class ThreadOutputPipeline {
       outputLength: session.outputLength,
       terminalInstanceId: session.instanceId,
       ...(columns !== null ? { terminalColumns: columns } : {}),
+      ...(streamCommit ? { streamCommit } : {}),
     });
 
     const ptyCarryIn = session.ptyOscCarry;

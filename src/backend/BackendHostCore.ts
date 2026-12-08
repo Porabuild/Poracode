@@ -75,6 +75,8 @@ import {
 } from "@/host/remote/server/runtimePersistence";
 import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
 import { dbGetThreadTerminalScrollbackRecord } from "@/host/db/terminalScrollback";
+import { getSqlite } from "@/host/db/connection";
+import { terminalStreamLedgerStore } from "@/host/db/terminalStreamLedgerStore";
 import { RuntimeUsageRecorder } from "@/host/profile/runtimeUsageRecorder";
 import { HostPersistenceProducerControl } from "@/backend/hostPersistenceProducerControl";
 import { HostCanonicalAdmissionControl } from "@/backend/HostCanonicalAdmissionControl";
@@ -321,6 +323,16 @@ export class BackendHostCore {
 
       this.terminalScrollbackPersistence = new TerminalScrollbackPersistence({
         onOverflow: (threadIds) => options.onSupervisorOutputShed?.(threadIds),
+        // Lazy client reference: the persistence service is constructed before
+        // the supervisor client, but commits only exist after both are live.
+        // The acknowledgement is loss-tolerant by design (execd-r5 decision 3).
+        onStreamCommitted: (_threadId, commit) => {
+          this.supervisorClient?.sendExecdOutputAck({
+            executionGenerationId: commit.executionGenerationId,
+            streamGenerationId: commit.streamGenerationId,
+            committedHighWaterByte: commit.highWaterByte,
+          });
+        },
       });
       this.runtimeUsageRecorder = new RuntimeUsageRecorder({
         getThread: dbGetThread,
@@ -380,6 +392,20 @@ export class BackendHostCore {
             scopes,
           ))
             options.onEvent(event);
+        },
+        // Durable write-back truth for re-adoption. recoverExecutorSession's
+        // scrollback flush runs first in the re-adoption sequence, so pending
+        // batches are already committed (with their ledger rows) when this
+        // read happens; anything still uncommitted is correctly replayed.
+        readStreamHighWater: (executionGenerationId) => {
+          if (!this.databaseOpen) return undefined;
+          const row =
+            terminalStreamLedgerStore(getSqlite()).readLatestByExecution(executionGenerationId);
+          if (!row) return undefined;
+          return {
+            highWaterByte: row.committedHighWaterByte,
+            streamGenerationId: row.streamGenerationId,
+          };
         },
         // B1 pre-launch bridge: every host launch funnels through
         // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and

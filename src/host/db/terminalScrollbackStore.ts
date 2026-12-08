@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { terminalStreamLedgerStore } from "./terminalStreamLedgerStore";
 import {
   MAX_TERMINAL_GENERATION_BOUNDARIES,
   appendTerminalGenerationBoundary,
@@ -16,6 +17,13 @@ export const MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS = 200_000;
 /** Matches schema 52's CHECK constraint. Never rewrite more than one small tail. */
 export const TERMINAL_SCROLLBACK_CHUNK_CHARS = 8192;
 type SqliteDatabase = InstanceType<typeof Database>;
+export interface StreamCommitRef {
+  executionGenerationId: string;
+  streamGenerationId: string;
+  scopeKey: string;
+  rootId: string;
+  highWaterByte: number;
+}
 interface ScrollbackRow {
   transcript: string;
   output_length: number;
@@ -123,6 +131,7 @@ function sanitizeColumnChanges(
 }
 
 function createStore(sqlite: SqliteDatabase) {
+  const ledger = terminalStreamLedgerStore(sqlite);
   const read =
     sqlite.prepare(`SELECT transcript, output_length, chunked, stored_chars, next_seq, column_changes, generation_boundaries
     FROM thread_terminal_scrollback WHERE thread_id = ?`);
@@ -157,6 +166,7 @@ function createStore(sqlite: SqliteDatabase) {
     data: string,
     outputLength: number,
     incomingColumns: TerminalColumnChange[] = [],
+    streamCommit?: StreamCommitRef,
   ): void {
     const previous = read.get(threadId) as ScrollbackRow | undefined;
     if (!previous && !threadExists.get(threadId)) return;
@@ -271,6 +281,19 @@ function createStore(sqlite: SqliteDatabase) {
       boundaries.length ? JSON.stringify(boundaries) : null,
       threadId,
     );
+    // Same-transaction durable write-back commit: the ledger row lands with
+    // the scrollback append or not at all, so it can never claim bytes whose
+    // text this transaction did not persist (execd-r5 decision 5).
+    if (streamCommit) {
+      ledger.commitHighWater({
+        executionGenerationId: streamCommit.executionGenerationId,
+        streamGenerationId: streamCommit.streamGenerationId,
+        scopeKey: streamCommit.scopeKey,
+        rootId: streamCommit.rootId,
+        committedHighWaterByte: streamCommit.highWaterByte,
+        committedAt: new Date().toISOString(),
+      });
+    }
   }
 
   const append = sqlite.transaction(appendOutput);
@@ -296,7 +319,8 @@ function createStore(sqlite: SqliteDatabase) {
       data: string,
       outputLength: number,
       columns?: TerminalColumnChange[],
-    ) => append.immediate(threadId, data, outputLength, columns),
+      streamCommit?: StreamCommitRef,
+    ) => append.immediate(threadId, data, outputLength, columns, streamCommit),
     markBoundary: (threadId: string, boundary: TerminalGenerationBoundary) =>
       markBoundary.immediate(threadId, boundary),
     read: (threadId: string) => {

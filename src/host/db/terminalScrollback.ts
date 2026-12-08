@@ -3,6 +3,7 @@ import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
 import { getSqlite } from "./connection";
 import { withRuntimeBusyTimeout } from "./runtimeBusyTimeout";
 import { terminalScrollbackStore } from "./terminalScrollbackStore";
+import type { StreamCommitRef } from "./terminalScrollbackStore";
 export { MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS } from "./terminalScrollbackStore";
 
 export function dbGetThreadTerminalScrollback(threadId: string): string {
@@ -47,10 +48,17 @@ export function dbAppendThreadTerminalOutput(
   data: string,
   outputLength: number,
   columnChanges?: TerminalColumnChange[],
+  streamCommit?: StreamCommitRef,
 ): void {
   if (!data) return;
   withRuntimeBusyTimeout(() =>
-    terminalScrollbackStore(getSqlite()).append(threadId, data, outputLength, columnChanges),
+    terminalScrollbackStore(getSqlite()).append(
+      threadId,
+      data,
+      outputLength,
+      columnChanges,
+      streamCommit,
+    ),
   );
 }
 

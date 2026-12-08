@@ -248,6 +248,15 @@ export interface SupervisorClientOptions {
   prepareWorkspaceLaunch?(payload: StartThreadPayload): WorkspaceLaunchSelection | undefined;
   /** Reconstruct only persisted, non-secret thread metadata for executor reattachment. */
   recoverExecutorSession?(threadId: string): ExecdRecoverySession | undefined;
+  /**
+   * Durable write-back truth for re-adoption (execd v4): the stream ledger's
+   * latest committed high-water and generation for one execution. Undefined
+   * means nothing durable is known — re-adoption must force replacement per
+   * the decision matrix ("a missing row never means continuity").
+   */
+  readStreamHighWater?(
+    executionGenerationId: string,
+  ): { highWaterByte: number; streamGenerationId: string } | undefined;
   assignPid?(pid: number): Promise<void>;
   reportError?(error: unknown, tags?: PoracodeDiagnosticTags): void;
   onEvent(event: SupervisorEvent, custody?: TrustedRuntimePayloadAdmission): void;
@@ -897,6 +906,26 @@ export class SupervisorClient {
     this.ackScheduled.unref?.();
   }
 
+  /**
+   * Forward one durable write-back acknowledgement toward the executor
+   * (execd v4). Fire-and-forget control-plane traffic: loss permits
+   * retransmission, never release, and acks must flow while output is
+   * backpressured. Host-side ledger commits are monotone per generation, so
+   * no coalescing is required for correctness.
+   */
+  sendExecdOutputAck(commit: {
+    executionGenerationId: string;
+    streamGenerationId: string;
+    committedHighWaterByte: number;
+  }): void {
+    this.sendFlowControl({
+      control: "execd-output-ack",
+      executionGenerationId: commit.executionGenerationId,
+      streamGenerationId: commit.streamGenerationId,
+      committedHighWaterByte: commit.committedHighWaterByte,
+    });
+  }
+
   /** Flow-control vocabulary advertised by the current child (tests/diagnostics). */
   sendCanonicalAdmissionControl(control: CanonicalAdmissionControl): void {
     if (
@@ -1290,6 +1319,42 @@ export class SupervisorClient {
         controllerIncarnation: incarnation,
       });
       for (const item of barrier.items) {
+        // The executor completes exit-driven retirement internally but keeps
+        // the unacknowledged tail under acknowledgement discipline, so the
+        // final range — not an "exited" inventory state — identifies a
+        // collectable record. A missing exit code cannot be fabricated into a
+        // collect-final request and is reconciled through the inventory.
+        if (item.finalFromByte !== null && item.finalToByte !== null && item.exitCode !== null) {
+          const highWater = this.options.readStreamHighWater?.(item.executionGenerationId);
+          const committedHighWaterByte = Math.max(
+            highWater?.highWaterByte ?? 0,
+            item.finalFromByte,
+          );
+          if (committedHighWaterByte < item.finalToByte) {
+            const session = this.options.recoverExecutorSession?.(item.scopeKey);
+            if (session) {
+              const collectRequest = {
+                version: EXECD_CONTROL_VERSION,
+                action: "collect-final" as const,
+                executionGenerationId: item.executionGenerationId,
+                operationId: item.operationId,
+                operationSeq: item.operationSeq,
+                leaseId: item.leaseId,
+                // same_launch ignores lease and stream generation, so a missing
+                // ledger row can safely mint a fresh stream generation here.
+                streamGenerationId: highWater?.streamGenerationId ?? randomUUID(),
+                committedHighWaterByte,
+                finalToByte: item.finalToByte,
+                exitCode: item.exitCode,
+                session,
+              };
+              const collected = await request(collectRequest);
+              if (!("collected" in collected))
+                throw new Error("Executor final-record collection was not acknowledged.");
+            }
+          }
+          continue;
+        }
         if (
           item.state !== "orphaned" ||
           !item.remainingLeaseMs ||
@@ -1338,6 +1403,12 @@ export class SupervisorClient {
         const operationId = randomUUID(),
           newLeaseId = randomUUID(),
           streamGenerationId = randomUUID();
+        // Durable write-back truth drives the re-adoption contract: the
+        // executor replays exactly [H, T) and preserves the stream generation
+        // iff its retained range still covers H and the generation matches.
+        // A missing ledger row never means continuity — the random fallback
+        // can never match, forcing replacement with a full honest replay.
+        const highWater = this.options.readStreamHighWater?.(item.executionGenerationId);
         const details = {
           executorInstanceId: ready.executorInstanceId,
           executorStoreId: ready.executorStoreId,
@@ -1346,6 +1417,8 @@ export class SupervisorClient {
           incarnation,
           newLeaseId,
           streamGenerationId,
+          committedHighWaterByte: highWater?.highWaterByte ?? 0,
+          preservedStreamGenerationId: highWater?.streamGenerationId ?? randomUUID(),
         };
         journal.prepareReAdoption({
           operationId,
@@ -1382,9 +1455,17 @@ export class SupervisorClient {
             adoption.readopted.operationId !== operationId ||
             adoption.readopted.operationSeq !== dispatched.operation.operationSeq ||
             adoption.readopted.executionGenerationId !== item.executionGenerationId ||
-            adoption.readopted.leaseId !== newLeaseId ||
-            adoption.readopted.streamGenerationId !== streamGenerationId
+            adoption.readopted.leaseId !== newLeaseId
           )
+            throw new Error("Executor re-adoption acknowledgement differs.");
+          // The generation in effect must agree with the continuity verdict:
+          // preservation keeps the ledger generation, replacement uses the
+          // freshly minted candidate from the request.
+          const generationInEffectMatches =
+            adoption.readopted.continuity === "preserved"
+              ? adoption.readopted.streamGenerationId === details.preservedStreamGenerationId
+              : adoption.readopted.streamGenerationId === streamGenerationId;
+          if (!generationInEffectMatches)
             throw new Error("Executor re-adoption acknowledgement differs.");
           journal.completeReAdoption(operationId, {
             ...authority,

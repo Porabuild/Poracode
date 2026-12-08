@@ -17,6 +17,10 @@ import {
 } from "@/shared/contracts/execd";
 import { ptyBootstrapEnvironment } from "./windowsPtyJob";
 import { ExecdWindowsPty } from "./execdWindowsPty";
+import {
+  ExecdFinalRecordCollector,
+  type FinalRecordCollectorInput,
+} from "./execdFinalRecordCollector";
 import type { ControlledPtyExecution } from "./managedPty";
 
 type Ready = Extract<ExecdServiceReply, { type: "service-ready" }>;
@@ -56,6 +60,7 @@ export class ExecdExecutorService {
   private stopped = Promise.withResolvers<number | null>();
   private readonly children = new Map<string, ExecdWindowsPty>();
   private readonly streams = new Map<string, string>();
+  private readonly executions = new Map<string, ControlledPtyExecution>();
   private readonly pendingAdoptions = new Map<
     string,
     {
@@ -65,6 +70,7 @@ export class ExecdExecutorService {
       result?: Readopted | undefined;
     }
   >();
+  private readonly collectors = new Map<string, ExecdFinalRecordCollector>();
   private barrier: Barrier | undefined;
   private child: ChildProcessWithoutNullStreams | undefined;
   private socket: Socket | undefined;
@@ -502,6 +508,7 @@ export class ExecdExecutorService {
     if (!this.authority || !this.pendingAdoptions.has(execution.executionGenerationId))
       throw new Error("Executor re-adoption is unavailable.");
     this.streams.set(execution.executionGenerationId, result.streamGenerationId);
+    this.executions.set(execution.executionGenerationId, execution);
     const pty = new ExecdWindowsPty(command, [], options, this, execution, this.authority, {
       result,
       pid,
@@ -530,6 +537,7 @@ export class ExecdExecutorService {
     if (this.children.has(execution.executionGenerationId))
       throw new Error("Executor generation is already in use.");
     this.streams.set(execution.executionGenerationId, randomUUID());
+    this.executions.set(execution.executionGenerationId, execution);
     const pty = new ExecdWindowsPty(command, args, options, this, execution, this.authority);
     this.children.set(execution.executionGenerationId, pty);
     return pty;
@@ -539,6 +547,92 @@ export class ExecdExecutorService {
     const stream = this.streams.get(execution.executionGenerationId);
     if (!stream) throw new Error("Executor stream generation is unavailable.");
     return stream;
+  }
+
+  /**
+   * Forward one durable stream write-back acknowledgement to the executor.
+   * Loss-tolerant by contract: when the execution is gone, the authority is
+   * closed, or the send fails, the ack drops silently — the executor only
+   * ever retransmits, never wrongly releases. Byte positions are execution-
+   * absolute and monotone across stream generations, so no generation
+   * fencing is needed here.
+   */
+  sendOutputAck(executionGenerationId: string, committedHighWaterByte: number): void {
+    const execution = this.executions.get(executionGenerationId);
+    if (!execution || !this.authority || this.failure || this.stopping) return;
+    const send = () => {
+      try {
+        return this.sendExecution(execution, {
+          type: "output-ack",
+          committedHighWaterByte,
+        });
+      } catch {
+        return true;
+      }
+    };
+    if (!send()) this.waitForControl(send);
+  }
+
+  /**
+   * Frame a collect-final request from supplied action parameters. Dead
+   * executions have no live entry in `executions`, so identity is explicit
+   * here rather than derived from the map. The executor checks `same_launch`
+   * (operation id/seq and generation), so the lease and stream generation
+   * fields need not match the retired execution and are carried only to
+   * satisfy the wire contract.
+   */
+  sendCollectFinal(
+    execution: ControlledPtyExecution,
+    streamGenerationId: string,
+    committedHighWaterByte: number,
+  ): boolean {
+    if (!this.authority || this.failure || this.stopping)
+      throw new Error("Executor authority is not open.");
+    return this.send({
+      operationId: execution.operationId,
+      operationSeq: execution.operationSeq,
+      executionGenerationId: execution.executionGenerationId,
+      leaseId: execution.leaseId,
+      streamGenerationId,
+      type: "collect-final",
+      committedHighWaterByte,
+    });
+  }
+
+  collectFinal(input: Omit<FinalRecordCollectorInput, "rootId">): ExecdFinalRecordCollector {
+    if (!this.authority || this.failure || this.stopping)
+      throw new Error("Executor authority is not open.");
+    const generationId = input.execution.executionGenerationId;
+    const existing = this.collectors.get(generationId);
+    if (existing) return existing;
+    // Keep the identity addressable by the existing output-ack path: acks may
+    // arrive after the collector retires, and they must still release the
+    // executor's final record. The entry is small and keyed by the unique
+    // execution generation.
+    this.streams.set(generationId, input.streamGenerationId);
+    this.executions.set(generationId, input.execution);
+    const collector = new ExecdFinalRecordCollector(this, {
+      ...input,
+      rootId: this.authority.rootId,
+    });
+    this.collectors.set(generationId, collector);
+    return collector;
+  }
+
+  /** Request the executor replay only after the collector is bound to its thread. */
+  beginCollectFinal(collector: ExecdFinalRecordCollector): void {
+    if (!this.authority || this.failure || this.stopping)
+      throw new Error("Executor authority is not open.");
+    if (collector.started) return;
+    collector.started = true;
+    const { execution, streamGenerationId, startByte } = collector.input;
+    const send = () => this.sendCollectFinal(execution, streamGenerationId, startByte);
+    if (!send()) this.waitForControl(send);
+  }
+
+  forgetCollector(executionGenerationId: string, collector: ExecdFinalRecordCollector): void {
+    if (this.collectors.get(executionGenerationId) === collector)
+      this.collectors.delete(executionGenerationId);
   }
 
   sendExecution(
@@ -583,6 +677,7 @@ export class ExecdExecutorService {
     if (this.children.get(execution.executionGenerationId) === pty) {
       this.children.delete(execution.executionGenerationId);
       this.streams.delete(execution.executionGenerationId);
+      this.executions.delete(execution.executionGenerationId);
     }
   }
 
@@ -743,6 +838,11 @@ export class ExecdExecutorService {
         pending.frames.push(frame);
         return;
       }
+      const collector = this.collectors.get(frame.executionGenerationId);
+      if (collector) {
+        if (collector.matches(frame)) collector.receive(frame);
+        return;
+      }
       const pty = this.children.get(frame.executionGenerationId);
       // Old-lease frames may race a rotation; they cannot affect another execution.
       if (pty?.matches(frame)) pty.receive(frame);
@@ -768,6 +868,7 @@ export class ExecdExecutorService {
     this.ready.reject(error);
     this.pending?.reject(error);
     for (const pty of this.children.values()) pty.serviceFailed(error);
+    for (const collector of [...this.collectors.values()]) void collector.close();
     this.socket?.destroy();
     if (this.child && !this.childClosed && !this.readyFrame) this.child.kill();
     if (notify) this.onConnectionLost?.();

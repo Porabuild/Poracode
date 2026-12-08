@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub mod v3;
 
-pub const PROTOCOL_VERSION: u64 = 3;
+pub const PROTOCOL_VERSION: u64 = 4;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug)]
@@ -111,8 +111,18 @@ pub enum Request {
         creation_ticks: String,
         incarnation: u64,
         new_lease_id: String,
+        committed_high_water_byte: u64,
+        preserved_stream_generation_id: String,
     },
     Renew(Execution),
+    OutputAck {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
+    CollectFinal {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
     Action {
         execution: Execution,
         action: Action,
@@ -145,6 +155,8 @@ impl From<v3::Request> for Request {
                 creation_ticks,
                 incarnation,
                 new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
             } => Self::Readopt {
                 authority,
                 execution,
@@ -154,8 +166,24 @@ impl From<v3::Request> for Request {
                 creation_ticks,
                 incarnation,
                 new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
             },
             v3::Request::Renew(execution) => Self::Renew(execution),
+            v3::Request::OutputAck {
+                execution,
+                committed_high_water_byte,
+            } => Self::OutputAck {
+                execution,
+                committed_high_water_byte,
+            },
+            v3::Request::CollectFinal {
+                execution,
+                committed_high_water_byte,
+            } => Self::CollectFinal {
+                execution,
+                committed_high_water_byte,
+            },
             v3::Request::Action { execution, action } => Self::Action { execution, action },
         }
     }
@@ -234,6 +262,11 @@ fn take_number(fields: &mut Map<String, Value>, key: &str) -> Result<u64, ()> {
 fn positive(fields: &mut Map<String, Value>, key: &str) -> Result<u64, ()> {
     take_number(fields, key).and_then(|v| if v > 0 { Ok(v) } else { Err(()) })
 }
+/// Byte positions and high-waters are zero-based: zero is the valid initial
+/// value, unlike the strictly-positive sequence and epoch numbers.
+fn cursor(fields: &mut Map<String, Value>, key: &str) -> Result<u64, ()> {
+    take_number(fields, key)
+}
 fn uuid(fields: &mut Map<String, Value>, key: &str) -> Result<String, ()> {
     let value = take_string(fields, key)?;
     if is_uuid(&value) { Ok(value) } else { Err(()) }
@@ -292,7 +325,7 @@ mod tests {
     #[test]
     fn strict_v3_envelopes_and_nested_duplicates() {
         let root = "3b241101-e2bb-4255-8caf-4136c566a962";
-        let frame = json!({"v":3,"rootId":root,"type":"open","rootEpoch":1,
+        let frame = json!({"v":4,"rootId":root,"type":"open","rootEpoch":1,
             "authorityInstanceId":"3b241101-e2bb-4255-8caf-4136c566a963"});
         assert!(v3::parse(frame.to_string().as_bytes(), root).is_ok());
         let legacy = format!(
@@ -302,7 +335,7 @@ mod tests {
         );
         assert!(v3::parse(legacy.as_bytes(), root).is_err());
         let duplicate =
-            format!(r#"{{"v":3,"rootId":"{root}","type":"start","env":{{"x":"a","x":"b"}}}}"#);
+            format!(r#"{{"v":4,"rootId":"{root}","type":"start","env":{{"x":"a","x":"b"}}}}"#);
         assert!(v3::parse(duplicate.as_bytes(), root).is_err());
     }
     #[test]

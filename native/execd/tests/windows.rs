@@ -97,7 +97,23 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 fn envelope(kind: &str, body: Value) -> Value {
-    merge(json!({"v":3,"rootId":ROOT,"type":kind}), body)
+    merge(json!({"v":4,"rootId":ROOT,"type":kind}), body)
+}
+/// Final-record byte ranges are volatile runtime state: they appear when an
+/// execution retires with unacknowledged output (the harness never acks) and
+/// release as collection completes, so custody-fencing comparisons exclude
+/// them exactly like timing-volatile lease evidence.
+fn without_final_ranges(items: &Value) -> Value {
+    let mut items = items.clone();
+    if let Some(array) = items.as_array_mut() {
+        for item in array {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("finalFromByte".into(), Value::Null);
+                object.insert("finalToByte".into(), Value::Null);
+            }
+        }
+    }
+    items
 }
 fn environment() -> std::collections::BTreeMap<String, String> {
     let mut env: std::collections::BTreeMap<_, _> = [
@@ -188,7 +204,7 @@ fn spawn_provisioned(dir: &Dir, mode: &str) -> (Child, Value, String, String) {
         bootstrap,
         "{}",
         json!({"rootId":ROOT,"executorInstanceId":instance,
-        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":3,"storeMode":mode})
+        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":4,"storeMode":mode})
     )
     .unwrap();
     bootstrap.flush().unwrap();
@@ -270,7 +286,7 @@ fn connect_custom(
         transcript.push(0);
     }
     writeln!(pipe, "{}", json!({"type":"connect","rootId":ROOT,"executorInstanceId":instance,
-        "protocolVersion":3,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
+        "protocolVersion":4,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
         "incarnation":incarnation,"clientProof":hex(&hmac_key(key, &transcript))})).unwrap();
     pipe.flush().unwrap();
     let mut line = String::new();
@@ -438,8 +454,8 @@ impl Service {
     fn new(dir: &Dir, mode: &str) -> Self {
         let (child, ready, endpoint, instance) = spawn_provisioned(dir, mode);
         assert_eq!(ready["type"], "service-ready");
-        assert_eq!(ready["protocolVersion"], 3);
-        assert_eq!(ready["executorVersion"], "0.3.0");
+        assert_eq!(ready["protocolVersion"], 4);
+        assert_eq!(ready["executorVersion"], "0.4.0");
         assert_eq!(
             ready["capabilities"],
             json!([
@@ -450,7 +466,8 @@ impl Service {
                 "named-pipe-custody-v1",
                 "mutual-hmac-v1",
                 "lease-renewal-v1",
-                "execution-readoption-v1"
+                "execution-readoption-v1",
+                "stream-writeback-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -549,7 +566,7 @@ impl Service {
             .recv_timeout(Duration::from_secs(12))
             .expect("frame deadline");
         if frame["type"] != "connect-reject" {
-            assert_eq!(frame["v"], 3);
+            assert_eq!(frame["v"], 4);
             assert_eq!(frame["rootId"], ROOT);
         }
         frame
@@ -2415,7 +2432,8 @@ fn readoption_rotates_the_lease_and_replays_only_retained_bytes() {
             "leaseId":execution["leaseId"],"streamGenerationId":new_stream,
             "executorInstanceId":service.instance,"executorStoreId":service.store_id,
             "pid":started["pid"],"creationTicks":started["creationTicks"],
-            "incarnation":service.incarnation,"newLeaseId":new_lease
+            "incarnation":service.incarnation,"newLeaseId":new_lease,
+            "committedHighWaterByte":0,"preservedStreamGenerationId":Uuid::new_v4().to_string()
         }),
     );
     service.send("readopt", request);
@@ -2468,8 +2486,179 @@ fn readoption_rotates_the_lease_and_replays_only_retained_bytes() {
     );
     let from = reply["retainedFromByte"].as_u64().unwrap();
     let to = reply["retainedToByte"].as_u64().unwrap();
-    assert!(reply["disconnectByte"].as_u64().unwrap() <= from && from <= to);
+    // v4: retention is continuous from byte zero, so the floor precedes the
+    // disconnect byte and a zero high-water replays the entire stream —
+    // including output the previous connection consumed live but never
+    // acknowledged. A random preservation candidate forces replacement.
+    assert_eq!(reply["continuity"], "replaced");
+    assert_eq!(reply["replayFromByte"], 0);
+    assert!(from <= reply["disconnectByte"].as_u64().unwrap() && from <= to);
     assert_eq!(to - from, replay.len() as u64);
+    let replayed = String::from_utf8_lossy(&replay);
+    assert!(replayed.contains("BEFORE") && replayed.contains("AFTER"));
+    service.shutdown();
+}
+
+#[test]
+fn readoption_preserves_continuity_when_retention_covers_the_high_water() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let execution = execution(1);
+    service.start(
+        &execution,
+        "preserve",
+        "echo BEFORE& ping -n 3 127.0.0.1 >nul& echo AFTER& set /p x=& ping -n 30 127.0.0.1 >nul",
+    );
+    let mut started = None;
+    let mut before = Vec::new();
+    while started.is_none() || !String::from_utf8_lossy(&before).contains("BEFORE") {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            started = Some(frame);
+        } else if frame["type"] == "output" {
+            before.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+        }
+    }
+    let started = started.unwrap();
+    service.send(
+        "input",
+        merge(execution.clone(), json!({"inputSeq":1,"data":""})),
+    );
+    service.send("inventory", authority(1, AUTHORITY));
+    while service.next()["type"] != "inventory" {}
+    service.disconnect();
+    thread::sleep(Duration::from_secs(3));
+    let barrier = service.open(1);
+    assert_eq!(barrier["items"][0]["state"], "orphaned");
+
+    // The host commits a prefix of the stream and the generation matches:
+    // continuity is preserved, the replay starts exactly at the high-water,
+    // and the stream generation survives untouched.
+    let high_water = 2u64;
+    let preserved_stream = execution["streamGenerationId"].as_str().unwrap().to_string();
+    let new_lease = Uuid::new_v4().to_string();
+    let new_stream = Uuid::new_v4().to_string();
+    let operation = Uuid::new_v4().to_string();
+    let request = merge(
+        authority(1, AUTHORITY),
+        json!({
+            "operationId":operation,"operationSeq":2,"executionGenerationId":execution["executionGenerationId"],
+            "leaseId":execution["leaseId"],"streamGenerationId":new_stream,
+            "executorInstanceId":service.instance,"executorStoreId":service.store_id,
+            "pid":started["pid"],"creationTicks":started["creationTicks"],
+            "incarnation":service.incarnation,"newLeaseId":new_lease,
+            "committedHighWaterByte":high_water,"preservedStreamGenerationId":preserved_stream
+        }),
+    );
+    service.send("readopt", request);
+    let mut reply = None;
+    let mut replay = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while reply.is_none() || !String::from_utf8_lossy(&replay).contains("AFTER") {
+        assert!(Instant::now() < deadline);
+        let frame = service.next();
+        match frame["type"].as_str().unwrap() {
+            "readopted" => reply = Some(frame),
+            "output" => {
+                assert_eq!(frame["leaseId"], new_lease);
+                assert_eq!(frame["streamGenerationId"], preserved_stream);
+                replay.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            }
+            kind => panic!("unexpected frame {kind}"),
+        }
+    }
+    let reply = reply.unwrap();
+    assert_eq!(reply["continuity"], "preserved");
+    assert_eq!(reply["replayFromByte"], high_water);
+    assert_eq!(reply["streamGenerationId"], preserved_stream);
+    let to = reply["retainedToByte"].as_u64().unwrap();
+    // Exactly [H, T) is replayed: nothing twice, nothing missing. The length
+    // identity is the proof — leading shell noise makes content positions
+    // unpredictable, but the byte range is exact either way.
+    assert_eq!(to - high_water, replay.len() as u64);
+    let replayed = String::from_utf8_lossy(&replay);
+    assert!(replayed.contains("AFTER"));
+    service.shutdown();
+}
+
+#[test]
+fn final_records_replay_through_collection_and_release_on_acknowledgement() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let execution = execution(1);
+    service.start(
+        &execution,
+        "finals",
+        "echo FINALBYTES& exit /b 7",
+    );
+    // The harness never acknowledges output: the whole stream becomes a final
+    // record when the process exits. Poll inventory until the store records
+    // the retirement — intervening output/started frames are drained inline.
+    let (mut from, mut to, mut exit_code) = (None, None, None);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline && to.is_none() {
+        service.send("inventory", authority(1, AUTHORITY));
+        loop {
+            let frame = service.next();
+            if frame["type"] == "inventory" {
+                let item = &frame["items"][0];
+                if item["state"] == "retired" {
+                    from = item["finalFromByte"].as_u64();
+                    to = item["finalToByte"].as_u64();
+                    exit_code = item["exitCode"].as_i64();
+                }
+                break;
+            }
+        }
+        if to.is_none() {
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    let from = from.expect("final record start present");
+    let to = to.expect("final record end present");
+    assert!(to > from, "final record covers the unacknowledged stream");
+    assert_eq!(exit_code, Some(7));
+
+    // collect-final replays exactly the retained final bytes.
+    service.send(
+        "collect-final",
+        merge(execution.clone(), json!({"committedHighWaterByte":from})),
+    );
+    let mut replay = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (replay.len() as u64) < to - from {
+        assert!(Instant::now() < deadline, "collection replay completes");
+        let frame = service.next();
+        if frame["type"] == "output"
+            && frame["executionGenerationId"] == execution["executionGenerationId"]
+        {
+            replay.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+        }
+    }
+    assert!(String::from_utf8_lossy(&replay).contains("FINALBYTES"));
+
+    // Acknowledging the final range releases the record entirely.
+    service.send(
+        "output-ack",
+        merge(execution.clone(), json!({"committedHighWaterByte":to})),
+    );
+    service.send("inventory", authority(1, AUTHORITY));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut cleared = false;
+    while Instant::now() < deadline && !cleared {
+        let frame = service.next();
+        if frame["type"] == "inventory" {
+            let item = &frame["items"][0];
+            cleared = item["finalFromByte"].is_null() && item["finalToByte"].is_null();
+        }
+        if !cleared {
+            service.send("inventory", authority(1, AUTHORITY));
+        }
+    }
+    assert!(cleared, "final record releases once acknowledged");
     service.shutdown();
 }
 
@@ -3496,10 +3685,14 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
         "executorStoreId",
         "highestAcceptedEpoch",
         "highestAdmittedOperationSeq",
-        "items",
     ] {
         assert_eq!(after_offer[field], before[field], "{field}");
     }
+    assert_eq!(
+        without_final_ranges(&after_offer["items"]),
+        without_final_ranges(&before["items"]),
+        "items"
+    );
     let marker = dir.0.join("stale-epoch-launched");
     let stale = execution(2);
     // Service::start sends epoch 1 while the reopened authority is at epoch 2.
@@ -3520,10 +3713,14 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
         "executorStoreId",
         "highestAcceptedEpoch",
         "highestAdmittedOperationSeq",
-        "items",
     ] {
         assert_eq!(after_start[field], before[field], "{field}");
     }
+    assert_eq!(
+        without_final_ranges(&after_start["items"]),
+        without_final_ranges(&before["items"]),
+        "items"
+    );
     final_service.send("shutdown", authority(2, AUTHORITY));
     assert_eq!(final_service.next()["type"], "shutdown-complete");
     assert!(final_service.wait().success());

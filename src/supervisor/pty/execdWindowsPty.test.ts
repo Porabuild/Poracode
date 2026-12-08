@@ -50,16 +50,16 @@ const mode = JSON.parse(process.env.EXECD_FAKE_MODE);
 const store = "0c28fabb-582a-47cb-b440-2a7b27c5ac2e";
 const bootId = "3b241101-e2bb-4255-8caf-4136c566a962";
 const capabilities = ["windows-conpty-v2","executor-inventory-v2","epoch-barrier-v1","named-job-custody-v1",
-  "named-pipe-custody-v1","mutual-hmac-v1","lease-renewal-v1","execution-readoption-v1"];
+  "named-pipe-custody-v1","mutual-hmac-v1","lease-renewal-v1","execution-readoption-v1","stream-writeback-v1"];
 let highest = mode.highest || 0, owner = mode.owner || null, witness = mode.witness || 0;
 let offered, active, last, items=[], provision, root, instance, socket, server, incarnation=0;
 const executions=new Map();
-const base = () => ({v:3,rootId:root});
+const base = () => ({v:4,rootId:root});
 const boot = () => ({pid:process.pid,creationTicks:"132741234567890001",bootId,
   highestAcceptedEpoch:highest,highestAdmittedOperationSeq:witness,capabilities:mode.capabilities || capabilities});
 const send = (value, done) => socket?.write(JSON.stringify({...base(),...value}) + "\n", done);
 const bootstrap = (value, done) => process.stdout.write(JSON.stringify({...base(),...value}) + "\n", done);
-const ready = () => bootstrap({type:"service-ready",executorVersion:mode.version || "0.3.0",protocolVersion:3,
+const ready = () => bootstrap({type:"service-ready",executorVersion:mode.version || "0.4.0",protocolVersion:4,
   platform:"win32",arch:process.arch,executorInstanceId:instance,executorStoreId:store,...boot(),
   ...(mode.foreignReady ? {rootId:crypto.randomUUID()} : {})});
 const identity = (f) => ({operationId:f.operationId,operationSeq:f.operationSeq,
@@ -89,7 +89,7 @@ function connection(client) {
     for (const row of items) if (row.state==="running") { row.state="orphaned"; row.remainingLeaseMs=30000; }
   });
   const challenge=JSON.stringify({type:"server-challenge",executorInstanceId:instance,executorStoreId:store,
-    executorVersion:mode.version || "0.3.0",pipeEndpoint:provision.pipeEndpoint,protocolVersion:3,
+    executorVersion:mode.version || "0.4.0",pipeEndpoint:provision.pipeEndpoint,protocolVersion:4,
     serverNonce:crypto.randomBytes(24).toString("hex"),...boot()});
   client.write(challenge+"\n");
   let authenticated=false;
@@ -100,7 +100,7 @@ function connection(client) {
         f.authorityInstanceId,String(f.incarnation),f.clientNonce].flatMap(x=>[Buffer.from(x),Buffer.from([0])]));
       const key=Buffer.from(provision.controlKey,"hex");
       const proof=crypto.createHmac("sha256",key).update(transcript).digest("hex");
-      if (f.type!=="connect" || f.protocolVersion!==3 || !/^[0-9a-f]{48}$/.test(f.clientNonce) ||
+      if (f.type!=="connect" || f.protocolVersion!==4 || !/^[0-9a-f]{48}$/.test(f.clientNonce) ||
         f.clientProof!==proof || f.rootId!==root || f.executorInstanceId!==instance ||
         f.rootEpoch<highest || (f.rootEpoch===highest && owner && f.authorityInstanceId!==owner) || f.incarnation<=incarnation) {
         client.end(JSON.stringify({type:"connect-reject",reason:"authentication",detail:"Connection rejected"})+"\n"); return;
@@ -133,7 +133,8 @@ function connection(client) {
       witness=f.operationSeq;
       items.push({operationId:f.operationId,operationSeq:f.operationSeq,executionGenerationId:f.executionGenerationId,
         leaseId:f.leaseId,scopeKey:f.scopeKey,state:"not-admitted",pid:null,creationTicks:null,
-        jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,remainingLeaseMs:null,proof:null});
+        jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,remainingLeaseMs:null,
+        exitCode:null,finalFromByte:null,finalToByte:null,proof:null});
       if (!mode.holdNoAdmission) send({...identity(f),type:"error",code:"launch",detail:"terminal launch not admitted"});
       return;
     }
@@ -141,7 +142,7 @@ function connection(client) {
     items.push({operationId:f.operationId,operationSeq:f.operationSeq,executionGenerationId:f.executionGenerationId,
       leaseId:f.leaseId,scopeKey:f.scopeKey,state:"running",pid:process.pid+1,
       creationTicks:"132741234567890123",jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,
-      remainingLeaseMs:null,proof:null});
+      remainingLeaseMs:null,exitCode:null,finalFromByte:null,finalToByte:null,proof:null});
     if (mode.autoStart) started();
   }
   if (f.type === "renew") {
@@ -167,13 +168,21 @@ function connection(client) {
     if (mode.rejectReadopt) return send({...identity(f),type:"error",code:"control",detail:"request rejected"});
     const execution=executions.get(f.executionGenerationId);
     row.leaseId=f.newLeaseId; row.state="running"; row.remainingLeaseMs=null; witness=f.operationSeq;
-    execution.leaseId=f.newLeaseId; execution.streamGenerationId=f.streamGenerationId;
+    execution.leaseId=f.newLeaseId;
     const retained=execution.retained || Buffer.alloc(0);
-    send({...identity(f),leaseId:f.newLeaseId,type:"readopted",retainedFromByte:0,retainedToByte:retained.length,
-      disconnectByte:0,highestInputSeq:execution.highestInputSeq || 0,cols:execution.cols,rows:execution.rows});
-    for (let offset=0; offset<retained.length; offset+=48*1024) {
+    const highWater=f.committedHighWaterByte || 0;
+    const preserved=highWater>=0 && f.preservedStreamGenerationId===execution.streamGenerationId;
+    const chosenGeneration=preserved ? f.preservedStreamGenerationId : f.streamGenerationId;
+    execution.streamGenerationId=chosenGeneration;
+    const replayFrom=Math.min(Math.max(highWater,0),retained.length);
+    send({...identity(f),leaseId:f.newLeaseId,streamGenerationId:chosenGeneration,type:"readopted",
+      retainedFromByte:0,retainedToByte:retained.length,disconnectByte:0,replayFromByte:replayFrom,
+      continuity:preserved?"preserved":"replaced",highestInputSeq:execution.highestInputSeq || 0,
+      cols:execution.cols,rows:execution.rows});
+    for (let offset=replayFrom; offset<retained.length; offset+=48*1024) {
       const end=Math.min(offset+48*1024,retained.length);
-      send({...identity(execution),type:"output",fromByte:offset,toByte:end,data:retained.subarray(offset,end).toString("base64")});
+      send({...identity(execution),streamGenerationId:chosenGeneration,type:"output",fromByte:offset,toByte:end,
+        data:retained.subarray(offset,end).toString("base64")});
     }
     return;
   }
@@ -194,7 +203,7 @@ if (serve !== "--serve" || !stateDir) process.exit(4);
 readline.createInterface({input:process.stdin}).once("line", (line) => {
 provision=JSON.parse(line); root=provision.rootId; instance=provision.executorInstanceId;
 const storeMode=provision.storeMode;
-if (provision.protocolVersion!==3 || !["create","open"].includes(storeMode) ||
+if (provision.protocolVersion!==4 || !["create","open"].includes(storeMode) ||
   provision.pipeEndpoint!=="\\\\.\\pipe\\poracode-execd-"+root+"-"+instance) process.exit(4);
 const storePath = path.join(stateDir,"custody.sqlite3");
 if (storeMode === "create") { fs.mkdirSync(stateDir,{recursive:true}); fs.writeFileSync(storePath,"fake-store",{flag:"wx"}); }
@@ -303,7 +312,7 @@ class FixtureExecutorService extends ExecdExecutorService {
         executorInstanceId: this.instanceId,
         pipeEndpoint: `\\\\.\\pipe\\poracode-execd-${selected.rootId}-${this.instanceId}`,
         controlKey: this.key,
-        protocolVersion: 3,
+        protocolVersion: 4,
         storeMode,
       },
       incarnation: 1,
@@ -418,7 +427,7 @@ async function waitForFrame(
 
 it("authenticates one service, then multiplexes independent executions and shuts down", async () => {
   const f = await opened();
-  expect(f.ready.executorVersion).toBe("0.3.0");
+  expect(f.ready.executorVersion).toBe("0.4.0");
   expect(f.barrier.highestAdmittedOperationSeq).toBe(0);
   expect((await f.service.inventory(f.authority)).highestAcceptedEpoch).toBe(f.authority.rootEpoch);
   const first = launch(f, 1),
@@ -636,7 +645,7 @@ it("reconnects an orphan with a new incarnation and lease and continues input se
   expect(row).toMatchObject({ state: "orphaned", remainingLeaseMs: 30000 });
   await next.open(f.authority);
   const request: Extract<ExecdServiceRequest, { type: "readopt" }> = {
-    v: 3,
+    v: 4,
     type: "readopt",
     ...f.authority,
     executorInstanceId: f.ready.executorInstanceId,
@@ -647,6 +656,8 @@ it("reconnects an orphan with a new incarnation and lease and continues input se
     leaseId: row.leaseId,
     newLeaseId: randomUUID(),
     streamGenerationId: randomUUID(),
+    committedHighWaterByte: 0,
+    preservedStreamGenerationId: randomUUID(),
     pid: row.pid!,
     creationTicks: row.creationTicks!,
     incarnation: reconnect.incarnation,
@@ -711,7 +722,7 @@ it("keeps other executions live when a re-adoption is rejected", async () => {
   await unrelated.ready;
   await expect(
     next.readopt({
-      v: 3,
+      v: 4,
       type: "readopt",
       ...f.authority,
       executorInstanceId: f.ready.executorInstanceId,
@@ -722,6 +733,8 @@ it("keeps other executions live when a re-adoption is rejected", async () => {
       leaseId: orphan.leaseId,
       newLeaseId: randomUUID(),
       streamGenerationId: randomUUID(),
+      committedHighWaterByte: 0,
+      preservedStreamGenerationId: randomUUID(),
       pid: orphan.pid!,
       creationTicks: orphan.creationTicks!,
       incarnation: 2,
@@ -787,7 +800,7 @@ it.each([
   expect(f.frames).toEqual([]);
 });
 
-it("admits the v3 ready capabilities", async () => {
+it("admits the v4 ready capabilities", async () => {
   const f = await opened({
     capabilities: [
       "windows-conpty-v2",
@@ -798,9 +811,10 @@ it("admits the v3 ready capabilities", async () => {
       "mutual-hmac-v1",
       "lease-renewal-v1",
       "execution-readoption-v1",
+      "stream-writeback-v1",
     ],
   });
-  expect(f.ready.capabilities).toHaveLength(8);
+  expect(f.ready.capabilities).toHaveLength(9);
   await f.service.shutdown();
 });
 
@@ -2128,6 +2142,8 @@ it.runIf(realExecutor !== undefined)(
         incarnation: next.controllerIncarnation,
         newLeaseId,
         streamGenerationId,
+        committedHighWaterByte: 0,
+        preservedStreamGenerationId: randomUUID(),
       };
       journal.prepareReAdoption({
         operationId: adoptionId,

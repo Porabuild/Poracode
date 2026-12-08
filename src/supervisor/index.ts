@@ -251,6 +251,14 @@ process.on("message", (message: SupervisorRequest | unknown) => {
         // ack rather than freeing ledger bytes this boot never emitted.
         ipcSender.acknowledgeCanonicalFlow(message.ackSeq, message.generation);
         return;
+      case "execd-output-ack":
+        // Durable write-back acknowledgement: forward to the executor so it
+        // can release retained output the host provably holds. Loss-tolerant.
+        runtime.acknowledgeExecutionOutput(
+          message.executionGenerationId,
+          message.committedHighWaterByte,
+        );
+        return;
       default:
         // Unknown control from a newer parent: ignore rather than misapply.
         return;

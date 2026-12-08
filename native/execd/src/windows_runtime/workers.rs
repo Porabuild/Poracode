@@ -52,7 +52,12 @@ pub(super) fn output_thread(
     thread::spawn(move || {
         let mut buffer = vec![0; OUTPUT_CHUNK];
         loop {
-            while paused.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+            // Reads suspend while the user paused output or the unacknowledged
+            // retention budget is full: the child then blocks on its kernel
+            // pipe buffer, an honest backpressure state that never loses bytes.
+            while (paused.load(Ordering::Acquire) || tracking.suspended())
+                && !stop.load(Ordering::Acquire)
+            {
                 thread::sleep(POLL);
             }
             if stop.load(Ordering::Acquire) {

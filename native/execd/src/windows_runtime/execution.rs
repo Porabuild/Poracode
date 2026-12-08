@@ -119,7 +119,10 @@ impl Controller {
         let worker_id = execution.clone();
         let output_cursor = Arc::new(AtomicU64::new(0));
         let worker_cursor = output_cursor.clone();
-        let retention = Arc::new(Mutex::new(super::retention::RetentionState::default()));
+        let retention = Arc::new(Mutex::new(super::retention::RetentionState {
+            orphaned: false,
+            retained: Some(super::retention::RetainedOutput::new()),
+        }));
         let worker_retention = retention.clone();
         let owner = Arc::new(AtomicU64::new(owner_connection));
         let worker_owner = owner.clone();
@@ -387,12 +390,9 @@ fn run(
             {
                 if !state.orphaned {
                     let disconnect = output_cursor.load(Ordering::Acquire);
-                    state.retained = Some(
-                        retention_budget
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .claim(disconnect),
-                    );
+                    if let Some(retained) = state.retained.as_mut() {
+                        retained.disconnect_byte = disconnect;
+                    }
                     state.orphaned = true;
                 }
                 blocked_output = None;
@@ -519,21 +519,28 @@ fn run(
                 match output_rx.try_recv() {
                     Ok(Output::Data { from, bytes: data }) => {
                         let mut state = retention.lock().unwrap_or_else(|e| e.into_inner());
-                        if state.orphaned {
-                            if let Some(output) = state.retained.as_mut() {
-                                let end = from + data.len() as u64;
-                                if end > output.to {
-                                    if from > output.to {
-                                        failed = true;
-                                        break;
-                                    }
-                                    let skip = (output.to - from) as usize;
-                                    if output.append(output.to, &data[skip..]).is_err() {
-                                        failed = true;
-                                        break;
-                                    }
+                        // v4: every byte is retained contiguously from byte
+                        // zero, connected or orphaned. Bytes are released
+                        // exclusively by host acknowledgement, never by
+                        // replay or eviction.
+                        if let Some(output) = state.retained.as_mut() {
+                            let end = from + data.len() as u64;
+                            if end > output.to {
+                                if from > output.to {
+                                    failed = true;
+                                    break;
                                 }
+                                let skip = (output.to - from) as usize;
+                                let mut budget =
+                                    retention_budget.lock().unwrap_or_else(|e| e.into_inner());
+                                if output.append(output.to, &data[skip..], &mut budget).is_err() {
+                                    failed = true;
+                                    break;
+                                }
+                                drop(budget);
                             }
+                        }
+                        if state.orphaned {
                             continue;
                         }
                         drop(state);

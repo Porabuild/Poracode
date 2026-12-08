@@ -80,6 +80,7 @@ pub struct Record {
     pub job: String,
     pub session: String,
     pub proof: bool,
+    pub exit_code: Option<i64>,
 }
 
 pub struct Readoption<'a> {
@@ -98,7 +99,8 @@ impl Record {
             "executionGenerationId":self.execution.generation_id, "leaseId":self.execution.lease_id,
             "scopeKey":self.scope, "state":self.state, "pid":self.pid,
             "creationTicks":self.creation, "jobName":self.job,
-            "remainingLeaseMs":null,
+            "remainingLeaseMs":null,"exitCode":self.exit_code,
+            "finalFromByte":null,"finalToByte":null,
             "proof":if self.proof { Some(json!({"executorConfirmed":true,"kernelEmpty":true,
                 "resourcesJoined":true,"launchEffectsFenced":true})) } else { None }})
     }
@@ -648,6 +650,7 @@ impl Store {
             job: job.to_owned(),
             session: self.session.clone(),
             proof: false,
+            exit_code: None,
         };
         // Reserve growth of every retained row so later retirement cannot overflow a frame.
         if count >= MAX_RECORDS
@@ -734,7 +737,7 @@ impl Store {
     }
 
     pub fn records(&self) -> Result<Vec<Record>, ()> {
-        let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id FROM executions ORDER BY operation_seq").map_err(|_| ())?;
+        let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code FROM executions ORDER BY operation_seq").map_err(|_| ())?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(Record {
@@ -752,6 +755,7 @@ impl Store {
                     job: r.get(8)?,
                     proof: r.get(9)?,
                     session: r.get(10)?,
+                    exit_code: r.get(11)?,
                 })
             })
             .map_err(|_| ())?;

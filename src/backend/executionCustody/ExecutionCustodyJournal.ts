@@ -147,6 +147,10 @@ export interface ExecutorInventoryEvidence {
     proof: RetirementProof | null;
     /** v3 reports the remaining lease for live executions. Older inventories omit it. */
     remainingLeaseMs?: number | null;
+    /** v4 final records: exit and terminal stream positions once the execution ends. */
+    exitCode?: number | null;
+    finalFromByte?: number | null;
+    finalToByte?: number | null;
   }[];
 }
 

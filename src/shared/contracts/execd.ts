@@ -4,9 +4,10 @@ import { z } from "zod";
 // future versions must be refused before an execution is started.
 export const EXECD_PROTOCOL_VERSION = 1;
 /** v3 requires a fresh named-pipe service; v2 stdio services cannot be re-adopted. */
-export const EXECD_SERVICE_PROTOCOL_VERSION = 3;
+/** v4 adds stream write-back continuity: output acknowledgements, high-water re-adoption, final records. */
+export const EXECD_SERVICE_PROTOCOL_VERSION = 4;
 export const EXECD_HELPER_VERSION = "0.1.0";
-export const EXECD_SERVICE_HELPER_VERSION = "0.3.0";
+export const EXECD_SERVICE_HELPER_VERSION = "0.4.0";
 export const EXECD_FRAME_MAX_BYTES = 1024 * 1024;
 export const EXECD_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 export const EXECD_INPUT_MAX_CHUNKS = 4096;
@@ -162,6 +163,7 @@ const capabilities = z
       "mutual-hmac-v1",
       "lease-renewal-v1",
       "execution-readoption-v1",
+      "stream-writeback-v1",
     ].every((capability) => value.includes(capability)),
   );
 const bootEvidence = {
@@ -239,6 +241,9 @@ const inventoryItem = z
     creationTicks: creationTicks.nullable(),
     jobName: nonemptyText.max(512).nullable(),
     remainingLeaseMs: cursor.nullable(),
+    exitCode: z.int().nullable(),
+    finalFromByte: cursor.nullable(),
+    finalToByte: cursor.nullable(),
     proof: z
       .strictObject({
         executorConfirmed: z.literal(true),
@@ -253,6 +258,30 @@ const inventoryItem = z
       item.state !== "orphaned" ||
       (item.pid !== null && item.creationTicks !== null && item.remainingLeaseMs !== null),
     "Orphaned executions require process identity and remaining lease evidence.",
+  )
+  // The executor records an exit code for every exited execution, whether or
+  // not it still holds a final record, and completes retirement internally
+  // while retaining that record (execd-r5 decision 7). Final ranges therefore
+  // appear only on terminal states, never on running/orphaned items, and the
+  // range pair is all-or-nothing. A forced close can retire without an exit
+  // event, so an otherwise valid final record may have no exit code.
+  .refine((item) => {
+    if (item.finalFromByte === null && item.finalToByte === null) return true;
+    return (
+      item.finalFromByte !== null &&
+      item.finalToByte !== null &&
+      item.finalFromByte <= item.finalToByte &&
+      (item.state === "retired" || item.state === "unresolved")
+    );
+  }, "Final output ranges require both ordered cursors on a terminal state.")
+  .refine(
+    (item) =>
+      item.exitCode === null ||
+      item.state === "exited" ||
+      item.state === "retiring" ||
+      item.state === "retired" ||
+      item.state === "unresolved",
+    "An exit code requires an exit-driven executor state.",
   );
 const inventory = {
   executorStoreId: z.uuid(),
@@ -294,8 +323,22 @@ export const execdServiceRequestSchema = z
       creationTicks,
       incarnation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
       newLeaseId: z.uuid(),
+      committedHighWaterByte: cursor,
+      preservedStreamGenerationId: z.uuid(),
     }),
     z.strictObject({ ...serviceCommon, ...execution, type: z.literal("renew") }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("output-ack"),
+      committedHighWaterByte: cursor,
+    }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("collect-final"),
+      committedHighWaterByte: cursor,
+    }),
     z.strictObject({
       ...serviceCommon,
       ...execution,
@@ -367,6 +410,8 @@ export const execdServiceReplySchema = z
         retainedFromByte: cursor,
         retainedToByte: cursor,
         disconnectByte: cursor,
+        replayFromByte: cursor,
+        continuity: z.enum(["preserved", "replaced"]),
         highestInputSeq: cursor,
         cols: dimension,
         rows: dimension,
@@ -410,9 +455,10 @@ export const execdServiceReplySchema = z
   .refine(
     (frame) =>
       frame.type !== "readopted" ||
-      (frame.disconnectByte <= frame.retainedFromByte &&
-        frame.retainedFromByte <= frame.retainedToByte),
-    "Retained output must be ordered after the disconnect byte.",
+      (frame.retainedFromByte <= frame.replayFromByte &&
+        frame.replayFromByte <= frame.retainedToByte &&
+        frame.disconnectByte <= frame.retainedToByte),
+    "Replay output must lie within the retained range.",
   );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
 

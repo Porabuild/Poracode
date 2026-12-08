@@ -23,8 +23,10 @@ import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFi
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
 import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
 import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
+import { parseExecdServiceReply } from "@/shared/contracts/execd";
 import {
   controlledLaunchDigest,
   ExecutionCustodyJournal,
@@ -85,6 +87,8 @@ function makeClient(
       | "prepareWorkspaceLaunch"
       | "executionCustody"
       | "recoverExecutorSession"
+      | "readStreamHighWater"
+      | "onEvent"
       | "onExecutionCustodyChanged"
       | "onReset"
       | "reportError"
@@ -199,6 +203,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         | "prepareStartThread"
         | "prepareWorkspaceLaunch"
         | "recoverExecutorSession"
+        | "readStreamHighWater"
+        | "onEvent"
         | "onExecutionCustodyChanged"
         | "onReset"
         | "reportError"
@@ -261,12 +267,12 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const executorInstanceId = (prepare.payload.provisioning as { executorInstanceId: string })
         .executorInstanceId,
       executorStoreId = options.storeId ?? expected?.executorStoreId ?? randomUUID();
-    const base = { v: 3, rootId: root.rootId };
+    const base = { v: 4, rootId: root.rootId };
     const ready = {
       ...base,
       type: "service-ready",
-      executorVersion: "0.3.0",
-      protocolVersion: 3,
+      executorVersion: "0.4.0",
+      protocolVersion: 4,
       platform: "win32",
       arch: process.arch,
       pid: expected?.pid ?? process.pid,
@@ -285,27 +291,35 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         "mutual-hmac-v1",
         "lease-renewal-v1",
         "execution-readoption-v1",
+        "stream-writeback-v1",
       ],
     };
     f.reply(prepare, { version: 2, ready });
     await vi.waitFor(() => expect(f.requests).toHaveLength(offset + 2));
     const offer = f.requests[offset + 1]!;
     const offered = offer.payload.authority as typeof root;
-    f.reply(offer, {
-      version: 2,
-      barrier: {
-        ...base,
-        type: "barrier",
-        ...offered,
-        executorStoreId,
-        highestAcceptedEpoch: options.highest ?? 0,
-        highestAdmittedOperationSeq: options.witness ?? 0,
-        items: (options.items ?? []).map((item) => ({
-          ...item,
-          remainingLeaseMs: item.remainingLeaseMs ?? null,
-        })),
-      },
-    });
+    const barrier = {
+      ...base,
+      type: "barrier",
+      ...offered,
+      executorStoreId,
+      highestAcceptedEpoch: options.highest ?? 0,
+      highestAdmittedOperationSeq: options.witness ?? 0,
+      items: (options.items ?? []).map((item) => ({
+        exitCode: null,
+        finalFromByte: null,
+        finalToByte: null,
+        ...item,
+        remainingLeaseMs: item.remainingLeaseMs ?? null,
+      })),
+    };
+    // The live socket path parses every executor frame with this contract.
+    // Validate the harness inventory too, so a fake shape that the real
+    // executor could never emit cannot hide an inventory rejection failure.
+    expect(parseExecdServiceReply(new TextEncoder().encode(JSON.stringify(barrier)))).toEqual(
+      barrier,
+    );
+    f.reply(offer, { version: 2, barrier });
     if (options.stopAfterBarrier) return { executorInstanceId, executorStoreId, offered };
     await vi.waitFor(() => expect(f.requests).toHaveLength(offset + 3));
     const open = f.requests[offset + 2]!;
@@ -372,6 +386,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           creationTicks: "132741234567890123",
           jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
           remainingLeaseMs: 29_000,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -387,7 +404,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     second.reply(second.requests[3]!, {
       version: 2,
       readopted: {
-        v: 3,
+        v: 4,
         rootId: journal.authority.rootId,
         type: "readopted",
         operationId: readopt.operationId,
@@ -398,6 +415,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         retainedFromByte: 5,
         retainedToByte: 7,
         disconnectByte: 5,
+        replayFromByte: 5,
+        continuity: "replaced" as const,
         highestInputSeq: 3,
         cols: 80,
         rows: 24,
@@ -418,6 +437,212 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       second.client as unknown as { executorHandshake: { promise: Promise<unknown> } }
     ).executorHandshake;
     await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
+  });
+
+  function finalRecordItem(input: {
+    operationId: string;
+    generation: string;
+    leaseId: string;
+    finalFromByte: number;
+    finalToByte: number;
+    exitCode?: number;
+  }) {
+    return {
+      operationId: input.operationId,
+      executionGenerationId: input.generation,
+      operationSeq: 1,
+      leaseId: input.leaseId,
+      scopeKey: launch.threadId,
+      // A real executor retires internally while retaining the final record.
+      state: "retired" as const,
+      pid: 321,
+      creationTicks: "132741234567890123",
+      jobName: `Local\\poracode-execd-${journal.authority.rootId}-${input.generation}`,
+      remainingLeaseMs: null,
+      exitCode: input.exitCode ?? 0,
+      finalFromByte: input.finalFromByte,
+      finalToByte: input.finalToByte,
+      proof: {
+        executorConfirmed: true as const,
+        kernelEmpty: true as const,
+        resourcesJoined: true as const,
+        launchEffectsFenced: true as const,
+      },
+    };
+  }
+
+  function recoveredFinalSession() {
+    return {
+      threadId: launch.threadId,
+      agentKind: launch.agentKind,
+      projectLocation: launch.projectLocation,
+      config: launch.config,
+      status: "working" as const,
+      attention: "working" as const,
+      canResumeWithConfig: false,
+      scrollback: "prior output",
+      outputLength: 12,
+    };
+  }
+
+  it("collects a dead execution's final tail through the durable output pipeline", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const operationId = randomUUID();
+    const generation = operationId;
+    const leaseId = randomUUID();
+    const streamGenerationId = randomUUID();
+    const finalFromByte = 4;
+    const finalToByte = 14;
+    let highWater: { highWaterByte: number; streamGenerationId: string } | undefined = {
+      highWaterByte: finalFromByte,
+      streamGenerationId,
+    };
+    const appends: string[] = [];
+    const committed: number[] = [];
+    let client: SupervisorClient | undefined;
+    const persistence = new TerminalScrollbackPersistence({
+      append: (_threadId, data) => appends.push(data),
+      onStreamCommitted: (_threadId, commit) => {
+        committed.push(commit.highWaterByte);
+        client?.sendExecdOutputAck({
+          executionGenerationId: commit.executionGenerationId,
+          streamGenerationId: commit.streamGenerationId,
+          committedHighWaterByte: commit.highWaterByte,
+        });
+      },
+      flushIntervalMs: 100_000,
+    });
+    const f = fixture({
+      recoverExecutorSession: recoveredFinalSession,
+      readStreamHighWater: () => highWater,
+      onEvent: (event) => persistence.handle(event),
+    });
+    client = f.client;
+    void (
+      f.client as unknown as { executorAuthority(child: unknown): Promise<unknown> }
+    ).executorAuthority(f.child);
+    await negotiate(f, {
+      witness: 1,
+      items: [finalRecordItem({ operationId, generation, leaseId, finalFromByte, finalToByte })],
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+    const collect = f.requests[3]!;
+    expect(collect.payload).toMatchObject({
+      action: "collect-final",
+      executionGenerationId: generation,
+      operationId,
+      operationSeq: 1,
+      leaseId,
+      streamGenerationId,
+      committedHighWaterByte: finalFromByte,
+      finalToByte,
+      exitCode: 0,
+      session: { threadId: launch.threadId, scrollback: "prior output" },
+    });
+    f.reply(collect, { version: 2, collected: true });
+    const commit = (highWaterByte: number) => ({
+      executionGenerationId: generation,
+      streamGenerationId,
+      scopeKey: launch.threadId,
+      rootId: journal.authority.rootId,
+      highWaterByte,
+    });
+    f.child.emit("message", {
+      type: "thread-output",
+      threadId: launch.threadId,
+      data: "hello",
+      outputLength: 17,
+      terminalInstanceId: streamGenerationId,
+      streamCommit: commit(finalFromByte + 5),
+    });
+    f.child.emit("message", {
+      type: "thread-output",
+      threadId: launch.threadId,
+      data: " tail",
+      outputLength: 22,
+      terminalInstanceId: streamGenerationId,
+      streamCommit: commit(finalToByte),
+    });
+    persistence.flush();
+    expect(appends.join("")).toBe("hello tail");
+    expect(committed.at(-1)).toBe(finalToByte);
+    expect(
+      f.requests.some(
+        (message) =>
+          (message as { control?: string }).control === "execd-output-ack" &&
+          (message as { committedHighWaterByte?: number }).committedHighWaterByte === finalToByte,
+      ),
+    ).toBe(true);
+  });
+
+  it("does not recollect a final record once the ledger covers its end", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const operationId = randomUUID();
+    const generation = operationId;
+    const leaseId = randomUUID();
+    const streamGenerationId = randomUUID();
+    const f = fixture({
+      recoverExecutorSession: recoveredFinalSession,
+      readStreamHighWater: () => ({ highWaterByte: 14, streamGenerationId }),
+    });
+    void (
+      f.client as unknown as { executorAuthority(child: unknown): Promise<unknown> }
+    ).executorAuthority(f.child);
+    await negotiate(f, {
+      witness: 1,
+      items: [
+        finalRecordItem({
+          operationId,
+          generation,
+          leaseId,
+          finalFromByte: 4,
+          finalToByte: 14,
+        }),
+      ],
+    });
+    const handshake = (f.client as unknown as { executorHandshake: { promise: Promise<unknown> } })
+      .executorHandshake;
+    await expect(handshake.promise).resolves.toEqual(expect.any(String));
+    expect(f.requests).toHaveLength(3);
+    expect(f.requests.some((request) => request.payload.action === "collect-final")).toBe(false);
+  });
+
+  it("collects the full final range when no stream ledger row exists", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const operationId = randomUUID();
+    const generation = operationId;
+    const leaseId = randomUUID();
+    const f = fixture({
+      recoverExecutorSession: recoveredFinalSession,
+      readStreamHighWater: () => undefined,
+    });
+    void (
+      f.client as unknown as { executorAuthority(child: unknown): Promise<unknown> }
+    ).executorAuthority(f.child);
+    await negotiate(f, {
+      witness: 1,
+      items: [
+        finalRecordItem({
+          operationId,
+          generation,
+          leaseId,
+          finalFromByte: 9,
+          finalToByte: 21,
+          exitCode: 7,
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+    const collect = f.requests[3]!.payload;
+    expect(collect).toMatchObject({
+      action: "collect-final",
+      committedHighWaterByte: 9,
+      finalToByte: 21,
+      exitCode: 7,
+    });
+    expect(typeof (collect as { streamGenerationId: string }).streamGenerationId).toBe("string");
+    expect((collect as { streamGenerationId: string }).streamGenerationId).not.toBe("");
+    f.reply(f.requests[3]!, { version: 2, collected: true });
   });
 
   it("keeps a rejected re-adoption reconciling without blocking unrelated work", async () => {
@@ -464,6 +689,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           creationTicks: "132741234567890123",
           jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
           remainingLeaseMs: 29_000,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -536,6 +764,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           creationTicks: "132741234567890123",
           jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
           remainingLeaseMs: 29_000,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -553,7 +784,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     f.reply(f.requests[7]!, {
       version: 2,
       readopted: {
-        v: 3,
+        v: 4,
         rootId: journal.authority.rootId,
         type: "readopted",
         operationId: readopt.operationId,
@@ -564,6 +795,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         retainedFromByte: 0,
         retainedToByte: 0,
         disconnectByte: 0,
+        replayFromByte: 0,
+        continuity: "replaced" as const,
         highestInputSeq: 0,
         cols: 80,
         rows: 24,
@@ -672,6 +905,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           pid,
           creationTicks: String(pid),
           jobName: `Local\\poracode-execd-${journal.authority.rootId}-${id}`,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         });
         await negotiate(f, {
@@ -805,6 +1041,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       pid: 300,
       creationTicks: "100",
       jobName: `Local\\poracode-execd-${root.rootId}-${rejected}`,
+      exitCode: null,
+      finalFromByte: null,
+      finalToByte: null,
       proof: null,
     };
     const live = {
@@ -868,7 +1107,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         .call("startThread", { ...launch, threadId: "unrelated" })
         .catch((error: unknown) => error);
       await vi.waitFor(() => expect(replacement.requests).toHaveLength(1));
-      const common = { v: 3, rootId: journal.authority.rootId };
+      const common = { v: 4, rootId: journal.authority.rootId };
       const prepare = replacement.requests[0]!;
       const provisioning = prepare.payload.provisioning as { executorInstanceId: string };
       const previous = prepare.payload.expected as {
@@ -882,8 +1121,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         ready: {
           ...common,
           type: "service-ready",
-          executorVersion: "0.3.0",
-          protocolVersion: 3,
+          executorVersion: "0.4.0",
+          protocolVersion: 4,
           platform: "win32",
           arch: process.arch,
           executorInstanceId: provisioning.executorInstanceId,
@@ -902,6 +1141,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
             "mutual-hmac-v1",
             "lease-renewal-v1",
             "execution-readoption-v1",
+            "stream-writeback-v1",
           ],
         },
       });
@@ -934,6 +1174,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
                       creationTicks: null,
                       jobName: null,
                       remainingLeaseMs: null,
+                      exitCode: null,
+                      finalFromByte: null,
+                      finalToByte: null,
                       proof: null,
                     },
                   ]
@@ -1043,6 +1286,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         scopeKey: "orphan-b",
         jobName: job(orphan),
         state: "running" as const,
+        exitCode: null,
+        finalFromByte: null,
+        finalToByte: null,
         proof: null,
       };
       await negotiate(f, {
@@ -1131,6 +1377,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
             pid: 321,
             creationTicks: "132741234567890123",
             jobName: `Local\\poracode-execd-${old.root.rootId}-${old.operationId}`,
+            exitCode: null,
+            finalFromByte: null,
+            finalToByte: null,
             proof: null,
           },
         ],
@@ -1173,7 +1422,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     f.reply(f.requests[2]!, {
       version: 2,
       opened: {
-        v: 3,
+        v: 4,
         type: "opened",
         ...peer.offered,
       },
@@ -1483,6 +1732,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           pid: 321,
           creationTicks: "132741234567890123",
           jobName: `Local\\poracode-execd-${first.offered.rootId}-${operationId}`,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -1532,6 +1784,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           pid: null,
           creationTicks: null,
           jobName: `Local\\poracode-execd-${first.offered.rootId}-${operationId}`,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -2308,7 +2563,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       operationId = randomUUID(),
       pending = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    const base = { v: 3, rootId: root.rootId };
+    const base = { v: 4, rootId: root.rootId };
     const executorInstanceId = (
       f.requests[0]!.payload.provisioning as { executorInstanceId: string }
     ).executorInstanceId;
@@ -2317,8 +2572,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       ready: {
         ...base,
         type: "service-ready",
-        executorVersion: "0.3.0",
-        protocolVersion: 3,
+        executorVersion: "0.4.0",
+        protocolVersion: 4,
         platform: "win32",
         arch: process.arch,
         pid: 123,
@@ -2337,6 +2592,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           "mutual-hmac-v1",
           "lease-renewal-v1",
           "execution-readoption-v1",
+          "stream-writeback-v1",
         ],
       },
     });
@@ -2981,6 +3237,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           pid: 321,
           creationTicks: "132741234567890123",
           jobName: `Local\\poracode-execd-${first.offered.rootId}-${firstId}`,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
           proof: null,
         },
       ],
@@ -3571,6 +3830,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
               pid: 321,
               creationTicks: "132741234567890123",
               jobName: `Local\\poracode-${operationId}`,
+              exitCode: null,
+              finalFromByte: null,
+              finalToByte: null,
               proof: null,
             },
           ],
