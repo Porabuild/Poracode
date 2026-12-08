@@ -3,10 +3,10 @@
   "contract": "poracode.remote",
   "protocolVersion": 16,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:4ae8eaac42308d3019603dd4c2cdf0ddcd96ecabedde71f1ca44a93491cc56a2",
-  "keyCount": 382,
+  "manifestHash": "sha256:63cf4d8e58b85fbf0d38ef0a0b9001a504633da8dd85635abd43c85a0bd2dbff",
+  "keyCount": 385,
   "counts": {
-    "route": 131,
+    "route": 134,
     "procedure": 195,
     "ws-client": 11,
     "ws-server": 12,
@@ -881,6 +881,18 @@
     "route:attachment-upload": {
       "kind": "route",
       "id": "attachment-upload"
+    },
+    "route:attachment-upload-cancel": {
+      "kind": "route",
+      "id": "attachment-upload-cancel"
+    },
+    "route:attachment-upload-chunk": {
+      "kind": "route",
+      "id": "attachment-upload-chunk"
+    },
+    "route:attachment-upload-create": {
+      "kind": "route",
+      "id": "attachment-upload-create"
     },
     "route:automations-snapshot": {
       "kind": "route",

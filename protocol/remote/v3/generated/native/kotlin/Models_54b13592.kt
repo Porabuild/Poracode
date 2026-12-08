@@ -167,12 +167,12 @@ data class RoutememoryU2DCatalogResponseU2DOptionU2D3_c2bfd0a01d(
 @Serializable
 data class RoutememoryU2DCatalogResponseU2DOptionU2D4_a51e1a467e(
     @SerialName("action") val action: RoutememoryU2DCatalogRequestU2DOptionU2D4U2DAction_4d5989d27d,
-    @SerialName("result") val result: RoutedeviceU2DDetachResponse_badd682f35,
+    @SerialName("result") val result: RouteattachmentU2DUploadU2DCancelResponse_badd682f35,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("action", "RoutememoryU2DCatalogRequestU2DOptionU2D4U2DAction_4d5989d27d", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("result", "RoutedeviceU2DDetachResponse_badd682f35", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("result", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

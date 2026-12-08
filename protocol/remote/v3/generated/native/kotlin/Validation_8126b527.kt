@@ -341,6 +341,10 @@ internal val schema_adaa80878b467841: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("effort"), properties = mapOf("contextSize" to schema_bf0b727f7b1c6d07, "effort" to schema_bf0b727f7b1c6d07, "fast" to schema_feeb8bb50144d96d, "thinking" to schema_feeb8bb50144d96d), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
 }
 
+internal val schema_adbf44fd69d53ae9: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("uploadId"), properties = mapOf("uploadId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_ade935b6e3399d2c: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_5c42169f39b98dac, schema_97d44f3cfcd83b48), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -371,6 +375,10 @@ internal val schema_ae682752b1c14d17: RemoteSchema by lazy {
 
 internal val schema_af6b6f72d4304b97: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("terminal-unwatch")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_af7cc77286e3011a: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("chunkBytes", "maxBytes", "versions"), properties = mapOf("chunkBytes" to schema_f58a8b771657d037, "maxBytes" to schema_f58a8b771657d037, "versions" to schema_5f5ea22d1d79751d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_af80d040598805ef: RemoteSchema by lazy {
@@ -439,12 +447,4 @@ internal val schema_b1c287ee97c19775: RemoteSchema by lazy {
 
 internal val schema_b1ddb87a9b03649a: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_3cdb2ff0de916278, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_b202a6626ea9d1ee: RemoteSchema by lazy {
-    RemoteSchema(type = "string", maxLength = 600, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_b23ca9582f16c4d7: RemoteSchema by lazy {
-    RemoteSchema(type = "object", properties = mapOf("browserFocus" to schema_f9c97c26b130e744, "conversationSnapshot" to schema_8532cee498146283), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

@@ -26,6 +26,15 @@ msgstr "— 表示自动填充或无效颜色。"
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "“{name}”超过 2 GB，这是可附加的最大大小。"
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "“{name}”超过 20 MB，这是此主机接受的最大大小。请更新主机上的 Poracode 以发送更大的文件。"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "（草案）"

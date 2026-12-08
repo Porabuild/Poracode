@@ -73,8 +73,10 @@ import {
   remoteWebPushConfigResultSchema,
   remoteWebSocketTicketResultSchema,
 } from "../protocol";
+import { MAX_CHUNKED_ATTACHMENT_BYTES } from "@/shared/attachmentUpload";
 import { emptyJsonObjectSchema, remoteOkResponseSchema } from "./helpers";
 import {
+  decodedAttachmentUploadChunkQuerySchema,
   decodedAttachmentUploadQuerySchema,
   decodedForwardEnterQuerySchema,
   decodedLocalImageQuerySchema,
@@ -95,6 +97,7 @@ export const forwardEnterQuerySchema = decodedForwardEnterQuerySchema;
 export const localImageQuerySchema = decodedLocalImageQuerySchema;
 export const runtimeImageQuerySchema = decodedRuntimeImageQuerySchema;
 export const attachmentUploadQuerySchema = decodedAttachmentUploadQuerySchema;
+export const attachmentUploadChunkQuerySchema = decodedAttachmentUploadChunkQuerySchema;
 
 /** Body of `POST /api/files/image-ticket` (B5b ticket flow). */
 export const imageTicketRequestBodySchema = z.object({
@@ -150,6 +153,22 @@ export const metricsResponseSchema = z.object({
 
 export const attachmentUploadResultSchema = z.object({
   path: z.string().min(1),
+});
+
+export const attachmentUploadCreateBodySchema = z.object({
+  threadId: z.string().min(1),
+  name: z.string().min(1).max(255),
+  size: z.number().int().min(1).max(MAX_CHUNKED_ATTACHMENT_BYTES),
+});
+
+export const attachmentUploadCreateResultSchema = z.object({
+  uploadId: z.string().min(1),
+  chunkBytes: z.number().int().min(1),
+});
+
+export const attachmentUploadChunkResultSchema = z.object({
+  received: z.number().int().nonnegative(),
+  path: z.string().min(1).optional(),
 });
 
 export { projectNotesReadResultSchema, projectNotesWriteBodySchema, projectNotesWriteResultSchema };

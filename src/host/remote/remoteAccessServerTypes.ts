@@ -1,3 +1,4 @@
+import type { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import type { Server } from "node:http";
 import type { Server as NetServer } from "node:net";
 import type { WebSocket, WebSocketServer } from "ws";
@@ -642,6 +643,7 @@ export interface RemoteAccessServerOptions {
   /** Persists an attachment uploaded by an authenticated remote composer. */
   readonly attachments?: {
     save(input: { threadId: string; fileName: string; data: Uint8Array }): Promise<string>;
+    uploads?: Pick<AttachmentUploadSessions, "create" | "append" | "cancel" | "dispose">;
   };
   readonly schedules?: {
     list(): ScheduledTask[];

@@ -37,7 +37,8 @@ extension AppSession {
       isOnline: online,
       isReady: ready,
       capabilities: capabilities,
-      runtimeHistoryNotices: state.runtimeHistoryNoticesDeclared
+      runtimeHistoryNotices: state.runtimeHistoryNoticesDeclared,
+      chunkedAttachmentUpload: state.chunkedAttachmentUpload
     )
   }
 

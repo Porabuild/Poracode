@@ -1,6 +1,34 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
+  static let routeU2EAttachmentU2DUploadU2DCreateU2EResponse: RemoteRootCodec<RouteattachmentU2DUploadU2DCreateResponse_32dc4013a1> = .init(id: "route.attachment-upload-create.response", schema: RemoteSchemas.schema_32dc4013a1e62ab2)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EAttachmentU2DUploadU2EQuery: RemoteRootCodec<RouteattachmentU2DUploadQuery_f22a438b83> = .init(id: "route.attachment-upload.query", schema: RemoteSchemas.schema_f22a438b8392693b)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EAttachmentU2DUploadU2EResponse: RemoteRootCodec<ProcedurecloneRepoResult_6a0c18e639> = .init(id: "route.attachment-upload.response", schema: RemoteSchemas.schema_6a0c18e639dbb000)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EAutomationsU2DSnapshotU2EQuery: RemoteRootCodec<RouteautomationsU2DSnapshotQuery_8cdebfa85e> = .init(id: "route.automations-snapshot.query", schema: RemoteSchemas.schema_8cdebfa85eb53602)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EAutomationsU2DSnapshotU2EResponse: RemoteRootCodec<RouteautomationsU2DSnapshotResponse_6bb8833850> = .init(id: "route.automations-snapshot.response", schema: RemoteSchemas.schema_6bb8833850792a45)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EBrowserU2DCommandU2ERequest: RemoteRootCodec<RoutebrowserU2DCommandRequest_80a9ff940d> = .init(id: "route.browser-command.request", schema: RemoteSchemas.schema_80a9ff940d24dba8)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EBrowserU2DCommandU2EResponse: RemoteRootCodec<RoutebrowserU2DCommandResponse_1b7f16955d> = .init(id: "route.browser-command.response", schema: RemoteSchemas.schema_1b7f16955dbf0b33)
+}
+
+public extension RemoteRootCodecs {
   static let routeU2EBrowserU2DStateU2EResponse: RemoteRootCodec<RoutebrowserU2DCommandResponse_1b7f16955d> = .init(id: "route.browser-state.response", schema: RemoteSchemas.schema_1b7f16955dbf0b33)
 }
 
@@ -61,7 +89,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EDeviceU2DDetachU2EResponse: RemoteRootCodec<RoutedeviceU2DDetachResponse_badd682f35> = .init(id: "route.device-detach.response", schema: RemoteSchemas.schema_badd682f3501e022)
+  static let routeU2EDeviceU2DDetachU2EResponse: RemoteRootCodec<RouteattachmentU2DUploadU2DCancelResponse_badd682f35> = .init(id: "route.device-detach.response", schema: RemoteSchemas.schema_badd682f3501e022)
 }
 
 public extension RemoteRootCodecs {

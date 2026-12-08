@@ -158,6 +158,7 @@ export const ROUTE_QUERY_CODECS: Readonly<Record<string, readonly QueryParameter
     param("variant", "string", true),
   ],
   "attachment-upload": [param("threadId", "string", false), param("name", "string", false)],
+  "attachment-upload-chunk": [param("offset", "int", false)],
   "thread-transfer-upload": [
     param("offset", "int", false),
     param("total", "int", false),
@@ -333,6 +334,10 @@ export const decodedRuntimeImageQuerySchema = z.object({
 export const decodedAttachmentUploadQuerySchema = z.object({
   threadId: z.string().min(1),
   name: z.string().min(1).max(255),
+});
+
+export const decodedAttachmentUploadChunkQuerySchema = z.object({
+  offset: z.number().int().nonnegative(),
 });
 
 export const decodedPrWatchReadQuerySchema = z.object({

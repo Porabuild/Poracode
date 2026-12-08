@@ -197,11 +197,11 @@ public struct RoutememoryU2DCatalogResponseU2DOptionU2D3_c2bfd0a01d: Codable, Se
 
 public struct RoutememoryU2DCatalogResponseU2DOptionU2D4_a51e1a467e: Codable, Sendable, RemoteModelMetadata {
   public var action: RoutememoryU2DCatalogRequestU2DOptionU2D4U2DAction_4d5989d27d
-  public var result: RoutedeviceU2DDetachResponse_badd682f35
+  public var result: RouteattachmentU2DUploadU2DCancelResponse_badd682f35
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
     .init(wireName: "action", typeName: "RoutememoryU2DCatalogRequestU2DOptionU2D4U2DAction_4d5989d27d", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "result", typeName: "RoutedeviceU2DDetachResponse_badd682f35", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "result", typeName: "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {

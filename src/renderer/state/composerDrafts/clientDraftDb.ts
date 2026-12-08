@@ -1,6 +1,13 @@
 /** Private device database. New namespace; no host or native client format changes. */
 export const CLIENT_DRAFT_DATABASE = "poracode-client-drafts-v1";
 const DATABASE_VERSION = 1;
+/**
+ * Asset records stay format 1. Payloads at or below the single-request limit
+ * keep `{...metadata, data: Uint8Array}`. Larger payloads store
+ * `{...metadata, blob: Blob}` at this same version. Older readers require
+ * `data` to be a typed array and abort on the blob shape (fail closed). No
+ * bump: every previously written record is unchanged and still valid.
+ */
 export const CLIENT_DRAFT_FORMAT_VERSION = 1;
 const DEADLINE_MS = 10_000;
 let database: Promise<IDBDatabase> | undefined;

@@ -4,7 +4,7 @@ export interface BrowserFilePickerOptions {
   readonly upload: (input: {
     readonly threadId: string;
     readonly fileName: string;
-    readonly data: Uint8Array;
+    readonly blob: Blob;
   }) => Promise<string>;
 }
 
@@ -61,7 +61,7 @@ export async function pickAndUploadBrowserFiles(
       options.upload({
         threadId: options.attachmentThreadId,
         fileName: file.name,
-        data: new Uint8Array(await file.arrayBuffer()),
+        blob: file,
       }),
     ),
   );
@@ -78,12 +78,13 @@ export async function pickClientDraftFiles(): Promise<string[] | null> {
 export async function importClientDraftFiles(files: readonly File[]): Promise<string[]> {
   const { stageClientDraftAsset } =
     await import("@/renderer/state/composerDrafts/clientDraftDatabase");
-  const { clientDraftPersistenceError } =
+  const { clientDraftPersistenceError, isClientDraftAttachmentTooLarge } =
     await import("@/renderer/state/composerDrafts/persistenceError");
   return Promise.all(
     files.map(async (file) => {
       const asset = stageClientDraftAsset(file, file.name);
       await asset.saved.catch((error: unknown) => {
+        if (isClientDraftAttachmentTooLarge(error)) throw error;
         throw clientDraftPersistenceError(error);
       });
       return asset.path;

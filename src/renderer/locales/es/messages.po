@@ -26,6 +26,15 @@ msgstr "— indica un relleno automático o un color no válido."
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "\"{name}\" supera los 2 GB, el máximo que puedes adjuntar."
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "\"{name}\" supera los 20 MB, el máximo que acepta este host. Actualiza Poracode en el host para enviar archivos más grandes."
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "(Borrador)"

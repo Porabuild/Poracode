@@ -110,6 +110,29 @@ final class RichChatSteerMediaFixtureTests: XCTestCase {
         name: String(repeating: "😀", count: 128), byteCount: 1
       ).queryValid)
   }
+
+  func testFileLimitStaysAtTheLegacyCapUnlessChunkedUploadV1IsAdvertised() {
+    XCTAssertEqual(RichAttachmentPolicy.maximumFileBytes(nil), RichAttachmentPolicy.maximumBytes)
+    let ignored = ChunkedAttachmentUploadCapability(versions: [2], maxBytes: 2_147_483_648, chunkBytes: 4)
+    XCTAssertEqual(RichAttachmentPolicy.maximumFileBytes(ignored), RichAttachmentPolicy.maximumBytes)
+    XCTAssertEqual(
+      RichAttachmentPolicy.evaluate(name: "a.bin", byteCount: 21 * 1_024 * 1_024).error,
+      .tooLarge)
+
+    let advertised = ChunkedAttachmentUploadCapability(
+      versions: [1], maxBytes: 2_147_483_648, chunkBytes: 4_194_304)
+    XCTAssertEqual(RichAttachmentPolicy.maximumFileBytes(advertised), 2_147_483_648)
+    let raised = RichAttachmentPolicy.maximumFileBytes(advertised)
+    XCTAssertTrue(
+      RichAttachmentPolicy.evaluate(name: "a.bin", byteCount: 21 * 1_024 * 1_024, fileLimit: raised).accepted)
+    XCTAssertEqual(
+      RichAttachmentPolicy.evaluate(
+        name: "a.bin", byteCount: Int64(advertised.maxBytes) + 1, fileLimit: raised
+      ).error,
+      .tooLarge)
+    XCTAssertEqual(
+      RichAttachmentPolicy.evaluate(name: "photo.jpg", byteCount: 1).accepted, true)
+  }
 }
 
 extension Array {

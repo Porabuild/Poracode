@@ -45925,6 +45925,135 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "route.attachment-upload-cancel.path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "uploadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-cancel.response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-chunk.path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "uploadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-chunk.query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-chunk.response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "received": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "received"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-create.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "size": {
+          "maximum": 2147483648,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "name",
+        "size"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.attachment-upload-create.response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "chunkBytes": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "uploadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId",
+        "chunkBytes"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "route.attachment-upload.query": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -51920,6 +52049,31 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "chunkedAttachmentUpload": {
+              "additionalProperties": true,
+              "properties": {
+                "chunkBytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxBytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions",
+                "maxBytes",
+                "chunkBytes"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "conversationSearch": {
               "additionalProperties": true,
               "properties": {
@@ -54481,6 +54635,31 @@
               },
               "required": [
                 "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "chunkedAttachmentUpload": {
+              "additionalProperties": true,
+              "properties": {
+                "chunkBytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxBytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions",
+                "maxBytes",
+                "chunkBytes"
               ],
               "type": "object",
               "x-poracode-unknownFields": "strip"
@@ -94687,13 +94866,13 @@
     "jsonProcedureResults": 128,
     "procedures": 195,
     "replayableEventTypes": 17,
-    "routes": 131,
+    "routes": 134,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
     "webSocketClientMessages": 11,
     "webSocketServerMessages": 12
   },
-  "manifestHash": "sha256:345aa53bbe389e9c52bc41b947f1acd51b2f645131332d0fb3ca342a317c4652",
+  "manifestHash": "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69",
   "protocolVersion": 16,
-  "sourceHash": "sha256:c4ce06f1aeec4cc1c1fb6a4f2815fd9e620c14ed26e761ad1beb0438c5058522"
+  "sourceHash": "sha256:ece814bf76d70ad73bfc53d41f3c54ee0e9b78dc2a760d980afde4f1c2346697"
 }

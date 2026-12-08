@@ -59,12 +59,26 @@ struct RemoteEnvironmentDescriptor: Codable, Sendable, Equatable {
         /// from the protocol generation or bounded-result capability.
         var catalogMutations: VersionedCapability?
         var threadRuntimeSelection: VersionedCapability? = nil
+        /// Chunked composer file uploads. Absent on older hosts; supported
+        /// only when `versions` contains 1.
+        var chunkedAttachmentUpload: ChunkedAttachmentUpload? = nil
 
         struct VersionedCapability: Codable, Sendable, Equatable {
             var versions: [Int]
         }
+
+        struct ChunkedAttachmentUpload: Codable, Sendable, Equatable {
+            var versions: [Int]
+            var maxBytes: Int64
+            var chunkBytes: Int
+
+            /// Positive v1 advertisement. Any other version list is unsupported.
+            var isV1: Bool { versions.contains(1) && maxBytes > 0 && chunkBytes > 0 }
+        }
     }
 }
+
+typealias ChunkedAttachmentUploadCapability = RemoteEnvironmentDescriptor.Capabilities.ChunkedAttachmentUpload
 
 extension RemoteEnvironmentDescriptor {
     var advertisesConversationSnapshots: Bool {

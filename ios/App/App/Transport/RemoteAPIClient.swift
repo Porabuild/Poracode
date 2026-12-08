@@ -20,6 +20,9 @@ actor RemoteAPIClient: PushRemoteAPI {
     private var recentHistoryEpoch: UInt64 = 0
     private var historyDesktopID: String?
     private(set) var terminalCursorSyncV2Advertised = false
+    /// Chunked attachment upload v1 from the latest authoritative handshake.
+    /// Nil when the host omitted it or did not advertise version 1.
+    private(set) var chunkedAttachmentUpload: ChunkedAttachmentUploadCapability?
 
     // MARK: Capability advertisement + per-client declarations
     //
@@ -75,6 +78,9 @@ actor RemoteAPIClient: PushRemoteAPI {
         }
         historyDesktopID = descriptor.desktopId
         terminalCursorSyncV2Advertised = descriptor.capabilities?.terminalCursorSync?.versions.contains(2) == true
+        chunkedAttachmentUpload = descriptor.capabilities?.chunkedAttachmentUpload.flatMap { capability in
+            capability.isV1 ? capability : nil
+        }
         noticesAdvertised = descriptor.advertisesRuntimeHistoryNotices
         catalogChangesAdvertised = descriptor.advertisesBoundedCatalogChanges
         projectCommandResultsAdvertised = descriptor.advertisesProjectCommandResults

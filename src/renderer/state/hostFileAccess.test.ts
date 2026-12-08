@@ -14,6 +14,11 @@ vi.mock("@/renderer/utils/browserFilePicker", async (importOriginal) => ({
 }));
 import { useRemoteServersStore } from "./remoteServersStore";
 
+vi.mock("@/shared/attachmentUpload", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/attachmentUpload")>();
+  return { ...actual, MAX_CHUNKED_ATTACHMENT_BYTES: 32 };
+});
+
 const hosts = vi.hoisted(() => ({ current: undefined as unknown }));
 vi.mock("./entityHost", () => ({ entityHost: () => hosts.current }));
 
@@ -80,5 +85,24 @@ describe("resolveHostFileAccess", () => {
     expect(stored.mimeType).toBe("text/plain");
     expect(await stored.blob.text()).toBe("dropped bytes");
     expect(pickAndUploadFiles).not.toHaveBeenCalled();
+  });
+
+  it("rethrows an attachment that is too large to stage", async () => {
+    hosts.current = host({ kind: "paired", connectionKey: "d1", hostId: "t1" });
+    const access = resolveHostFileAccess({ id: "row" });
+    await expect(
+      access.saveClipboardImage!({
+        threadId: "view-id",
+        data: new Uint8Array(33),
+        extension: "png",
+      }),
+    ).rejects.toMatchObject({ code: "attachment_too_large" });
+    await expect(
+      access.saveClipboardImage!({
+        threadId: "view-id",
+        data: new Uint8Array(33),
+        extension: "png",
+      }),
+    ).rejects.not.toThrow(/Couldn't save this draft/);
   });
 });

@@ -32,6 +32,7 @@ internal class LiveCapabilityAuthority(
                     liveProjectCommandResultVersions = emptySet(),
                     liveThreadForkVersions = emptySet(),
                     liveTerminalCursorSyncVersions = emptySet(),
+                    liveChunkedAttachmentUpload = null,
                 )
             }
         }

@@ -46,7 +46,24 @@ data class RemoteEnvironmentDescriptor(
         val terminalCursorSync: VersionedCapability? = null,
         val projectCommandResults: VersionedCapability? = null,
         val threadRuntimeSelection: VersionedCapability? = null,
+        /**
+         * Version 1 streams composer attachments above the legacy 20 MiB body
+         * in `chunkBytes` pieces, up to `maxBytes`. Absent on older hosts.
+         */
+        val chunkedAttachmentUpload: ChunkedAttachmentUpload? = null,
     )
+
+    @Serializable
+    data class ChunkedAttachmentUpload(
+        val versions: List<Int> = emptyList(),
+        val maxBytes: Long = 0L,
+        val chunkBytes: Int = 0,
+    ) {
+        fun supportsV1(): Boolean =
+            versions.contains(CHUNKED_ATTACHMENT_UPLOAD_VERSION) &&
+                maxBytes > 0L &&
+                chunkBytes > 0
+    }
 
     @Serializable
     data class VersionedCapability(val versions: List<Int> = emptyList())
@@ -58,6 +75,7 @@ data class RemoteEnvironmentDescriptor(
         const val BOUNDED_CATALOG_CHANGES_VERSION = 1
         const val PROJECT_COMMAND_RESULTS_VERSION = 1
         const val TERMINAL_CURSOR_SYNC_V2 = 2
+        const val CHUNKED_ATTACHMENT_UPLOAD_VERSION = 1
     }
 }
 

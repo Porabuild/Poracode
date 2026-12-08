@@ -32,6 +32,8 @@ struct RichChatSessionAccess: Equatable, Sendable {
   /// descriptor read and the acknowledgement action only; transcript reads
   /// carry the declaration independently.
   var runtimeHistoryNotices = false
+  /// Chunked file upload v1 for this authority. Nil keeps the 20 MiB file cap.
+  var chunkedAttachmentUpload: ChunkedAttachmentUploadCapability? = nil
 }
 
 enum RichChatGatewayError: Error, Equatable, Sendable {
@@ -183,6 +185,9 @@ protocol RichChatConversationGateway: Sendable {
   func uploadRichAttachment(
     target: RichChatThreadTarget, attachment: RichChatAttachment
   ) async throws -> String
+  func uploadRichAttachmentFile(
+    target: RichChatThreadTarget, fileURL: URL, name: String, byteCount: Int64
+  ) async throws -> String
   func stageRichInput(
     target: RichChatThreadTarget, prompt: String, segments: [RichPromptSegment]?
   ) async throws
@@ -214,6 +219,12 @@ protocol RichChatConversationGateway: Sendable {
 
 extension RichChatConversationGateway {
   func controlRichMcpApp(target _: RichChatThreadTarget, payload _: [String: RichJSON]) async throws -> RichJSON {
+    throw RichChatGatewayError.unavailable
+  }
+
+  func uploadRichAttachmentFile(
+    target _: RichChatThreadTarget, fileURL _: URL, name _: String, byteCount _: Int64
+  ) async throws -> String {
     throw RichChatGatewayError.unavailable
   }
 }

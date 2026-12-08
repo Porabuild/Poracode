@@ -1,5 +1,6 @@
 package com.poracode.app.transport.richchat
 
+import com.poracode.app.model.RemoteEnvironmentDescriptor
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -168,5 +169,19 @@ internal fun validateAttachmentLength(length: Long) {
     }
 }
 
+/**
+ * Whole-file ceiling for one attachment. The legacy single-request path stays
+ * at [MAX_ATTACHMENT_BYTES]; a version-1 chunked capability raises it to the
+ * host's `maxBytes`.
+ */
+fun attachmentUploadLimit(capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?): Long {
+    val advertised = capability?.takeIf { it.supportsV1() }?.maxBytes ?: return MAX_ATTACHMENT_BYTES
+    return maxOf(MAX_ATTACHMENT_BYTES, advertised)
+}
+
 const val MAX_ATTACHMENT_BYTES: Long = 20L * 1024L * 1024L
+
+data class ChunkedAttachmentUploadCreated(val uploadId: String, val chunkBytes: Int)
+
+data class ChunkedAttachmentChunkResult(val received: Long, val path: String?)
 const val MAX_IMAGE_RESPONSE_BYTES: Long = 64L * 1024L * 1024L

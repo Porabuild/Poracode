@@ -587,7 +587,17 @@ export class RemoteAccessServer {
       try {
         this.environmentProxy?.dispose();
       } finally {
-        await finishDispose(this.asHost());
+        try {
+          await finishDispose(this.asHost());
+        } finally {
+          // Part files are host state, cleaned up only after the listener is
+          // gone. A cleanup failure must not fail or repeat shutdown.
+          try {
+            await this.options.attachments?.uploads?.dispose?.();
+          } catch (error) {
+            console.warn("[remote] attachment upload cleanup failed:", error);
+          }
+        }
       }
     });
     return this.closing;

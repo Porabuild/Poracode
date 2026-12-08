@@ -1,5 +1,8 @@
 import { readDraftAsset } from "@/renderer/state/composerDrafts/readDraftAsset";
-import { clientDraftPersistenceError } from "@/renderer/state/composerDrafts/persistenceError";
+import {
+  clientDraftPersistenceError,
+  isClientDraftAttachmentTooLarge,
+} from "@/renderer/state/composerDrafts/persistenceError";
 import { useEffect, useRef, useState } from "react";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import type { PromptSegment } from "@/shared/contracts";
@@ -278,6 +281,7 @@ export function useAttachments(
           }),
         );
       }
+      if (isClientDraftAttachmentTooLarge(error)) throw error;
       throw clientDraftPersistenceError(error);
     }
   }
