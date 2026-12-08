@@ -76,6 +76,7 @@ import type { BufferedSupervisorEvent, RemoteBroadcastEvent } from "./server/con
 import type { WebSocketHeartbeat } from "./server/wsConnections";
 import { DEFAULT_EVENT_BUFFER_MAX_BYTES } from "./server/eventSizeGuard";
 import type { TerminalCursorSyncRegistry } from "./server/terminalCursorSync";
+import type { TerminalLiveDeliveryTracker } from "./server/terminalLiveDelivery";
 
 // WS5 P1-9: under streaming load the old 500-entry cap was exhausted by small
 // content deltas long before the 8 MB byte budget, forcing reconnecting
@@ -742,6 +743,7 @@ export interface RemoteAccessServerHost {
   readonly clientLiveness: Map<WebSocket, boolean>;
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
+  readonly terminalLiveDelivery: TerminalLiveDeliveryTracker;
   readonly terminalBaselineStreams: TerminalBaselineStreamScheduler;
   readonly gitStateInterests: Map<WebSocket, readonly GitStateInterest[]>;
   readonly supervisorEventListeners: Set<(event: RemoteBroadcastEvent) => void>;

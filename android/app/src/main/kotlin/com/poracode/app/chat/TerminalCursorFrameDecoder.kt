@@ -38,6 +38,8 @@ object TerminalCursorFrameDecoder {
                 val data = result.requiredString("data") ?: return null
                 val from = result["fromCursor"]?.longOrStrictNull() ?: return null
                 val to = result["toCursor"]?.longOrStrictNull() ?: return null
+                val repliesFromCursor = result["repliesFromCursor"]?.longOrStrictNull()
+                    ?.takeIf { it >= 0L }
                 TerminalCursorFrame(
                     TerminalCursorFrameKind.BASELINE,
                     terminalId,
@@ -53,6 +55,7 @@ object TerminalCursorFrameDecoder {
                 } else {
                     emptyList()
                 },
+                    repliesFromCursor = repliesFromCursor,
                 ).takeIf(TerminalCursorReconciler::isValid)
             }
             else -> null

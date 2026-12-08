@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 16
     const val bindingFormatVersion = 2
     const val generatorVersion = 8
-    const val sourceHash = "sha256:ece814bf76d70ad73bfc53d41f3c54ee0e9b78dc2a760d980afde4f1c2346697"
+    const val sourceHash = "sha256:37173fc33f139aee4d10d0990782050599f37547f29c876dfc35a14d157fd38a"
     const val manifestHash = "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -374,7 +374,7 @@ object RemoteContractMetadata {
         RemoteWebSocketVariantDescriptor("server", "ready", "WebSocketServerMessageU2DOptionU2D2_dade9637ae"),
         RemoteWebSocketVariantDescriptor("server", "resync-required", "WebSocketServerMessageU2DOptionU2D4_a633f9a256"),
         RemoteWebSocketVariantDescriptor("server", "terminal-output", "WebSocketServerMessageU2DOptionU2D9_603f34fb30"),
-        RemoteWebSocketVariantDescriptor("server", "terminal-watch-baseline-chunk", "WebSocketServerMessageU2DOptionU2D11_be70182f42"),
-        RemoteWebSocketVariantDescriptor("server", "terminal-watch-result", "WebSocketServerMessageU2DOptionU2D10_ae488cfbae"),
+        RemoteWebSocketVariantDescriptor("server", "terminal-watch-baseline-chunk", "WebSocketServerMessageU2DOptionU2D11_6f3e43ed76"),
+        RemoteWebSocketVariantDescriptor("server", "terminal-watch-result", "WebSocketServerMessageU2DOptionU2D10_3bb130ec71"),
     )
 }

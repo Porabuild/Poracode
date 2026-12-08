@@ -123,6 +123,7 @@ function outboundFrameHostFor(ctx: RemoteServerContext): OutboundFrameHost {
     terminalWatches: ctx.terminalWatches,
     principalAdmission: ctx.principalAdmission,
     terminalCursorSync: ctx.terminalCursorSync,
+    terminalLiveDelivery: ctx.terminalLiveDelivery,
     gitStateInterests: ctx.gitStateInterests,
     itemInterests: ctx.itemInterests,
     noticeCapableClients: ctx.noticeCapableClients,

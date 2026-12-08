@@ -8,7 +8,7 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 16
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 8
-  public static let sourceHash = "sha256:ece814bf76d70ad73bfc53d41f3c54ee0e9b78dc2a760d980afde4f1c2346697"
+  public static let sourceHash = "sha256:37173fc33f139aee4d10d0990782050599f37547f29c876dfc35a14d157fd38a"
   public static let manifestHash = "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
@@ -369,7 +369,7 @@ public enum RemoteContractMetadata {
     .init(direction: "server", type: "ready", modelType: "WebSocketServerMessageU2DOptionU2D2_dade9637ae"),
     .init(direction: "server", type: "resync-required", modelType: "WebSocketServerMessageU2DOptionU2D4_a633f9a256"),
     .init(direction: "server", type: "terminal-output", modelType: "WebSocketServerMessageU2DOptionU2D9_603f34fb30"),
-    .init(direction: "server", type: "terminal-watch-baseline-chunk", modelType: "WebSocketServerMessageU2DOptionU2D11_be70182f42"),
-    .init(direction: "server", type: "terminal-watch-result", modelType: "WebSocketServerMessageU2DOptionU2D10_ae488cfbae"),
+    .init(direction: "server", type: "terminal-watch-baseline-chunk", modelType: "WebSocketServerMessageU2DOptionU2D11_6f3e43ed76"),
+    .init(direction: "server", type: "terminal-watch-result", modelType: "WebSocketServerMessageU2DOptionU2D10_3bb130ec71"),
   ]
 }

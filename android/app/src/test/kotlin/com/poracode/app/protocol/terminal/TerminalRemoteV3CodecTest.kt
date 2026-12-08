@@ -183,6 +183,21 @@ class TerminalRemoteV3CodecTest {
     }
 
     @Test
+    fun v2ChunkDecodesOptionalRepliesFromCursor() {
+        val root = Json.parseToJsonElement(fixture("ws-terminal-cursor-sync-v2.json")).jsonObject
+        val chunks = root.getValue("chunks").jsonArray
+        val withReplies = chunks.first().toString()
+            .replace("\"data\":", "\"repliesFromCursor\":102,\"data\":")
+        val decoded = TerminalRemoteV3Codec.decodeServerFrame(withReplies)
+            as TerminalServerFrame.BaselineChunk
+        assertEquals(102L, decoded.chunk.repliesFromCursor)
+
+        val without = TerminalRemoteV3Codec.decodeServerFrame(chunks.first().toString())
+            as TerminalServerFrame.BaselineChunk
+        assertEquals(null, without.chunk.repliesFromCursor)
+    }
+
+    @Test
     fun capabilityRequiresAdvertisedCursorVersionOne() {
         assertTrue(
             TerminalRemoteV3Codec.supportsCursorV1(

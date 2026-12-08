@@ -34,6 +34,70 @@ final class RichChatTerminalControllerTests: XCTestCase {
     XCTAssertEqual(restartedWatches, ["watch-1", "watch-2"])
   }
 
+  func testBaselineRepliesFromCursorAnswersOnlyTheLiveSuffix() {
+    let controller = RichChatTerminalController(gateway: TerminalControllerGateway())
+    controller.activate(access: Self.access(), threadID: "thread-1")
+    var replies: [String] = []
+    controller.queryResponder = TerminalQueryResponder { replies.append($0) }
+
+    // The terminal query sits at the replies-from cursor: the historical
+    // prefix replays silently and the suffix is answered as live output.
+    controller.offerCursorFrameToQueryResponder(
+      TerminalCursorFrame(
+        kind: .baseline, terminalID: "thread-1", watchID: "watch-1",
+        generation: "generation-1", fromCursor: 100, toCursor: 109,
+        data: "hello\u{1b}[0c", repliesFromCursor: 105
+      ))
+    XCTAssertEqual(replies, ["\u{1b}[?1;2c"])
+
+    // A query before the replies-from cursor stays historical: only the
+    // suffix query is answered, exactly once.
+    controller.resetQueryResponder()
+    replies.removeAll()
+    controller.offerCursorFrameToQueryResponder(
+      TerminalCursorFrame(
+        kind: .baseline, terminalID: "thread-1", watchID: "watch-1",
+        generation: "generation-1", fromCursor: 0, toCursor: 8,
+        data: "\u{1b}[0c\u{1b}[0c", repliesFromCursor: 4
+      ))
+    XCTAssertEqual(replies, ["\u{1b}[?1;2c"])
+
+    // The same baseline without the field answers nothing at all.
+    controller.resetQueryResponder()
+    replies.removeAll()
+    controller.offerCursorFrameToQueryResponder(
+      TerminalCursorFrame(
+        kind: .baseline, terminalID: "thread-1", watchID: "watch-1",
+        generation: "generation-1", fromCursor: 100, toCursor: 109,
+        data: "hello\u{1b}[0c"
+      ))
+    XCTAssertTrue(replies.isEmpty)
+
+    // A replies-from cursor inside a surrogate pair rounds up past the low
+    // surrogate, so a query following the astral character is answered.
+    controller.resetQueryResponder()
+    replies.removeAll()
+    controller.offerCursorFrameToQueryResponder(
+      TerminalCursorFrame(
+        kind: .baseline, terminalID: "thread-1", watchID: "watch-1",
+        generation: "generation-1", fromCursor: 0, toCursor: 6,
+        data: "😀\u{1b}[0c", repliesFromCursor: 1
+      ))
+    XCTAssertEqual(replies, ["\u{1b}[?1;2c"])
+
+    // A split between "\r" and "\n" is not a grapheme boundary but must
+    // still answer the trailing query exactly once.
+    controller.resetQueryResponder()
+    replies.removeAll()
+    controller.offerCursorFrameToQueryResponder(
+      TerminalCursorFrame(
+        kind: .baseline, terminalID: "thread-1", watchID: "watch-1",
+        generation: "generation-1", fromCursor: 0, toCursor: 8,
+        data: "ok\r\n\u{1b}[0c", repliesFromCursor: 3
+      ))
+    XCTAssertEqual(replies, ["\u{1b}[?1;2c"])
+  }
+
   func testLatestViewportWaitsForAnInFlightCommandInsteadOfBeingDroppedAsBusy() async {
     let write = RichChatControllerTestBarrier()
     let resized = expectation(description: "Latest viewport reaches the host after input")

@@ -281,6 +281,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_88518c0bb7a380e0 = RemoteSchema(type: "object", required: Set(["result", "version", "watchId"]), properties: ["result": RemoteSchemas.schema_f8daaeba0e756ed4, "version": RemoteSchemas.schema_7f9f5a0d72de0d9a, "watchId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_885827b9aadf94b6 = RemoteSchema(type: "object", required: Set(["liveAgents", "phases", "plannedAgents"]), properties: ["description": RemoteSchemas.schema_dfc3f3726c991dbe, "liveAgents": RemoteSchemas.schema_b3a77940d8c895cb, "phases": RemoteSchemas.schema_551ce3acbcef8dec, "plannedAgents": RemoteSchemas.schema_b3a77940d8c895cb, "runId": RemoteSchemas.schema_3cdb2ff0de916278, "transcriptDir": RemoteSchemas.schema_dfc3f3726c991dbe], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -386,10 +390,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_8c108b5dbef930ae = RemoteSchema(type: "object", required: Set(["items", "version"]), properties: ["items": RemoteSchemas.schema_a4137ea22114c1ba, "version": RemoteSchemas.schema_cf69e7793fd482bf], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_8c167fc288dbae7f = RemoteSchema(type: "object", required: Set(["data", "fromCursor", "generation", "processState", "status", "terminalSize", "toCursor"]), properties: ["columnChanges": RemoteSchemas.schema_6fad2fc28fc6e3d6, "data": RemoteSchemas.schema_bf0b727f7b1c6d07, "fromCursor": RemoteSchemas.schema_56aa0e45cbdce0d0, "generation": RemoteSchemas.schema_df704162f3d15808, "processState": RemoteSchemas.schema_f156a9bc12c3639a, "status": RemoteSchemas.schema_0200f968d21b338b, "terminalSize": RemoteSchemas.schema_2d2a48957e54670a, "toCursor": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip, semanticIds: ["terminal.cursor.ready-range-utf16"])
 }
 
 public extension RemoteSchemas {

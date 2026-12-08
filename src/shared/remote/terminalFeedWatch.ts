@@ -417,6 +417,10 @@ export class TerminalWatchSession {
         previous.generation !== ready.generation ||
         ready.toCursor > previous.cursor);
     if (progressed) this.resyncs = 0;
+    // `ready` is delivered verbatim, so a host `repliesFromCursor` reaches
+    // listeners for this install only. It is never stored in the cache
+    // fields above, so `currentSnapshot()` (mid-session joiners, resume
+    // assembly) correctly omits it — the first listener already replied.
     this.host.deliverSnapshot(ready);
     if (this.stopped || this.currentWatchId !== watchId) return;
     this.flushPending(frames, watchId);

@@ -298,6 +298,41 @@ final class RichChatTerminalCursorFixtureTests: XCTestCase {
     XCTAssertEqual(emptyReady.columnChanges, [])
   }
 
+  func testV1ReadyResultReadsRepliesFromCursor() throws {
+    func resultMessage(repliesFromCursor: RichJSON?) -> RichJSON {
+      var result: [String: RichJSON] = [
+        "status": .string("ready"),
+        "generation": .string("generation-1"),
+        "fromCursor": .number(100),
+        "toCursor": .number(109),
+        "data": .string("hello\u{1b}[0c"),
+      ]
+      if let repliesFromCursor { result["repliesFromCursor"] = repliesFromCursor }
+      return .object([
+        "type": .string("terminal-watch-result"),
+        "id": .string("terminal-1"),
+        "cursorSync": .object([
+          "version": .number(1),
+          "watchId": .string("watch-1"),
+          "result": .object(result),
+        ]),
+      ])
+    }
+
+    let frame = try TerminalCursorFrameDecoder.decode(
+      resultMessage(repliesFromCursor: .number(105)))
+    XCTAssertEqual(frame.repliesFromCursor, 105)
+
+    // Absent, negative, and non-integer values decode as nil (the whole
+    // baseline stays historical) while the frame itself stays intact.
+    for absent in [RichJSON?.none, .some(.number(-1)), .some(.string("105")), .some(.number(105.5))] {
+      let decoded = try TerminalCursorFrameDecoder.decode(
+        resultMessage(repliesFromCursor: absent))
+      XCTAssertEqual(decoded.data, "hello\u{1b}[0c")
+      XCTAssertNil(decoded.repliesFromCursor)
+    }
+  }
+
   private func decodePrevious(_ value: RichJSON?) throws -> TerminalCursorPosition? {
     guard let value, value != .null else { return nil }
     let object = try richFixtureObject(value)

@@ -273,6 +273,47 @@ describe("composeTerminalBaselineStream", () => {
     );
     expect(overhead).toBe(real);
   });
+
+  it("copies repliesFromCursor into every chunk and keeps byte accounting exact", () => {
+    const stream = composeTerminalBaselineStream({
+      terminalId: "t1",
+      watchId: "w1",
+      result: { ...result, repliesFromCursor: 4000 },
+      resume: undefined,
+      maxChunkBytes: 2048,
+      maxWindowBytes: 4096,
+    });
+    expect(stream.chunks.length).toBeGreaterThan(1);
+    stream.chunks.forEach((chunk, index) => {
+      expect(chunk.repliesFromCursor).toBe(4000);
+      const message = remoteWebSocketServerMessageSchema.parse(JSON.parse(stream.messages[index]!));
+      expect(message.type).toBe("terminal-watch-baseline-chunk");
+      expect(
+        (message as { cursorSync: { repliesFromCursor?: number } }).cursorSync.repliesFromCursor,
+      ).toBe(4000);
+      expect(Buffer.byteLength(stream.messages[index]!, "utf8")).toBe(stream.messageBytes[index]);
+      expect(stream.messageBytes[index]).toBeLessThanOrEqual(2048);
+    });
+  });
+
+  it("omits repliesFromCursor from every chunk when the result has none", () => {
+    const stream = composeTerminalBaselineStream({
+      terminalId: "t1",
+      watchId: "w1",
+      result,
+      resume: undefined,
+      maxChunkBytes: 2048,
+      maxWindowBytes: 4096,
+    });
+    expect(stream.chunks.length).toBeGreaterThan(1);
+    for (const chunk of stream.chunks) {
+      expect(chunk).not.toHaveProperty("repliesFromCursor");
+    }
+    stream.messages.forEach((message, index) => {
+      expect(Buffer.byteLength(message, "utf8")).toBe(stream.messageBytes[index]);
+      expect(stream.messageBytes[index]).toBeLessThanOrEqual(2048);
+    });
+  });
 });
 
 describe("composeTerminalBaselineStream terminal widths", () => {

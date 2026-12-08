@@ -2010,6 +2010,97 @@ describe("XTermSurface", () => {
     expect(state.writeLog.map((entry) => entry.data)).toEqual(["", data, "new output"]);
   });
 
+  it("answers a trailing DA1 query in a remote snapshot carrying repliesFromCursor", async () => {
+    let listener: TerminalFeedListener | undefined;
+    const outputSource = (next: TerminalFeedListener) => {
+      listener = next;
+      return () => undefined;
+    };
+    render(<XTermSurface terminalId="test-1" outputSource={outputSource} initialScrollback="" />);
+    await flushFrame();
+    expect(listener?.onSnapshot).toBeTypeOf("function");
+    const data = "history\x1b[0c";
+    act(() => {
+      listener?.onSnapshot?.({
+        status: "ready",
+        generation: "remote-pty",
+        fromCursor: 10,
+        toCursor: 10 + data.length,
+        data,
+        processState: "running",
+        terminalSize: null,
+        // Absolute cursor of the trailing DA1: bytes from here on were
+        // never streamed live, so this query must answer.
+        repliesFromCursor: 10 + "history".length,
+      });
+      listener?.onOutput("new output");
+    });
+    // Barrier, then the historical prefix; its callback releases suppression
+    // and queues the live suffix.
+    await runWriteCallbacks(1);
+    expect(state.writeLog.map((entry) => entry.data)).toEqual(["", "history"]);
+    await runWriteCallbacks(1);
+    expect(state.writeLog.map((entry) => entry.data)).toEqual(["", "history", "\x1b[0c"]);
+
+    // The parser dispatch no longer marks a reply scope (suppression was
+    // released), so the built-in's DA1 reply reaches the PTY.
+    const onData = terminal().onData.mock.calls[0]![0] as unknown as (data: string) => void;
+    const csiC = state.parserHandlers.find(
+      (handler) => handler.kind === "csi" && (handler.id as { final?: string }).final === "c",
+    );
+    act(() => {
+      expect(csiC?.callback([] as never)).toBe(false);
+      onData("\x1b[?1;2c");
+    });
+    expect(state.bridge.writeTerminal).toHaveBeenCalledWith({
+      threadId: "test-1",
+      data: "\x1b[?1;2c",
+    });
+    await flushFrame();
+    expect(state.writeLog.map((entry) => entry.data)).toEqual([
+      "",
+      "history",
+      "\x1b[0c",
+      "new output",
+    ]);
+  });
+
+  it("drops a trailing DA1 query in the same remote snapshot without repliesFromCursor", async () => {
+    let listener: TerminalFeedListener | undefined;
+    const outputSource = (next: TerminalFeedListener) => {
+      listener = next;
+      return () => undefined;
+    };
+    render(<XTermSurface terminalId="test-1" outputSource={outputSource} initialScrollback="" />);
+    await flushFrame();
+    expect(listener?.onSnapshot).toBeTypeOf("function");
+    const data = "history\x1b[0c";
+    act(() => {
+      listener?.onSnapshot?.({
+        status: "ready",
+        generation: "remote-pty",
+        fromCursor: 10,
+        toCursor: 10 + data.length,
+        data,
+        processState: "running",
+        terminalSize: null,
+      });
+    });
+    await runWriteCallbacks(1);
+    expect(state.writeLog.map((entry) => entry.data)).toEqual(["", data]);
+
+    const onData = terminal().onData.mock.calls[0]![0] as unknown as (data: string) => void;
+    const csiC = state.parserHandlers.find(
+      (handler) => handler.kind === "csi" && (handler.id as { final?: string }).final === "c",
+    );
+    act(() => {
+      expect(csiC?.callback([] as never)).toBe(false);
+      onData("\x1b[?1;2c");
+    });
+    expect(state.bridge.writeTerminal).not.toHaveBeenCalled();
+    await flushFrame();
+  });
+
   // ── Geometry-aware snapshot replay ─────────────────────────────
 
   it("replays a geometry snapshot at recorded widths and restores the viewport", async () => {

@@ -6,6 +6,7 @@ import com.poracode.remote.v3.generated.TerminalCursorFrameKind
 import com.poracode.remote.v3.generated.TerminalCursorReconciler
 import com.poracode.remote.v3.generated.TerminalCursorState
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +51,29 @@ class TerminalCursorFixtureTest {
         assertEquals("xy", actual.single { it.first == "overlap" }.second.appendedText)
         assertFalse(actual.single { it.first == "stale-watch" }.second.state.needsResync)
         assertEquals("tail", actual.single { it.first == "null-generation" }.second.state.transcript)
+    }
+
+    @Test
+    fun v1ReadyBaselineDecodesRepliesFromCursorOnlyWhenNonNegativeInteger() {
+        val ready = """{
+          "type":"terminal-watch-result","id":"t",
+          "cursorSync":{"version":1,"watchId":"w","result":{
+            "status":"ready","data":"hellowxyz","fromCursor":0,"toCursor":9,
+            "generation":"g","repliesFromCursor":5}}
+        }"""
+        val decoded = TerminalCursorFrameDecoder.decode(Json.parseToJsonElement(ready))!!
+        assertEquals(5L, decoded.repliesFromCursor)
+        assertEquals("hellowxyz", decoded.data)
+
+        val absent = TerminalCursorFrameDecoder.decode(
+            Json.parseToJsonElement(ready.replace("\"repliesFromCursor\":5", "\"other\":5")),
+        )!!
+        assertEquals(null, absent.repliesFromCursor)
+
+        val negative = TerminalCursorFrameDecoder.decode(
+            Json.parseToJsonElement(ready.replace("\"repliesFromCursor\":5", "\"repliesFromCursor\":-1")),
+        )!!
+        assertEquals(null, negative.repliesFromCursor)
     }
 
     @Test
