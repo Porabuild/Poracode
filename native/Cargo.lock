@@ -1707,6 +1707,10 @@ dependencies = [
 [[package]]
 name = "poracode-paths"
 version = "0.1.0"
+dependencies = [
+ "rustix",
+ "windows",
+]
 
 [[package]]
 name = "poracode-pty-job-owner"
