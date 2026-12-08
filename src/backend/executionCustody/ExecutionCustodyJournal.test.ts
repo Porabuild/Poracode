@@ -81,6 +81,29 @@ describe("execution custody journal", () => {
     return new Database(path, resolveBetterSqliteNativeBindingOptions());
   }
 
+  function downgradeToV4(db: Database.Database): void {
+    db.exec(`DROP TABLE executor_provisions;
+      ALTER TABLE execution_operations DROP COLUMN controller_incarnation;
+      ALTER TABLE execution_operations DROP COLUMN lease_id;
+      ALTER TABLE executor_instances DROP COLUMN process_creation_time;
+      ALTER TABLE executor_instances DROP COLUMN highest_minted_controller_incarnation;
+      ALTER TABLE executor_instances DROP COLUMN control_key;
+      ALTER TABLE executor_instances DROP COLUMN pipe_endpoint;
+      PRAGMA user_version = 4`);
+  }
+
+  function downgradeToV3(db: Database.Database): void {
+    downgradeToV4(db);
+    db.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+  }
+
+  function downgradeToV2(db: Database.Database): void {
+    downgradeToV3(db);
+    db.exec(
+      "DROP TABLE executor_contradiction_scopes; DROP TABLE executor_contradictions; PRAGMA user_version = 2",
+    );
+  }
+
   function instance(
     journal: ExecutionCustodyJournal,
     id: string,
@@ -114,6 +137,629 @@ describe("execution custody journal", () => {
       });
     return entry;
   }
+
+  function prepareReadoptionFixture(journal: ExecutionCustodyJournal) {
+    const controlKey = "a".repeat(64);
+    journal.recordExecutorBinding({
+      executorInstanceId: executorId,
+      pipeEndpoint: `\\\\.\\pipe\\poracode-execd-${journal.authority.rootId}-${executorId}`,
+      controlKey,
+    });
+    const firstIncarnation = journal.mintControllerIncarnation(executorId);
+    journal.recordExecutorInstance({
+      rootId: journal.authority.rootId,
+      executorInstanceId: executorId,
+      executorStoreId,
+      highestAcceptedEpoch: 0,
+      highestAdmittedOperationSeq: 0,
+      pid: 1234,
+      bootId,
+      creationTicks: "132741234567890001",
+    });
+    journal.confirmExecutorEpochOpened({
+      ...journal.authority,
+      executorInstanceId: executorId,
+      controllerIncarnation: firstIncarnation,
+    });
+    const launchEntry = journal.prepareControlledLaunch({ operationId: launchId, launch });
+    journal.markLaunchDispatching(launchId, executorId);
+    journal.recordExecutionIdentity({
+      operationId: launchId,
+      executorInstanceId: executorId,
+      leaseId: launchEntry.claim.leaseId!,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: jobName(launchId),
+    });
+    journal.completeLaunch(launchId);
+    journal.markOwnerLost(launchId);
+    const controllerIncarnation = journal.mintControllerIncarnation(executorId);
+    journal.confirmExecutorEpochOpened({
+      ...journal.authority,
+      executorInstanceId: executorId,
+      controllerIncarnation,
+    });
+    const input = {
+      operationId: otherId,
+      executionGenerationId: launchId,
+      scopeKey: launch.threadId,
+      launchDigest: launchEntry.claim.launchDigest,
+      executorInstanceId: executorId,
+      executorStoreId,
+      leaseId: legacyRootId,
+      controllerIncarnation,
+      request: { controlKey, cols: 80 },
+    };
+    const evidence = {
+      ...journal.authority,
+      executorInstanceId: executorId,
+      executorStoreId,
+      executionGenerationId: launchId,
+      operationSeq: 2,
+      leaseId: input.leaseId,
+      controllerIncarnation,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: jobName(launchId),
+      executorConfirmed: true as const,
+      wasOrphaned: true as const,
+      leaseUnexpiredAtCommit: true as const,
+    };
+    return { input, evidence, oldLease: launchEntry.claim.leaseId!, controlKey };
+  }
+
+  it("migrates a v4 live executor claim transactionally without guessing reconnect credentials", () => {
+    const first = open();
+    const initial = dispatchR2(first, true);
+    first.completeLaunch(launchId);
+    const rootId = first.authority.rootId;
+    first.close();
+    const old = sqlite();
+    downgradeToV4(old);
+    old.close();
+    expect(() =>
+      open({
+        fault: (point) => {
+          if (point === "before-takeover-commit") throw new Error("fault");
+        },
+      }),
+    ).toThrow("fault");
+    const unchanged = sqlite();
+    expect(unchanged.pragma("user_version", { simple: true })).toBe(4);
+    expect(
+      unchanged
+        .prepare("SELECT state FROM execution_claims WHERE execution_generation_id = ?")
+        .pluck()
+        .get(launchId),
+    ).toBe("running");
+    unchanged.close();
+    const next = open();
+    expect(next.authority.rootId).toBe(rootId);
+    expect(next.getClaim(launchId)).toMatchObject({
+      state: "reconciling",
+      leaseId: initial.claim.leaseId,
+      executorInstanceId: executorId,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+    });
+    expect(next.getOperation(launchId)).toMatchObject({
+      state: "completed",
+      operationSeq: 1,
+      leaseId: initial.claim.leaseId,
+    });
+    expect(next.getExecutorBinding(executorId)).toBeUndefined();
+    expect(next.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
+  });
+
+  it("mints durable incarnations before provisioning and publishes no scope changes", () => {
+    let fault = "";
+    const first = open({
+      fault: (point) => {
+        if (point === fault) throw new Error("fault");
+      },
+    });
+    const controlKey = "b".repeat(64);
+    const binding = {
+      executorInstanceId: executorId,
+      pipeEndpoint: `\\\\.\\pipe\\poracode-execd-${first.authority.rootId}-${executorId}`,
+      controlKey,
+    };
+    const scopes: (readonly string[] | null)[] = [];
+    first.onCommitted((changed) => scopes.push(changed));
+    first.recordExecutorBinding(binding);
+    expect(first.getExecutorBinding(executorId)).toMatchObject({
+      ...binding,
+      pid: null,
+      highestMintedControllerIncarnation: 0,
+    });
+    expect(first.mintControllerIncarnation(executorId)).toBe(1);
+    fault = "before-controller-incarnation-commit";
+    expect(() => first.mintControllerIncarnation(executorId)).toThrow("fault");
+    expect(first.getExecutorBinding(executorId)?.highestMintedControllerIncarnation).toBe(1);
+    fault = "after-controller-incarnation-commit";
+    expect(() => first.mintControllerIncarnation(executorId)).toThrow("fault");
+    expect(first.getExecutorBinding(executorId)?.highestMintedControllerIncarnation).toBe(2);
+    expect(scopes).toEqual([[], [], []]);
+    first.close();
+    const next = open();
+    expect(next.mintControllerIncarnation(executorId)).toBe(3);
+    next.recordExecutorInstance({
+      rootId: next.authority.rootId,
+      executorInstanceId: executorId,
+      executorStoreId,
+      highestAcceptedEpoch: 0,
+      highestAdmittedOperationSeq: 0,
+      pid: 1234,
+      bootId,
+      creationTicks: "132741234567890001",
+    });
+    expect(next.getExecutorBinding(executorId)).toMatchObject({
+      ...binding,
+      pid: 1234,
+      executorStoreId,
+      creationTicks: "132741234567890001",
+      highestMintedControllerIncarnation: 3,
+    });
+    expect(next.mintControllerIncarnation(executorId)).toBe(4);
+    next.close();
+    const reopened = open();
+    expect(reopened.mintControllerIncarnation(executorId)).toBe(5);
+    reopened.recordExecutorInstance({
+      rootId: reopened.authority.rootId,
+      executorInstanceId: executorId,
+      executorStoreId,
+      highestAcceptedEpoch: 0,
+      highestAdmittedOperationSeq: 0,
+      pid: 1234,
+      bootId,
+      creationTicks: "132741234567890001",
+    });
+    expect(reopened.getExecutorBinding(executorId)?.highestMintedControllerIncarnation).toBe(5);
+    expect(() =>
+      reopened.recordExecutorBinding({ ...binding, controlKey: "c".repeat(64) }),
+    ).toThrow(/conflict/u);
+    expect(() => reopened.recordExecutorBinding({ ...binding, controlKey: "ABC" })).toThrow(
+      /Invalid/u,
+    );
+    expect(() => reopened.recordExecutorBinding({ ...binding, pipeEndpoint: "wrong" })).toThrow(
+      /Invalid/u,
+    );
+  });
+
+  it("journals re-adoption and rotates the lease only after an exact confirmed outcome", () => {
+    const journal = open();
+    const { input, evidence, oldLease } = prepareReadoptionFixture(journal);
+    expect(() => journal.prepareReAdoption({ ...input, leaseId: oldLease })).toThrow(/fresh/u);
+    expect(() => journal.prepareReAdoption({ ...input, scopeKey: "other" })).toThrow(/claim/u);
+    expect(() => journal.prepareReAdoption({ ...input, launchDigest: "0".repeat(64) })).toThrow(
+      /claim/u,
+    );
+    expect(() => journal.prepareReAdoption({ ...input, executorStoreId: bootId })).toThrow(
+      /claim/u,
+    );
+    const prepared = journal.prepareReAdoption(input);
+    expect(prepared).toMatchObject({
+      operation: {
+        kind: "re-adopt",
+        state: "prepared",
+        leaseId: input.leaseId,
+        operationSeq: null,
+        controllerIncarnation: input.controllerIncarnation,
+      },
+      claim: { state: "reconciling", leaseId: oldLease },
+      canDispatch: true,
+    });
+    expect(journal.prepareReAdoption(input)).toEqual(prepared);
+    expect(() => journal.prepareReAdoption({ ...input, request: { cols: 81 } })).toThrow(
+      /identity conflict/u,
+    );
+    expect(journal.markReAdoptionDispatching(otherId)).toMatchObject({
+      operation: { state: "dispatching", operationSeq: 2 },
+      claim: { state: "reconciling", leaseId: oldLease },
+    });
+    expect(() => journal.markReAdoptionDispatching(otherId)).toThrow(/cannot be dispatched/u);
+    journal.acknowledgeReAdoption(otherId);
+    expect(() => journal.completeReAdoption(otherId, { ...evidence, pid: 9999 })).toThrow(
+      /does not match/u,
+    );
+    expect(() =>
+      journal.completeReAdoption(otherId, { ...evidence, leaseUnexpiredAtCommit: false as true }),
+    ).toThrow(/does not match/u);
+    expect(journal.getClaim(launchId)).toMatchObject({ state: "reconciling", leaseId: oldLease });
+    expect(journal.completeReAdoption(otherId, evidence)).toMatchObject({
+      operation: { state: "completed" },
+      claim: { state: "running", leaseId: input.leaseId },
+    });
+    expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(false);
+    expect(journal.getOperation(launchId)?.leaseId).toBe(oldLease);
+    journal.close();
+    const reopened = open();
+    expect(reopened.getClaim(launchId)).toMatchObject({
+      state: "reconciling",
+      leaseId: input.leaseId,
+    });
+    expect(reopened.getOperation(otherId)).toMatchObject({
+      state: "completed",
+      operationSeq: 2,
+      leaseId: input.leaseId,
+    });
+  });
+
+  it("reconciles an orphan and a witnessed lease rotation without promoting its claim", () => {
+    const journal = open();
+    const { input, oldLease } = prepareReadoptionFixture(journal);
+    const orphan = {
+      ...retiredItem(oldLease),
+      state: "orphaned" as const,
+      proof: null,
+      remainingLeaseMs: 20_000,
+    };
+    expect(
+      journal.reconcileInventory({
+        ...inventory(journal, [orphan]),
+        executorInstanceId: executorId,
+      }).unresolved,
+    ).toEqual([launchId]);
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    journal.close();
+
+    const reopened = open();
+    const incarnation = reopened.mintControllerIncarnation(executorId);
+    reopened.recordExecutorInstance({
+      rootId: reopened.authority.rootId,
+      executorInstanceId: executorId,
+      executorStoreId,
+      highestAcceptedEpoch: 1,
+      highestAdmittedOperationSeq: 2,
+      pid: 1234,
+      bootId,
+      creationTicks: "132741234567890001",
+    });
+    const rotated = { ...orphan, leaseId: input.leaseId, remainingLeaseMs: 15_000 };
+    expect(
+      reopened.reconcileInventory({
+        ...inventory(reopened, [rotated], 1, 2),
+        executorInstanceId: executorId,
+      }).unresolved,
+    ).toEqual([launchId]);
+    expect(reopened.getClaim(launchId)).toMatchObject({ state: "reconciling", leaseId: oldLease });
+    expect(reopened.getOperation(otherId)?.state).toBe("ambiguous");
+    reopened.confirmExecutorEpochOpened({
+      ...reopened.authority,
+      executorInstanceId: executorId,
+      controllerIncarnation: incarnation,
+    });
+    reopened.resolveAmbiguousReAdoption(otherId, {
+      ...reopened.authority,
+      executorInstanceId: executorId,
+      executorStoreId,
+      executionGenerationId: launchId,
+      operationSeq: 2,
+      leaseId: input.leaseId,
+      controllerIncarnation: incarnation,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: jobName(launchId),
+      rotationApplied: true,
+      executorConfirmed: true,
+    });
+    expect(reopened.getClaim(launchId)).toMatchObject({
+      state: "reconciling",
+      leaseId: input.leaseId,
+    });
+    reopened.close();
+    expect(open().getClaim(launchId)).toMatchObject({
+      state: "reconciling",
+      leaseId: input.leaseId,
+    });
+  });
+
+  it("rejects orphan inventory without process and remaining-lease evidence", () => {
+    const journal = open();
+    const { oldLease } = prepareReadoptionFixture(journal);
+    const orphan = {
+      ...retiredItem(oldLease),
+      state: "orphaned" as const,
+      proof: null,
+      remainingLeaseMs: 10_000,
+    };
+    for (const invalid of [
+      { ...orphan, remainingLeaseMs: null },
+      { ...orphan, remainingLeaseMs: -1 },
+      { ...orphan, pid: null },
+      { ...orphan, creationTicks: null },
+    ])
+      expect(() =>
+        journal.reconcileInventory({
+          ...inventory(journal, [invalid]),
+          executorInstanceId: executorId,
+        }),
+      ).toThrow(/Invalid executor inventory item/u);
+    expect(journal.getClaim(launchId)?.state).toBe("reconciling");
+  });
+
+  it("refuses an unjournaled lease even when a re-adoption sequence was dispatched", () => {
+    const journal = open();
+    const { input, oldLease } = prepareReadoptionFixture(journal);
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    journal.markReAdoptionAmbiguous(otherId);
+    const orphan = {
+      ...retiredItem(legacyAuthorityId),
+      state: "orphaned" as const,
+      proof: null,
+      remainingLeaseMs: 10_000,
+    };
+    expect(() =>
+      journal.reconcileInventory({
+        ...inventory(journal, [orphan], 1, 2),
+        executorInstanceId: executorId,
+      }),
+    ).toThrow(/immutable launch identity/u);
+    expect(journal.getClaim(launchId)).toMatchObject({ state: "reconciling", leaseId: oldLease });
+    journal.close();
+    expect(open().isScopeBlocked(launch.threadId)).toBe(true);
+  });
+
+  it("accounts for completed rotations when a replacement executor reports retirement", () => {
+    const journal = open();
+    const { input, evidence, oldLease } = prepareReadoptionFixture(journal);
+    const orphan = {
+      ...retiredItem(oldLease),
+      state: "orphaned" as const,
+      proof: null,
+      remainingLeaseMs: 20_000,
+    };
+    journal.reconcileInventory({
+      ...inventory(journal, [orphan]),
+      executorInstanceId: executorId,
+    });
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    journal.completeReAdoption(otherId, evidence);
+    journal.close();
+
+    const reopened = open();
+    instance(reopened, replacementExecutorId, 1, 2);
+    expect(
+      reopened.reconcileInventory(inventory(reopened, [retiredItem(input.leaseId)], 1, 2)).retired,
+    ).toEqual([launchId]);
+    expect(reopened.getClaim(launchId)?.state).toBe("retired");
+  });
+
+  it("reopens a quarantined contradiction containing v3 orphan evidence", () => {
+    const journal = open();
+    const { oldLease } = prepareReadoptionFixture(journal);
+    const contradiction = {
+      ...retiredItem(oldLease),
+      scopeKey: "another-thread",
+      state: "orphaned" as const,
+      proof: null,
+      remainingLeaseMs: 10_000,
+    };
+    expect(() =>
+      journal.reconcileInventory({
+        ...inventory(journal, [contradiction]),
+        executorInstanceId: executorId,
+      }),
+    ).toThrow(/immutable launch identity/u);
+    journal.close();
+    const reopened = open();
+    expect(reopened.isScopeBlocked(launch.threadId)).toBe(true);
+    expect(reopened.isScopeBlocked("another-thread")).toBe(true);
+  });
+
+  it.each(["prepared", "dispatching", "acknowledged"] as const)(
+    "recovers an interrupted %s re-adoption without promoting the claim",
+    (state) => {
+      const journal = open();
+      const { input, oldLease } = prepareReadoptionFixture(journal);
+      journal.prepareReAdoption(input);
+      if (state !== "prepared") journal.markReAdoptionDispatching(otherId);
+      if (state === "acknowledged") journal.acknowledgeReAdoption(otherId);
+      journal.close();
+      const reopened = open();
+      expect(reopened.getClaim(launchId)).toMatchObject({
+        state: "reconciling",
+        leaseId: oldLease,
+      });
+      expect(reopened.getOperation(otherId)).toMatchObject({
+        state: state === "prepared" ? "rejected" : "ambiguous",
+        leaseId: input.leaseId,
+        operationSeq: state === "prepared" ? null : 2,
+      });
+      expect(reopened.prepareRetirement(launchId).claim.state).toBe("retiring");
+    },
+  );
+
+  it("refuses re-adoption on a minted but unopened controller incarnation", () => {
+    const journal = open();
+    const { input } = prepareReadoptionFixture(journal);
+    const newer = journal.mintControllerIncarnation(executorId);
+    expect(() => journal.prepareReAdoption(input)).toThrow(/claim/u);
+    journal.prepareReAdoption({ ...input, controllerIncarnation: newer });
+    expect(() => journal.markReAdoptionDispatching(otherId)).toThrow(/cannot be dispatched/u);
+    journal.confirmExecutorEpochOpened({
+      ...journal.authority,
+      executorInstanceId: executorId,
+      controllerIncarnation: newer,
+    });
+    expect(journal.markReAdoptionDispatching(otherId).operation.operationSeq).toBe(2);
+  });
+
+  it("keeps failures and ambiguous re-adoptions fenced and permits retirement", () => {
+    const journal = open();
+    const { input, evidence, oldLease } = prepareReadoptionFixture(journal);
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    journal.markReAdoptionAmbiguous(otherId);
+    expect(() =>
+      journal.prepareReAdoption({ ...input, operationId: bootId, leaseId: legacyAuthorityId }),
+    ).toThrow(/reconciliation/u);
+    expect(() =>
+      journal.failReAdoption(otherId, {
+        executorInstanceId: executorId,
+        operationSeq: 3,
+        leaseId: input.leaseId,
+        noEffect: true,
+      }),
+    ).toThrow(/no-effect/u);
+    expect(
+      journal.resolveAmbiguousReAdoption(otherId, { ...evidence, rotationApplied: true }),
+    ).toMatchObject({
+      operation: { state: "completed" },
+      claim: { state: "reconciling", leaseId: input.leaseId },
+    });
+    const retry = { ...input, operationId: bootId, leaseId: legacyAuthorityId };
+    journal.prepareReAdoption(retry);
+    expect(journal.rejectReAdoptionBeforeEffect(bootId).claim.state).toBe("reconciling");
+    expect(() =>
+      journal.prepareReAdoption({ ...input, operationId: ownerGeneration, leaseId: oldLease }),
+    ).toThrow(/fresh/u);
+    const final = { ...input, operationId: writerGeneration, leaseId: replacementExecutorId };
+    journal.prepareReAdoption(final);
+    journal.markReAdoptionDispatching(writerGeneration);
+    expect(journal.prepareRetirement(launchId).claim.state).toBe("retiring");
+    expect(journal.getOperation(writerGeneration)?.state).toBe("ambiguous");
+    expect(() =>
+      journal.completeReAdoption(writerGeneration, {
+        ...evidence,
+        operationSeq: 3,
+        leaseId: final.leaseId,
+      }),
+    ).toThrow(/does not match/u);
+    expect(
+      journal.resolveAmbiguousReAdoption(writerGeneration, {
+        ...evidence,
+        operationSeq: 3,
+        leaseId: final.leaseId,
+        rotationApplied: true,
+      }),
+    ).toMatchObject({
+      claim: { state: "retiring", desiredState: "retire", leaseId: final.leaseId },
+    });
+    journal.markRetirementDispatching(launchId);
+    expect(
+      journal.completeExecutorRetirement(launchId, {
+        ...retirementProof,
+        executorInstanceId: executorId,
+        operationSeq: 1,
+        leaseId: final.leaseId,
+      }).claim.state,
+    ).toBe("retired");
+  });
+
+  it("keeps recovery blocked when a completed re-adoption is repeated after owner loss", () => {
+    const journal = open();
+    const { input, evidence } = prepareReadoptionFixture(journal);
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    journal.completeReAdoption(otherId, evidence);
+    journal.markOwnerLost(launchId);
+    journal.prepareRetirement(launchId);
+    expect(journal.completeReAdoption(otherId, evidence).claim.state).toBe("retiring");
+    expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
+  });
+
+  it("rolls back re-adoption writes on pre-commit faults and preserves committed effects", () => {
+    let fault = "";
+    const journal = open({
+      fault: (point) => {
+        if (point === fault) throw new Error("fault");
+      },
+    });
+    const { input, evidence, oldLease } = prepareReadoptionFixture(journal);
+    fault = "before-readopt-prepare-commit";
+    expect(() => journal.prepareReAdoption(input)).toThrow("fault");
+    expect(journal.getOperation(otherId)).toBeUndefined();
+    fault = "after-readopt-prepare-commit";
+    expect(() => journal.prepareReAdoption(input)).toThrow("fault");
+    fault = "before-readopt-dispatch-commit";
+    expect(() => journal.markReAdoptionDispatching(otherId)).toThrow("fault");
+    expect(journal.getOperation(otherId)).toMatchObject({ state: "prepared", operationSeq: null });
+    fault = "after-readopt-dispatch-commit";
+    expect(() => journal.markReAdoptionDispatching(otherId)).toThrow("fault");
+    expect(journal.getOperation(otherId)).toMatchObject({ state: "dispatching", operationSeq: 2 });
+    fault = "before-readopt-complete-commit";
+    expect(() => journal.completeReAdoption(otherId, evidence)).toThrow("fault");
+    expect(journal.getClaim(launchId)).toMatchObject({ state: "reconciling", leaseId: oldLease });
+    fault = "after-readopt-complete-commit";
+    expect(() => journal.completeReAdoption(otherId, evidence)).toThrow("fault");
+    expect(journal.getClaim(launchId)).toMatchObject({ state: "running", leaseId: input.leaseId });
+    expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(false);
+  });
+
+  it("returns a proven failed dispatch to reconciliation without changing its lease", () => {
+    const journal = open();
+    const { input, oldLease } = prepareReadoptionFixture(journal);
+    journal.prepareReAdoption(input);
+    journal.markReAdoptionDispatching(otherId);
+    expect(
+      journal.failReAdoption(otherId, {
+        executorInstanceId: executorId,
+        operationSeq: 2,
+        leaseId: input.leaseId,
+        noEffect: true,
+      }),
+    ).toMatchObject({
+      operation: { state: "failed" },
+      claim: { state: "reconciling", leaseId: oldLease },
+    });
+    expect(
+      journal.prepareReAdoption({ ...input, operationId: bootId, leaseId: legacyAuthorityId })
+        .canDispatch,
+    ).toBe(true);
+  });
+
+  it("never copies a control key into outcomes, inventory, audit evidence, or errors", () => {
+    const journal = open();
+    const { input, controlKey } = prepareReadoptionFixture(journal);
+    journal.prepareReAdoption(input);
+    expect(JSON.stringify(journal.getOperation(otherId))).not.toContain(controlKey);
+    const extra = {
+      rootId: journal.authority.rootId,
+      executorInstanceId: executorId,
+      executorStoreId,
+      highestAcceptedEpoch: journal.authority.rootEpoch,
+      highestAdmittedOperationSeq: 1,
+      pid: 9999,
+      bootId,
+      creationTicks: "132741234567890001",
+      controlKey,
+    };
+    expect(() => journal.recordExecutorInstance(extra)).toThrow(/identity conflict/u);
+    const barrierEvidence = {
+      rootId: journal.authority.rootId,
+      rootEpoch: journal.authority.rootEpoch,
+      authorityInstanceId: journal.authority.authorityInstanceId,
+      executorStoreId,
+      highestAcceptedEpoch: journal.authority.rootEpoch,
+      highestAdmittedOperationSeq: 1,
+      privateDetails: `secret:${controlKey}`,
+    };
+    journal.recordExecutorBarrierIdentityContradiction(executorId, barrierEvidence);
+    const badInventory = {
+      ...inventory(journal, [{ ...retiredItem(input.leaseId), scopeKey: controlKey }]),
+      executorInstanceId: executorId,
+    };
+    expect(() => journal.reconcileInventory(badInventory)).toThrow(
+      /Invalid executor inventory evidence/u,
+    );
+    const db = sqlite();
+    expect(db.prepare("SELECT COUNT(*) AS count FROM executor_contradictions").get()).toEqual({
+      count: 2,
+    });
+    for (const table of [
+      "executor_instance_events",
+      "executor_inventory",
+      "executor_contradictions",
+      "execution_operations",
+    ]) {
+      expect(JSON.stringify(db.prepare(`SELECT * FROM ${table}`).all())).not.toContain(controlKey);
+    }
+    db.close();
+  });
 
   it("publishes journal mutations after commit and before post-commit faults", () => {
     let injected: string | undefined;
@@ -437,7 +1083,7 @@ describe("execution custody journal", () => {
     next.close();
     // Recreate a v3 journal written before rejected snapshots recorded orphan scopes.
     const old = sqlite();
-    old.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+    downgradeToV3(old);
     old.close();
     const reopened = open();
     expect(reopened.isScopeBlocked("orphan-b")).toBe(true);
@@ -504,7 +1150,7 @@ describe("execution custody journal", () => {
           insert.run(row.id, orphan.scopeKey, orphan.executionGenerationId);
           insert.run(row.id, other.scopeKey, other.executionGenerationId);
         }
-        old.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+        downgradeToV3(old);
         old.close();
       }
       const next = open();
@@ -586,7 +1232,7 @@ describe("execution custody journal", () => {
       expect(rejected.hasUnresolvedScopeEvidence(launch.threadId)).toBe(blocked);
       rejected.close();
       const oldV3 = sqlite();
-      oldV3.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+      downgradeToV3(oldV3);
       oldV3.close();
       const reopened = open();
       expect(reopened.isScopeBlocked("orphan-b")).toBe(true);
@@ -655,7 +1301,7 @@ describe("execution custody journal", () => {
     old.exec(
       "UPDATE executor_contradictions SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_inventory)",
     );
-    old.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+    downgradeToV3(old);
     old.close();
     const reopened = open();
     expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
@@ -680,7 +1326,7 @@ describe("execution custody journal", () => {
     old.exec(
       "UPDATE executor_inventory SET created_at = (SELECT MAX(created_at) + 1000 FROM executor_contradictions)",
     );
-    old.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+    downgradeToV3(old);
     old.close();
     const reopened = open();
     expect(reopened.isScopeBlocked("orphan-b")).toBe(true);
@@ -733,7 +1379,7 @@ describe("execution custody journal", () => {
     old
       .prepare("INSERT INTO executor_contradiction_scopes VALUES (?, ?, ?)")
       .run(row.id, orphan.scopeKey, orphan.executionGenerationId);
-    old.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+    downgradeToV3(old);
     old.close();
     const reopened = open();
     expect(reopened.isScopeBlocked("orphan-b")).toBe(false);
@@ -989,7 +1635,7 @@ describe("execution custody journal", () => {
       variant === "legacy-missing-source" ||
       variant === "legacy-missing-rollback-source"
     )
-      db.exec("DROP TABLE executor_rejected_constraints; PRAGMA user_version = 3");
+      downgradeToV3(db);
     db.close();
     expect(() => finalizeExecutionCustodySnapshot(path)).toThrow(
       /execution custody contradiction evidence/u,
@@ -1020,12 +1666,11 @@ describe("execution custody journal", () => {
         /cover its admission witness/u,
       );
       next.close();
-      if (version < 4) {
+      if (version <= 4) {
         const db = sqlite();
-        db.exec("DROP TABLE executor_rejected_constraints");
-        if (version === 2)
-          db.exec("DROP TABLE executor_contradiction_scopes; DROP TABLE executor_contradictions");
-        db.pragma(`user_version = ${version}`);
+        if (version === 4) downgradeToV4(db);
+        else if (version === 3) downgradeToV3(db);
+        else downgradeToV2(db);
         db.close();
       }
       expect(() => finalizeExecutionCustodySnapshot(path)).not.toThrow();
@@ -1320,7 +1965,7 @@ describe("execution custody journal", () => {
     new Database(path, resolveBetterSqliteNativeBindingOptions()).close();
     const first = open();
     const db = (first as unknown as { db: Database.Database }).db;
-    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(db.pragma("user_version", { simple: true })).toBe(5);
     expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(db.pragma("synchronous", { simple: true })).toBe(2);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
@@ -1434,7 +2079,7 @@ describe("execution custody journal", () => {
   it("refuses future, unknown unversioned, damaged and invalid schemas without takeover", () => {
     const future = sqlite();
     future.exec("CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('keep')");
-    future.pragma("user_version = 5");
+    future.pragma("user_version = 6");
     future.close();
     const bytes = readFileSync(path);
     expect(() => open()).toThrow(/Unsupported.*version/u);
@@ -2119,9 +2764,7 @@ describe("execution custody journal", () => {
     first.close();
     const old = sqlite();
     old.prepare("UPDATE execution_operations SET outcome = NULL").run();
-    old.exec(
-      "DROP TABLE executor_rejected_constraints; DROP TABLE executor_contradiction_scopes; DROP TABLE executor_contradictions; PRAGMA user_version = 2",
-    );
+    downgradeToV2(old);
     old.close();
     const next = open();
     expect(next.getOperation(launchId)?.state).toBe("rejected");
@@ -2129,7 +2772,7 @@ describe("execution custody journal", () => {
     expect(next.isScopeBlocked(launch.threadId)).toBe(true);
     expect(next.isScopeBlocked("unrelated")).toBe(false);
     const db = sqlite();
-    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(db.pragma("user_version", { simple: true })).toBe(5);
     db.close();
   });
 
@@ -2140,9 +2783,7 @@ describe("execution custody journal", () => {
     first.rejectLaunchBeforeEffect(launchId);
     first.close();
     const old = sqlite();
-    old.exec(
-      "DROP TABLE executor_rejected_constraints; DROP TABLE executor_contradiction_scopes; DROP TABLE executor_contradictions; PRAGMA user_version = 2",
-    );
+    downgradeToV2(old);
     old.close();
     const next = open();
     expect(next.hasExactRetirementEvidence(launchId)).toBe(false);

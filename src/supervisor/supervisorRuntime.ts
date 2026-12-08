@@ -42,6 +42,7 @@ import { prefetchNativeNodeRuntime } from "./runtime/prefetchNativeNode";
 import {
   setSessionFsBridgeClient,
   setWslProcessBridgeClient,
+  resolveLaunchSpec,
   type AgentAdapter,
   type AgentNativePlugin,
 } from "./agents/base";
@@ -87,7 +88,7 @@ import { type SessionRuntime, type ShellSessionRuntime } from "./runtime/session
 import { ThreadSessionManager, writeSubmittedPrompt } from "./runtime/threadSessionManager";
 import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./pty/ptyFactory";
 import { ExecdExecutorService } from "./pty/execdExecutorService";
-import { execdAuthorityRequestSchema } from "@/shared/contracts/execd";
+import { EXECD_CONTROL_VERSION, execdControlRequestSchema } from "@/shared/execdControl";
 import { CliHookPluginCoordinator } from "./runtime/cliHookPluginCoordinator";
 import { CrossagentMcpIngress } from "./crossagentMcp/CrossagentMcpIngress";
 import { SubagentRunManager } from "./crossagentMcp/SubagentRunManager";
@@ -151,6 +152,7 @@ export interface SupervisorRuntimeOptions {
    * valid policy was ever observed). Tests may inject a fixed getter.
    */
   hostResourceAdmissionPolicy?(): HostResourceAdmissionPolicy;
+  onExecutorConnectionLost?(): void;
 }
 
 /**
@@ -163,7 +165,8 @@ export type SupervisorRuntimeEmit = (
 ) => void;
 
 export class SupervisorRuntime {
-  private readonly executorService = new ExecdExecutorService(() => resolveSupervisorExecdPath());
+  private executorService: ExecdExecutorService;
+  private readonly onExecutorConnectionLost: (() => void) | undefined;
   private readonly isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   private readonly baseDir: string;
   private readonly logsDir: string;
@@ -269,6 +272,11 @@ export class SupervisorRuntime {
     private readonly emit: SupervisorRuntimeEmit,
     options: SupervisorRuntimeOptions = {},
   ) {
+    this.onExecutorConnectionLost = options.onExecutorConnectionLost;
+    this.executorService = new ExecdExecutorService(
+      () => resolveSupervisorExecdPath(),
+      this.onExecutorConnectionLost,
+    );
     // Defensive: the env parse (in `poracodeBaseDirFromEnv`) rejects the
     // literal "undefined" string and bare relative paths — we've been bitten
     // by that path creating `./undefined/settings.json` in cwd, and the
@@ -588,7 +596,7 @@ export class SupervisorRuntime {
 
     this.threadSessionManager = new ThreadSessionManager({
       emit,
-      createPty: createSupervisorPtyFactory({}, this.executorService),
+      createPty: (...args) => createSupervisorPtyFactory({}, this.executorService)(...args),
       isDev: this.isDev,
       logsDir: this.logsDir,
       settingsPath: this.settingsPath,
@@ -1353,18 +1361,111 @@ export class SupervisorRuntime {
   }
 
   async executionAuthority(input: unknown): Promise<unknown> {
-    const request = execdAuthorityRequestSchema.parse(input);
+    const parsed = execdControlRequestSchema.safeParse(input);
+    if (!parsed.success) throw new Error("Invalid executor authority request version or shape.");
+    const request = parsed.data;
     switch (request.action) {
       case "prepare": {
-        const ready = await this.executorService.prepare(request.authority, request.storeMode);
-        return ready ? { version: 1, ready } : { version: 1, unavailable: true };
+        if (this.executorService.disconnected)
+          this.executorService = new ExecdExecutorService(
+            () => resolveSupervisorExecdPath(),
+            this.onExecutorConnectionLost,
+          );
+        const ready = await this.executorService.prepare(
+          request.authority,
+          request.provisioning.storeMode,
+          {
+            provisioning: request.provisioning,
+            incarnation: request.incarnation,
+            reconnect: request.reconnect,
+            ...(request.expected ? { expected: request.expected } : {}),
+          },
+        );
+        return ready
+          ? { version: EXECD_CONTROL_VERSION, ready }
+          : { version: EXECD_CONTROL_VERSION, unavailable: true };
       }
       case "offer":
-        return { version: 1, barrier: await this.executorService.offer(request.authority) };
+        return {
+          version: EXECD_CONTROL_VERSION,
+          barrier: await this.executorService.offer(request.authority),
+        };
       case "open":
-        return { version: 1, opened: await this.executorService.open(request.authority) };
+        return {
+          version: EXECD_CONTROL_VERSION,
+          opened: await this.executorService.open(request.authority),
+        };
       case "inventory":
-        return { version: 1, inventory: await this.executorService.inventory(request.authority) };
+        return {
+          version: EXECD_CONTROL_VERSION,
+          inventory: await this.executorService.inventory(request.authority),
+        };
+      case "readopt":
+        if (request.request.type !== "readopt")
+          throw new Error("Invalid executor re-adoption request.");
+        return {
+          version: EXECD_CONTROL_VERSION,
+          readopted: await this.executorService.readopt(request.request),
+        };
+      case "attach": {
+        const {
+          request: adoption,
+          result,
+          execution,
+        } = this.executorService.adoption(request.executionGenerationId);
+        const adapter = this.adapters.get(request.session.agentKind);
+        if (
+          !adapter ||
+          request.session.projectLocation.kind !== "windows" ||
+          request.session.threadId !== execution.scopeKey
+        )
+          throw new Error("Recovered terminal metadata is unavailable.");
+        try {
+          const argv = request.session.sessionRef
+            ? await adapter.buildResumeArgv(
+                request.session.projectLocation,
+                request.session.config,
+                "",
+                request.session.sessionRef,
+              )
+            : await adapter.buildLaunchArgv(
+                request.session.projectLocation,
+                request.session.config,
+                "",
+              );
+          let command: Awaited<ReturnType<typeof resolveLaunchSpec>>;
+          try {
+            command = await resolveLaunchSpec(request.session.projectLocation, argv);
+          } finally {
+            await argv.cleanup?.();
+          }
+          const pty = this.executorService.attachPty(
+            command.command,
+            {
+              name: "xterm-color",
+              cols: result.cols,
+              rows: result.rows,
+              cwd: command.cwd ?? request.session.projectLocation.path,
+              env: {},
+            },
+            execution,
+            result,
+            adoption.pid,
+            adoption.creationTicks,
+          );
+          this.threadSessionManager.attachRecoveredExecution(
+            request.session,
+            pty,
+            execution,
+            result.streamGenerationId,
+          );
+          this.executorService.releaseAdoption(request.executionGenerationId);
+          return { version: EXECD_CONTROL_VERSION, attached: true };
+        } catch {
+          this.executorService.fail(new Error("Recovered terminal session could not be attached."));
+          throw new Error("Recovered terminal session could not be attached.");
+        }
+      }
     }
   }
 

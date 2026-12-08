@@ -161,6 +161,9 @@ export function readyResultFromSnapshot(
     processState: snapshot.processState,
     terminalSize: snapshot.terminalSize,
     ...(snapshot.columnChanges ? { columnChanges: snapshot.columnChanges } : {}),
+    ...(snapshot.generationBoundaries
+      ? { generationBoundaries: snapshot.generationBoundaries }
+      : {}),
   };
 }
 
@@ -229,6 +232,13 @@ export function composeTerminalWatchReadyResult(
       processState: "exited",
       terminalSize: null,
       ...(columnChanges ? { columnChanges } : {}),
+      ...(record.generationBoundaries
+        ? {
+            generationBoundaries: record.generationBoundaries.filter(
+              (boundary) => boundary.fromCursor >= fromCursor && boundary.fromCursor <= toCursor,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -575,12 +585,40 @@ export function composeTerminalBaselineStream(input: {
     terminalColumns: MAX_TERMINAL_COLS,
   });
   const overheadBytes = terminalBaselineChunkEnvelopeOverheadBytes(terminalId, overheadTemplate);
+  const overheadBytesWithBoundaries = terminalBaselineChunkEnvelopeOverheadBytes(terminalId, {
+    ...overheadTemplate,
+    terminalColumns: MAX_TERMINAL_COLS,
+    generationBoundaries: [
+      { fromCursor: largestCursor, generation: "0".repeat(36), count: 256 },
+      { fromCursor: largestCursor, generation: "0".repeat(36), count: 256 },
+    ],
+  });
 
-  const pieces = segmentTerminalTranscript(
+  const boundaries = (result.generationBoundaries ?? []).filter(
+    (boundary) => boundary.fromCursor >= sliceFromCursor && boundary.fromCursor <= result.toCursor,
+  );
+  const runs = segmentTerminalTranscript(
     baselineData,
     sliceFromCursor,
     result.columnChanges,
   ).flatMap((run) => {
+    const runEnd = run.fromCursor + run.data.length;
+    const cuts = boundaries
+      .map((boundary) => boundary.fromCursor)
+      .filter((cursor) => cursor > run.fromCursor && cursor < runEnd);
+    const positions = [run.fromCursor, ...cuts, runEnd];
+    if (run.data.length === 0) return [run];
+    return positions.slice(0, -1).map((fromCursor, index) => {
+      const toCursor = positions[index + 1]!;
+      return {
+        ...run,
+        fromCursor,
+        toCursor,
+        data: run.data.slice(fromCursor - run.fromCursor, toCursor - run.fromCursor),
+      };
+    });
+  });
+  const pieces = runs.flatMap((run) => {
     // An empty run has no output units to assign a width to — the last width
     // observation may even precede a later resize — so it never carries the
     // scalar and keeps the no-width envelope budget.
@@ -589,7 +627,11 @@ export function composeTerminalBaselineStream(input: {
       data: run.data,
       fromCursor: run.fromCursor,
       budgetBytes,
-      envelopeOverheadBytes: carriesWidth ? overheadBytesWithWidth : overheadBytes,
+      envelopeOverheadBytes: boundaries.length
+        ? overheadBytesWithBoundaries
+        : carriesWidth
+          ? overheadBytesWithWidth
+          : overheadBytes,
     }).map((piece) => ({ ...piece, columns: carriesWidth ? run.columns : null }));
   });
   const chunks = pieces.map<RemoteTerminalWatchBaselineChunk>((piece, index) => ({
@@ -605,6 +647,14 @@ export function composeTerminalBaselineStream(input: {
     terminalSize: result.terminalSize,
     resumeServed,
     ...(piece.columns === null ? {} : { terminalColumns: piece.columns }),
+    ...(() => {
+      const matching = boundaries.filter(
+        (boundary) =>
+          boundary.fromCursor === piece.fromCursor ||
+          (index === pieces.length - 1 && boundary.fromCursor === piece.toCursor),
+      );
+      return matching.length ? { generationBoundaries: matching } : {};
+    })(),
   }));
   const messages = chunks.map((chunk) =>
     JSON.stringify(buildTerminalBaselineChunkMessage(terminalId, chunk)),

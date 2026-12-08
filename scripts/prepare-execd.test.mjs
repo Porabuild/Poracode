@@ -77,15 +77,19 @@ function guiBytes(triple) {
 }
 const correctHello = {
   helper: "poracode-execd",
-  helperVersion: "0.2.0",
-  protocolVersion: 2,
+  helperVersion: "0.3.0",
+  protocolVersion: 3,
   platform: "win32",
   arch: "x64",
   capabilities: [
     "windows-conpty-v2",
-    "executor-inventory-v1",
+    "executor-inventory-v2",
     "epoch-barrier-v1",
     "named-job-custody-v1",
+    "named-pipe-custody-v1",
+    "mutual-hmac-v1",
+    "lease-renewal-v1",
+    "execution-readoption-v1",
   ],
 };
 function fakeCompiler(command, args, options) {
@@ -106,11 +110,11 @@ function fakeCompiler(command, args, options) {
 }
 const build = (f, options = {}) => prepareExecd({ ...f, run: fakeCompiler, ...options });
 
-function legacyStaging(f, targets = ["win32-x64"]) {
+function legacyStaging(f, targets = ["win32-x64"], protocolVersion = 1) {
   const manifest = {
     formatVersion: 1,
-    protocolVersion: 1,
-    helperVersion: "0.1.0",
+    protocolVersion,
+    helperVersion: protocolVersion === 1 ? "0.1.0" : "0.2.0",
     sourceSha256: nativeLauncherSourceFingerprint(f.sourceRoot, "execd"),
     targets: {},
   };
@@ -162,8 +166,8 @@ void test("handshakes the host, structurally checks the cross target, and remove
   assert.equal(helloPaths.length, 1);
   assert(helloPaths[0].includes("x86_64-pc-windows-msvc"));
   assert.equal(manifest.formatVersion, 1);
-  assert.equal(manifest.protocolVersion, 2);
-  assert.equal(manifest.helperVersion, "0.2.0");
+  assert.equal(manifest.protocolVersion, 3);
+  assert.equal(manifest.helperVersion, "0.3.0");
   assert.deepEqual(Object.keys(manifest.targets), ["win32-x64", "win32-arm64"]);
   for (const target of Object.keys(manifest.targets))
     assert.equal(
@@ -267,10 +271,19 @@ void test("reuses same-source targets, retries a missing cross target and never 
   assert.deepEqual(stagedFiles(f), before);
 });
 
-for (const hostOnly of [true, false]) {
-  void test(`replaces valid v1 staging with v2 through pending publication (hostOnly=${hostOnly})`, () => {
-    const f = fixture(`legacy-replace-${hostOnly}`);
-    const old = legacyStaging(f, hostOnly ? ["win32-x64"] : ["win32-x64", "win32-arm64"]);
+for (const [protocolVersion, hostOnly] of [
+  [1, true],
+  [1, false],
+  [2, true],
+  [2, false],
+]) {
+  void test(`replaces valid v${protocolVersion} staging with v3 through pending publication (hostOnly=${hostOnly})`, () => {
+    const f = fixture(`legacy-replace-${protocolVersion}-${hostOnly}`);
+    const old = legacyStaging(
+      f,
+      hostOnly ? ["win32-x64"] : ["win32-x64", "win32-arm64"],
+      protocolVersion,
+    );
     const before = stagedFiles(f);
     assert.throws(() => readExecdArtifact(f.outDir, "win32-x64"));
     assert.throws(() => execdResource(f.outDir));
@@ -298,8 +311,8 @@ for (const hostOnly of [true, false]) {
     );
     assert.equal(renames, hostOnly ? 2 : 3);
     assert.equal(manifest.sourceSha256, old.sourceSha256);
-    assert.equal(manifest.protocolVersion, 2);
-    assert.equal(manifest.helperVersion, "0.2.0");
+    assert.equal(manifest.protocolVersion, 3);
+    assert.equal(manifest.helperVersion, "0.3.0");
     assert.notDeepEqual(stagedFiles(f), before);
     assert.deepEqual(execdResource(f.outDir).manifest, manifest);
     for (const target of Object.keys(old.targets))
@@ -327,33 +340,34 @@ void test("rebuilds changed-source v1 staging for an arm64 host", () => {
   });
   assert.deepEqual(commands, ["aarch64-pc-windows-msvc", "hello"]);
   assert.notEqual(manifest.sourceSha256, old.sourceSha256);
-  assert.equal(manifest.protocolVersion, 2);
+  assert.equal(manifest.protocolVersion, 3);
   assert(readExecdArtifact(f.outDir, "win32-arm64"));
 });
 
-void test("v1 replacement preserves a staged cross target on host-only or cross build failure", () => {
-  const f = fixture("legacy-cross-failure");
-  legacyStaging(f, ["win32-x64", "win32-arm64"]);
-  const before = stagedFiles(f);
-  let calls = 0;
-  assert.throws(
-    () => build(f, { hostOnly: true, run: () => calls++ }),
-    /rerun without --host-only/,
-  );
-  assert.equal(calls, 0);
-  assert.throws(
-    () =>
-      build(f, {
-        run: (command, args, options) => {
-          if (command === "cargo" && args.includes("aarch64-pc-windows-msvc"))
-            throw new Error("cross build failed");
-          return fakeCompiler(command, args, options);
-        },
-      }),
-    /cross build failed/,
-  );
-  assert.deepEqual(stagedFiles(f), before);
-});
+for (const protocolVersion of [1, 2])
+  void test(`v${protocolVersion} replacement preserves a staged cross target on host-only or cross build failure`, () => {
+    const f = fixture(`legacy-cross-failure-${protocolVersion}`);
+    legacyStaging(f, ["win32-x64", "win32-arm64"], protocolVersion);
+    const before = stagedFiles(f);
+    let calls = 0;
+    assert.throws(
+      () => build(f, { hostOnly: true, run: () => calls++ }),
+      /rerun without --host-only/,
+    );
+    assert.equal(calls, 0);
+    assert.throws(
+      () =>
+        build(f, {
+          run: (command, args, options) => {
+            if (command === "cargo" && args.includes("aarch64-pc-windows-msvc"))
+              throw new Error("cross build failed");
+            return fakeCompiler(command, args, options);
+          },
+        }),
+      /cross build failed/,
+    );
+    assert.deepEqual(stagedFiles(f), before);
+  });
 
 for (const [name, corrupt] of Object.entries({
   sourceDigest: ({ manifest }) => (manifest.sourceSha256 = "a"),
@@ -429,7 +443,7 @@ void test("rejects an interrupted v1 replacement and preserves its pending files
   assert.deepEqual(stagedFiles(f), before);
 });
 
-void test("refuses a v2 manifest mixed with a previous v1 target", () => {
+void test("refuses a v3 manifest mixed with a previous v1 target", () => {
   const f = fixture("legacy-mixed-v2-manifest");
   build(f);
   const oldBytes = guiBytes("aarch64");
@@ -442,7 +456,7 @@ void test("refuses a v2 manifest mixed with a previous v1 target", () => {
   assert.deepEqual(stagedFiles(f), before);
 });
 
-void test("an overlapping v1 replacement leaves the winning v2 publication intact", () => {
+void test("an overlapping v1 replacement leaves the winning v3 publication intact", () => {
   const f = fixture("legacy-overlapping");
   legacyStaging(f);
   let winner;
@@ -666,7 +680,7 @@ void test("refuses unexpected files and concurrent staging mutations", () => {
 for (const [name, value] of Object.entries({
   legacyProtocol: { protocolVersion: 1 },
   legacyHelper: { helperVersion: "0.1.0" },
-  future: { protocolVersion: 3 },
+  future: { protocolVersion: 4 },
   format: { formatVersion: 2 },
   fields: { future: true },
   invalid: null,
@@ -693,7 +707,9 @@ for (const [name, response] of Object.entries({
   legacy: JSON.stringify({ ...correctHello, helperVersion: "0.1.0", protocolVersion: 1 }),
   legacyProtocol: JSON.stringify({ ...correctHello, protocolVersion: 1 }),
   legacyHelper: JSON.stringify({ ...correctHello, helperVersion: "0.1.0" }),
-  futureProtocol: JSON.stringify({ ...correctHello, protocolVersion: 3 }),
+  priorProtocol: JSON.stringify({ ...correctHello, protocolVersion: 2 }),
+  priorHelper: JSON.stringify({ ...correctHello, helperVersion: "0.2.0" }),
+  futureProtocol: JSON.stringify({ ...correctHello, protocolVersion: 4 }),
   missingCapability: JSON.stringify({
     ...correctHello,
     capabilities: correctHello.capabilities.slice(1),

@@ -117,16 +117,35 @@ public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2
   }
 }
 
+public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d: Codable, Sendable, RemoteModelMetadata {
+  public var count: RemoteField<Int64> = .missing
+  public var fromCursor: Int64
+  public var generation: String
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "count", typeName: "Int64", required: false, nullable: false, minimum: nil, maximum: 256, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "fromCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "generation", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case count = "count"
+    case fromCursor = "fromCursor"
+    case generation = "generation"
+  }
+}
+
 public enum ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12: String, Codable, Sendable {
   case `running` = "running"
   case `exited` = "exited"
 }
 
-public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313: Codable, Sendable, RemoteModelMetadata {
+public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1_affc443264: Codable, Sendable, RemoteModelMetadata {
   public var columnChanges: RemoteField<[ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2DItem_fc33becf88]> = .missing
   public var data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var fromCursor: Int64
   public var generation: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>
+  public var generationBoundaries: RemoteField<[ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d]> = .missing
   public var processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12
   public var terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>
   public var toCursor: Int64
@@ -136,6 +155,7 @@ public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313: Codab
     .init(wireName: "data", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "fromCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "generation", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: true, nullable: true, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "generationBoundaries", typeName: "[ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d]", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: 256, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "processState", typeName: "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "terminalSize", typeName: "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", required: true, nullable: true, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "toCursor", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -146,13 +166,14 @@ public struct ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313: Codab
     case data = "data"
     case fromCursor = "fromCursor"
     case generation = "generation"
+    case generationBoundaries = "generationBoundaries"
     case processState = "processState"
     case terminalSize = "terminalSize"
     case toCursor = "toCursor"
   }
 }
 
-public typealias ProcedurereadTerminalSnapshotResult_575ba25e2b = ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313?
+public typealias ProcedurereadTerminalSnapshotResult_979d193c97 = ProcedurereadTerminalSnapshotResultU2DOptionU2D1_affc443264?
 
 public enum ProcedurereadThreadBackgroundTasksResultU2DItemU2DCategory_6d7393f750: String, Codable, Sendable {
   case `command` = "command"

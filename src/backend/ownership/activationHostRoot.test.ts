@@ -193,7 +193,7 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
     const migrated = new Database(stagedPath, { readonly: true });
     const sourceCopy = new Database(sourceCustody, { readonly: true });
     try {
-      expect(readAndValidateSchema(migrated)).toBe(4);
+      expect(readAndValidateSchema(migrated)).toBe(5);
       expect(readAndValidateSchema(sourceCopy)).toBe(1);
     } finally {
       migrated.close();

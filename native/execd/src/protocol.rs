@@ -1,53 +1,33 @@
-//! Closed, bounded v2 protocol on the supervisor's private inherited pipes.
+//! Closed, bounded executor protocol and durable identity types.
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::engine::general_purpose::STANDARD;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, json};
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u64 = 2;
+pub mod v3;
+
+pub const PROTOCOL_VERSION: u64 = 3;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-pub const CAPABILITIES: [&str; 4] = [
-    "windows-conpty-v2",
-    "executor-inventory-v2",
-    "epoch-barrier-v1",
-    "named-job-custody-v1",
-];
-// The build-time hello remains the R2 baseline; service-ready negotiates the
-// stronger inventory contract before any executor request can be sent.
-pub const HELLO_CAPABILITIES: [&str; 4] = [
-    "windows-conpty-v2",
-    "executor-inventory-v1",
-    "epoch-barrier-v1",
-    "named-job-custody-v1",
-];
-
 #[derive(Clone, Debug)]
 pub struct Identity {
-    pub nonce: String,
     pub root_id: String,
 }
 
 impl Identity {
-    pub fn new(nonce: String, root_id: String) -> Result<Self, ()> {
-        if nonce.len() != 48
-            || !nonce
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-            || !is_uuid(&root_id)
-        {
+    pub fn new(root_id: String) -> Result<Self, ()> {
+        if !is_uuid(&root_id) {
             return Err(());
         }
-        Ok(Self { nonce, root_id })
+        Ok(Self { root_id })
     }
 
     pub fn frame(&self, kind: &str, fields: Value) -> Value {
         let mut frame = fields.as_object().cloned().unwrap_or_default();
         frame.insert("v".into(), json!(PROTOCOL_VERSION));
-        frame.insert("serviceNonce".into(), json!(self.nonce));
         frame.insert("rootId".into(), json!(self.root_id));
         frame.insert("type".into(), json!(kind));
         Value::Object(frame)
@@ -55,7 +35,13 @@ impl Identity {
 }
 
 pub fn is_uuid(s: &str) -> bool {
-    Uuid::parse_str(s).is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(s))
+    Uuid::parse_str(s).is_ok_and(|id| {
+        let bytes = id.as_bytes();
+        id.hyphenated().to_string().eq_ignore_ascii_case(s)
+            && (bytes.iter().all(|byte| *byte == 0)
+                || bytes.iter().all(|byte| *byte == 0xff)
+                || ((1..=8).contains(&(bytes[6] >> 4)) && bytes[8] & 0xc0 == 0x80))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,12 +61,13 @@ pub struct Execution {
     pub operation_seq: u64,
     pub generation_id: String,
     pub lease_id: String,
+    pub stream_id: String,
 }
 impl Execution {
     pub fn fields(&self) -> Value {
         json!({"operationId":self.operation_id, "operationSeq":self.operation_seq,
             "executionGenerationId":self.generation_id, "leaseId":self.lease_id,
-            "streamGenerationId":1})
+            "streamGenerationId":self.stream_id})
     }
 }
 
@@ -106,7 +93,6 @@ pub enum Action {
 
 #[derive(Debug)]
 pub enum Request {
-    Offer(Authority),
     Open(Authority),
     Inventory(Authority),
     Shutdown(Authority),
@@ -116,10 +102,63 @@ pub enum Request {
         scope: String,
         start: Start,
     },
+    Readopt {
+        authority: Authority,
+        execution: Execution,
+        executor_instance_id: String,
+        executor_store_id: String,
+        pid: u32,
+        creation_ticks: String,
+        incarnation: u64,
+        new_lease_id: String,
+    },
+    Renew(Execution),
     Action {
         execution: Execution,
         action: Action,
     },
+}
+
+impl From<v3::Request> for Request {
+    fn from(request: v3::Request) -> Self {
+        match request {
+            v3::Request::Open(a) => Self::Open(a),
+            v3::Request::Inventory(a) => Self::Inventory(a),
+            v3::Request::Shutdown(a) => Self::Shutdown(a),
+            v3::Request::Start {
+                authority,
+                execution,
+                scope,
+                start,
+            } => Self::Start {
+                authority,
+                execution,
+                scope,
+                start,
+            },
+            v3::Request::Readopt {
+                authority,
+                execution,
+                executor_instance_id,
+                executor_store_id,
+                pid,
+                creation_ticks,
+                incarnation,
+                new_lease_id,
+            } => Self::Readopt {
+                authority,
+                execution,
+                executor_instance_id,
+                executor_store_id,
+                pid,
+                creation_ticks,
+                incarnation,
+                new_lease_id,
+            },
+            v3::Request::Renew(execution) => Self::Renew(execution),
+            v3::Request::Action { execution, action } => Self::Action { execution, action },
+        }
+    }
 }
 
 // serde_json::Value alone silently accepts duplicate keys, including in env.
@@ -209,113 +248,6 @@ fn dimension(fields: &mut Map<String, Value>, key: &str) -> Result<u16, ()> {
 fn text_valid(value: &str, max: usize, nonempty: bool) -> bool {
     (!nonempty || !value.is_empty()) && !value.contains('\0') && value.encode_utf16().count() <= max
 }
-fn authority(f: &mut Map<String, Value>) -> Result<Authority, ()> {
-    Ok(Authority {
-        epoch: positive(f, "rootEpoch")?,
-        instance: uuid(f, "authorityInstanceId")?,
-    })
-}
-fn execution(f: &mut Map<String, Value>) -> Result<Execution, ()> {
-    let result = Execution {
-        operation_id: uuid(f, "operationId")?,
-        operation_seq: positive(f, "operationSeq")?,
-        generation_id: uuid(f, "executionGenerationId")?,
-        lease_id: uuid(f, "leaseId")?,
-    };
-    if take_number(f, "streamGenerationId")? != 1 {
-        return Err(());
-    }
-    Ok(result)
-}
-
-pub fn parse(bytes: &[u8], identity: &Identity) -> Result<Request, ()> {
-    let Unique(Value::Object(mut f)) = serde_json::from_slice(bytes).map_err(|_| ())? else {
-        return Err(());
-    };
-    if take_number(&mut f, "v")? != PROTOCOL_VERSION
-        || take_string(&mut f, "serviceNonce")? != identity.nonce
-        || take_string(&mut f, "rootId")? != identity.root_id
-    {
-        return Err(());
-    }
-    let kind = take_string(&mut f, "type")?;
-    let request = match kind.as_str() {
-        "epoch-offer" => Request::Offer(authority(&mut f)?),
-        "epoch-open" => Request::Open(authority(&mut f)?),
-        "inventory" => Request::Inventory(authority(&mut f)?),
-        "shutdown" => Request::Shutdown(authority(&mut f)?),
-        "start" => {
-            let authority = authority(&mut f)?;
-            let execution = execution(&mut f)?;
-            let scope = take_string(&mut f, "scopeKey")?;
-            let command = take_string(&mut f, "command")?;
-            let cwd = take_string(&mut f, "cwd")?;
-            let args: Vec<String> =
-                serde_json::from_value(f.remove("args").ok_or(())?).map_err(|_| ())?;
-            let env: BTreeMap<String, String> =
-                serde_json::from_value(f.remove("env").ok_or(())?).map_err(|_| ())?;
-            let cols = dimension(&mut f, "cols")?;
-            let rows = dimension(&mut f, "rows")?;
-            if execution.operation_id != execution.generation_id
-                || !text_valid(&scope, 200, true)
-                || !text_valid(&command, 32767, true)
-                || !text_valid(&cwd, 32767, true)
-                || args.len() > 4096
-                || args.iter().any(|a| !text_valid(a, 32767, false))
-                || env.iter().any(|(k, v)| {
-                    !text_valid(k, 32767, true) || k.contains('=') || !text_valid(v, 32767, false)
-                })
-            {
-                return Err(());
-            }
-            Request::Start {
-                authority,
-                execution,
-                scope,
-                start: Start {
-                    command,
-                    args,
-                    cwd,
-                    env,
-                    cols,
-                    rows,
-                },
-            }
-        }
-        "input" | "resize" | "pause" | "resume" | "clear" | "close" => {
-            let execution = execution(&mut f)?;
-            let action = match kind.as_str() {
-                "input" => {
-                    let seq = positive(&mut f, "inputSeq")?;
-                    let data = take_string(&mut f, "data")?;
-                    if data.len() > (64usize * 1024).div_ceil(3) * 4 {
-                        return Err(());
-                    }
-                    let bytes = STANDARD.decode(data).map_err(|_| ())?;
-                    if bytes.len() > 64 * 1024 {
-                        return Err(());
-                    }
-                    Action::Input { seq, bytes }
-                }
-                "resize" => Action::Resize {
-                    cols: dimension(&mut f, "cols")?,
-                    rows: dimension(&mut f, "rows")?,
-                },
-                "pause" => Action::Pause,
-                "resume" => Action::Resume,
-                "clear" => Action::Clear,
-                _ => Action::Close,
-            };
-            Request::Action { execution, action }
-        }
-        _ => return Err(()),
-    };
-    if !f.is_empty() {
-        return Err(());
-    }
-    Ok(request)
-}
-
 /// The byte limit includes the terminating newline.
 pub fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut result = Vec::new();
@@ -358,25 +290,20 @@ mod tests {
     use super::*;
     use std::io::{BufReader, Cursor};
     #[test]
-    fn strict_v2_envelopes_and_nested_duplicates() {
-        let id = Identity::new(
+    fn strict_v3_envelopes_and_nested_duplicates() {
+        let root = "3b241101-e2bb-4255-8caf-4136c566a962";
+        let frame = json!({"v":3,"rootId":root,"type":"open","rootEpoch":1,
+            "authorityInstanceId":"3b241101-e2bb-4255-8caf-4136c566a963"});
+        assert!(v3::parse(frame.to_string().as_bytes(), root).is_ok());
+        let legacy = format!(
+            r#"{{"v":2,"serviceNonce":"{}","rootId":"{}","type":"epoch-offer"}}"#,
             "a".repeat(48),
-            "3b241101-e2bb-4255-8caf-4136c566a962".into(),
-        )
-        .unwrap();
-        let offer = id.frame(
-            "epoch-offer",
-            json!({"rootEpoch":1,"authorityInstanceId":"3b241101-e2bb-4255-8caf-4136c566a963"}),
+            root
         );
-        assert!(parse(offer.to_string().as_bytes(), &id).is_ok());
-        let mut wrong = offer.clone();
-        wrong["v"] = json!(1);
-        assert!(parse(wrong.to_string().as_bytes(), &id).is_err());
-        let duplicate = format!(
-            "{{\"v\":2,\"serviceNonce\":\"{}\",\"rootId\":\"{}\",\"type\":\"start\",\"env\":{{\"x\":\"a\",\"x\":\"b\"}}}}",
-            id.nonce, id.root_id
-        );
-        assert!(parse(duplicate.as_bytes(), &id).is_err());
+        assert!(v3::parse(legacy.as_bytes(), root).is_err());
+        let duplicate =
+            format!(r#"{{"v":3,"rootId":"{root}","type":"start","env":{{"x":"a","x":"b"}}}}"#);
+        assert!(v3::parse(duplicate.as_bytes(), root).is_err());
     }
     #[test]
     fn frame_limit_and_incomplete_eof() {

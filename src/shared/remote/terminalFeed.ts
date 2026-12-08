@@ -13,6 +13,7 @@ import {
   type TerminalWatchLimits,
   type TerminalWatchRetryOptions,
 } from "./terminalFeedWatch";
+import type { TerminalGenerationBoundary } from "../contracts/thread";
 import { TerminalWatchSessionV2, type TerminalWatchV2RequestOptions } from "./terminalFeedWatchV2";
 
 /**
@@ -68,6 +69,10 @@ export interface TerminalFeedListener {
   readonly onWatchError?: (error: RemoteTerminalWatchResultError) => void;
   /** Local socket loss; queued input must not survive a reconnect. */
   readonly onDisconnected?: () => void;
+  readonly onGenerationBoundary?: (
+    boundary: TerminalGenerationBoundary,
+    previousCursor: number | null,
+  ) => void;
 }
 
 export type TerminalSocketSender = (message: RemoteWebSocketClientMessage) => boolean;
@@ -109,6 +114,7 @@ export interface TerminalFeed {
   handleServerMessage(message: RemoteWebSocketServerMessage): boolean;
   /** A terminal's PTY restarted. Re-arms the cursor-sync watch with a fresh id. */
   emitReset(id: string): void;
+  emitGenerationBoundary(id: string, boundary: TerminalGenerationBoundary): void;
   /** A terminal's PTY exited. */
   emitExited(id: string, exitCode: number | null): void;
   /** Drops all subscriptions (e.g. when switching desktops); keeps the sender. */
@@ -381,6 +387,21 @@ export function createTerminalFeed(options: TerminalFeedOptions = {}): TerminalF
       // watch, so the new watch installs cleanly). While disconnected the
       // cache/generation is still invalidated — no timers, no sends; the new
       // connection's setSender re-arm sends the fresh watch.
+      if (!cursorSyncActive || listeners.get(id) !== set || set.size === 0) return;
+      let session = sessions.get(id);
+      if (!session) {
+        session = createSession(id);
+        sessions.set(id, session);
+      }
+      if (sender) session.restart();
+      else session.invalidate();
+    },
+    emitGenerationBoundary(id, boundary) {
+      const set = listeners.get(id);
+      if (!set) return;
+      const previousCursor = sessions.get(id)?.currentSnapshot()?.toCursor ?? null;
+      resetEpochs.set(id, (resetEpochs.get(id) ?? 0) + 1);
+      fanout(id, (listener) => listener.onGenerationBoundary?.(boundary, previousCursor));
       if (!cursorSyncActive || listeners.get(id) !== set || set.size === 0) return;
       let session = sessions.get(id);
       if (!session) {

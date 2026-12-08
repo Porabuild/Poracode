@@ -33,6 +33,7 @@ vi.mock("@/host/db", () => ({
   getRuntimePersistenceShutdownReport: vi.fn<() => null>(() => null),
   setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
   dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
   dbClearThreadTerminalScrollback: vi.fn<() => void>(),
   dbAppendUsageEvents: vi.fn<() => void>(),
   dbGetProjects: vi.fn<() => { id: string }[]>(() => []),

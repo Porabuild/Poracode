@@ -319,14 +319,14 @@ it.each([
         staged.manifestPath,
         JSON.stringify({
           ...staged.manifest,
-          helperVersion: kind === "older helper" ? "0.1.0" : "0.2.1",
+          helperVersion: kind === "older helper" ? "0.2.0" : "0.3.1",
         }),
       );
       break;
     case "future protocol":
       writeFileSync(
         staged.manifestPath,
-        JSON.stringify({ ...staged.manifest, protocolVersion: 3 }),
+        JSON.stringify({ ...staged.manifest, protocolVersion: 4 }),
       );
       break;
   }

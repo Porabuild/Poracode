@@ -3,10 +3,13 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +17,11 @@ use uuid::Uuid;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, GetLastError, HANDLE,
     SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_ALG_HANDLE, BCRYPT_ALG_HANDLE_HMAC_FLAG, BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALGORITHM,
+    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+    BCryptHashData, BCryptOpenAlgorithmProvider,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, OpenJobObjectW,
@@ -26,7 +34,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-const NONCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const KEY: [u8; 32] = [0xab; 32];
 const ROOT: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
 const AUTHORITY: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
 
@@ -80,7 +88,7 @@ fn authority(epoch: u64, authority: &str) -> Value {
 fn execution(seq: u64) -> Value {
     let id = Uuid::new_v4().to_string();
     json!({"operationId":id,"executionGenerationId":id,"operationSeq":seq,
-        "leaseId":Uuid::new_v4().to_string(),"streamGenerationId":1})
+        "leaseId":Uuid::new_v4().to_string(),"streamGenerationId":Uuid::new_v4().to_string()})
 }
 fn merge(mut a: Value, b: Value) -> Value {
     a.as_object_mut()
@@ -89,10 +97,7 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 fn envelope(kind: &str, body: Value) -> Value {
-    merge(
-        json!({"v":2,"serviceNonce":NONCE,"rootId":ROOT,"type":kind}),
-        body,
-    )
+    merge(json!({"v":3,"rootId":ROOT,"type":kind}), body)
 }
 fn environment() -> std::collections::BTreeMap<String, String> {
     let mut env: std::collections::BTreeMap<_, _> = [
@@ -125,55 +130,217 @@ fn send_frame(stdin: &mut impl Write, kind: &str, body: Value) {
     writeln!(stdin, "{}", envelope(kind, body)).unwrap();
     stdin.flush().unwrap();
 }
-fn raw_service(dir: &Dir) -> (ChildGuard, ChildStdin, BufReader<ChildStdout>) {
-    let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-            .args(["--serve", NONCE, ROOT, "create"])
-            .arg(&dir.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
+fn hmac_key(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_SHA256_ALGORITHM,
+            PCWSTR::null(),
+            BCRYPT_ALG_HANDLE_HMAC_FLAG,
+        )
+        .ok()
+        .unwrap();
+    }
+    let mut hash = BCRYPT_HASH_HANDLE::default();
+    let mut output = [0; 32];
+    unsafe {
+        BCryptCreateHash(alg, &mut hash, None, Some(key), 0)
+            .ok()
+            .unwrap();
+        BCryptHashData(hash, data, 0).ok().unwrap();
+        BCryptFinishHash(hash, &mut output, 0).ok().unwrap();
+        BCryptDestroyHash(hash).ok().unwrap();
+        BCryptCloseAlgorithmProvider(alg, 0).ok().unwrap();
+    }
+    output
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn creation_ticks(process: HANDLE) -> String {
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
     );
-    let mut stdin = child.0.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    unsafe {
+        GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user).unwrap();
+    }
+    ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string()
+}
+
+fn spawn_provisioned(dir: &Dir, mode: &str) -> (Child, Value, String, String) {
+    let instance = Uuid::new_v4().to_string();
+    let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{instance}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .arg("--serve")
+        .arg(&dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut bootstrap = child.stdin.take().unwrap();
+    writeln!(
+        bootstrap,
+        "{}",
+        json!({"rootId":ROOT,"executorInstanceId":instance,
+        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":3,"storeMode":mode})
+    )
+    .unwrap();
+    bootstrap.flush().unwrap();
+    drop(bootstrap);
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    if ready["type"] == "service-ready" {
+        assert_eq!(ready["pid"], child.id());
+        assert_eq!(
+            ready["creationTicks"],
+            creation_ticks(HANDLE(child.as_raw_handle()))
+        );
+    }
+    (child, ready, endpoint, instance)
+}
+
+fn connect(
+    endpoint: &str,
+    instance: &str,
+    epoch: u64,
+    authority_id: &str,
+    incarnation: u64,
+) -> (File, BufReader<File>, Value) {
+    let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())[..48].to_owned();
+    connect_custom(
+        endpoint,
+        instance,
+        epoch,
+        authority_id,
+        incarnation,
+        &nonce,
+        &KEY,
+    )
+}
+fn connect_custom(
+    endpoint: &str,
+    instance: &str,
+    epoch: u64,
+    authority_id: &str,
+    incarnation: u64,
+    nonce: &str,
+    key: &[u8; 32],
+) -> (File, BufReader<File>, Value) {
+    let mut pipe = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(endpoint)
+        .unwrap();
+    let mut reader = BufReader::new(pipe.try_clone().unwrap());
+    let mut challenge = Vec::new();
+    reader.read_until(b'\n', &mut challenge).unwrap();
+    assert_eq!(challenge.pop(), Some(b'\n'));
+    let frame: Value = serde_json::from_slice(&challenge).unwrap();
+    assert_eq!(frame["type"], "server-challenge");
+    assert_eq!(frame["executorInstanceId"], instance);
+    let process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            frame["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+    assert_eq!(frame["creationTicks"], creation_ticks(process.0));
+    let mut transcript = Vec::new();
+    for field in [
+        b"execd-v3".as_slice(),
+        challenge.as_slice(),
+        endpoint.as_bytes(),
+        ROOT.as_bytes(),
+        epoch.to_string().as_bytes(),
+        authority_id.as_bytes(),
+        incarnation.to_string().as_bytes(),
+        nonce.as_bytes(),
+    ] {
+        transcript.extend_from_slice(field);
+        transcript.push(0);
+    }
+    writeln!(pipe, "{}", json!({"type":"connect","rootId":ROOT,"executorInstanceId":instance,
+        "protocolVersion":3,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
+        "incarnation":incarnation,"clientProof":hex(&hmac_key(key, &transcript))})).unwrap();
+    pipe.flush().unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    if reply["type"] == "connect-accept" {
+        transcript.push(1);
+        assert_eq!(reply["serverProof"], hex(&hmac_key(key, &transcript)));
+    }
+    (pipe, reader, reply)
+}
+
+fn raw_service_with_identity(dir: &Dir) -> (ChildGuard, File, BufReader<File>, String, String) {
+    let (child, ready, endpoint, instance) = spawn_provisioned(dir, "create");
+    let child = ChildGuard(child);
+    assert_eq!(ready["type"], "service-ready");
+    let (mut pipe, mut reader, accepted) = connect(&endpoint, &instance, 1, AUTHORITY, 1);
+    assert_eq!(accepted["type"], "connect-accept");
+    let handle = HANDLE(reader.get_ref().as_raw_handle());
     let deadline = Instant::now() + Duration::from_secs(12);
     assert_eq!(
-        read_before(&mut stdout, pipe, deadline, "service ready deadline")["type"],
-        "service-ready"
+        read_before(&mut reader, handle, deadline, "barrier deadline")["type"],
+        "barrier"
     );
-    send_frame(&mut stdin, "epoch-offer", authority(1, AUTHORITY));
+    send_frame(&mut pipe, "open", authority(1, AUTHORITY));
     assert_eq!(
-        read_before(&mut stdout, pipe, deadline, "epoch barrier deadline")["type"],
-        "epoch-barrier"
+        read_before(&mut reader, handle, deadline, "open deadline")["type"],
+        "opened"
     );
-    send_frame(&mut stdin, "epoch-open", authority(1, AUTHORITY));
-    assert_eq!(
-        read_before(&mut stdout, pipe, deadline, "epoch open deadline")["type"],
-        "epoch-opened"
-    );
-    (child, stdin, stdout)
+    (child, pipe, reader, endpoint, instance)
 }
-fn fill_stdout(stdout: &BufReader<ChildStdout>) -> (HANDLE, u32) {
+fn raw_service(dir: &Dir) -> (ChildGuard, File, BufReader<File>) {
+    let (child, pipe, reader, _, _) = raw_service_with_identity(dir);
+    (child, pipe, reader)
+}
+fn fill_stdout<R: Read + AsRawHandle>(stdout: &BufReader<R>) -> (HANDLE, u32) {
     let pipe = HANDLE(stdout.get_ref().as_raw_handle());
     let mut capacity = 0;
     unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
     assert!(capacity > 0);
     let deadline = Instant::now() + Duration::from_secs(8);
+    let mut previous = 0;
+    let mut stable_since = None;
     loop {
         let mut available = 0;
         unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-        if available > capacity {
-            return (pipe, capacity);
+        if pipe_near_capacity(available, capacity) {
+            if available != previous {
+                stable_since = Some(Instant::now());
+            } else if stable_since
+                .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+            {
+                return (pipe, capacity);
+            }
+        } else {
+            stable_since = None;
         }
-        assert!(Instant::now() < deadline, "stdout pipe did not fill");
+        previous = available;
+        assert!(
+            Instant::now() < deadline,
+            "stdout pipe did not fill: {available}/{capacity}"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }
-fn read_before(
-    stdout: &mut BufReader<ChildStdout>,
+fn pipe_near_capacity(available: u32, capacity: u32) -> bool {
+    available >= capacity - capacity / 4
+}
+fn read_before<R: Read + AsRawHandle>(
+    stdout: &mut BufReader<R>,
     pipe: HANDLE,
     deadline: Instant,
     detail: &str,
@@ -259,69 +426,140 @@ fn wait_for_retirement(dir: &Dir, child: &mut Child, target: &Value, deadline: I
 struct Service {
     child: Child,
     frames: Receiver<Value>,
+    pipe: Option<File>,
+    endpoint: String,
+    instance: String,
+    store_id: String,
+    incarnation: u64,
+    reader: Option<thread::JoinHandle<()>>,
+    reader_stop: Option<Arc<AtomicBool>>,
 }
 impl Service {
     fn new(dir: &Dir, mode: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-            .args(["--serve", NONCE, ROOT, mode])
-            .arg(&dir.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let out = child.stdout.take().unwrap();
-        let (tx, frames) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                let Ok(frame) = serde_json::from_str(&line) else {
-                    break;
-                };
-                if tx.send(frame).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut service = Self { child, frames };
-        let ready = service.next();
+        let (child, ready, endpoint, instance) = spawn_provisioned(dir, mode);
         assert_eq!(ready["type"], "service-ready");
-        assert_eq!(ready["protocolVersion"], 2);
-        assert_eq!(ready["executorVersion"], "0.2.0");
+        assert_eq!(ready["protocolVersion"], 3);
+        assert_eq!(ready["executorVersion"], "0.3.0");
         assert_eq!(
             ready["capabilities"],
             json!([
                 "windows-conpty-v2",
                 "executor-inventory-v2",
                 "epoch-barrier-v1",
-                "named-job-custody-v1"
+                "named-job-custody-v1",
+                "named-pipe-custody-v1",
+                "mutual-hmac-v1",
+                "lease-renewal-v1",
+                "execution-readoption-v1"
             ])
         );
-        service
+        let (_, frames) = mpsc::channel();
+        Self {
+            child,
+            frames,
+            pipe: None,
+            endpoint,
+            instance,
+            store_id: ready["executorStoreId"].as_str().unwrap().to_owned(),
+            incarnation: 0,
+            reader: None,
+            reader_stop: None,
+        }
+    }
+    fn connect(&mut self, epoch: u64, authority_id: &str) {
+        self.disconnect();
+        self.incarnation += 1;
+        let (pipe, mut reader, accepted) = connect(
+            &self.endpoint,
+            &self.instance,
+            epoch,
+            authority_id,
+            self.incarnation,
+        );
+        let (tx, frames) = mpsc::channel();
+        if accepted["type"] != "connect-accept" {
+            tx.send(accepted).unwrap();
+        } else {
+            let stop = Arc::new(AtomicBool::new(false));
+            self.reader_stop = Some(stop.clone());
+            self.reader = Some(thread::spawn(move || {
+                let pipe = HANDLE(reader.get_ref().as_raw_handle());
+                let mut line = Vec::new();
+                while !stop.load(Ordering::Acquire) {
+                    if reader.buffer().is_empty() {
+                        let mut available = 0;
+                        if unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None) }
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if available == 0 {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        if reader.fill_buf().map_or(true, |buffer| buffer.is_empty()) {
+                            break;
+                        }
+                    }
+                    let buffered = reader.buffer();
+                    let newline = buffered.iter().position(|byte| *byte == b'\n');
+                    let length = newline.map_or(buffered.len(), |index| index + 1);
+                    line.extend_from_slice(&buffered[..length]);
+                    reader.consume(length);
+                    if newline.is_some() {
+                        let Ok(frame) = serde_json::from_slice(&line) else {
+                            break;
+                        };
+                        if tx.send(frame).is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                }
+            }));
+        }
+        self.pipe = Some(pipe);
+        self.frames = frames;
+    }
+    fn disconnect(&mut self) {
+        if let Some(stop) = self.reader_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        drop(self.pipe.take());
+        if let Some(reader) = self.reader.take() {
+            reader.join().unwrap();
+        }
     }
     fn send(&mut self, kind: &str, body: Value) {
-        let stdin = self.child.stdin.as_mut().unwrap();
-        writeln!(stdin, "{}", envelope(kind, body)).unwrap();
-        stdin.flush().unwrap();
+        if kind == "epoch-offer" {
+            self.connect(
+                body["rootEpoch"].as_u64().unwrap(),
+                body["authorityInstanceId"].as_str().unwrap(),
+            );
+            return;
+        }
+        let kind = if kind == "epoch-open" { "open" } else { kind };
+        let pipe = self.pipe.as_mut().unwrap();
+        writeln!(pipe, "{}", envelope(kind, body)).unwrap();
+        pipe.flush().unwrap();
     }
     fn next(&mut self) -> Value {
         let frame = self
             .frames
             .recv_timeout(Duration::from_secs(12))
             .expect("frame deadline");
-        assert_eq!(frame["v"], 2);
-        assert_eq!(frame["serviceNonce"], NONCE);
-        assert_eq!(frame["rootId"], ROOT);
+        if frame["type"] != "connect-reject" {
+            assert_eq!(frame["v"], 3);
+            assert_eq!(frame["rootId"], ROOT);
+        }
         frame
     }
     fn open(&mut self, epoch: u64) -> Value {
         self.send("epoch-offer", authority(epoch, AUTHORITY));
         let barrier = self.next();
-        assert_eq!(barrier["type"], "epoch-barrier");
-        self.send("epoch-open", authority(epoch, AUTHORITY));
-        assert_eq!(self.next()["type"], "epoch-opened");
+        assert_eq!(barrier["type"], "barrier");
+        self.send("open", authority(epoch, AUTHORITY));
+        assert_eq!(self.next()["type"], "opened");
         barrier
     }
     fn start(&mut self, e: &Value, scope: &str, command: &str) {
@@ -368,6 +606,7 @@ impl Service {
 }
 impl Drop for Service {
     fn drop(&mut self) {
+        self.disconnect();
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -380,15 +619,10 @@ fn busy_store_reports_a_distinct_pre_ready_error() {
     let dir = Dir::new();
     let mut owner = Service::new(&dir, "create");
     owner.open(1);
-    let output = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-        .args(["--serve", NONCE, ROOT, "open"])
-        .arg(&dir.0)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
+    let (mut child, frame, _, _) = spawn_provisioned(&dir, "open");
+    assert!(!child.wait().unwrap().success());
     assert_eq!(
-        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        frame,
         envelope(
             "error",
             json!({"code":"control","detail":"executor store busy"})
@@ -539,7 +773,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     drop(initial);
     let mut db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
     let tx = db.transaction().unwrap();
-    for seq in 1..=1200 {
+    for seq in 1..=1000 {
         let e = execution(seq);
         let name = format!(
             "Local\\poracode-execd-{ROOT}-{}",
@@ -548,7 +782,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
         tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
     }
     tx.execute(
-        "UPDATE state SET highest_seq=1200,admitted_count=1200 WHERE id=1",
+        "UPDATE state SET highest_seq=1000,admitted_count=1000 WHERE id=1",
         [],
     )
     .unwrap();
@@ -556,7 +790,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     drop(db);
     let mut service = Service::new(&dir, "open");
     service.open(1);
-    let running = execution(1201);
+    let running = execution(1001);
     service.start_program(&running, "active", "powershell.exe", vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), "if ([Console]::ReadLine() -eq 'wake') { [Console]::WriteLine('AFTER_CAPACITY_OK') }; Start-Sleep -Seconds 120".into()]);
     let started = loop {
         let frame = service.next();
@@ -573,7 +807,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
         )
         .unwrap()
     };
-    let first = execution(1202);
+    let first = execution(1002);
     let name = format!(
         "Local\\poracode-execd-{ROOT}-{}",
         first["executionGenerationId"].as_str().unwrap()
@@ -590,7 +824,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     }
     drop(job);
     let mut saturated = None;
-    for seq in 1203..1600 {
+    for seq in 1003..1600 {
         let candidate = execution(seq);
         let name = format!(
             "Local\\poracode-execd-{ROOT}-{}",
@@ -719,7 +953,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
 }
 
 #[test]
-fn shutdown_and_eof_kill_descendants_before_service_exit() {
+fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
     for eof in [false, true] {
         let dir = Dir::new();
         let mut s = Service::new(&dir, "create");
@@ -763,11 +997,12 @@ fn shutdown_and_eof_kill_descendants_before_service_exit() {
             .unwrap()
         };
         if eof {
-            drop(s.child.stdin.take());
-            assert!(s.wait().success());
-        } else {
-            s.shutdown();
+            s.disconnect();
+            assert_eq!(unsafe { WaitForSingleObject(child, 0) }, WAIT_TIMEOUT);
+            let barrier = s.open(1);
+            assert_eq!(barrier["items"][0]["state"], "orphaned");
         }
+        s.shutdown();
         assert_eq!(unsafe { WaitForSingleObject(child, 5000) }, WAIT_OBJECT_0);
         unsafe {
             CloseHandle(child).unwrap();
@@ -782,45 +1017,8 @@ fn shutdown_and_eof_kill_descendants_before_service_exit() {
 #[test]
 fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
     let dir = Dir::new();
-    let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-            .args(["--serve", NONCE, ROOT, "create"])
-            .arg(&dir.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
     let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "service-ready"
-    );
-    let stdin = child.0.stdin.as_mut().unwrap();
-    writeln!(
-        stdin,
-        "{}",
-        envelope("epoch-offer", authority(1, AUTHORITY))
-    )
-    .unwrap();
-    stdin.flush().unwrap();
-    line.clear();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "epoch-barrier"
-    );
-    writeln!(stdin, "{}", envelope("epoch-open", authority(1, AUTHORITY))).unwrap();
-    stdin.flush().unwrap();
-    line.clear();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "epoch-opened"
-    );
     let execution = execution(1);
     let start = merge(
         merge(authority(1, AUTHORITY), execution.clone()),
@@ -842,21 +1040,7 @@ fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
         )
         .unwrap()
     };
-    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
-    let mut capacity = 0;
-    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
-    assert!(capacity > 0);
-    let fill_deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut available = 0;
-        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-        if available > capacity {
-            break;
-        }
-        assert!(Instant::now() < fill_deadline, "stdout pipe did not fill");
-        thread::sleep(Duration::from_millis(5));
-    }
-    thread::sleep(Duration::from_millis(300));
+    fill_stdout(&stdout);
     writeln!(stdin, "{}", envelope("close", execution)).unwrap();
     stdin.flush().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1018,7 +1202,10 @@ fn natural_completion_in_writer_queue_survives_slow_reader() {
     send_frame(&mut stdin, "pause", target.clone());
     let mut available = 0;
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-    assert!(available > capacity, "writer was no longer backpressured");
+    assert!(
+        pipe_near_capacity(available, capacity),
+        "writer was no longer backpressured"
+    );
     // This exceeds the former seven-second deadline after the controller has
     // retired and its completion is waiting behind stdout traffic.
     thread::sleep(Duration::from_secs(9));
@@ -1028,7 +1215,7 @@ fn natural_completion_in_writer_queue_survives_slow_reader() {
     );
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
     assert!(
-        available > capacity,
+        pipe_near_capacity(available, capacity),
         "stdout resumed while the reader was paused"
     );
 
@@ -1099,7 +1286,7 @@ enum ForcedCompletion {
 
 fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion) {
     let dir = Dir::new();
-    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+    let (mut child, mut stdin, mut stdout, endpoint, instance) = raw_service_with_identity(&dir);
     let pipe = HANDLE(stdout.get_ref().as_raw_handle());
     let target = execution(1);
     send_frame(
@@ -1181,7 +1368,10 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
     );
     let mut available = 0;
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-    assert!(available > capacity, "writer was no longer backpressured");
+    assert!(
+        pipe_near_capacity(available, capacity),
+        "writer was no longer backpressured"
+    );
     let forced_at = Instant::now();
     let deadline = forced_at + Duration::from_secs(12);
     match trigger {
@@ -1194,7 +1384,49 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
             send_frame(&mut stdin, "close", close);
         }
         ForcedCompletion::EpochWithLiveController | ForcedCompletion::EpochAfterRetirement => {
-            send_frame(&mut stdin, "epoch-offer", authority(2, AUTHORITY));
+            let (mut next_pipe, mut next_reader, accepted) =
+                connect(&endpoint, &instance, 2, AUTHORITY, 2);
+            assert_eq!(accepted["type"], "connect-accept");
+            let handle = HANDLE(next_reader.get_ref().as_raw_handle());
+            let barrier = read_before(
+                &mut next_reader,
+                handle,
+                deadline,
+                "replacement barrier deadline",
+            );
+            assert_eq!(barrier["type"], "barrier");
+            assert_eq!(
+                barrier["items"][0]["state"],
+                if already_retired {
+                    "retired"
+                } else {
+                    "orphaned"
+                }
+            );
+            if !already_retired {
+                assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
+            }
+            send_frame(&mut next_pipe, "open", authority(2, AUTHORITY));
+            assert_eq!(
+                read_before(
+                    &mut next_reader,
+                    handle,
+                    deadline,
+                    "replacement open deadline"
+                )["type"],
+                "opened"
+            );
+            send_frame(&mut next_pipe, "shutdown", authority(2, AUTHORITY));
+            while read_before(
+                &mut next_reader,
+                handle,
+                deadline,
+                "replacement shutdown deadline",
+            )["type"]
+                != "shutdown-complete"
+            {}
+            assert!(wait_before(&mut child.0, deadline, "replacement exit deadline").success());
+            return;
         }
     }
     if matches!(trigger, ForcedCompletion::CloseThenResume) {
@@ -1459,7 +1691,7 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
     let mut available = 0;
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
     assert!(
-        available > capacity,
+        pipe_near_capacity(available, capacity),
         "stdout resumed before the retained output was read"
     );
     // Mere output backpressure must not consume the natural drain bound: a
@@ -1468,7 +1700,7 @@ fn natural_exit_after_backpressure_delivers_output_before_retirement() {
     thread::sleep(Duration::from_secs(6));
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
     assert!(
-        available > capacity,
+        pipe_near_capacity(available, capacity),
         "stdout resumed while the reader was still paused"
     );
 
@@ -1715,7 +1947,10 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     thread::sleep(Duration::from_millis(300));
     let mut available = 0;
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-    assert!(available > capacity, "stdout was no longer stalled");
+    assert!(
+        pipe_near_capacity(available, capacity),
+        "stdout was no longer stalled"
+    );
 
     let wake_input = format!("wake-{}", Uuid::new_v4());
     send_frame(
@@ -1736,7 +1971,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     let mut available = 0;
     unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
     assert!(
-        available > capacity,
+        pipe_near_capacity(available, capacity),
         "stdout resumed before the input marker arrived"
     );
     assert_eq!(
@@ -2018,13 +2253,18 @@ fn late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail(
         service.send("close", wrong);
         let error = service.next();
         assert_eq!(error["type"], "error");
-        assert_eq!(error["code"], "protocol");
-        assert!(!service.wait().success());
+        if field == "leaseId" {
+            assert_eq!(error["code"], "control");
+            service.shutdown();
+        } else {
+            assert_eq!(error["code"], "protocol");
+            assert!(!service.wait().success());
+        }
     }
 }
 
 #[test]
-fn wrong_live_lease_controls_fail_closed_and_retire_the_execution() {
+fn wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution() {
     for (kind, fields) in [
         (
             "input",
@@ -2082,6 +2322,26 @@ fn wrong_live_lease_controls_fail_closed_and_retire_the_execution() {
         assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
         assert!(!marker.exists());
 
+        let other = execution(2);
+        service.start(&other, "other", "ping -n 30 127.0.0.1 >nul");
+        let other_started = loop {
+            let frame = service.next();
+            assert_ne!(frame["type"], "error");
+            if frame["type"] == "started"
+                && frame["executionGenerationId"] == other["executionGenerationId"]
+            {
+                break frame;
+            }
+        };
+        let other_process = JobGuard(unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE,
+                false,
+                other_started["pid"].as_u64().unwrap() as u32,
+            )
+            .unwrap()
+        });
+
         let mut wrong = e.clone();
         wrong["leaseId"] = json!(Uuid::new_v4().to_string());
         service.send(kind, merge(wrong, fields));
@@ -2091,18 +2351,268 @@ fn wrong_live_lease_controls_fail_closed_and_retire_the_execution() {
                 break frame;
             }
         };
-        assert_eq!(error["code"], "protocol", "{kind}");
-        assert!(!service.wait().success(), "{kind}");
-        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_OBJECT_0);
+        assert_eq!(error["code"], "control", "{kind}");
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
+        assert_eq!(
+            unsafe { WaitForSingleObject(other_process.0, 0) },
+            WAIT_TIMEOUT
+        );
         assert!(!marker.exists(), "{kind}");
-
-        let mut reopened = Service::new(&dir, "open");
-        let inventory = reopened.open(1);
-        assert_eq!(inventory["items"][0]["leaseId"], e["leaseId"]);
-        assert_eq!(inventory["items"][0]["state"], "retired");
-        assert_eq!(inventory["items"][0]["proof"]["kernelEmpty"], true);
-        reopened.shutdown();
+        service.send("close", e.clone());
+        loop {
+            let frame = service.next();
+            if frame["type"] == "retired" {
+                break;
+            }
+        }
+        service.shutdown();
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_OBJECT_0);
     }
+}
+
+#[test]
+fn readoption_rotates_the_lease_and_replays_only_retained_bytes() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let execution = execution(1);
+    service.start(
+        &execution,
+        "readopt",
+        "echo BEFORE& ping -n 3 127.0.0.1 >nul& echo AFTER& set /p x=& ping -n 30 127.0.0.1 >nul",
+    );
+    let mut started = None;
+    let mut before = Vec::new();
+    while started.is_none() || !String::from_utf8_lossy(&before).contains("BEFORE") {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            started = Some(frame);
+        } else if frame["type"] == "output" {
+            before.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+        }
+    }
+    let started = started.unwrap();
+    service.send(
+        "input",
+        merge(execution.clone(), json!({"inputSeq":1,"data":""})),
+    );
+    service.send("inventory", authority(1, AUTHORITY));
+    while service.next()["type"] != "inventory" {}
+    service.disconnect();
+    thread::sleep(Duration::from_secs(3));
+    let barrier = service.open(1);
+    assert_eq!(barrier["items"][0]["state"], "orphaned");
+    assert!(barrier["items"][0]["remainingLeaseMs"].as_u64().unwrap() > 0);
+
+    let new_lease = Uuid::new_v4().to_string();
+    let new_stream = Uuid::new_v4().to_string();
+    let operation = Uuid::new_v4().to_string();
+    let request = merge(
+        authority(1, AUTHORITY),
+        json!({
+            "operationId":operation,"operationSeq":2,"executionGenerationId":execution["executionGenerationId"],
+            "leaseId":execution["leaseId"],"streamGenerationId":new_stream,
+            "executorInstanceId":service.instance,"executorStoreId":service.store_id,
+            "pid":started["pid"],"creationTicks":started["creationTicks"],
+            "incarnation":service.incarnation,"newLeaseId":new_lease
+        }),
+    );
+    service.send("readopt", request);
+    service.send("renew", execution.clone());
+    let mut current = execution.clone();
+    current["leaseId"] = json!(new_lease);
+    current["streamGenerationId"] = json!(new_stream);
+    service.send("renew", current.clone());
+    let mut reply = None;
+    let mut stale_rejected = false;
+    let mut renewed = false;
+    let mut replay = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while reply.is_none()
+        || !stale_rejected
+        || !renewed
+        || !String::from_utf8_lossy(&replay).contains("AFTER")
+    {
+        assert!(Instant::now() < deadline);
+        let frame = service.next();
+        match frame["type"].as_str().unwrap() {
+            "readopted" => reply = Some(frame),
+            "error" => {
+                assert_eq!(frame["code"], "control");
+                stale_rejected = true;
+            }
+            "renewed" => {
+                assert_eq!(frame["leaseId"], new_lease);
+                renewed = true;
+            }
+            "output" => {
+                assert_eq!(frame["leaseId"], new_lease);
+                assert_eq!(frame["streamGenerationId"], new_stream);
+                replay.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            }
+            kind => panic!("unexpected frame {kind}"),
+        }
+    }
+    let reply = reply.unwrap();
+    assert_eq!(reply["operationId"], operation);
+    assert_eq!(reply["operationSeq"], 2);
+    assert_eq!(reply["leaseId"], new_lease);
+    assert_eq!(reply["highestInputSeq"], 1);
+    assert_eq!(
+        (
+            reply["cols"].as_u64().unwrap(),
+            reply["rows"].as_u64().unwrap()
+        ),
+        (80, 24)
+    );
+    let from = reply["retainedFromByte"].as_u64().unwrap();
+    let to = reply["retainedToByte"].as_u64().unwrap();
+    assert!(reply["disconnectByte"].as_u64().unwrap() <= from && from <= to);
+    assert_eq!(to - from, replay.len() as u64);
+    service.shutdown();
+}
+
+#[test]
+fn named_pipe_handshake_fences_incarnations_and_rejects_replayed_nonces() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let (_, _, bad_key) = connect_custom(
+        &service.endpoint,
+        &service.instance,
+        1,
+        AUTHORITY,
+        2,
+        &"01".repeat(24),
+        &[0xcd; 32],
+    );
+    assert_eq!(bad_key["type"], "connect-reject");
+    assert_eq!(bad_key["reason"], "authentication");
+    service.send("inventory", authority(1, AUTHORITY));
+    assert_eq!(service.next()["type"], "inventory");
+
+    let (mut second, mut second_reader, accepted) = connect_custom(
+        &service.endpoint,
+        &service.instance,
+        1,
+        AUTHORITY,
+        2,
+        &"02".repeat(24),
+        &KEY,
+    );
+    assert_eq!(accepted["type"], "connect-accept");
+    let second_handle = HANDLE(second_reader.get_ref().as_raw_handle());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    assert_eq!(
+        read_before(
+            &mut second_reader,
+            second_handle,
+            deadline,
+            "second barrier"
+        )["type"],
+        "barrier"
+    );
+    let (_, _, stale) = connect_custom(
+        &service.endpoint,
+        &service.instance,
+        1,
+        AUTHORITY,
+        1,
+        &"03".repeat(24),
+        &KEY,
+    );
+    assert_eq!(stale["reason"], "stale-incarnation");
+    let (_, _, replay) = connect_custom(
+        &service.endpoint,
+        &service.instance,
+        1,
+        AUTHORITY,
+        3,
+        &"02".repeat(24),
+        &KEY,
+    );
+    assert_eq!(replay["reason"], "authentication");
+    send_frame(&mut second, "open", authority(1, AUTHORITY));
+    assert_eq!(
+        read_before(&mut second_reader, second_handle, deadline, "second open")["type"],
+        "opened"
+    );
+    send_frame(&mut second, "shutdown", authority(1, AUTHORITY));
+    assert_eq!(
+        read_before(
+            &mut second_reader,
+            second_handle,
+            deadline,
+            "second shutdown"
+        )["type"],
+        "shutdown-complete"
+    );
+    assert!(service.wait().success());
+}
+
+#[test]
+fn authenticated_v2_control_frame_is_rejected_before_effects() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let mut frame = envelope("inventory", authority(1, AUTHORITY));
+    frame["v"] = json!(2);
+    frame["serviceNonce"] = json!("a".repeat(48));
+    let pipe = service.pipe.as_mut().unwrap();
+    writeln!(pipe, "{frame}").unwrap();
+    pipe.flush().unwrap();
+    let error = service.next();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "protocol");
+    assert!(!service.wait().success());
+}
+
+#[test]
+fn executor_creation_time_matches_bootstrap_and_challenge() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.shutdown();
+}
+
+#[test]
+fn expired_orphan_is_retired_with_kernel_proof() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let execution = execution(1);
+    service.start(&execution, "expiry", "ping -n 120 127.0.0.1 >nul");
+    let started = loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            break frame;
+        }
+    };
+    let process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+    service.disconnect();
+    assert_eq!(
+        unsafe { WaitForSingleObject(process.0, 40_000) },
+        WAIT_OBJECT_0
+    );
+    wait_for_retirement(
+        &dir,
+        &mut service.child,
+        &execution,
+        Instant::now() + Duration::from_secs(8),
+    );
+    let barrier = service.open(1);
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
+    service.shutdown();
 }
 
 #[test]
@@ -2282,7 +2792,7 @@ fn input_budget_exhaustion_retires_only_the_affected_terminal() {
 }
 
 #[test]
-fn invalid_input_sequence_is_service_fatal() {
+fn invalid_input_sequence_is_scoped_to_the_frame() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
     service.open(1);
@@ -2300,17 +2810,39 @@ fn invalid_input_sequence_is_service_fatal() {
     }
     service.send(
         "input",
-        merge(first, json!({"inputSeq":2,"data":STANDARD.encode(b"x")})),
+        merge(
+            first.clone(),
+            json!({"inputSeq":2,"data":STANDARD.encode(b"x")}),
+        ),
     );
     loop {
         let frame = service.next();
         if frame["type"] == "error" {
-            assert_eq!(frame["code"], "protocol");
-            assert!(frame.get("executionGenerationId").is_none());
+            assert_eq!(frame["code"], "control");
+            assert_eq!(
+                frame["executionGenerationId"],
+                first["executionGenerationId"]
+            );
             break;
         }
     }
-    assert!(!service.wait().success());
+    service.send("inventory", authority(1, AUTHORITY));
+    let inventory = loop {
+        let frame = service.next();
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+    };
+    assert_eq!(
+        inventory["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["state"] == "running")
+            .count(),
+        2
+    );
+    service.shutdown();
     let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
     let retired: u32 = db
         .query_row(
@@ -2358,24 +2890,31 @@ fn shutdown_does_not_acknowledge_failed_instance_close() {
 }
 
 #[test]
-fn immediate_epoch_offer_retires_an_admitted_launch_before_the_barrier() {
+fn epoch_barrier_preserves_an_admitted_orphan() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
     service.open(1);
     let e = execution(1);
     service.start(&e, "scope", "ping -n 30 127.0.0.1 >nul");
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            break;
+        }
+    }
     service.send("epoch-offer", authority(2, AUTHORITY));
     let barrier = loop {
         let frame = service.next();
         assert_ne!(frame["type"], "error");
-        if frame["type"] == "epoch-barrier" {
+        if frame["type"] == "barrier" {
             break frame;
         }
     };
-    assert_eq!(barrier["items"][0]["state"], "retired");
-    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
+    assert_eq!(barrier["items"][0]["state"], "orphaned");
+    assert!(barrier["items"][0]["proof"].is_null());
     service.send("epoch-open", authority(2, AUTHORITY));
-    assert_eq!(service.next()["type"], "epoch-opened");
+    assert_eq!(service.next()["type"], "opened");
     service.send("shutdown", authority(2, AUTHORITY));
     assert_eq!(service.next()["type"], "shutdown-complete");
     assert!(service.wait().success());
@@ -2519,13 +3058,8 @@ fn live_prior_service_identity_blocks_inventory_without_signalling_it() {
     )
     .unwrap();
     drop(db);
-    let output = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-        .args(["--serve", NONCE, ROOT, "open"])
-        .arg(&dir.0)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let (mut child, frame, _, _) = spawn_provisioned(&dir, "open");
+    assert!(!child.wait().unwrap().success());
     assert_eq!(frame["type"], "error");
     assert!(foreign.try_wait().unwrap().is_none());
     foreign.kill().unwrap();
@@ -2824,7 +3358,7 @@ fn created_process_before_started_commit_is_terminated_via_named_job() {
     let mut replacement = Service::new(&dir, "open");
     replacement.send("epoch-offer", authority(1, AUTHORITY));
     let barrier = replacement.next();
-    assert_eq!(barrier["type"], "epoch-barrier");
+    assert_eq!(barrier["type"], "barrier");
     assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
     assert!(barrier["items"][0]["pid"].is_null());
     assert_eq!(barrier["items"][0]["state"], "retired");
@@ -2838,7 +3372,7 @@ fn created_process_before_started_commit_is_terminated_via_named_job() {
         WAIT_OBJECT_0
     );
     replacement.send("epoch-open", authority(1, AUTHORITY));
-    assert_eq!(replacement.next()["type"], "epoch-opened");
+    assert_eq!(replacement.next()["type"], "opened");
     replacement.shutdown();
 }
 
@@ -2905,9 +3439,10 @@ fn stale_epoch_and_lower_operation_sequence_fail_closed() {
     let mut s = Service::new(&dir, "create");
     s.open(1);
     s.send("epoch-offer", authority(1, &Uuid::new_v4().to_string()));
-    assert_eq!(s.next()["type"], "error");
-    assert!(!s.wait().success());
-    let mut s = Service::new(&dir, "open");
+    let rejection = s.next();
+    assert_eq!(rejection["type"], "connect-reject");
+    assert_eq!(rejection["reason"], "stale-epoch");
+    assert!(s.child.try_wait().unwrap().is_none());
     s.open(1);
     let a = execution(2);
     s.start(&a, "first", "ping -n 30 127.0.0.1 >nul");
@@ -2952,12 +3487,11 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
 
     service.send("epoch-offer", authority(1, AUTHORITY));
     let error = service.next();
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["code"], "protocol");
-    assert!(!service.wait().success());
+    assert_eq!(error["type"], "connect-reject");
+    assert_eq!(error["reason"], "stale-epoch");
+    assert!(service.child.try_wait().unwrap().is_none());
 
-    let mut reopened = Service::new(&dir, "open");
-    let after_offer = reopened.open(2);
+    let after_offer = service.open(2);
     for field in [
         "executorStoreId",
         "highestAcceptedEpoch",
@@ -2969,15 +3503,15 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
     let marker = dir.0.join("stale-epoch-launched");
     let stale = execution(2);
     // Service::start sends epoch 1 while the reopened authority is at epoch 2.
-    reopened.start(
+    service.start(
         &stale,
         "stale",
         &format!("echo spawned > \"{}\"", marker.display()),
     );
-    let error = reopened.next();
+    let error = service.next();
     assert_eq!(error["type"], "error");
     assert_eq!(error["code"], "protocol");
-    assert!(!reopened.wait().success());
+    assert!(!service.wait().success());
     assert!(!marker.exists());
 
     let mut final_service = Service::new(&dir, "open");

@@ -33811,6 +33811,31 @@
           ],
           "type": "object",
           "x-poracode-unknownFields": "strip"
+        },
+        "__schema2": {
+          "additionalProperties": true,
+          "properties": {
+            "count": {
+              "exclusiveMinimum": 0,
+              "maximum": 256,
+              "type": "integer"
+            },
+            "fromCursor": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "generation": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "fromCursor",
+            "generation"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -33842,6 +33867,13 @@
                   "type": "null"
                 }
               ]
+            },
+            "generationBoundaries": {
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              },
+              "maxItems": 256,
+              "type": "array"
             },
             "processState": {
               "enum": [
@@ -52226,7 +52258,7 @@
           "type": "string"
         },
         "protocolVersion": {
-          "const": 16,
+          "const": 17,
           "type": "number"
         },
         "toolPresentation": {
@@ -54791,7 +54823,7 @@
           "type": "string"
         },
         "protocolVersion": {
-          "const": 16,
+          "const": 17,
           "type": "number"
         },
         "toolPresentation": {
@@ -94681,7 +94713,7 @@
   "$id": "poracode.remote.v3.binding",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "bindingFormatVersion": 2,
-  "generatorVersion": 8,
+  "generatorVersion": 9,
   "inventory": {
     "blockedProcedureResults": [],
     "jsonProcedureResults": 128,
@@ -94693,7 +94725,7 @@
     "webSocketClientMessages": 11,
     "webSocketServerMessages": 12
   },
-  "manifestHash": "sha256:345aa53bbe389e9c52bc41b947f1acd51b2f645131332d0fb3ca342a317c4652",
-  "protocolVersion": 16,
-  "sourceHash": "sha256:c4ce06f1aeec4cc1c1fb6a4f2815fd9e620c14ed26e761ad1beb0438c5058522"
+  "manifestHash": "sha256:2884e70ffda82bf8263253be7d1cecb3384b5f9cbcfa8f0de29799b4bb2c11c0",
+  "protocolVersion": 17,
+  "sourceHash": "sha256:81dd95343b099bc24bc597873219d75547e6869ff18510b1d1bbf8c907c0f52e"
 }

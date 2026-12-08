@@ -1,5 +1,11 @@
 import type Database from "better-sqlite3";
 import {
+  MAX_TERMINAL_GENERATION_BOUNDARIES,
+  appendTerminalGenerationBoundary,
+  terminalGenerationBoundarySchema,
+  type TerminalGenerationBoundary,
+} from "@/shared/contracts/thread";
+import {
   knownTerminalColumns,
   MAX_TERMINAL_COLUMN_CHANGES,
   TerminalColumnHistory,
@@ -17,6 +23,25 @@ interface ScrollbackRow {
   stored_chars: number;
   next_seq: number;
   column_changes: string | null;
+  generation_boundaries: string | null;
+}
+
+function readGenerationBoundaries(value: string | null): TerminalGenerationBoundary[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length > MAX_TERMINAL_GENERATION_BOUNDARIES) return [];
+    const boundaries: TerminalGenerationBoundary[] = [];
+    for (const entry of parsed) {
+      const result = terminalGenerationBoundarySchema.safeParse(entry);
+      if (!result.success || result.data.fromCursor < (boundaries.at(-1)?.fromCursor ?? 0))
+        return [];
+      boundaries.push(result.data);
+    }
+    return boundaries;
+  } catch {
+    return [];
+  }
 }
 interface ChunkRow {
   seq: number;
@@ -99,13 +124,16 @@ function sanitizeColumnChanges(
 
 function createStore(sqlite: SqliteDatabase) {
   const read =
-    sqlite.prepare(`SELECT transcript, output_length, chunked, stored_chars, next_seq, column_changes
+    sqlite.prepare(`SELECT transcript, output_length, chunked, stored_chars, next_seq, column_changes, generation_boundaries
     FROM thread_terminal_scrollback WHERE thread_id = ?`);
   const threadExists = sqlite.prepare("SELECT 1 FROM threads WHERE id = ?");
   const create = sqlite.prepare(`INSERT INTO thread_terminal_scrollback
     (thread_id, transcript, output_length, chunked, stored_chars, next_seq) VALUES (?, '', 0, 1, 0, 0)`);
   const write = sqlite.prepare(`UPDATE thread_terminal_scrollback SET transcript = '',
-    output_length = ?, chunked = 1, stored_chars = ?, next_seq = ?, column_changes = ? WHERE thread_id = ?`);
+    output_length = ?, chunked = 1, stored_chars = ?, next_seq = ?, column_changes = ?, generation_boundaries = ? WHERE thread_id = ?`);
+  const writeBoundaries = sqlite.prepare(
+    "UPDATE thread_terminal_scrollback SET generation_boundaries = ? WHERE thread_id = ?",
+  );
   const clearChunks = sqlite.prepare(
     "DELETE FROM thread_terminal_scrollback_chunks WHERE thread_id = ?",
   );
@@ -226,10 +254,41 @@ function createStore(sqlite: SqliteDatabase) {
         }
       }
     }
-    write.run(outputLength, storedChars, nextSeq, storedGeometry, threadId);
+    const retainedFrom = Math.max(
+      0,
+      outputLength - Math.min(storedChars, MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS),
+    );
+    const boundaries = previous
+      ? readGenerationBoundaries(previous.generation_boundaries).filter(
+          (boundary) => boundary.fromCursor >= retainedFrom && boundary.fromCursor <= outputLength,
+        )
+      : [];
+    write.run(
+      outputLength,
+      storedChars,
+      nextSeq,
+      storedGeometry,
+      boundaries.length ? JSON.stringify(boundaries) : null,
+      threadId,
+    );
   }
 
   const append = sqlite.transaction(appendOutput);
+  const markBoundary = sqlite.transaction(
+    (threadId: string, boundary: TerminalGenerationBoundary) => {
+      let row = read.get(threadId) as ScrollbackRow | undefined;
+      if (!row && !threadExists.get(threadId)) return;
+      if (!row) {
+        create.run(threadId);
+        row = read.get(threadId) as ScrollbackRow;
+      }
+      const boundaries = appendTerminalGenerationBoundary(
+        readGenerationBoundaries(row.generation_boundaries),
+        boundary,
+      );
+      writeBoundaries.run(JSON.stringify(boundaries), threadId);
+    },
+  );
 
   return {
     append: (
@@ -238,6 +297,8 @@ function createStore(sqlite: SqliteDatabase) {
       outputLength: number,
       columns?: TerminalColumnChange[],
     ) => append.immediate(threadId, data, outputLength, columns),
+    markBoundary: (threadId: string, boundary: TerminalGenerationBoundary) =>
+      markBoundary.immediate(threadId, boundary),
     read: (threadId: string) => {
       const row = read.get(threadId) as ScrollbackRow | undefined;
       if (!row) return null;
@@ -248,10 +309,16 @@ function createStore(sqlite: SqliteDatabase) {
             .slice(-MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS)
         : row.transcript;
       const columnChanges = readColumnChanges(row.column_changes, row.output_length);
+      const generationBoundaries = readGenerationBoundaries(row.generation_boundaries).filter(
+        (boundary) =>
+          boundary.fromCursor >= row.output_length - transcript.length &&
+          boundary.fromCursor <= row.output_length,
+      );
       return {
         transcript,
         outputLength: row.output_length,
         ...(columnChanges.length ? { columnChanges } : {}),
+        ...(generationBoundaries.length ? { generationBoundaries } : {}),
       };
     },
   };

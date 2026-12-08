@@ -20,6 +20,7 @@ vi.mock("@/host/db", () => ({
   dbGetThread: vi.fn<() => null>(() => null),
   dbGetThreadTerminalScrollbackRecord: vi.fn<() => null>(() => null),
   dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
   dbClearThreadTerminalScrollback: vi.fn<() => void>(),
 }));
 
@@ -39,7 +40,7 @@ function makeStore() {
     CREATE TABLE thread_terminal_scrollback (
       thread_id TEXT PRIMARY KEY, transcript TEXT NOT NULL, output_length INTEGER NOT NULL,
       chunked INTEGER NOT NULL, stored_chars INTEGER NOT NULL, next_seq INTEGER NOT NULL,
-      column_changes TEXT
+      column_changes TEXT, generation_boundaries TEXT
     );
     CREATE TABLE thread_terminal_scrollback_chunks (
       thread_id TEXT NOT NULL, seq INTEGER NOT NULL,

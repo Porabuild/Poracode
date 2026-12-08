@@ -11,7 +11,7 @@ internal object StoredProtocolUpgrade {
     // explicit and mirrored in iOS `PreservedPairingUpgrade`.
     fun isEligibleStoredProtocol(version: Int?): Boolean =
         version == PREVIOUS_VERSION || version == 10 || version == 11 || version == 12 ||
-            version == 13 || version == 14
+            version == 13 || version == 14 || version == 15 || version == 16
 
     fun importedBinding(version: Int): Int? = when (version) {
         0 -> ProtocolConstants.REMOTE_PROTOCOL_VERSION

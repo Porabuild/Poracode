@@ -55,6 +55,7 @@ import {
   terminateStaleSubAgentItems,
 } from "@/renderer/state/slices/staleSubAgents";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import { emitRemoteTerminalReset } from "@/renderer/state/remoteTerminalFeed";
 
 // ── Module seams under test ──────────────────────────────────────────
 // The session's collaborators are heavy renderer stores; this suite stubs the
@@ -471,6 +472,22 @@ afterEach(async () => {
 // ── Tests ────────────────────────────────────────────────────────────
 
 describe("remote event socket session (V5 2.1)", () => {
+  it("resets the paired terminal feed on a scrollback resync", async () => {
+    vi.mocked(emitRemoteTerminalReset).mockClear();
+    const { deps } = makeHarness();
+    await startRemoteServerEventStream(deps);
+    const socket = FakeSocket.instances[0]!;
+    await deliver(
+      socket,
+      JSON.stringify({
+        type: "event",
+        seq: 1,
+        event: { type: "thread-scrollback-resync", threadId: "t1" },
+      }),
+    );
+    expect(emitRemoteTerminalReset).toHaveBeenCalledExactlyOnceWith(DESKTOP_ID, "t1");
+  });
+
   it("retires the session instead of looping when a refused connect has no grant", async () => {
     const { deps, store } = makeHarness();
     const refused = new Proxy(

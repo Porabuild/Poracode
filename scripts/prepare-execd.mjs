@@ -45,18 +45,24 @@ const legacyArtifact = (relativePath) =>
     bytes: z.int().positive().max(EXECD_MAX_BYTES),
     sha256: legacyDigest,
   });
-const legacyManifestSchema = z.strictObject({
-  formatVersion: z.literal(1),
-  protocolVersion: z.literal(1),
-  helperVersion: z.literal("0.1.0"),
-  sourceSha256: legacyDigest,
-  targets: z
-    .strictObject({
-      "win32-x64": legacyArtifact("win32-x64/execd-v1.exe").optional(),
-      "win32-arm64": legacyArtifact("win32-arm64/execd-v1.exe").optional(),
-    })
-    .refine((value) => Object.values(value).some(Boolean), "A staged target is required."),
-});
+const legacyManifestSchema = z
+  .strictObject({
+    formatVersion: z.literal(1),
+    protocolVersion: z.union([z.literal(1), z.literal(2)]),
+    helperVersion: z.enum(["0.1.0", "0.2.0"]),
+    sourceSha256: legacyDigest,
+    targets: z
+      .strictObject({
+        "win32-x64": legacyArtifact("win32-x64/execd-v1.exe").optional(),
+        "win32-arm64": legacyArtifact("win32-arm64/execd-v1.exe").optional(),
+      })
+      .refine((value) => Object.values(value).some(Boolean), "A staged target is required."),
+  })
+  .refine(
+    (value) =>
+      (value.protocolVersion === 1 && value.helperVersion === "0.1.0") ||
+      (value.protocolVersion === 2 && value.helperVersion === "0.2.0"),
+  );
 
 function readLegacyStaging(root, value, files) {
   if (!hasExecdFileCustody(join(root, "manifest.json")))
@@ -126,9 +132,13 @@ function hello(run, executable, arch) {
     arch,
     capabilities: [
       "windows-conpty-v2",
-      "executor-inventory-v1",
+      "executor-inventory-v2",
       "epoch-barrier-v1",
       "named-job-custody-v1",
+      "named-pipe-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
     ],
   };
   if (
@@ -201,7 +211,10 @@ export function prepareExecd({
       throw new Error("A partial execd publication exists; preserve and inspect it.");
     if (existsSync(manifestPath)) {
       const value = JSON.parse(readBoundedRuntimeFileSync(manifestPath, 16_384).toString("utf8"));
-      if (value?.protocolVersion === 1 && value?.helperVersion === "0.1.0") {
+      if (
+        (value?.protocolVersion === 1 && value?.helperVersion === "0.1.0") ||
+        (value?.protocolVersion === 2 && value?.helperVersion === "0.2.0")
+      ) {
         previous = readLegacyStaging(root, value, files);
         legacy = true;
       } else previous = execdResource(root).manifest;

@@ -270,6 +270,12 @@ export type SupervisorEvent =
   | { type: "thread-voice"; threadId: string; event: LiveVoiceEvent }
   | { type: "thread-scrollback-resync"; threadId: string }
   | {
+      type: "thread-stream-generation";
+      threadId: string;
+      generation: string;
+      fromCursor: number;
+    }
+  | {
       type: "thread-output";
       threadId: string;
       data: string;

@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 /** Integration seam: one lifecycle gate and one selected-thread identity for all controllers. */
 class RichChatSessionRuntime(
@@ -295,6 +297,20 @@ class RichChatSessionRuntime(
     fun applyServerEvent(value: JsonElement): Boolean = applyServerEvent(null, value)
 
     fun applyServerEvent(sequence: Int?, value: JsonElement): Boolean {
+        val event = value as? JsonObject
+        if ((event?.get("type") as? JsonPrimitive)?.contentOrNull == "thread-stream-generation") {
+            val terminalId = (event["threadId"] as? JsonPrimitive)?.contentOrNull ?: return false
+            val generation = (event["generation"] as? JsonPrimitive)?.contentOrNull ?: return false
+            val from = (event["fromCursor"] as? JsonPrimitive)?.longOrNull ?: return false
+            val host = session.value ?: return false
+            val lease = terminal.state.value.lease ?: return false
+            if (!lifecycle.isForeground || !host.online || !host.ready || host.key != lease.host.key) return false
+            if (terminal.applyHostStreamGeneration(terminalId, generation, from)) {
+                terminalJob?.cancel()
+                terminalJob = scope.launch { terminal.watch(terminalId) }
+            }
+            return true
+        }
         val selected = chat.selection.value ?: return false
         val decodedEvents = mutableListOf<com.poracode.app.chat.RichRuntimeEvent>()
         val backgroundTaskChanges = mutableListOf<RichChatBackgroundTaskChange>()

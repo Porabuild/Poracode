@@ -200,4 +200,5 @@
     <string name="settings_memory_suggest_skills">Beceriler öner</string>
     <string name="settings_memory_prefer_poracode">Poracode belleğini tercih et</string>
     <string name="settings_memory_sync_across_environments">Ortamlar arasında eşitle</string>
+    <string name="terminal_resync_banner">Terminal yeniden bağlandı; bazı çıktılar eksik olabilir.</string>
 </resources>

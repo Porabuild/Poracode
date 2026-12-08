@@ -1,5 +1,5 @@
 import { fork, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -24,11 +24,14 @@ import {
   EXECD_FRAME_MAX_BYTES,
   EXECD_INPUT_FRAME_BYTES,
   EXECD_INPUT_MAX_BYTES,
+  EXECD_SERVICE_PROTOCOL_VERSION,
   execdRequestSchema,
   type ExecdAuthority,
   type ExecdServiceReply,
+  type ExecdServiceRequest,
 } from "@/shared/contracts/execd";
-import { ExecdExecutorService } from "./execdExecutorService";
+import { EXECD_CONTROL_VERSION } from "@/shared/execdControl";
+import { ExecdExecutorService, type ExecdServiceDirective } from "./execdExecutorService";
 import { ExecdWindowsPty } from "./execdWindowsPty";
 import { managedPtyCustody, type ControlledPtyExecution } from "./managedPty";
 
@@ -37,91 +40,179 @@ vi.mock("node:child_process", async (original) => ({
   spawn: vi.fn<typeof spawn>(),
 }));
 
-// Test-only IPC controls the real anonymous-pipe peer and delays individual frames.
+// Test-only IPC controls a real named-pipe peer and delays individual frames.
 const fakeSource = String.raw`
 const readline = require("node:readline");
 const fs = require("node:fs"), path = require("node:path");
-const [serve, nonce, root, storeMode, stateDir] = process.argv.slice(2);
+const net = require("node:net"), crypto = require("node:crypto");
+const [serve, stateDir] = process.argv.slice(2);
 const mode = JSON.parse(process.env.EXECD_FAKE_MODE);
-const base = {v:2,serviceNonce:nonce,rootId:root};
-const instance = "aa460c18-fd08-4a93-8a4c-a92087b169db";
 const store = "0c28fabb-582a-47cb-b440-2a7b27c5ac2e";
+const bootId = "3b241101-e2bb-4255-8caf-4136c566a962";
+const capabilities = ["windows-conpty-v2","executor-inventory-v2","epoch-barrier-v1","named-job-custody-v1",
+  "named-pipe-custody-v1","mutual-hmac-v1","lease-renewal-v1","execution-readoption-v1"];
 let highest = mode.highest || 0, owner = mode.owner || null, witness = mode.witness || 0;
-let offered, active, last, items=[];
-const send = (value, done) => process.stdout.write(JSON.stringify({...base,...value}) + "\n", done);
-const ready = () => send({type:"service-ready",executorVersion:mode.version || "0.2.0",protocolVersion:2,
-  platform:"win32",arch:process.arch,pid:process.pid,bootId:"3b241101-e2bb-4255-8caf-4136c566a962",
-  executorInstanceId:instance,executorStoreId:store,highestAcceptedEpoch:highest,
-  highestAdmittedOperationSeq:witness,capabilities:mode.capabilities || ["windows-conpty-v2","executor-inventory-v2",
-  "epoch-barrier-v1","named-job-custody-v1"],...(mode.foreignReady ? {serviceNonce:"f".repeat(48)} : {})});
+let offered, active, last, items=[], provision, root, instance, socket, server, incarnation=0;
+const executions=new Map();
+const base = () => ({v:3,rootId:root});
+const boot = () => ({pid:process.pid,creationTicks:"132741234567890001",bootId,
+  highestAcceptedEpoch:highest,highestAdmittedOperationSeq:witness,capabilities:mode.capabilities || capabilities});
+const send = (value, done) => socket?.write(JSON.stringify({...base(),...value}) + "\n", done);
+const bootstrap = (value, done) => process.stdout.write(JSON.stringify({...base(),...value}) + "\n", done);
+const ready = () => bootstrap({type:"service-ready",executorVersion:mode.version || "0.3.0",protocolVersion:3,
+  platform:"win32",arch:process.arch,executorInstanceId:instance,executorStoreId:store,...boot(),
+  ...(mode.foreignReady ? {rootId:crypto.randomUUID()} : {})});
 const identity = (f) => ({operationId:f.operationId,operationSeq:f.operationSeq,
-  executionGenerationId:f.executionGenerationId,leaseId:f.leaseId,streamGenerationId:1});
+  executionGenerationId:f.executionGenerationId,leaseId:f.leaseId,streamGenerationId:f.streamGenerationId});
 const started = () => send({...identity(last),type:"started",pid:process.pid+1,
   creationTicks:"132741234567890123",cols:last.cols,rows:last.rows,outputByteCursor:0});
 const retired = (execution = last) => send({...identity(execution),type:"retired"});
 process.on("message", (msg) => {
   if (msg.op === "ready") ready();
-  if (msg.op === "reply") send({...identity(last),...msg.frame});
-  if (msg.op === "raw") process.stdout.write(msg.value + "\n");
+  if (msg.op === "reply") {
+    const execution=executions.get(msg.frame.executionGenerationId) || last;
+    send({...identity(execution),...msg.frame});
+  }
+  if (msg.op === "raw") (socket || process.stdout).write(msg.value + "\n");
   if (msg.op === "started") started();
   if (msg.op === "retire") retired();
+  if (msg.op === "orphan-output") {
+    executions.get(msg.executionGenerationId).retained=Buffer.from(msg.data,"utf8");
+    if (process.send) process.send({orphanStored:true});
+  }
   if (msg.op === "exit") process.exit(msg.code || 0);
 });
-readline.createInterface({input:process.stdin}).on("line", (line) => {
-  const f = JSON.parse(line); if (process.send) process.send({frame:f});
-  if (f.type === "epoch-offer") {
-    if (f.rootEpoch < highest || (f.rootEpoch === highest && f.authorityInstanceId !== owner))
-      return send({type:"error",code:"protocol",detail:"stale"}, () => process.exit(1));
-    offered = f; active = null;
-    return send({type:"epoch-barrier",rootEpoch:f.rootEpoch,authorityInstanceId:f.authorityInstanceId,
-      executorStoreId:store,highestAcceptedEpoch:highest,highestAdmittedOperationSeq:witness,items});
-  }
-  if (f.type === "epoch-open") {
+function connection(client) {
+  client.on("close", () => {
+    if (socket!==client) return;
+    active=null;
+    for (const row of items) if (row.state==="running") { row.state="orphaned"; row.remainingLeaseMs=30000; }
+  });
+  const challenge=JSON.stringify({type:"server-challenge",executorInstanceId:instance,executorStoreId:store,
+    executorVersion:mode.version || "0.3.0",pipeEndpoint:provision.pipeEndpoint,protocolVersion:3,
+    serverNonce:crypto.randomBytes(24).toString("hex"),...boot()});
+  client.write(challenge+"\n");
+  let authenticated=false;
+  readline.createInterface({input:client}).on("line", (line) => {
+    const f=JSON.parse(line);
+    if (!authenticated) {
+      const transcript=Buffer.concat(["execd-v3",challenge,provision.pipeEndpoint,root,String(f.rootEpoch),
+        f.authorityInstanceId,String(f.incarnation),f.clientNonce].flatMap(x=>[Buffer.from(x),Buffer.from([0])]));
+      const key=Buffer.from(provision.controlKey,"hex");
+      const proof=crypto.createHmac("sha256",key).update(transcript).digest("hex");
+      if (f.type!=="connect" || f.protocolVersion!==3 || !/^[0-9a-f]{48}$/.test(f.clientNonce) ||
+        f.clientProof!==proof || f.rootId!==root || f.executorInstanceId!==instance ||
+        f.rootEpoch<highest || (f.rootEpoch===highest && owner && f.authorityInstanceId!==owner) || f.incarnation<=incarnation) {
+        client.end(JSON.stringify({type:"connect-reject",reason:"authentication",detail:"Connection rejected"})+"\n"); return;
+      }
+      if (socket && socket!==client && !socket.destroyed) {
+        for (const row of items) if (row.state==="running") { row.state="orphaned"; row.remainingLeaseMs=30000; }
+        socket.destroy();
+      }
+      socket=client;
+      authenticated=true; offered=f; active=null; incarnation=f.incarnation;
+      socket.write(JSON.stringify({type:"connect-accept",serverProof:mode.badProof ? "0".repeat(64) : crypto.createHmac("sha256",key).update(transcript).update(Buffer.from([1])).digest("hex")})+"\n");
+      return send({type:"barrier",rootEpoch:f.rootEpoch,authorityInstanceId:f.authorityInstanceId,
+        executorStoreId:store,highestAcceptedEpoch:highest,highestAdmittedOperationSeq:witness,items});
+    }
+    if (socket!==client) return;
+    if (process.send) process.send({frame:f});
+    if (f.type === "open") {
     if (!offered || f.rootEpoch !== offered.rootEpoch || f.authorityInstanceId !== offered.authorityInstanceId)
       return process.exit(2);
-    highest=f.rootEpoch; owner=f.authorityInstanceId; active=f;
-    return send({type:"epoch-opened",rootEpoch:highest,authorityInstanceId:owner});
+    highest=f.rootEpoch; owner=f.authorityInstanceId; incarnation=offered.incarnation; active=f;
+    return send({type:"opened",rootEpoch:highest,authorityInstanceId:owner});
   }
   if (f.type === "inventory") return send({type:"inventory",rootEpoch:f.rootEpoch,
     authorityInstanceId:f.authorityInstanceId,executorStoreId:store,highestAcceptedEpoch:highest,
     highestAdmittedOperationSeq:witness,items});
   if (f.type === "start") {
     if (!active || f.operationSeq <= witness) return process.exit(3);
-    last=f;
+    last=f; executions.set(f.executionGenerationId, f);
     if (mode.noAdmission) {
       witness=f.operationSeq;
       items.push({operationId:f.operationId,operationSeq:f.operationSeq,executionGenerationId:f.executionGenerationId,
         leaseId:f.leaseId,scopeKey:f.scopeKey,state:"not-admitted",pid:null,creationTicks:null,
-        jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,proof:null});
+        jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,remainingLeaseMs:null,proof:null});
       if (!mode.holdNoAdmission) send({...identity(f),type:"error",code:"launch",detail:"terminal launch not admitted"});
       return;
     }
     witness=f.operationSeq;
+    items.push({operationId:f.operationId,operationSeq:f.operationSeq,executionGenerationId:f.executionGenerationId,
+      leaseId:f.leaseId,scopeKey:f.scopeKey,state:"running",pid:process.pid+1,
+      creationTicks:"132741234567890123",jobName:"Local\\poracode-execd-"+root+"-"+f.executionGenerationId,
+      remainingLeaseMs:null,proof:null});
     if (mode.autoStart) started();
   }
-  if (f.type === "close" && mode.autoRetire) retired(f);
+  if (f.type === "renew") {
+    const execution=executions.get(f.executionGenerationId);
+    if (execution && execution.leaseId===f.leaseId && execution.streamGenerationId===f.streamGenerationId)
+      return send({...identity(f),type:"renewed",remainingLeaseMs:30000});
+    return;
+  }
+  if (f.type === "input") {
+    const execution=executions.get(f.executionGenerationId);
+    if (execution && execution.leaseId===f.leaseId && execution.streamGenerationId===f.streamGenerationId &&
+      f.inputSeq>(execution.highestInputSeq || 0))
+      execution.highestInputSeq=f.inputSeq;
+    return;
+  }
+  if (f.type === "readopt") {
+    const row=items.find(item=>item.executionGenerationId===f.executionGenerationId);
+    if (!active || !row || row.state!=="orphaned" || row.leaseId!==f.leaseId ||
+      row.pid!==f.pid || row.creationTicks!==f.creationTicks || f.incarnation!==incarnation ||
+      f.executorInstanceId!==instance || f.executorStoreId!==store || f.rootId!==root ||
+      f.rootEpoch!==active.rootEpoch || f.authorityInstanceId!==active.authorityInstanceId ||
+      f.operationSeq<=witness) return;
+    if (mode.rejectReadopt) return send({...identity(f),type:"error",code:"control",detail:"request rejected"});
+    const execution=executions.get(f.executionGenerationId);
+    row.leaseId=f.newLeaseId; row.state="running"; row.remainingLeaseMs=null; witness=f.operationSeq;
+    execution.leaseId=f.newLeaseId; execution.streamGenerationId=f.streamGenerationId;
+    const retained=execution.retained || Buffer.alloc(0);
+    send({...identity(f),leaseId:f.newLeaseId,type:"readopted",retainedFromByte:0,retainedToByte:retained.length,
+      disconnectByte:0,highestInputSeq:execution.highestInputSeq || 0,cols:execution.cols,rows:execution.rows});
+    for (let offset=0; offset<retained.length; offset+=48*1024) {
+      const end=Math.min(offset+48*1024,retained.length);
+      send({...identity(execution),type:"output",fromByte:offset,toByte:end,data:retained.subarray(offset,end).toString("base64")});
+    }
+    return;
+  }
+  if (f.type === "close" && mode.autoRetire) {
+    const row=items.find(item=>item.executionGenerationId===f.executionGenerationId);
+    if (row) row.state="retiring";
+    retired(f);
+  }
   if (f.type === "shutdown") {
     if (mode.shutdownWithoutAck) return process.exit(0);
     send({type:"shutdown-complete"}, () => {
       if (!mode.shutdownWait) process.exit(mode.shutdownCode || 0);
     });
   }
-});
-if (serve !== "--serve" || !stateDir || !["create","open"].includes(storeMode)) process.exit(4);
+  });
+}
+if (serve !== "--serve" || !stateDir) process.exit(4);
+readline.createInterface({input:process.stdin}).once("line", (line) => {
+provision=JSON.parse(line); root=provision.rootId; instance=provision.executorInstanceId;
+const storeMode=provision.storeMode;
+if (provision.protocolVersion!==3 || !["create","open"].includes(storeMode) ||
+  provision.pipeEndpoint!=="\\\\.\\pipe\\poracode-execd-"+root+"-"+instance) process.exit(4);
 const storePath = path.join(stateDir,"custody.sqlite3");
 if (storeMode === "create") { fs.mkdirSync(stateDir,{recursive:true}); fs.writeFileSync(storePath,"fake-store",{flag:"wx"}); }
 else if (!fs.existsSync(storePath) || fs.readFileSync(storePath,"utf8") !== "fake-store") process.exit(5);
 if (mode.sendBusy) {
   if (mode.removeStoreOnBusy) fs.unlinkSync(storePath);
-  send({type:"error",code:"control",detail:"executor store busy",
-    ...(mode.foreignBusy ? {serviceNonce:"f".repeat(48)} : {})}, () => {
+  bootstrap({type:"error",code:"control",detail:"executor store busy",
+    ...(mode.foreignBusy ? {rootId:crypto.randomUUID()} : {})}, () => {
     if (mode.busyTail) process.stdout.write("invalid\n", () => process.exit(1));
     else process.exit(1);
   });
 } else if (mode.unavailable) {
-  send({type:"error",code:"control",detail:"executor store unavailable"}, () => process.exit(1));
-} else if (mode.sendReady) ready();
-if (process.send) process.send({initialized:true});
+  bootstrap({type:"error",code:"control",detail:"executor store unavailable"}, () => process.exit(1));
+} else {
+  server=net.createServer(connection);
+  server.listen(provision.pipeEndpoint, () => { if (mode.sendReady) ready(); if (process.send) process.send({initialized:true}); });
+}
+});
 `;
 
 let tempRoot = "";
@@ -129,7 +220,7 @@ let fakePath = "";
 let crashFixture = "";
 let realSpawn: typeof spawn;
 const children: ChildProcessWithoutNullStreams[] = [];
-const crashedExecutors = new Set<number>();
+const crashedExecutors = new Map<number, string>();
 let fixtureNumber = 0;
 
 beforeAll(async () => {
@@ -170,7 +261,8 @@ afterEach(async () => {
     child.kill();
     await closed;
   }
-  for (const pid of crashedExecutors) await waitForProcessExit(pid);
+  for (const [pid, creationTicks] of crashedExecutors)
+    await terminateFixtureExecutor(pid, creationTicks);
   crashedExecutors.clear();
   vi.resetAllMocks();
   vi.unstubAllEnvs();
@@ -198,8 +290,32 @@ interface Mode {
   removeStoreOnBusy?: boolean;
   noAdmission?: boolean;
   holdNoAdmission?: boolean;
+  badProof?: boolean;
+  rejectReadopt?: boolean;
 }
-function serviceFixture(mode: Mode = {}, directory = join(tempRoot, `store-${++fixtureNumber}`)) {
+class FixtureExecutorService extends ExecdExecutorService {
+  private readonly instanceId = randomUUID();
+  private readonly key = randomBytes(32).toString("hex");
+  override prepare(selected: ExecdAuthority, storeMode: "create" | "open") {
+    return super.prepare(selected, storeMode, {
+      provisioning: {
+        rootId: selected.rootId,
+        executorInstanceId: this.instanceId,
+        pipeEndpoint: `\\\\.\\pipe\\poracode-execd-${selected.rootId}-${this.instanceId}`,
+        controlKey: this.key,
+        protocolVersion: 3,
+        storeMode,
+      },
+      incarnation: 1,
+      reconnect: false,
+    });
+  }
+}
+function serviceFixture(
+  mode: Mode = {},
+  directory = join(tempRoot, `store-${++fixtureNumber}`),
+  onLost?: () => void,
+) {
   const frames: Array<Record<string, unknown>> = [];
   let child: ChildProcessWithoutNullStreams | undefined;
   let attempts = 0;
@@ -231,13 +347,17 @@ function serviceFixture(mode: Mode = {}, directory = join(tempRoot, `store-${++f
     });
     return child as ReturnType<typeof spawn>;
   });
+  const service = new FixtureExecutorService(() => process.execPath, onLost);
   return {
-    service: new ExecdExecutorService(() => process.execPath),
+    service,
     frames,
     directory,
     get child() {
       if (!child) throw new Error("Service child unavailable");
       return child;
+    },
+    get control() {
+      return (service as unknown as { socket: import("node:net").Socket }).socket;
     },
     send(value: object) {
       if (!child?.connected) throw new Error("Service test peer disconnected");
@@ -298,7 +418,7 @@ async function waitForFrame(
 
 it("authenticates one service, then multiplexes independent executions and shuts down", async () => {
   const f = await opened();
-  expect(f.ready.executorVersion).toBe("0.2.0");
+  expect(f.ready.executorVersion).toBe("0.3.0");
   expect(f.barrier.highestAdmittedOperationSeq).toBe(0);
   expect((await f.service.inventory(f.authority)).highestAcceptedEpoch).toBe(f.authority.rootEpoch);
   const first = launch(f, 1),
@@ -334,6 +454,284 @@ it("authenticates one service, then multiplexes independent executions and shuts
   await first.close();
   await second.close();
   await f.service.shutdown();
+});
+
+it("rejects an incorrect server proof before opening authority", async () => {
+  const f = serviceFixture({ badProof: true });
+  const selected = authority();
+  await f.service.prepare(selected, "create");
+  await expect(f.service.offer(selected)).rejects.toThrow("authentication failed");
+  expect(f.frames).toEqual([]);
+});
+
+it("notifies the supervisor once when an open control pipe disconnects", async () => {
+  const onLost = vi.fn<() => void>();
+  const f = serviceFixture({}, undefined, onLost);
+  const selected = authority();
+  await f.service.prepare(selected, "create");
+  await f.service.offer(selected);
+  await f.service.open(selected);
+  f.control.destroy();
+  await vi.waitFor(() => expect(onLost).toHaveBeenCalledOnce());
+});
+
+it("rejects a reused incarnation without fencing the active connection", async () => {
+  const f = await opened();
+  const pty = launch(f);
+  await pty.ready;
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const stale = new ExecdExecutorService(() => process.execPath);
+  await stale.prepare(f.authority, "open", {
+    ...directive,
+    reconnect: true,
+    provisioning: { ...directive.provisioning, storeMode: "open" },
+    expected: {
+      executorStoreId: f.ready.executorStoreId,
+      pid: f.ready.pid,
+      creationTicks: f.ready.creationTicks,
+      bootId: f.ready.bootId,
+    },
+  });
+  await expect(stale.offer(f.authority)).rejects.toThrow(
+    "Executor service protocol or identity differs",
+  );
+  pty.write("still active");
+  await waitForFrame(f, "input");
+  await pty.close();
+  await f.service.shutdown();
+});
+
+it("rejects a reconnect whose process creation evidence changed", async () => {
+  const f = await opened();
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const next = new ExecdExecutorService(() => process.execPath);
+  await expect(
+    next.prepare(f.authority, "open", {
+      ...directive,
+      incarnation: 2,
+      reconnect: true,
+      provisioning: { ...directive.provisioning, storeMode: "open" },
+      expected: {
+        executorStoreId: f.ready.executorStoreId,
+        pid: f.ready.pid,
+        creationTicks: "1",
+        bootId: f.ready.bootId,
+      },
+    }),
+  ).rejects.toThrow("reconnection failed");
+  await f.service.shutdown();
+});
+
+it("rejects a reconnect with the wrong control key without replacing the active client", async () => {
+  const f = await opened();
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const next = new ExecdExecutorService(() => process.execPath);
+  await next.prepare(f.authority, "open", {
+    ...directive,
+    incarnation: 2,
+    reconnect: true,
+    provisioning: { ...directive.provisioning, storeMode: "open", controlKey: "0".repeat(64) },
+    expected: {
+      executorStoreId: f.ready.executorStoreId,
+      pid: f.ready.pid,
+      creationTicks: f.ready.creationTicks,
+      bootId: f.ready.bootId,
+    },
+  });
+  await expect(next.offer(f.authority)).rejects.toThrow(
+    "Executor service protocol or identity differs",
+  );
+  await f.service.shutdown();
+});
+
+it("fences an incarnation as soon as its connection is authenticated", async () => {
+  const f = await opened();
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const reconnect = {
+    ...directive,
+    incarnation: 2,
+    reconnect: true,
+    provisioning: { ...directive.provisioning, storeMode: "open" as const },
+    expected: {
+      executorStoreId: f.ready.executorStoreId,
+      pid: f.ready.pid,
+      creationTicks: f.ready.creationTicks,
+      bootId: f.ready.bootId,
+    },
+  };
+  const first = new ExecdExecutorService(() => process.execPath);
+  await first.prepare(f.authority, "open", reconnect);
+  await first.offer(f.authority);
+  const duplicate = new ExecdExecutorService(() => process.execPath);
+  await duplicate.prepare(f.authority, "open", reconnect);
+  await expect(duplicate.offer(f.authority)).rejects.toThrow(
+    "Executor service protocol or identity differs",
+  );
+  await expect(first.open(f.authority)).resolves.toMatchObject({ type: "opened" });
+  await first.shutdown();
+});
+
+it("renews each live execution with its current lease and stream", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const f = await opened();
+  const pty = launch(f);
+  await pty.ready;
+  await waitForFrame(f, "start");
+  const start = f.frames.find((frame) => frame.type === "start")!;
+  vi.advanceTimersByTime(5_000);
+  await waitForFrame(f, "renew");
+  expect(f.frames.find((frame) => frame.type === "renew")).toMatchObject({
+    executionGenerationId: start.executionGenerationId,
+    leaseId: start.leaseId,
+    streamGenerationId: start.streamGenerationId,
+  });
+  vi.useRealTimers();
+  await pty.close();
+  await f.service.shutdown();
+});
+
+it("reconnects an orphan with a new incarnation and lease and continues input sequences", async () => {
+  const f = await opened();
+  const original = launch(f);
+  await original.ready;
+  original.write("before disconnect");
+  await waitForFrame(f, "input");
+  const oldStart = f.frames.find((frame) => frame.type === "start")!;
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const closed = once(f.control, "close");
+  f.control.destroy();
+  await closed;
+  const stored = new Promise<void>((finish) => {
+    f.child.on("message", (value: { orphanStored?: boolean }) => {
+      if (value.orphanStored) finish();
+    });
+  });
+  const retainedData = "x".repeat(4 * 1024 * 1024);
+  f.send({
+    op: "orphan-output",
+    executionGenerationId: oldStart.executionGenerationId,
+    data: retainedData,
+  });
+  await stored;
+  const next = new ExecdExecutorService(() => process.execPath);
+  const reconnect = {
+    ...directive,
+    incarnation: directive.incarnation + 1,
+    reconnect: true,
+    expected: {
+      executorStoreId: f.ready.executorStoreId,
+      pid: f.ready.pid,
+      creationTicks: f.ready.creationTicks,
+      bootId: f.ready.bootId,
+    },
+  };
+  await next.prepare(f.authority, "open", {
+    ...reconnect,
+    provisioning: { ...reconnect.provisioning, storeMode: "open" },
+  });
+  const barrier = await next.offer(f.authority);
+  const row = barrier.items.find(
+    (item) => item.executionGenerationId === oldStart.executionGenerationId,
+  )!;
+  expect(row).toMatchObject({ state: "orphaned", remainingLeaseMs: 30000 });
+  await next.open(f.authority);
+  const request: Extract<ExecdServiceRequest, { type: "readopt" }> = {
+    v: 3,
+    type: "readopt",
+    ...f.authority,
+    executorInstanceId: f.ready.executorInstanceId,
+    executorStoreId: f.ready.executorStoreId,
+    operationId: randomUUID(),
+    operationSeq: 2,
+    executionGenerationId: row.executionGenerationId,
+    leaseId: row.leaseId,
+    newLeaseId: randomUUID(),
+    streamGenerationId: randomUUID(),
+    pid: row.pid!,
+    creationTicks: row.creationTicks!,
+    incarnation: reconnect.incarnation,
+  };
+  const result = await next.readopt(request);
+  expect(result).toMatchObject({ leaseId: request.newLeaseId, highestInputSeq: 1 });
+  const pending = (next as unknown as { pendingAdoptions: Map<string, { bytes: number }> })
+    .pendingAdoptions;
+  await vi.waitFor(
+    () => expect(pending.get(row.executionGenerationId)?.bytes).toBeGreaterThan(5 * 1024 * 1024),
+    { timeout: 5_000 },
+  );
+  const recovered = next.adoption(row.executionGenerationId);
+  const pty = next.attachPty(
+    "fixture.exe",
+    { cwd: tempRoot, env: {} },
+    recovered.execution,
+    result,
+    row.pid!,
+    row.creationTicks!,
+  );
+  const replay: string[] = [];
+  pty.onData((data) => replay.push(data));
+  next.releaseAdoption(row.executionGenerationId);
+  expect(replay.join("")).toBe(retainedData);
+  pty.write("after disconnect");
+  await waitForFrame(f, "input", 2);
+  expect(f.frames.filter((frame) => frame.type === "input").at(-1)).toMatchObject({
+    inputSeq: 2,
+    leaseId: request.newLeaseId,
+    streamGenerationId: request.streamGenerationId,
+  });
+  await pty.close();
+  await next.shutdown();
+});
+
+it("keeps other executions live when a re-adoption is rejected", async () => {
+  const f = await opened({ rejectReadopt: true });
+  const original = launch(f);
+  await original.ready;
+  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+  const closed = once(f.control, "close");
+  f.control.destroy();
+  await closed;
+  const next = new ExecdExecutorService(() => process.execPath);
+  await next.prepare(f.authority, "open", {
+    ...directive,
+    incarnation: 2,
+    reconnect: true,
+    provisioning: { ...directive.provisioning, storeMode: "open" },
+    expected: {
+      executorStoreId: f.ready.executorStoreId,
+      pid: f.ready.pid,
+      creationTicks: f.ready.creationTicks,
+      bootId: f.ready.bootId,
+    },
+  });
+  const barrier = await next.offer(f.authority);
+  const orphan = barrier.items[0]!;
+  await next.open(f.authority);
+  const unrelated = next.openPty("fixture.exe", [], { cwd: tempRoot, env: {} }, identity(2));
+  await unrelated.ready;
+  await expect(
+    next.readopt({
+      v: 3,
+      type: "readopt",
+      ...f.authority,
+      executorInstanceId: f.ready.executorInstanceId,
+      executorStoreId: f.ready.executorStoreId,
+      operationId: randomUUID(),
+      operationSeq: 3,
+      executionGenerationId: orphan.executionGenerationId,
+      leaseId: orphan.leaseId,
+      newLeaseId: randomUUID(),
+      streamGenerationId: randomUUID(),
+      pid: orphan.pid!,
+      creationTicks: orphan.creationTicks!,
+      incarnation: 2,
+    }),
+  ).rejects.toThrow("Executor re-adoption was rejected.");
+  expect((next as unknown as { failure?: Error }).failure).toBeUndefined();
+  unrelated.write("still live");
+  await waitForFrame(f, "input");
+  await unrelated.close();
+  await next.shutdown();
 });
 
 it("accepts the same epoch with the same authority and refuses a different authority", async () => {
@@ -389,16 +787,20 @@ it.each([
   expect(f.frames).toEqual([]);
 });
 
-it("admits the exact ordered ready capabilities", async () => {
+it("admits the v3 ready capabilities", async () => {
   const f = await opened({
     capabilities: [
       "windows-conpty-v2",
       "executor-inventory-v2",
       "epoch-barrier-v1",
       "named-job-custody-v1",
+      "named-pipe-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
     ],
   });
-  expect(f.ready.capabilities).toHaveLength(4);
+  expect(f.ready.capabilities).toHaveLength(8);
   await f.service.shutdown();
 });
 
@@ -435,8 +837,14 @@ it("does not offer an authority before the ready handshake", async () => {
   const f = serviceFixture({ sendReady: false });
   const selected = authority();
   const pending = f.service.prepare(selected, "create");
+  const initialized = new Promise<void>((finish) => {
+    f.child.on("message", (value: { initialized?: boolean }) => {
+      if (value.initialized) finish();
+    });
+  });
   await expect(f.service.offer(selected)).rejects.toThrow("unavailable");
   expect(f.frames).toEqual([]);
+  await initialized;
   f.send({ op: "ready" });
   await pending;
   await f.service.offer(selected);
@@ -461,7 +869,7 @@ it("fails a silent startup at the bounded ready deadline without retrying", asyn
   vi.useRealTimers();
 });
 
-it("retries a confirmed busy open once with a fresh child and nonce", async () => {
+it("retries a confirmed busy open once with a fresh child", async () => {
   const f = serviceFixture({ busyAttempts: 1 });
   mkdirSync(f.directory, { recursive: true });
   writeFileSync(join(f.directory, "custody.sqlite3"), "fake-store");
@@ -470,8 +878,10 @@ it("retries a confirmed busy open once with a fresh child and nonce", async () =
   expect(ready?.type).toBe("service-ready");
   expect(spawn).toHaveBeenCalledTimes(2);
   const calls = vi.mocked(spawn).mock.calls;
-  expect((calls[0]![1] as string[])[1]).not.toBe((calls[1]![1] as string[])[1]);
-  expect(calls.map((call) => (call[1] as string[])[3])).toEqual(["open", "open"]);
+  expect(calls.map((call) => call[1])).toEqual([
+    ["--serve", f.directory],
+    ["--serve", f.directory],
+  ]);
   expect(f.frames).toEqual([]);
   await f.service.offer(selected);
   await f.service.open(selected);
@@ -570,7 +980,7 @@ it("reopens a store after the first service dies before its ready reply", async 
   await expect(pending).rejects.toThrow(/Executor service/u);
   const retry = serviceFixture({}, first.directory);
   await retry.service.prepare(selected, "create");
-  expect((vi.mocked(spawn).mock.calls.at(-1)![1] as string[])[3]).toBe("open");
+  expect(vi.mocked(spawn).mock.calls.at(-1)![1]).toEqual(["--serve", first.directory]);
   await retry.service.offer(selected);
   await retry.service.open(selected);
   await retry.service.shutdown();
@@ -629,7 +1039,7 @@ it("never overwrites an existing corrupt store when create was requested", async
   writeFileSync(path, "corrupt-store");
   const f = serviceFixture({}, directory);
   await expect(f.service.prepare(authority(), "create")).rejects.toThrow(/Executor service/u);
-  expect((vi.mocked(spawn).mock.calls.at(-1)![1] as string[])[3]).toBe("open");
+  expect(vi.mocked(spawn).mock.calls.at(-1)![1]).toEqual(["--serve", directory]);
   expect(readFileSync(path, "utf8")).toBe("corrupt-store");
 });
 
@@ -664,6 +1074,10 @@ it("reconciles resize and flow control before queued input, without leaking the 
   expect(start.env).toEqual({ SELECTED_PROVIDER_SECRET: "fixture-value" });
   const spawnOptions = vi.mocked(spawn).mock.calls[0]![2] as { env: Record<string, string> };
   expect(spawnOptions.env).not.toHaveProperty("SELECTED_PROVIDER_SECRET");
+  const key = (f.service as unknown as { directive: ExecdServiceDirective }).directive.provisioning
+    .controlKey;
+  expect(JSON.stringify(vi.mocked(spawn).mock.calls[0]![1])).not.toContain(key);
+  expect(JSON.stringify(spawnOptions.env)).not.toContain(key);
   pty.resize(111, 33);
   pty.handleFlowControl = true;
   pty.write("PAUSE_Ж");
@@ -721,17 +1135,17 @@ it("defers shared pipe saturation in order and lets unrelated executions continu
   await Promise.all(terminals.map((terminal) => terminal.ready));
   await waitForFrame(f, "start", 18);
 
-  const write = f.child.stdin.write.bind(f.child.stdin);
+  const write = f.control.write.bind(f.control);
   const held: Array<() => void> = [];
   let hold = true;
-  vi.spyOn(f.child.stdin, "write").mockImplementation(((
+  vi.spyOn(f.control, "write").mockImplementation(((
     data: string,
     callback: (error?: Error | null) => void,
   ) =>
     write(data, (error) => {
       if (hold) held.push(() => callback(error));
       else callback(error);
-    })) as typeof f.child.stdin.write);
+    })) as typeof f.control.write);
 
   const input = Buffer.alloc(EXECD_INPUT_FRAME_BYTES, 65);
   for (const terminal of terminals.slice(0, 17)) terminal.write(input);
@@ -797,9 +1211,9 @@ it.each(["close", "input failure"])(
       expect((pty as unknown as { controlInFlight: boolean }).controlInFlight).toBe(false),
     );
 
-    const write = f.child.stdin.write.bind(f.child.stdin);
+    const write = f.control.write.bind(f.control);
     let release: (() => void) | undefined;
-    vi.spyOn(f.child.stdin, "write").mockImplementation(((
+    vi.spyOn(f.control, "write").mockImplementation(((
       data: string,
       callback: (error?: Error | null) => void,
     ) => {
@@ -808,7 +1222,7 @@ it.each(["close", "input failure"])(
         if (frame.type === "pause") release = () => callback(error);
         else callback(error);
       });
-    }) as typeof f.child.stdin.write);
+    }) as typeof f.control.write);
     pty.pause();
     await vi.waitFor(() => expect(release).toBeDefined());
 
@@ -882,9 +1296,9 @@ it("closes only the execution that exceeds its control capacity and retains reti
   first.onExit(({ exitCode }) => exits.push(exitCode));
   await Promise.all([first.ready, second.ready]);
 
-  const write = f.child.stdin.write.bind(f.child.stdin);
+  const write = f.control.write.bind(f.control);
   let release: (() => void) | undefined;
-  vi.spyOn(f.child.stdin, "write").mockImplementation(((
+  vi.spyOn(f.control, "write").mockImplementation(((
     data: string,
     callback: (error?: Error | null) => void,
   ) => {
@@ -893,7 +1307,7 @@ it("closes only the execution that exceeds its control capacity and retains reti
       if (frame.type === "pause" && frame.operationSeq === 1) release = () => callback(error);
       else callback(error);
     });
-  }) as typeof f.child.stdin.write);
+  }) as typeof f.control.write);
 
   first.pause();
   for (let index = 0; index < 256; index++) first.resize(80 + (index % 2), 24);
@@ -1080,30 +1494,43 @@ it("does not infer no-admission from a generic pre-start launch failure", async 
   await f.service.shutdown();
 });
 
-it.each(["foreign lease", "after started"])(
-  "rejects no-admission evidence with %s",
-  async (scenario) => {
-    const f = await opened({ autoStart: scenario === "after started", autoRetire: false });
-    const pty = launch(f);
-    if (scenario === "after started") await pty.ready;
-    else await waitForFrame(f, "start");
-    f.send({
-      op: "reply",
-      frame: {
-        type: "error",
-        code: "launch",
-        detail: "terminal launch not admitted",
-        ...(scenario === "foreign lease" ? { leaseId: randomUUID() } : {}),
-      },
-    });
-    await vi.waitFor(() =>
-      expect((f.service as unknown as { failure?: Error }).failure).toBeDefined(),
-    );
-    await expect(pty.close()).rejects.toThrow("retirement remains unconfirmed");
-    expect(pty.exitConfirmed).toBe(false);
-    expect(pty.executorAdmission.retirementOutcome()).toBeUndefined();
-  },
-);
+it("discards no-admission evidence for a foreign lease", async () => {
+  const f = await opened({ autoStart: false, autoRetire: false });
+  const pty = launch(f);
+  await waitForFrame(f, "start");
+  f.send({
+    op: "reply",
+    frame: {
+      type: "error",
+      code: "launch",
+      detail: "terminal launch not admitted",
+      leaseId: randomUUID(),
+    },
+  });
+  f.send({
+    op: "reply",
+    frame: { type: "error", code: "launch", detail: "terminal launch not admitted" },
+  });
+  await expect(pty.ready).rejects.toThrow("executor refused launch");
+  expect(pty.executorAdmission.retirementOutcome()).toBe("not-admitted");
+  await f.service.shutdown();
+});
+
+it("rejects no-admission evidence after the execution started", async () => {
+  const f = await opened({ autoRetire: false });
+  const pty = launch(f);
+  await pty.ready;
+  f.send({
+    op: "reply",
+    frame: { type: "error", code: "launch", detail: "terminal launch not admitted" },
+  });
+  await vi.waitFor(() =>
+    expect((f.service as unknown as { failure?: Error }).failure).toBeDefined(),
+  );
+  await expect(pty.close()).rejects.toThrow("retirement remains unconfirmed");
+  expect(pty.exitConfirmed).toBe(false);
+  expect(pty.executorAdmission.retirementOutcome()).toBeUndefined();
+});
 
 it("flushes incomplete UTF-8 before publishing a confirmed cancellation", async () => {
   const f = await opened();
@@ -1170,6 +1597,18 @@ it.each([
     "foreign nonce",
     { type: "output", serviceNonce: "f".repeat(48), fromByte: 0, toByte: 1, data: "QQ==" },
   ],
+  ["discontinuous output", { type: "output", fromByte: 1, toByte: 2, data: "QQ==" }],
+])("fails %s without claiming retirement", async (_label, frame) => {
+  const f = await opened({ autoRetire: false });
+  const pty = launch(f);
+  await pty.ready;
+  f.send({ op: "reply", frame });
+  await expect(pty.close()).rejects.toThrow("retirement remains unconfirmed");
+  expect(pty.exitConfirmed).toBe(false);
+  expect(pty.executorAdmission.retirementOutcome()).toBeUndefined();
+});
+
+it.each([
   [
     "foreign lease",
     {
@@ -1180,16 +1619,18 @@ it.each([
       data: "QQ==",
     },
   ],
-  ["discontinuous output", { type: "output", fromByte: 1, toByte: 2, data: "QQ==" }],
   ["foreign retirement", { type: "retired", leaseId: "3b241101-e2bb-4255-8caf-4136c566a962" }],
-])("fails %s without claiming retirement", async (_label, frame) => {
+])("discards %s without accepting stale evidence", async (_label, frame) => {
   const f = await opened({ autoRetire: false });
   const pty = launch(f);
   await pty.ready;
   f.send({ op: "reply", frame });
-  await expect(pty.close()).rejects.toThrow("retirement remains unconfirmed");
-  expect(pty.exitConfirmed).toBe(false);
-  expect(pty.executorAdmission.retirementOutcome()).toBeUndefined();
+  const closing = pty.close();
+  await waitForFrame(f, "close");
+  f.send({ op: "retire" });
+  await closing;
+  expect(pty.executorAdmission.retirementOutcome()).toBe("retired");
+  await f.service.shutdown();
 });
 
 it("rejects malformed or oversized service frames before admitting an execution", async () => {
@@ -1237,7 +1678,7 @@ it.runIf(realExecutor !== undefined)(
       throw new Error("Real executor integration requires Windows.");
     vi.stubEnv("PORACODE_EXECD_STATE_DIR", join(tempRoot, "real-busy-store"));
     const peers: ChildProcessWithoutNullStreams[] = [];
-    const owner = new ExecdExecutorService(() => resolve(realExecutor));
+    const owner = new FixtureExecutorService(() => resolve(realExecutor));
     let retireOwner: Promise<void> | undefined;
     vi.mocked(spawn).mockImplementation((path, args, options) => {
       if (peers.length === 2) retireOwner = owner.shutdown();
@@ -1255,14 +1696,14 @@ it.runIf(realExecutor !== undefined)(
     await owner.offer(selected);
     await owner.open(selected);
 
-    const successor = new ExecdExecutorService(() => resolve(realExecutor));
+    const successor = new FixtureExecutorService(() => resolve(realExecutor));
     await successor.prepare(selected, "open");
     if (!retireOwner) throw new Error("The owner was not retired on retry.");
     await retireOwner;
     expect(peers).toHaveLength(3);
     expect(peers[1]!.exitCode).toBe(1);
     const calls = vi.mocked(spawn).mock.calls;
-    expect((calls[1]![1] as string[])[1]).not.toBe((calls[2]![1] as string[])[1]);
+    expect(calls[1]![1]).toEqual(calls[2]![1]);
     await successor.offer(selected);
     await successor.shutdown();
   },
@@ -1286,7 +1727,7 @@ it.runIf(realExecutor !== undefined)(
       children.push(child);
       return child as ReturnType<typeof spawn>;
     });
-    const service = new ExecdExecutorService(() => resolve(realExecutor));
+    const service = new FixtureExecutorService(() => resolve(realExecutor));
     const selected = authority();
     await service.prepare(selected, "create");
     await service.offer(selected);
@@ -1312,7 +1753,8 @@ it.runIf(realExecutor !== undefined)(
 );
 
 type RealReady = Extract<ExecdServiceReply, { type: "service-ready" }>;
-type RealBarrier = Extract<ExecdServiceReply, { type: "epoch-barrier" }>;
+type RealBarrier = Extract<ExecdServiceReply, { type: "barrier" }>;
+type PreparedRealExecutor = RealReady & { controllerIncarnation: number };
 
 async function waitForProcessExit(pid: number): Promise<void> {
   const deadline = Date.now() + 30_000;
@@ -1327,6 +1769,36 @@ async function waitForProcessExit(pid: number): Promise<void> {
     if (Date.now() > deadline) throw new Error(`Executor ${pid} did not exit`);
     await delay(50);
   }
+}
+
+async function terminateFixtureExecutor(pid: number, creationTicks: string): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !/^[1-9][0-9]{0,19}$/u.test(creationTicks))
+    throw new Error("Invalid fixture executor identity");
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    try { $target = [System.Diagnostics.Process]::GetProcessById(${pid}) }
+    catch [System.ArgumentException] { exit 0 }
+    try {
+      if ($target.HasExited) { exit 0 }
+      $handle = $target.SafeHandle
+      if ($target.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -ne '${creationTicks}') { exit 2 }
+      $target.Kill()
+      if (-not $target.WaitForExit(30000)) { exit 3 }
+    } catch [System.InvalidOperationException] { exit 0 }
+  `;
+  const child = realSpawn(
+    join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(command, "utf16le").toString("base64"),
+    ],
+    { stdio: "ignore", windowsHide: true },
+  );
+  const [code] = (await once(child, "exit")) as [number | null];
+  if (code !== 0) throw new Error(`Fixture executor cleanup failed for ${pid}`);
+  await waitForProcessExit(pid);
 }
 
 function realSupervisor(directory: string) {
@@ -1406,34 +1878,70 @@ function journalAuthority(journal: ExecutionCustodyJournal): ExecdAuthority {
 async function prepareRealExecutor(
   supervisor: ReturnType<typeof realSupervisor>,
   journal: ExecutionCustodyJournal,
-) {
+): Promise<PreparedRealExecutor> {
+  const selectedAuthority = journalAuthority(journal);
+  let previous = journal.getRecoveryExecutorBinding();
+  if (previous?.pid) {
+    try {
+      process.kill(previous.pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") previous = undefined;
+      else throw error;
+    }
+  }
+  const executorInstanceId = previous?.executorInstanceId ?? randomUUID();
+  const pipeEndpoint =
+    previous?.pipeEndpoint ??
+    `\\\\.\\pipe\\poracode-execd-${selectedAuthority.rootId}-${executorInstanceId}`;
+  const controlKey = previous?.controlKey ?? randomBytes(32).toString("hex");
+  journal.recordExecutorBinding({ executorInstanceId, pipeEndpoint, controlKey });
+  const controllerIncarnation = journal.mintControllerIncarnation(executorInstanceId);
+  const storeMode = journal.getExecutorWitness() ? "open" : "create";
   const response = await supervisor.request<{ ready: RealReady }>("authority", {
-    version: 1,
+    version: EXECD_CONTROL_VERSION,
     action: "prepare",
-    authority: journalAuthority(journal),
-    storeMode: journal.getExecutorWitness() ? "open" : "create",
+    authority: selectedAuthority,
+    provisioning: {
+      rootId: selectedAuthority.rootId,
+      executorInstanceId,
+      pipeEndpoint,
+      controlKey,
+      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+      storeMode,
+    },
+    incarnation: controllerIncarnation,
+    reconnect: previous !== undefined,
+    ...(previous?.executorStoreId && previous.pid && previous.bootId && previous.creationTicks
+      ? {
+          expected: {
+            executorStoreId: previous.executorStoreId,
+            pid: previous.pid,
+            bootId: previous.bootId,
+            creationTicks: previous.creationTicks,
+          },
+        }
+      : {}),
   });
   const ready = response.ready;
-  crashedExecutors.add(ready.pid);
+  crashedExecutors.set(ready.pid, ready.creationTicks);
   if (ready.highestAcceptedEpoch >= journal.authority.rootEpoch)
     journal.reserveEpochAbove(ready.highestAcceptedEpoch);
-  return ready;
+  return { ...ready, controllerIncarnation };
 }
 
 async function reconcileRealExecutor(
   supervisor: ReturnType<typeof realSupervisor>,
   journal: ExecutionCustodyJournal,
-  ready: RealReady,
+  ready: PreparedRealExecutor,
 ) {
-  journal.recordExecutorInstance(ready);
   const selected = journalAuthority(journal);
   const { barrier } = await supervisor.request<{ barrier: RealBarrier }>("authority", {
-    version: 1,
+    version: EXECD_CONTROL_VERSION,
     action: "offer",
     authority: selected,
   });
-  expect(barrier.serviceNonce).toBe(ready.serviceNonce);
   expect(barrier.executorStoreId).toBe(ready.executorStoreId);
+  journal.recordExecutorInstance(ready);
   const outcome = journal.reconcileInventory({
     ...selected,
     executorInstanceId: ready.executorInstanceId,
@@ -1442,8 +1950,16 @@ async function reconcileRealExecutor(
     highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
     items: barrier.items,
   });
-  await supervisor.request("authority", { version: 1, action: "open", authority: selected });
-  journal.confirmExecutorEpochOpened({ ...selected, executorInstanceId: ready.executorInstanceId });
+  await supervisor.request("authority", {
+    version: EXECD_CONTROL_VERSION,
+    action: "open",
+    authority: selected,
+  });
+  journal.confirmExecutorEpochOpened({
+    ...selected,
+    executorInstanceId: ready.executorInstanceId,
+    controllerIncarnation: ready.controllerIncarnation,
+  });
   return { barrier, outcome };
 }
 
@@ -1518,9 +2034,26 @@ async function killRealSupervisor(
 ) {
   const killed = killExecutor ? await supervisor.request("kill-executor") : { killed: true };
   expect(killed).toEqual({ killed: true });
+  await stopRealSupervisor(supervisor);
+  if (!killExecutor) {
+    process.kill(ready.pid, 0);
+    return;
+  }
+  await waitForProcessExit(ready.pid);
+  crashedExecutors.delete(ready.pid);
+}
+
+async function stopRealSupervisor(supervisor: ReturnType<typeof realSupervisor>) {
   const exit = once(supervisor.child, "exit");
   expect(supervisor.child.kill("SIGKILL")).toBe(true);
   await exit;
+}
+
+async function shutdownRealExecutor(
+  supervisor: ReturnType<typeof realSupervisor>,
+  ready: RealReady,
+) {
+  await expect(supervisor.request("shutdown-executor")).resolves.toEqual({ shutdown: true });
   await waitForProcessExit(ready.pid);
   crashedExecutors.delete(ready.pid);
 }
@@ -1554,37 +2087,143 @@ it.runIf(realExecutor !== undefined)(
 
       const successor = realSupervisor(directory);
       const next = await prepareRealExecutor(successor, journal);
+      expect(next).toMatchObject({
+        executorInstanceId: first.executorInstanceId,
+        executorStoreId: first.executorStoreId,
+        pid: first.pid,
+        creationTicks: first.creationTicks,
+        controllerIncarnation: first.controllerIncarnation + 1,
+      });
       const { barrier, outcome } = await reconcileRealExecutor(successor, journal, next);
       const item = barrier.items.find((entry) => entry.operationId === operationId);
-      const retired = item?.state === "retired";
-      expect(["retired", "unresolved"]).toContain(item?.state);
-      expect(item?.proof).toEqual(
-        retired
-          ? {
-              executorConfirmed: true,
-              kernelEmpty: true,
-              resourcesJoined: true,
-              launchEffectsFenced: true,
-            }
-          : null,
-      );
-      expect(outcome.retired).toEqual(retired ? [operationId] : []);
-      expect(outcome.unresolved).toEqual(retired ? [] : [operationId]);
-      expect(journal.isScopeBlocked(realLaunch(directory).threadId)).toBe(!retired);
-      let blocked: unknown;
-      if (retired) await launchRealTerminal(successor, journal, next, directory);
-      else {
-        try {
-          journal.prepareControlledLaunch({
-            operationId: randomUUID(),
-            launch: realLaunch(directory),
-          });
-        } catch (error) {
-          blocked = error;
-        }
-      }
-      expect(retired || (blocked instanceof Error && /claimed/u.test(blocked.message))).toBe(true);
-      expect(launchCount(directory)).toBe(retired ? 2 : 1);
+      expect(item).toMatchObject({ state: "orphaned", proof: null });
+      if (
+        !item ||
+        item.state !== "orphaned" ||
+        !item.remainingLeaseMs ||
+        item.pid === null ||
+        item.creationTicks === null ||
+        item.jobName === null
+      )
+        throw new Error("Recoverable orphan evidence is missing");
+      expect(outcome.unresolved).toEqual([operationId]);
+      const claim = journal.getClaim(operationId);
+      expect(claim).toMatchObject({
+        state: "reconciling",
+        leaseId: item.leaseId,
+        pid: item.pid,
+        creationTicks: item.creationTicks,
+        jobName: item.jobName,
+      });
+      expect(journal.isScopeRecoveryBlocked(item.scopeKey)).toBe(true);
+      if (!claim) throw new Error("Recovered claim is missing");
+      const adoptionId = randomUUID();
+      const newLeaseId = randomUUID();
+      const streamGenerationId = randomUUID();
+      const details = {
+        executorInstanceId: next.executorInstanceId,
+        executorStoreId: next.executorStoreId,
+        pid: item.pid,
+        creationTicks: item.creationTicks,
+        incarnation: next.controllerIncarnation,
+        newLeaseId,
+        streamGenerationId,
+      };
+      journal.prepareReAdoption({
+        operationId: adoptionId,
+        executionGenerationId: item.executionGenerationId,
+        scopeKey: item.scopeKey,
+        launchDigest: claim.launchDigest,
+        executorInstanceId: next.executorInstanceId,
+        executorStoreId: next.executorStoreId,
+        leaseId: newLeaseId,
+        controllerIncarnation: next.controllerIncarnation,
+        request: details,
+      });
+      const dispatched = journal.markReAdoptionDispatching(adoptionId);
+      const operationSeq = dispatched.operation.operationSeq;
+      if (operationSeq === null) throw new Error("Re-adoption sequence is missing");
+      const selected = journalAuthority(journal);
+      const { readopted } = await successor.request<{
+        readopted: Extract<ExecdServiceReply, { type: "readopted" }>;
+      }>("authority", {
+        version: EXECD_CONTROL_VERSION,
+        action: "readopt",
+        request: {
+          v: EXECD_SERVICE_PROTOCOL_VERSION,
+          ...selected,
+          ...details,
+          type: "readopt",
+          operationId: adoptionId,
+          operationSeq,
+          executionGenerationId: item.executionGenerationId,
+          leaseId: item.leaseId,
+        },
+      });
+      expect(readopted).toMatchObject({
+        type: "readopted",
+        operationId: adoptionId,
+        operationSeq,
+        executionGenerationId: item.executionGenerationId,
+        leaseId: newLeaseId,
+        streamGenerationId,
+      });
+      expect(journal.getClaim(operationId)).toMatchObject({
+        state: "reconciling",
+        leaseId: item.leaseId,
+      });
+      journal.completeReAdoption(adoptionId, {
+        ...selected,
+        executorInstanceId: next.executorInstanceId,
+        executorStoreId: next.executorStoreId,
+        executionGenerationId: item.executionGenerationId,
+        operationSeq,
+        leaseId: newLeaseId,
+        controllerIncarnation: next.controllerIncarnation,
+        pid: item.pid,
+        creationTicks: item.creationTicks,
+        jobName: item.jobName,
+        executorConfirmed: true,
+        wasOrphaned: true,
+        leaseUnexpiredAtCommit: true,
+      });
+      const launchRequest = realLaunch(directory);
+      await expect(
+        successor.request("authority", {
+          version: EXECD_CONTROL_VERSION,
+          action: "attach",
+          executionGenerationId: item.executionGenerationId,
+          session: {
+            threadId: launchRequest.threadId,
+            agentKind: launchRequest.agentKind,
+            projectLocation: launchRequest.projectLocation,
+            config: launchRequest.config,
+            status: "working",
+            attention: "working",
+            canResumeWithConfig: false,
+            scrollback: "",
+            outputLength: 0,
+          },
+        }),
+      ).resolves.toMatchObject({ version: EXECD_CONTROL_VERSION, attached: true });
+      expect(journal.getClaim(operationId)).toMatchObject({
+        state: "running",
+        leaseId: newLeaseId,
+      });
+      expect(journal.isScopeRecoveryBlocked(item.scopeKey)).toBe(false);
+      const snapshot = await successor.request("snapshot", item.scopeKey);
+      expect(snapshot).toMatchObject({
+        generation: streamGenerationId,
+        processState: "running",
+        data: expect.stringContaining("Terminal reconnected; output may be missing"),
+      });
+      const heartbeat = join(directory, "heartbeat");
+      const previousHeartbeat = statSync(heartbeat).size;
+      await vi.waitFor(() => expect(statSync(heartbeat).size).toBeGreaterThan(previousHeartbeat));
+      expect(() =>
+        journal.prepareControlledLaunch({ operationId: randomUUID(), launch: launchRequest }),
+      ).toThrow(/claimed/u);
+      expect(launchCount(directory)).toBe(1);
     } finally {
       journal.close();
     }
@@ -1694,7 +2333,8 @@ it.runIf(realExecutor !== undefined)(
       const firstSupervisor = realSupervisor(directory);
       const first = await prepareRealExecutor(firstSupervisor, journal);
       await reconcileRealExecutor(firstSupervisor, journal, first);
-      await killRealSupervisor(firstSupervisor, first, false);
+      await shutdownRealExecutor(firstSupervisor, first);
+      await stopRealSupervisor(firstSupervisor);
       copyFileSync(store, backup);
       journal.close();
       journal = realJournal(path);
@@ -1702,7 +2342,8 @@ it.runIf(realExecutor !== undefined)(
       const second = await prepareRealExecutor(secondSupervisor, journal);
       await reconcileRealExecutor(secondSupervisor, journal, second);
       expect(journal.authority.rootEpoch).toBeGreaterThan(first.highestAcceptedEpoch + 1);
-      await killRealSupervisor(secondSupervisor, second, false);
+      await shutdownRealExecutor(secondSupervisor, second);
+      await stopRealSupervisor(secondSupervisor);
       journal.close();
       copyFileSync(backup, store);
       journal = realJournal(path);
@@ -1710,6 +2351,11 @@ it.runIf(realExecutor !== undefined)(
       const rolledBack = await prepareRealExecutor(successor, journal);
       expect(rolledBack.executorStoreId).toBe(first.executorStoreId);
       expect(rolledBack.highestAcceptedEpoch).toBe(first.highestAcceptedEpoch + 1);
+      await successor.request("authority", {
+        version: EXECD_CONTROL_VERSION,
+        action: "offer",
+        authority: journalAuthority(journal),
+      });
       expect(() => journal.recordExecutorInstance(rolledBack)).toThrow(/high-water rolled back/u);
       expect(journal.isGloballyBlocked()).toBe(true);
       expect(() =>

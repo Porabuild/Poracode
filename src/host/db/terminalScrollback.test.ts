@@ -24,6 +24,7 @@ import {
   dbAppendThreadTerminalOutput,
   dbClearThreadTerminalScrollback,
   dbGetThreadTerminalScrollbackRecord,
+  dbMarkThreadTerminalGeneration,
 } from "./terminalScrollback";
 import { MAX_TERMINAL_COLUMN_CHANGES } from "@/shared/terminalColumnHistory";
 import {
@@ -65,6 +66,25 @@ const id = "thread-1";
 const read = () => dbGetThreadTerminalScrollbackRecord(id);
 
 describe("bounded durable terminal chunks", () => {
+  it("migrates schema 81 bytes and persists silent generation boundaries without changing output", () => {
+    const old = "old 🌐";
+    dbAppendThreadTerminalOutput(id, old, old.length);
+    getSqlite().exec(`ALTER TABLE thread_terminal_scrollback DROP COLUMN generation_boundaries;
+      UPDATE app_state SET value = '81' WHERE key = 'schema_version';`);
+    closeDatabase();
+    initDatabase(path);
+    expect(read()).toEqual({ transcript: old, outputLength: old.length });
+    dbMarkThreadTerminalGeneration(id, { fromCursor: old.length, generation: "new-generation" });
+    closeDatabase();
+    initDatabase(path, { schemaMode: "validate" });
+    expect(read()).toEqual({
+      transcript: old,
+      outputLength: old.length,
+      generationBoundaries: [{ fromCursor: old.length, generation: "new-generation" }],
+    });
+    dbAppendThreadTerminalOutput(id, "ring", old.length + 4);
+    expect(read()).toMatchObject({ transcript: old + "ring", outputLength: old.length + 4 });
+  });
   it("preserves schema-51 transcripts on upgrade, converts once on append, and survives reopen", () => {
     const legacyText = "old\u0000 scrollback 😀 日本語";
     getSqlite()

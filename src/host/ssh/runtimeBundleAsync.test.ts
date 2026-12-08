@@ -212,8 +212,8 @@ describe("asynchronous SSH runtime bundle", () => {
       join(root, "manifest.json"),
       JSON.stringify({
         formatVersion: 1,
-        protocolVersion: 2,
-        helperVersion: "0.2.0",
+        protocolVersion: 3,
+        helperVersion: "0.3.0",
         sourceSha256: "a".repeat(64),
         targets,
       }),

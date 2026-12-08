@@ -110,6 +110,7 @@ vi.mock("@/host/db", async () => ({
   dbGetCheckpointRevertOperation: mocks.dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases: mocks.dbUpdateCheckpointRevertPhases,
   dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
   dbClearThreadTerminalScrollback: vi.fn<() => void>(),
 }));
 

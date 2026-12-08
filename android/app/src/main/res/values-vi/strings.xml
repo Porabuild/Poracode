@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">Gợi ý kỹ năng</string>
     <string name="settings_memory_prefer_poracode">Ưu tiên bộ nhớ Poracode</string>
     <string name="settings_memory_sync_across_environments">Đồng bộ giữa các môi trường</string>
+    <string name="terminal_resync_banner">Đã kết nối lại thiết bị đầu cuối; một phần đầu ra có thể bị thiếu.</string>
 </resources>

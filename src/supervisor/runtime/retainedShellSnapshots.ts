@@ -43,6 +43,9 @@ export function snapshotFromLiveSession(
   const toCursor = session.outputLength;
   const fromCursor = Math.max(0, toCursor - data.length);
   const columnChanges = session.outputTranscript?.readColumnChanges(fromCursor, toCursor);
+  const generationBoundaries = session.generationBoundaries?.filter(
+    (boundary) => boundary.fromCursor >= fromCursor && boundary.fromCursor <= toCursor,
+  );
   return {
     generation: session.instanceId,
     fromCursor,
@@ -51,6 +54,7 @@ export function snapshotFromLiveSession(
     processState,
     terminalSize: session.terminalSize,
     ...(columnChanges ? { columnChanges } : {}),
+    ...(generationBoundaries?.length ? { generationBoundaries } : {}),
   };
 }
 

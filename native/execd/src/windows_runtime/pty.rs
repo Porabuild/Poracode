@@ -47,7 +47,7 @@ impl Drop for Owned {
     }
 }
 impl Owned {
-    fn into_file(self) -> File {
+    pub(super) fn into_file(self) -> File {
         let this = ManuallyDrop::new(self);
         // The non-inheritable pipe handle is transferred exactly once to File.
         unsafe { File::from_raw_handle(this.0.0) }
@@ -310,6 +310,9 @@ pub(super) fn service_identity_live(
     if different_boot(previous_session, session) == Ok(true) {
         return Ok(false);
     }
+    process_identity_live(pid, creation)
+}
+pub(super) fn process_identity_live(pid: u32, creation: &str) -> Result<bool, ()> {
     let process = match unsafe {
         OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -397,7 +400,7 @@ pub(super) fn launch(
             let mut process = PROCESS_INFORMATION::default();
             let mut command = command_line(&start.command, &start.args);
             let cwd = wide(&start.cwd);
-            if gate.is_stopped() {
+            if !gate.can_create() {
                 return Err(());
             }
             // bInheritHandles=false and atomic JOB_LIST prevent both handle leaks and
@@ -799,6 +802,7 @@ mod reconciliation_tests {
                 operation_seq: 1,
                 generation_id: id,
                 lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
             },
             scope: "scope".into(),
             state: "running".into(),
@@ -895,6 +899,7 @@ mod reconciliation_tests {
                 operation_seq: 1,
                 generation_id: id,
                 lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
             },
             scope: "scope".into(),
             state: "running".into(),
@@ -993,6 +998,22 @@ mod reconciliation_tests {
     }
 
     #[test]
+    fn exited_process_identity_is_not_live_for_readoption() {
+        let mut child = ChildGuard(
+            Command::new("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let creation = creation_time(HANDLE(child.0.as_raw_handle())).unwrap();
+        assert!(process_identity_live(pid, &creation).unwrap());
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(!process_identity_live(pid, &creation).unwrap());
+    }
+
+    #[test]
     fn mismatched_creation_time_neither_claims_nor_terminates_a_live_process() {
         let session = session_identity().unwrap();
         let id = Uuid::new_v4().to_string();
@@ -1014,6 +1035,7 @@ mod reconciliation_tests {
                 operation_seq: 1,
                 generation_id: id,
                 lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
             },
             scope: "scope".into(),
             state: "running".into(),

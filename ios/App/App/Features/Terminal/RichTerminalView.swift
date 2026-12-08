@@ -45,6 +45,7 @@ struct RichTerminalView: View {
           transcript: controller.state.cursor?.transcript ?? "",
           transcriptFromCursor: terminalTranscriptFromCursor,
           columnChanges: controller.state.cursor?.columnChanges ?? [],
+          generationBoundaries: controller.state.cursor?.generationBoundaries ?? [],
           accessibilityLabel: TerminalStrings.output,
           font: font,
           onRawKeyInput: { value in
@@ -52,7 +53,8 @@ struct RichTerminalView: View {
             sendControl(value)
           }
         )
-        if controller.state.cursor?.transcript.isEmpty != false {
+        if controller.state.cursor?.transcript.isEmpty != false &&
+          controller.state.cursor?.generationBoundaries.isEmpty != false {
           Text(TerminalStrings.empty)
             .font(Font(font))
             .foregroundStyle(Color.poracodeSecondaryLabel)
@@ -71,6 +73,8 @@ struct RichTerminalView: View {
     .onChange(of: controller.state.lifecycle) { _, lifecycle in
       if lifecycle == .watching { scheduleResize(for: outputBounds, font: font, force: true) }
     }
+    .onChange(of: controller.state.cursor?.generation) { _, _ in input = "" }
+    .onChange(of: controller.state.streamBoundaryRevision) { _, _ in input = "" }
     .background(terminalBackground.ignoresSafeArea())
     .confirmationDialog(
       TerminalStrings.closeTitle,

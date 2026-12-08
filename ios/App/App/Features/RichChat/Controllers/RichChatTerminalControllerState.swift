@@ -43,6 +43,8 @@ struct RichChatTerminalControllerState: Equatable, Sendable {
   var operation: RichChatTerminalOperation?
   var failure: RichChatControllerFailure?
   var requiresAuthoritativeRefresh = false
+  var streamBoundaryRevision = 0
+  var lastStreamBoundaryGeneration: String?
   /// Set by an accepted `thread-exited` for the watched terminal; cleared by a
   /// restart, a fresh activation, or backgrounding.
   var exit: RichChatTerminalExit?
@@ -147,7 +149,8 @@ enum RichChatTerminalWatchPolicy {
       generation: durable.generation,
       toCursor: durable.toCursor,
       transcript: durable.transcript,
-      columnChanges: durable.columnChanges
+      columnChanges: durable.columnChanges,
+      generationBoundaries: durable.generationBoundaries
     )
   }
 

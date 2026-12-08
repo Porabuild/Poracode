@@ -114,6 +114,13 @@ extension AppSession {
     else { return }
 
     let eventType = richEvent.objectValue?["type"]?.stringValue
+    if eventType == "thread-stream-generation",
+      let threadID = richEvent.objectValue?["threadId"]?.stringValue,
+      let generation = richEvent.objectValue?["generation"]?.stringValue,
+      let fromCursor = richEvent.objectValue?["fromCursor"]?.exactInt64Value {
+      suite.terminal.applyHostStreamGeneration(threadID: threadID, generation: generation, fromCursor: fromCursor)
+      return
+    }
     if eventType == "thread-exited", richEvent.objectValue?["threadId"]?.stringValue == target.threadID {
       suite.runtimeLaunch.clear(through: sequence)
       return

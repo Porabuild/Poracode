@@ -4,8 +4,9 @@ use super::pty::{LaunchFailure, Owned, coord, launch, process_exit, terminate_jo
 use super::workers::{Output, cancel, input_thread, join_finished, output_thread};
 use super::{DRAIN_LIMIT, POLL};
 use crate::protocol::{Action, Execution, MAX_SAFE_INTEGER, Start};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{ClosePseudoConsole, ResizePseudoConsole};
@@ -35,7 +36,7 @@ pub(super) struct Event {
 }
 pub(super) struct Controller {
     pub execution: Execution,
-    pub tx: mpsc::SyncSender<(Action, Option<InputPermit>)>,
+    pub tx: mpsc::SyncSender<(Action, Option<InputPermit>, u64)>,
     pub gate: Arc<LaunchGate>,
     pub input_budget: InputBudget,
     next_input: u64,
@@ -43,10 +44,33 @@ pub(super) struct Controller {
     pub finished: Option<(bool, bool, bool)>,
     pub close_deadline: Option<Instant>,
     pub pressure_error: Option<&'static str>,
+    pub active_connection: Arc<AtomicU64>,
+    pub owner_connection: Arc<AtomicU64>,
+    pub output_cursor: Arc<AtomicU64>,
+    pub dimensions: Arc<AtomicU32>,
+    pub paused: Arc<AtomicBool>,
+    pub lease_deadline: Instant,
+    pub retention: Arc<Mutex<super::retention::RetentionState>>,
+    pub orphaned: bool,
+    pub skip_before: Option<u64>,
+    pub stream_ids: HashSet<String>,
+    pub started: bool,
+}
+struct RuntimeState {
+    gate: Arc<LaunchGate>,
+    active_connection: Arc<AtomicU64>,
+    owner_connection: Arc<AtomicU64>,
+    output_cursor: Arc<AtomicU64>,
+    dimensions: Arc<AtomicU32>,
+    paused: Arc<AtomicBool>,
+    retention: Arc<Mutex<super::retention::RetentionState>>,
+    retention_budget: Arc<Mutex<super::retention::RetentionBudget>>,
+    output_fence: Arc<Mutex<()>>,
 }
 #[derive(Default)]
 pub(super) struct LaunchGate {
     stopped: AtomicBool,
+    connection: Option<(Arc<AtomicU64>, u64)>,
 }
 impl LaunchGate {
     pub fn stop(&self) {
@@ -58,11 +82,18 @@ impl LaunchGate {
         self.stopped.load(Ordering::Acquire)
     }
     pub fn create<T>(&self, create: impl FnOnce() -> T) -> Option<T> {
-        if self.is_stopped() {
+        if !self.can_create() {
             None
         } else {
             Some(create())
         }
+    }
+    pub fn can_create(&self) -> bool {
+        !self.is_stopped()
+            && self
+                .connection
+                .as_ref()
+                .is_none_or(|(active, owner)| active.load(Ordering::Acquire) == *owner)
     }
 }
 impl Controller {
@@ -71,16 +102,56 @@ impl Controller {
         start: Start,
         job: Owned,
         events: mpsc::SyncSender<Event>,
+        active_connection: Arc<AtomicU64>,
+        owner_connection: u64,
+        retention_sync: (
+            Arc<Mutex<super::retention::RetentionBudget>>,
+            Arc<Mutex<()>>,
+        ),
     ) -> Self {
+        let (retention_budget, output_fence) = retention_sync;
         let (tx, rx) = mpsc::sync_channel(4096);
-        let gate = Arc::new(LaunchGate::default());
+        let gate = Arc::new(LaunchGate {
+            stopped: AtomicBool::new(false),
+            connection: Some((active_connection.clone(), owner_connection)),
+        });
         let worker_gate = gate.clone();
         let worker_id = execution.clone();
+        let output_cursor = Arc::new(AtomicU64::new(0));
+        let worker_cursor = output_cursor.clone();
+        let retention = Arc::new(Mutex::new(super::retention::RetentionState::default()));
+        let worker_retention = retention.clone();
+        let owner = Arc::new(AtomicU64::new(owner_connection));
+        let worker_owner = owner.clone();
+        let dimensions = Arc::new(AtomicU32::new(
+            (u32::from(start.cols) << 16) | u32::from(start.rows),
+        ));
+        let worker_dimensions = dimensions.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let worker_paused = paused.clone();
+        let worker_connection = active_connection.clone();
         let thread = thread::spawn(move || {
             let failure_id = worker_id.clone();
             let failure_events = events.clone();
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run(worker_id, start, job, rx, events, worker_gate)
+                run(
+                    worker_id,
+                    start,
+                    job,
+                    rx,
+                    events,
+                    RuntimeState {
+                        gate: worker_gate,
+                        active_connection: worker_connection,
+                        owner_connection: worker_owner,
+                        output_cursor: worker_cursor,
+                        dimensions: worker_dimensions,
+                        paused: worker_paused,
+                        retention: worker_retention,
+                        retention_budget,
+                        output_fence,
+                    },
+                )
             }))
             .is_err()
             {
@@ -95,6 +166,7 @@ impl Controller {
                 );
             }
         });
+        let stream_ids = HashSet::from([execution.stream_id.to_ascii_lowercase()]);
         Self {
             execution,
             tx,
@@ -105,12 +177,27 @@ impl Controller {
             finished: None,
             close_deadline: None,
             pressure_error: None,
+            active_connection,
+            owner_connection: owner,
+            output_cursor,
+            dimensions,
+            paused,
+            lease_deadline: Instant::now() + Duration::from_secs(30),
+            retention,
+            orphaned: false,
+            skip_before: None,
+            stream_ids,
+            started: false,
         }
     }
 
     pub fn dispatch(&mut self, action: Action) -> Result<(), ()> {
+        let owner = self.owner_connection.load(Ordering::Acquire);
+        if self.active_connection.load(Ordering::Acquire) != owner {
+            return Err(());
+        }
         if let Action::Input { seq, .. } = &action {
-            if *seq != self.next_input || self.next_input >= MAX_SAFE_INTEGER {
+            if *seq != self.next_input || self.next_input > MAX_SAFE_INTEGER {
                 return Err(());
             }
             self.next_input += 1;
@@ -130,13 +217,17 @@ impl Controller {
             self.gate.stop();
             self.close_deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
         }
-        match self.tx.try_send((action, permit)) {
+        match self.tx.try_send((action, permit, owner)) {
             Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => (),
             Err(mpsc::TrySendError::Full(_)) => {
                 self.stop_for_pressure("terminal action queue exhausted");
             }
         }
         Ok(())
+    }
+
+    pub fn highest_input_seq(&self) -> u64 {
+        self.next_input - 1
     }
 
     fn stop_for_pressure(&mut self, detail: &'static str) {
@@ -179,10 +270,21 @@ fn run(
     id: Execution,
     start: Start,
     job: Owned,
-    actions: mpsc::Receiver<(Action, Option<InputPermit>)>,
+    actions: mpsc::Receiver<(Action, Option<InputPermit>, u64)>,
     events: mpsc::SyncSender<Event>,
-    gate: Arc<LaunchGate>,
+    runtime: RuntimeState,
 ) {
+    let RuntimeState {
+        gate,
+        active_connection,
+        owner_connection,
+        output_cursor,
+        dimensions,
+        paused,
+        retention,
+        retention_budget,
+        output_fence,
+    } = runtime;
     let stop = &gate.stopped;
     let mut run = match launch(start, job, &gate) {
         Ok(run) => run,
@@ -233,21 +335,35 @@ fn run(
     let input_stop = Arc::new(AtomicBool::new(false));
     let output_stop = Arc::new(AtomicBool::new(false));
     let input_failed = Arc::new(AtomicBool::new(false));
-    let paused = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = mpsc::sync_channel::<InputChunk>(64);
     let (output_tx, output_rx) = mpsc::sync_channel(4);
-    let mut input_worker = run
-        .input
-        .take()
-        .map(|file| input_thread(file, input_rx, input_stop.clone(), input_failed.clone()));
-    let mut output_worker = run
-        .output
-        .take()
-        .map(|file| output_thread(file, output_tx, paused.clone(), output_stop.clone()));
+    let mut input_worker = run.input.take().map(|file| {
+        input_thread(
+            file,
+            input_rx,
+            input_stop.clone(),
+            input_failed.clone(),
+            active_connection.clone(),
+        )
+    });
+    let mut output_worker = run.output.take().map(|file| {
+        output_thread(
+            file,
+            output_tx,
+            paused.clone(),
+            output_stop.clone(),
+            super::retention::OutputTracking {
+                active: active_connection.clone(),
+                owner: owner_connection.clone(),
+                cursor: output_cursor.clone(),
+                state: retention.clone(),
+                budget: retention_budget.clone(),
+                fence: output_fence,
+            },
+        )
+    });
     let mut input_tx = Some(input_tx);
     let mut pending = PendingInput::default();
-    let mut next_input = 1u64;
-    let mut cursor = 0u64;
     let mut deadline = None;
     let mut closer = None;
     let mut terminated = false;
@@ -257,7 +373,31 @@ fn run(
     let mut exit_code = None;
     let mut exit_sent = false;
     let mut blocked_output: Option<Event> = None;
+    let mut last_connection = active_connection.load(Ordering::Acquire);
     loop {
+        let current_connection = active_connection.load(Ordering::Acquire);
+        if current_connection != last_connection {
+            pending.clear();
+            paused.store(false, Ordering::Release);
+            last_connection = current_connection;
+        }
+        if current_connection != owner_connection.load(Ordering::Acquire) {
+            let mut state = retention.lock().unwrap_or_else(|e| e.into_inner());
+            if active_connection.load(Ordering::Acquire) != owner_connection.load(Ordering::Acquire)
+            {
+                if !state.orphaned {
+                    let disconnect = output_cursor.load(Ordering::Acquire);
+                    state.retained = Some(
+                        retention_budget
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .claim(disconnect),
+                    );
+                    state.orphaned = true;
+                }
+                blocked_output = None;
+            }
+        }
         // Natural-exit cleanup starts immediately, but a supervisor that stops
         // reading must still receive every retained frame. Extend only that
         // already-active drain deadline; forced stop and failures stay bounded.
@@ -302,15 +442,18 @@ fn run(
             }
         }
         for _ in 0..32 {
-            let Ok((action, permit)) = actions.try_recv() else {
+            let Ok((action, permit, connection)) = actions.try_recv() else {
                 break;
             };
+            if connection != active_connection.load(Ordering::Acquire) {
+                continue;
+            }
             match action {
                 Action::Close => {
                     deadline.get_or_insert_with(|| Instant::now() + DRAIN_LIMIT);
                 }
-                Action::Input { seq, bytes } if deadline.is_none() => {
-                    if seq != next_input || permit.is_none() || next_input >= MAX_SAFE_INTEGER {
+                Action::Input { bytes, .. } if deadline.is_none() => {
+                    if permit.is_none() {
                         failed = true;
                         let _ = send(
                             &events,
@@ -322,8 +465,7 @@ fn run(
                         );
                         deadline = Some(Instant::now() + DRAIN_LIMIT);
                     } else if let Some(permit) = permit {
-                        next_input += 1;
-                        pending.push(bytes, permit);
+                        pending.push(bytes, permit, connection);
                     }
                 }
                 Action::Resize { cols, rows } if deadline.is_none() => {
@@ -332,6 +474,9 @@ fn run(
                     }) {
                         failed = true;
                         deadline = Some(Instant::now() + DRAIN_LIMIT);
+                    } else {
+                        dimensions
+                            .store((u32::from(cols) << 16) | u32::from(rows), Ordering::Release);
                     }
                 }
                 Action::Pause if deadline.is_none() => paused.store(true, Ordering::Release),
@@ -372,22 +517,33 @@ fn run(
         if !output_eof && blocked_output.is_none() {
             for _ in 0..4 {
                 match output_rx.try_recv() {
-                    Ok(Output::Data(data)) => {
-                        let Some(to) = cursor
-                            .checked_add(data.len() as u64)
-                            .filter(|n| *n <= MAX_SAFE_INTEGER)
-                        else {
-                            failed = true;
-                            break;
-                        };
+                    Ok(Output::Data { from, bytes: data }) => {
+                        let mut state = retention.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.orphaned {
+                            if let Some(output) = state.retained.as_mut() {
+                                let end = from + data.len() as u64;
+                                if end > output.to {
+                                    if from > output.to {
+                                        failed = true;
+                                        break;
+                                    }
+                                    let skip = (output.to - from) as usize;
+                                    if output.append(output.to, &data[skip..]).is_err() {
+                                        failed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        drop(state);
                         // The cursor advances only for frames this controller
                         // owns, so a retained frame stays first in per-execution
                         // order even while its send is deferred.
                         let output = Event {
                             execution: id.clone(),
-                            kind: EventKind::Output { from: cursor, data },
+                            kind: EventKind::Output { from, data },
                         };
-                        cursor = to;
                         if stop.load(Ordering::Acquire) {
                             continue;
                         }
@@ -474,7 +630,10 @@ mod tests {
 
     fn test_controller(
         capacity: usize,
-    ) -> (Controller, mpsc::Receiver<(Action, Option<InputPermit>)>) {
+    ) -> (
+        Controller,
+        mpsc::Receiver<(Action, Option<InputPermit>, u64)>,
+    ) {
         let (tx, rx) = mpsc::sync_channel(capacity);
         (
             Controller {
@@ -483,6 +642,7 @@ mod tests {
                     operation_seq: 1,
                     generation_id: "operation".into(),
                     lease_id: "lease".into(),
+                    stream_id: "stream".into(),
                 },
                 tx,
                 gate: Arc::new(LaunchGate::default()),
@@ -492,6 +652,19 @@ mod tests {
                 finished: None,
                 close_deadline: None,
                 pressure_error: None,
+                active_connection: Arc::new(AtomicU64::new(1)),
+                owner_connection: Arc::new(AtomicU64::new(1)),
+                output_cursor: Arc::new(AtomicU64::new(0)),
+                dimensions: Arc::new(AtomicU32::new((80 << 16) | 24)),
+                paused: Arc::new(AtomicBool::new(false)),
+                lease_deadline: Instant::now() + Duration::from_secs(30),
+                retention: Arc::new(Mutex::new(
+                    super::super::retention::RetentionState::default(),
+                )),
+                orphaned: false,
+                skip_before: None,
+                stream_ids: HashSet::from(["stream".into()]),
+                started: false,
             },
             rx,
         )
@@ -516,12 +689,19 @@ mod tests {
         }
         let pipe = unsafe { File::from_raw_handle(writer.0) };
         let (tx, rx) = mpsc::sync_channel(1);
-        let worker = input_thread(pipe, rx, stop.clone(), failed.clone());
+        let worker = input_thread(
+            pipe,
+            rx,
+            stop.clone(),
+            failed.clone(),
+            Arc::new(AtomicU64::new(1)),
+        );
         let permit = InputBudget::default().reserve(1).unwrap();
         assert!(
             tx.send(InputChunk {
                 bytes: vec![1],
-                _permit: permit
+                _permit: permit,
+                connection: 1,
             })
             .is_ok()
         );

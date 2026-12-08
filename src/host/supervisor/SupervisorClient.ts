@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
 import { constants as osConstants, setPriority } from "node:os";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
@@ -29,10 +29,16 @@ import {
 } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import {
   EXECD_AUTHORITY_REQUEST,
-  execdAuthorityReplySchema,
+  EXECD_SERVICE_PROTOCOL_VERSION,
   type ExecdAuthority,
   type ExecdServiceReply,
 } from "@/shared/contracts/execd";
+import {
+  EXECD_CONTROL_VERSION,
+  execdControlLostSchema,
+  execdControlReplySchema,
+  type ExecdRecoverySession,
+} from "@/shared/execdControl";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
@@ -240,6 +246,8 @@ export interface SupervisorClientOptions {
   prepareStartThread?(payload: StartThreadPayload): StartThreadPayload;
   /** Host SQL authority only; client launch fields never supply workspace scope. */
   prepareWorkspaceLaunch?(payload: StartThreadPayload): WorkspaceLaunchSelection | undefined;
+  /** Reconstruct only persisted, non-secret thread metadata for executor reattachment. */
+  recoverExecutorSession?(threadId: string): ExecdRecoverySession | undefined;
   assignPid?(pid: number): Promise<void>;
   reportError?(error: unknown, tags?: PoracodeDiagnosticTags): void;
   onEvent(event: SupervisorEvent, custody?: TrustedRuntimePayloadAdmission): void;
@@ -452,6 +460,39 @@ export class SupervisorClient {
     }
   }
 
+  private recoverLostExecutorConnection(child: ChildProcess): void {
+    const journal = this.options.executionCustody;
+    const binding = this.executorBinding;
+    if (!journal || !binding || binding.child !== child || this.disposed || this.stopPromise)
+      return;
+    try {
+      for (const [operationId, owner] of this.controlledLaunchChildren) {
+        if (owner !== child) continue;
+        journal.markOwnerLost(operationId);
+        this.controlledLaunchChildren.delete(operationId);
+      }
+      journal.forgetExecutorInstance(binding.executorInstanceId);
+    } catch (error) {
+      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      return;
+    }
+    this.executorBinding = undefined;
+    this.reconciledExecutorChildren.delete(child);
+    this.executorAdmissionPoisoned = undefined;
+    const prior =
+      this.executorHandshake?.child === child ? this.executorHandshake.promise : Promise.resolve();
+    const recovery = prior
+      .catch(() => undefined)
+      .then(() => {
+        if (this.executorHandshake?.promise === recovery) this.executorHandshake = undefined;
+        return this.executorAuthority(child);
+      });
+    this.executorHandshake = { child, promise: recovery };
+    void recovery.catch((error) =>
+      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" }),
+    );
+  }
+
   private reset(error: Error): void {
     if (this.executorBinding) {
       try {
@@ -610,6 +651,10 @@ export class SupervisorClient {
           this.options.onOutputShed?.(message.threadIds);
           return;
         }
+        if (execdControlLostSchema.safeParse(message).success) {
+          this.recoverLostExecutorConnection(child);
+          return;
+        }
         if (isSupervisorFlowControlCapabilities(message)) {
           this.peerFlowControlVersions = [...message.versions];
           this.peerSupportsCanonicalCredit = message.supportsCanonicalCredit === true;
@@ -742,6 +787,18 @@ export class SupervisorClient {
       this.rejectPendingRequests(error);
       this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
     });
+    if (
+      this.executorEnabledChildren.has(child) &&
+      this.options.recoverExecutorSession &&
+      this.options.executionCustody?.getRecoveryExecutorBinding()
+    ) {
+      setImmediate(() => {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        void this.executorAuthority(child).catch((error) =>
+          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" }),
+        );
+      });
+    }
     this.options.onStarted?.();
   }
 
@@ -1091,7 +1148,9 @@ export class SupervisorClient {
         REQUEST_TIMEOUT_MS,
       );
       current();
-      return execdAuthorityReplySchema.parse(result);
+      const parsed = execdControlReplySchema.safeParse(result);
+      if (!parsed.success) throw new Error("Invalid executor authority reply.");
+      return parsed.data;
     };
     const promise = (async () => {
       const initial = journal.authority;
@@ -1100,11 +1159,50 @@ export class SupervisorClient {
         rootEpoch: initial.rootEpoch,
         authorityInstanceId: initial.authorityInstanceId,
       };
+      let previous = journal.getRecoveryExecutorBinding();
+      if (previous?.pid) {
+        try {
+          process.kill(previous.pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") previous = undefined;
+          else
+            throw new Error("Executor process availability could not be established.", {
+              cause: error,
+            });
+        }
+      }
+      const executorInstanceId = previous?.executorInstanceId ?? randomUUID();
+      const pipeEndpoint =
+        previous?.pipeEndpoint ??
+        `\\\\.\\pipe\\poracode-execd-${authority.rootId}-${executorInstanceId}`;
+      const controlKey = previous?.controlKey ?? randomBytes(32).toString("hex");
+      journal.recordExecutorBinding({ executorInstanceId, pipeEndpoint, controlKey });
+      const incarnation = journal.mintControllerIncarnation(executorInstanceId);
+      const storeMode = journal.getExecutorWitness() ? "open" : "create";
       const response = await request({
-        version: 1,
+        version: EXECD_CONTROL_VERSION,
         action: "prepare",
         authority,
-        storeMode: journal.getExecutorWitness() ? "open" : "create",
+        provisioning: {
+          rootId: authority.rootId,
+          executorInstanceId,
+          pipeEndpoint,
+          controlKey,
+          protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+          storeMode,
+        },
+        incarnation,
+        reconnect: previous !== undefined,
+        ...(previous?.executorStoreId && previous.pid && previous.bootId && previous.creationTicks
+          ? {
+              expected: {
+                executorStoreId: previous.executorStoreId,
+                pid: previous.pid,
+                bootId: previous.bootId,
+                creationTicks: previous.creationTicks,
+              },
+            }
+          : {}),
       });
       if ("unavailable" in response) {
         if (journal.getExecutorWitness()) throw new Error("Witnessed executor is unavailable.");
@@ -1113,7 +1211,8 @@ export class SupervisorClient {
       if (!("ready" in response) || response.ready.type !== "service-ready")
         throw new Error("Executor service did not identify itself.");
       const ready = response.ready;
-      if (ready.rootId !== authority.rootId) throw new Error("Executor root identity differs.");
+      if (ready.rootId !== authority.rootId || ready.executorInstanceId !== executorInstanceId)
+        throw new Error("Executor root or instance identity differs.");
       const last = this.lastOfferedExecutor;
       const knownSameAuthority =
         last?.storeId === ready.executorStoreId &&
@@ -1131,6 +1230,10 @@ export class SupervisorClient {
           authorityInstanceId: next.authorityInstanceId,
         };
       }
+      const offered = await request({ version: EXECD_CONTROL_VERSION, action: "offer", authority });
+      if (!("barrier" in offered) || offered.barrier.type !== "barrier")
+        throw new Error("Executor did not establish its inventory barrier.");
+      const barrier = offered.barrier;
       journal.recordExecutorInstance({
         rootId: ready.rootId,
         executorInstanceId: ready.executorInstanceId,
@@ -1139,14 +1242,9 @@ export class SupervisorClient {
         highestAdmittedOperationSeq: ready.highestAdmittedOperationSeq,
         pid: ready.pid,
         bootId: ready.bootId,
+        creationTicks: ready.creationTicks,
       });
       this.executorBinding = { child, executorInstanceId: ready.executorInstanceId, ready };
-      const offered = await request({ version: 1, action: "offer", authority });
-      if (!("barrier" in offered) || offered.barrier.type !== "epoch-barrier")
-        throw new Error("Executor did not establish its inventory barrier.");
-      const barrier = offered.barrier;
-      if (barrier.serviceNonce !== ready.serviceNonce)
-        throw new Error("Executor inventory identity differs.");
       if (barrier.items.some((item) => item.operationSeq > barrier.highestAdmittedOperationSeq))
         throw new Error("Invalid executor inventory item.");
       if (
@@ -1177,20 +1275,154 @@ export class SupervisorClient {
         highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
         items: barrier.items,
       });
-      const opened = await request({ version: 1, action: "open", authority });
+      const opened = await request({ version: EXECD_CONTROL_VERSION, action: "open", authority });
       if (
         !("opened" in opened) ||
-        opened.opened.type !== "epoch-opened" ||
+        opened.opened.type !== "opened" ||
         opened.opened.rootId !== authority.rootId ||
         opened.opened.rootEpoch !== authority.rootEpoch ||
-        opened.opened.authorityInstanceId !== authority.authorityInstanceId ||
-        opened.opened.serviceNonce !== ready.serviceNonce
+        opened.opened.authorityInstanceId !== authority.authorityInstanceId
       )
         throw new Error("Executor epoch acknowledgement differs.");
       journal.confirmExecutorEpochOpened({
         ...authority,
         executorInstanceId: ready.executorInstanceId,
+        controllerIncarnation: incarnation,
       });
+      for (const item of barrier.items) {
+        if (
+          item.state !== "orphaned" ||
+          !item.remainingLeaseMs ||
+          item.pid === null ||
+          item.creationTicks === null ||
+          item.jobName === null
+        )
+          continue;
+        let claim = journal.getClaim(item.executionGenerationId);
+        if (
+          !claim ||
+          claim.state !== "reconciling" ||
+          claim.desiredState !== "run" ||
+          claim.executorInstanceId !== ready.executorInstanceId ||
+          claim.scopeKey !== item.scopeKey ||
+          claim.pid !== item.pid ||
+          claim.creationTicks !== item.creationTicks ||
+          claim.jobName !== item.jobName
+        )
+          continue;
+        const ambiguous = journal.getAmbiguousReAdoption(item.executionGenerationId);
+        if (
+          ambiguous &&
+          ambiguous.operationSeq !== null &&
+          ambiguous.leaseId &&
+          (item.leaseId === claim.leaseId || item.leaseId === ambiguous.leaseId)
+        ) {
+          journal.resolveAmbiguousReAdoption(ambiguous.operationId, {
+            ...authority,
+            executorInstanceId: ready.executorInstanceId,
+            executorStoreId: ready.executorStoreId,
+            executionGenerationId: item.executionGenerationId,
+            operationSeq: ambiguous.operationSeq,
+            leaseId: ambiguous.leaseId,
+            controllerIncarnation: incarnation,
+            pid: item.pid,
+            creationTicks: item.creationTicks,
+            jobName: item.jobName,
+            rotationApplied: item.leaseId === ambiguous.leaseId,
+            executorConfirmed: true,
+          });
+          claim = journal.getClaim(item.executionGenerationId);
+        }
+        const session = this.options.recoverExecutorSession?.(item.scopeKey);
+        if (!claim || claim.leaseId !== item.leaseId || !session) continue;
+        const operationId = randomUUID(),
+          newLeaseId = randomUUID(),
+          streamGenerationId = randomUUID();
+        const details = {
+          executorInstanceId: ready.executorInstanceId,
+          executorStoreId: ready.executorStoreId,
+          pid: item.pid,
+          creationTicks: item.creationTicks,
+          incarnation,
+          newLeaseId,
+          streamGenerationId,
+        };
+        journal.prepareReAdoption({
+          operationId,
+          executionGenerationId: item.executionGenerationId,
+          scopeKey: item.scopeKey,
+          launchDigest: claim.launchDigest,
+          executorInstanceId: ready.executorInstanceId,
+          executorStoreId: ready.executorStoreId,
+          leaseId: newLeaseId,
+          controllerIncarnation: incarnation,
+          request: details,
+        });
+        const dispatched = journal.markReAdoptionDispatching(operationId);
+        if (dispatched.operation.operationSeq === null)
+          throw new Error("Re-adoption sequence is unavailable.");
+        try {
+          const adoption = await request({
+            version: EXECD_CONTROL_VERSION,
+            action: "readopt",
+            request: {
+              v: EXECD_SERVICE_PROTOCOL_VERSION,
+              ...authority,
+              ...details,
+              type: "readopt",
+              operationId,
+              operationSeq: dispatched.operation.operationSeq,
+              executionGenerationId: item.executionGenerationId,
+              leaseId: item.leaseId,
+            },
+          });
+          if (
+            !("readopted" in adoption) ||
+            adoption.readopted.type !== "readopted" ||
+            adoption.readopted.operationId !== operationId ||
+            adoption.readopted.operationSeq !== dispatched.operation.operationSeq ||
+            adoption.readopted.executionGenerationId !== item.executionGenerationId ||
+            adoption.readopted.leaseId !== newLeaseId ||
+            adoption.readopted.streamGenerationId !== streamGenerationId
+          )
+            throw new Error("Executor re-adoption acknowledgement differs.");
+          journal.completeReAdoption(operationId, {
+            ...authority,
+            executorInstanceId: ready.executorInstanceId,
+            executorStoreId: ready.executorStoreId,
+            executionGenerationId: item.executionGenerationId,
+            operationSeq: dispatched.operation.operationSeq,
+            leaseId: newLeaseId,
+            controllerIncarnation: incarnation,
+            pid: item.pid,
+            creationTicks: item.creationTicks,
+            jobName: item.jobName,
+            executorConfirmed: true,
+            wasOrphaned: true,
+            leaseUnexpiredAtCommit: true,
+          });
+          const attached = await request({
+            version: EXECD_CONTROL_VERSION,
+            action: "attach",
+            executionGenerationId: item.executionGenerationId,
+            session,
+          });
+          if (!("attached" in attached)) throw new Error("Executor session was not reattached.");
+          this.controlledLaunchChildren.set(item.operationId, child);
+        } catch (error) {
+          const operation = journal.getOperation(operationId);
+          if (operation?.state === "completed") journal.markOwnerLost(item.operationId);
+          else if (operation && ["dispatching", "acknowledged"].includes(operation.state))
+            journal.markReAdoptionAmbiguous(operationId);
+          if (
+            operation?.state !== "completed" &&
+            error instanceof Error &&
+            error.message === "Executor re-adoption was rejected."
+          )
+            continue;
+          throw error;
+        }
+      }
       current();
       this.reconciledExecutorChildren.add(child);
       return ready.executorInstanceId;

@@ -211,6 +211,7 @@ object TerminalRemoteV3Codec {
                 ?: throw invalid("baseline chunk resumeServed"),
             terminalColumns = (sync["terminalColumns"] as? JsonPrimitive)
                 ?.takeUnless(JsonPrimitive::isString)?.intOrNull,
+            generationBoundaries = TerminalCursorFrameDecoder.decodeGenerationBoundaries(sync["generationBoundaries"]),
         )
         return TerminalServerFrame.BaselineChunk(chunk)
     }

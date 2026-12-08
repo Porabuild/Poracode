@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">建议技能</string>
     <string name="settings_memory_prefer_poracode">优先使用 Poracode 记忆</string>
     <string name="settings_memory_sync_across_environments">跨环境同步</string>
+    <string name="terminal_resync_banner">终端已重新连接；部分输出可能已丢失。</string>
 </resources>

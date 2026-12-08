@@ -43,6 +43,7 @@ const { state } = vi.hoisted(() => ({
     }>,
     bridge: {
       readTerminalScrollback: vi.fn<() => Promise<string>>().mockResolvedValue(""),
+      readTerminalSnapshot: vi.fn<() => Promise<null>>().mockResolvedValue(null),
       writeTerminal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
       resizeTerminal: vi.fn<(input: unknown) => Promise<void>>().mockResolvedValue(undefined),
       openExternal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -1436,6 +1437,20 @@ describe("XTermSurface", () => {
     await act(async () => first.reject(new Error("response lost")));
     expect(screen.getByRole("status")).toHaveTextContent("Terminal input failed");
     act(() => onData("later"));
+    expect(state.bridge.writeTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops queued input when the terminal stream resynchronizes", async () => {
+    const first = Promise.withResolvers<void>();
+    state.bridge.writeTerminal.mockReturnValueOnce(first.promise);
+    render(<XTermSurface terminalId="resync-input" initialScrollback="" />);
+    const onData = terminal().onData.mock.calls[0]![0] as unknown as (data: string) => void;
+    act(() => {
+      onData("in flight");
+      onData("stale suffix");
+      emitEvent({ type: "thread-scrollback-resync", threadId: "resync-input" });
+    });
+    await act(async () => first.resolve());
     expect(state.bridge.writeTerminal).toHaveBeenCalledTimes(1);
   });
 

@@ -6,7 +6,10 @@ mod store;
 #[cfg(windows)]
 mod windows_runtime;
 
-use protocol::{HELLO_CAPABILITIES, Identity, PROTOCOL_VERSION};
+use protocol::{
+    PROTOCOL_VERSION,
+    v3::{CAPABILITIES, Provisioning},
+};
 use serde_json::json;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -27,47 +30,50 @@ fn arch() -> &'static str {
     }
 }
 fn hello() -> String {
-    json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":PROTOCOL_VERSION, "platform":platform(), "arch":arch(), "capabilities":HELLO_CAPABILITIES}).to_string()
+    json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":PROTOCOL_VERSION, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string()
 }
 fn run() -> bool {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "--hello" {
         return writeln!(io::stdout().lock(), "{}", hello()).is_ok();
     }
-    if args.len() != 5 || args[0] != "--serve" {
+    if args.len() != 2 || args[0] != "--serve" {
         let _ = writeln!(io::stderr(), "executor: invalid arguments");
         return false;
     }
-    let Some((nonce, root, mode)) = args[1]
-        .to_str()
-        .zip(args[2].to_str())
-        .zip(args[3].to_str())
-        .map(|((a, b), c)| (a, b, c))
-    else {
-        let _ = writeln!(io::stderr(), "executor: invalid identity");
+    let frame = protocol::read_frame(&mut io::BufReader::new(io::stdin().lock()));
+    let Ok(Some(frame)) = frame else {
+        let _ = writeln!(io::stderr(), "executor: invalid provisioning");
         return false;
     };
-    let Ok(identity) = Identity::new(nonce.to_owned(), root.to_owned()) else {
-        let _ = writeln!(io::stderr(), "executor: invalid identity");
+    let Ok(provisioning) = Provisioning::parse(&frame) else {
+        let _ = writeln!(io::stderr(), "executor: invalid provisioning");
         return false;
     };
-    let create = match mode {
-        "create" => true,
-        "open" => false,
-        _ => return false,
-    };
-    serve(identity, PathBuf::from(&args[4]), create)
+    drop(frame);
+    close_bootstrap_input();
+    serve(provisioning, PathBuf::from(&args[1]))
 }
 #[cfg(windows)]
-fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
-    windows_runtime::serve(identity, path, create)
+fn close_bootstrap_input() {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetStdHandle};
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_INPUT_HANDLE) {
+            let _ = SetStdHandle(STD_INPUT_HANDLE, HANDLE::default());
+            let _ = CloseHandle(handle);
+        }
+    }
 }
 #[cfg(not(windows))]
-fn serve(identity: Identity, _path: PathBuf, _create: bool) -> bool {
-    let response = identity.frame(
-        "error",
-        json!({"code":"unsupported", "detail":"Windows ConPTY is required"}),
-    );
+fn close_bootstrap_input() {}
+#[cfg(windows)]
+fn serve(provisioning: Provisioning, path: PathBuf) -> bool {
+    windows_runtime::serve(provisioning, path)
+}
+#[cfg(not(windows))]
+fn serve(provisioning: Provisioning, _path: PathBuf) -> bool {
+    let response = json!({"v":3,"rootId":provisioning.root_id,"type":"error", "code":"unsupported", "detail":"Windows ConPTY is required"});
     let _ = writeln!(io::stdout().lock(), "{response}");
     false
 }
@@ -84,6 +90,6 @@ mod tests {
     use super::*;
     #[test]
     fn hello_contract_is_exact() {
-        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.2.0", "protocolVersion":2, "platform":platform(), "arch":arch(), "capabilities":HELLO_CAPABILITIES}).to_string());
+        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.3.0", "protocolVersion":3, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
     }
 }

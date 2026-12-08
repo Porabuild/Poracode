@@ -1,11 +1,11 @@
 //! Bounded protocol and pipe workers; the controller owns their shutdown.
 use super::POLL;
 use super::input::InputChunk;
-use crate::protocol::{self, Identity, Request};
+use crate::protocol::Request;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
-use std::os::windows::io::{AsHandle, AsRawHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::HANDLE;
@@ -30,12 +30,10 @@ pub(super) fn join_finished<T>(handle: &mut Option<JoinHandle<T>>) -> bool {
 
 pub(super) enum Control {
     Request(Box<Request>),
-    Eof,
     Protocol,
-    Transport,
 }
 pub(super) enum Output {
-    Data(Vec<u8>),
+    Data { from: u64, bytes: Vec<u8> },
     Eof,
     Error,
 }
@@ -44,60 +42,12 @@ pub(super) enum WriteItem {
     Completion(Vec<u8>, String),
     Finish,
 }
-fn send_control(tx: &mpsc::SyncSender<Control>, stop: &AtomicBool, mut event: Control) {
-    loop {
-        match tx.try_send(event) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
-            Err(mpsc::TrySendError::Full(e)) => {
-                event = e;
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                thread::sleep(POLL);
-            }
-        }
-    }
-}
-pub(super) fn control_thread(
-    identity: Identity,
-    tx: mpsc::SyncSender<Control>,
-    stop: Arc<AtomicBool>,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let mut input = BufReader::new(io::stdin().lock());
-        while !stop.load(Ordering::Acquire) {
-            let event = match protocol::read_frame(&mut input) {
-                Ok(Some(bytes)) => match protocol::parse(&bytes, &identity) {
-                    Ok(req) => Control::Request(Box::new(req)),
-                    Err(()) => Control::Protocol,
-                },
-                Ok(None) => Control::Eof,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    Control::Protocol
-                }
-                Err(_) => Control::Transport,
-            };
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            let terminal = !matches!(event, Control::Request(_));
-            send_control(&tx, &stop, event);
-            if terminal {
-                break;
-            }
-        }
-    })
-}
 pub(super) fn output_thread(
     mut input: File,
     tx: mpsc::SyncSender<Output>,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    tracking: super::retention::OutputTracking,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = vec![0; OUTPUT_CHUNK];
@@ -110,11 +60,17 @@ pub(super) fn output_thread(
             }
             let item = match input.read(&mut buffer) {
                 Ok(0) => Output::Eof,
-                Ok(n) => Output::Data(buffer[..n].to_vec()),
+                Ok(n) => match tracking.advance(n) {
+                    Ok(from) => Output::Data {
+                        from,
+                        bytes: buffer[..n].to_vec(),
+                    },
+                    Err(_) => Output::Error,
+                },
                 Err(e) if matches!(e.raw_os_error(), Some(109 | 232)) => Output::Eof,
                 Err(_) => Output::Error,
             };
-            let terminal = !matches!(item, Output::Data(_));
+            let terminal = !matches!(item, Output::Data { .. });
             let mut item = item;
             loop {
                 match tx.try_send(item) {
@@ -140,11 +96,15 @@ pub(super) fn input_thread(
     rx: mpsc::Receiver<InputChunk>,
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
+    active_connection: Arc<AtomicU64>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             match rx.recv_timeout(POLL) {
                 Ok(chunk) => {
+                    if chunk.connection != active_connection.load(Ordering::Acquire) {
+                        continue;
+                    }
                     if output.write_all(&chunk.bytes).is_err() {
                         if !stop.load(Ordering::Acquire) {
                             failed.store(true, Ordering::Release);
@@ -158,7 +118,8 @@ pub(super) fn input_thread(
         }
     })
 }
-pub(super) fn writer_thread(
+pub(super) fn pipe_writer_thread(
+    output: File,
     rx: mpsc::Receiver<WriteItem>,
     failed: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
@@ -166,13 +127,10 @@ pub(super) fn writer_thread(
     completion_tx: mpsc::Sender<String>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        // A cancelled buffered stdout write must not be retried by stdio cleanup.
-        let stdout = io::stdout();
-        let Ok(handle) = stdout.as_handle().try_clone_to_owned() else {
-            failed.store(true, Ordering::Release);
-            return;
+        let mut output = super::transport::PipeOutput {
+            file: output,
+            stop: stop.clone(),
         };
-        let mut output = File::from(handle);
         write_loop(&mut output, rx, failed, done, stop, completion_tx);
     })
 }
@@ -223,6 +181,7 @@ fn write_loop(
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use std::io;
     use std::time::Duration;
 
     struct BlockingFlush {

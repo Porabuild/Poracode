@@ -755,7 +755,12 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
       // Terminal lifecycle rides the feed while the leg is up: mirror
       // reset/exit into it before the desktop reducer (no-ops for ids with no
       // watchers).
-      if (event.type === "thread-reset") {
+      if (event.type === "thread-stream-generation") {
+        feed.emitRemoteTerminalGenerationBoundary(feed.managedTerminalFeedId(), event.threadId, {
+          generation: event.generation,
+          fromCursor: event.fromCursor,
+        });
+      } else if (event.type === "thread-reset" || event.type === "thread-scrollback-resync") {
         feed.emitRemoteTerminalReset(feed.managedTerminalFeedId(), event.threadId);
       } else if (event.type === "thread-exited") {
         feed.emitRemoteTerminalExited(

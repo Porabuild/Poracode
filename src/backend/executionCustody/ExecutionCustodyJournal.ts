@@ -8,6 +8,7 @@ import {
   migrateV1Schema,
   migrateV2Schema,
   migrateV3Schema,
+  migrateV4Schema,
   readAndValidateSchema,
 } from "./schema";
 
@@ -36,12 +37,20 @@ type CommitName =
   | "launch-complete"
   | "launch-reject"
   | "launch-ambiguous"
+  | "readopt-prepare"
+  | "readopt-dispatch"
+  | "readopt-ack"
+  | "readopt-complete"
+  | "readopt-fail"
+  | "readopt-ambiguous"
   | "retire-prepare"
   | "retire-dispatch"
   | "retire-ack"
   | "retire-complete"
   | "retire-ambiguous"
   | "executor-instance"
+  | "executor-binding"
+  | "controller-incarnation"
   | "execution-identity"
   | "inventory"
   | "contradiction"
@@ -82,6 +91,8 @@ export interface ExecutionOperation {
   requestDigest: string;
   rootEpoch: number | null;
   operationSeq: number | null;
+  leaseId: string | null;
+  controllerIncarnation: number | null;
   state: OperationState;
 }
 
@@ -124,6 +135,7 @@ export interface ExecutorInventoryEvidence {
     state:
       | "starting"
       | "running"
+      | "orphaned"
       | "exited"
       | "retiring"
       | "retired"
@@ -133,6 +145,8 @@ export interface ExecutorInventoryEvidence {
     creationTicks: string | null;
     jobName: string | null;
     proof: RetirementProof | null;
+    /** v3 reports the remaining lease for live executions. Older inventories omit it. */
+    remainingLeaseMs?: number | null;
   }[];
 }
 
@@ -144,6 +158,20 @@ export interface ExecutorInstanceEvidence {
   highestAdmittedOperationSeq: number;
   pid: number;
   bootId: string;
+  creationTicks?: string;
+}
+
+/** Credentials are returned only to the caller establishing the authenticated connection. */
+export interface ExecutorBinding {
+  executorInstanceId: string;
+  rootId: string;
+  pipeEndpoint: string;
+  controlKey: string;
+  highestMintedControllerIncarnation: number;
+  executorStoreId: string | null;
+  pid: number | null;
+  bootId: string | null;
+  creationTicks: string | null;
 }
 
 export interface InventoryReconciliation {
@@ -172,13 +200,47 @@ const claimSelect = `SELECT execution_generation_id AS executionGenerationId, ro
   state, desired_state AS desiredState FROM execution_claims`;
 const operationSelect = `SELECT operation_id AS operationId, execution_generation_id AS executionGenerationId,
   scope_kind AS scopeKind, scope_key AS scopeKey, kind, request_digest AS requestDigest, root_epoch AS rootEpoch,
-  operation_seq AS operationSeq, state
+  operation_seq AS operationSeq, lease_id AS leaseId, controller_incarnation AS controllerIncarnation, state
   FROM execution_operations`;
 const NOT_ADMITTED_OUTCOME = "executor-not-admitted-v1";
 const INVENTORY_NOT_ADMITTED_OUTCOME = "executor-inventory-not-admitted-v1";
 const NOT_ATTEMPTED_OUTCOME = "supervisor-not-attempted-v1";
 const EXECUTOR_RETIREMENT_OUTCOME = "executor-retirement-proof-v1";
 const INVENTORY_RETIREMENT_OUTCOME = "executor-inventory-retired-v1";
+
+/** Lease changes are valid only when a dispatched journal operation accounts for them. */
+function leaseHistory(
+  db: Database.Database,
+  witness = Number.MAX_SAFE_INTEGER,
+): Map<string, string[]> {
+  const operations = db
+    .prepare(`${operationSelect} WHERE kind IN ('launch', 're-adopt')
+      AND lease_id IS NOT NULL AND (kind = 'launch' OR state IN
+        ('dispatching', 'acknowledged', 'ambiguous', 'completed'))
+      ORDER BY operation_seq`)
+    .all() as ExecutionOperation[];
+  const histories = new Map<string, string[]>();
+  for (const operation of operations) {
+    if (operation.kind === "re-adopt" && (operation.operationSeq ?? Infinity) > witness) continue;
+    const history = histories.get(operation.executionGenerationId) ?? [];
+    history.push(operation.leaseId!);
+    histories.set(operation.executionGenerationId, history);
+  }
+  return histories;
+}
+
+function leaseAdvanced(
+  histories: Map<string, string[]>,
+  generation: string,
+  previous: string,
+  current: string,
+): boolean {
+  if (previous === current) return true;
+  const history = histories.get(generation);
+  if (!history) return false;
+  const before = history.indexOf(previous);
+  return before >= 0 && history.indexOf(current) > before;
+}
 
 function uuid(value: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value))
@@ -277,6 +339,7 @@ export class ExecutionCustodyJournal {
   private closed = false;
   private currentExecutorInstanceId: string | undefined;
   private currentExecutorOpenedEpoch: number | undefined;
+  private currentExecutorOpenedIncarnation: number | undefined;
   private currentExecutorInventoryRequired = false;
   private readonly recoveryScopes: Set<string>;
   private readonly commitListeners = new Set<(scopes: ExecutionCustodyChangedScopes) => void>();
@@ -369,6 +432,7 @@ export class ExecutionCustodyJournal {
             if (version === 1) migrateV1Schema(db);
             if (version <= 2) migrateV2Schema(db);
             if (version <= 3) migrateV3Schema(db);
+            if (version <= 4) migrateV4Schema(db);
           }
           const rootEpoch = (current?.rootEpoch ?? 0) + 1;
           if (!Number.isSafeInteger(rootEpoch))
@@ -418,6 +482,11 @@ export class ExecutionCustodyJournal {
               (SELECT execution_generation_id FROM execution_claims WHERE state = 'retired')`).run(
             now,
           );
+          // A prepared re-adoption was never sent; an interrupted dispatch may
+          // have rotated the executor lease and must be reconciled, not retried.
+          db.prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+            THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE kind = 're-adopt'
+            AND state IN ('prepared', 'dispatching', 'acknowledged')`).run(now);
           // A new authority has no live supervisor-child identity for prior
           // running or exited claims. They stay blocked pending reconciliation.
           db.prepare(`UPDATE execution_claims SET state = 'reconciling', updated_at = ?
@@ -520,6 +589,12 @@ export class ExecutionCustodyJournal {
     evidence: unknown,
     scopes: readonly { scopeKey: string; executionGenerationId: string }[],
   ): number {
+    let sanitizedEvidence = JSON.stringify(evidence) ?? "null";
+    const keys = this.db
+      .prepare(`SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
+      UNION SELECT control_key AS key FROM executor_provisions`)
+      .all() as { key: string }[];
+    for (const { key } of keys) sanitizedEvidence = sanitizedEvidence.replaceAll(key, "[redacted]");
     this.db
       .prepare(`INSERT INTO executor_contradictions
         (executor_instance_id, root_epoch, global, reason, evidence, created_at)
@@ -529,7 +604,7 @@ export class ExecutionCustodyJournal {
         this.authority.rootEpoch,
         scopes.length === 0 ? 1 : 0,
         reason,
-        JSON.stringify(evidence),
+        sanitizedEvidence,
         Date.now(),
       );
     const { id } = this.db.prepare("SELECT last_insert_rowid() AS id").get() as { id: number };
@@ -611,6 +686,7 @@ export class ExecutionCustodyJournal {
     // takeover so journals written before this check remain safe without a migration.
     const items = (JSON.parse(snapshot.evidence) as ExecutorInventoryEvidence).items;
     const claims = db.prepare(claimSelect).all() as ExecutionClaim[];
+    const histories = leaseHistory(db);
     const launches = new Map(
       (db.prepare(`${operationSelect} WHERE kind = 'launch'`).all() as ExecutionOperation[]).map(
         (operation) => [operation.executionGenerationId, operation],
@@ -636,7 +712,9 @@ export class ExecutionCustodyJournal {
           item.operationId === launch.operationId &&
           item.operationSeq === launch.operationSeq &&
           item.scopeKey === claim.scopeKey &&
-          item.leaseId === claim.leaseId &&
+          claim.leaseId !== null &&
+          (leaseAdvanced(histories, claim.executionGenerationId, item.leaseId, claim.leaseId) ||
+            leaseAdvanced(histories, claim.executionGenerationId, claim.leaseId, item.leaseId)) &&
           (claim.pid === null || item.pid === null || claim.pid === item.pid) &&
           (claim.creationTicks === null ||
             item.creationTicks === null ||
@@ -863,9 +941,106 @@ export class ExecutionCustodyJournal {
       (next) => {
         this.currentAuthority = next;
         this.currentExecutorOpenedEpoch = undefined;
+        this.currentExecutorOpenedIncarnation = undefined;
         this.currentExecutorInventoryRequired = true;
       },
     );
+  }
+
+  /** Persist provisioning before spawn; an instance's credentials cannot be replaced. */
+  recordExecutorBinding(input: {
+    executorInstanceId: string;
+    pipeEndpoint: string;
+    controlKey: string;
+  }): void {
+    const executorInstanceId = uuid(input.executorInstanceId);
+    const expectedEndpoint = `\\\\.\\pipe\\poracode-execd-${this.authority.rootId}-${executorInstanceId}`;
+    if (input.pipeEndpoint !== expectedEndpoint || !/^[0-9a-f]{64}$/u.test(input.controlKey))
+      throw new Error("Invalid executor provisioning");
+    this.commit("executor-binding", () => {
+      const instance = this.db
+        .prepare(`SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
+          FROM executor_instances WHERE executor_instance_id = ?`)
+        .get(executorInstanceId) as
+        | { rootId: string; pipeEndpoint: string | null; controlKey: string | null }
+        | undefined;
+      const existing =
+        instance ??
+        (this.db
+          .prepare(`SELECT root_id AS rootId, pipe_endpoint AS pipeEndpoint, control_key AS controlKey
+          FROM executor_provisions WHERE executor_instance_id = ?`)
+          .get(executorInstanceId) as typeof instance);
+      if (
+        existing &&
+        (existing.rootId !== this.authority.rootId ||
+          (existing.pipeEndpoint !== null && existing.pipeEndpoint !== input.pipeEndpoint) ||
+          (existing.controlKey !== null && existing.controlKey !== input.controlKey))
+      )
+        throw new Error("Executor provisioning identity conflict");
+      if (instance && instance.controlKey === null)
+        throw new Error("Executor was not provisioned before startup");
+      if (instance)
+        this.db
+          .prepare(`UPDATE executor_instances SET pipe_endpoint = ?, control_key = ?, updated_at = ?
+          WHERE executor_instance_id = ?`)
+          .run(input.pipeEndpoint, input.controlKey, Date.now(), executorInstanceId);
+      else if (!existing)
+        this.db
+          .prepare(`INSERT INTO executor_provisions
+          (executor_instance_id, root_id, pipe_endpoint, control_key) VALUES (?, ?, ?, ?)`)
+          .run(executorInstanceId, this.authority.rootId, input.pipeEndpoint, input.controlKey);
+    });
+  }
+
+  getExecutorBinding(executorInstanceId: string): ExecutorBinding | undefined {
+    this.assertCurrent();
+    const id = uuid(executorInstanceId);
+    return this.db
+      .prepare(`SELECT executor_instance_id AS executorInstanceId, root_id AS rootId,
+      pipe_endpoint AS pipeEndpoint, control_key AS controlKey,
+      highest_minted_controller_incarnation AS highestMintedControllerIncarnation,
+      executor_store_id AS executorStoreId, pid, boot_id AS bootId, process_creation_time AS creationTicks
+      FROM executor_instances WHERE executor_instance_id = ? AND root_id = ? AND pipe_endpoint IS NOT NULL AND control_key IS NOT NULL
+      UNION ALL SELECT executor_instance_id, root_id, pipe_endpoint, control_key,
+      highest_minted_controller_incarnation, NULL, NULL, NULL, NULL
+      FROM executor_provisions WHERE executor_instance_id = ? AND root_id = ?`)
+      .get(id, this.authority.rootId, id, this.authority.rootId) as ExecutorBinding | undefined;
+  }
+
+  /** Latest authenticated v3 instance is the only candidate for live reattachment. */
+  getRecoveryExecutorBinding(): ExecutorBinding | undefined {
+    this.assertCurrent();
+    const row = this.db
+      .prepare(`SELECT executor_instance_id AS id FROM executor_instances
+        WHERE root_id = ? AND pipe_endpoint IS NOT NULL AND control_key IS NOT NULL
+          AND process_creation_time IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(this.authority.rootId) as { id: string } | undefined;
+    return row ? this.getExecutorBinding(row.id) : undefined;
+  }
+
+  getAmbiguousReAdoption(executionGenerationId: string): ExecutionOperation | undefined {
+    this.assertCurrent();
+    return this.db
+      .prepare(`${operationSelect} WHERE execution_generation_id = ? AND kind = 're-adopt'
+        AND state = 'ambiguous' ORDER BY operation_seq DESC LIMIT 1`)
+      .get(uuid(executionGenerationId)) as ExecutionOperation | undefined;
+  }
+
+  /** Connection bookkeeping has no effect on a scope's recovery projection. */
+  mintControllerIncarnation(executorInstanceId: string): number {
+    const id = uuid(executorInstanceId);
+    return this.commit("controller-incarnation", () => {
+      const binding = this.getExecutorBinding(id);
+      if (!binding) throw new Error("Unknown executor provisioning");
+      const next = binding.highestMintedControllerIncarnation + 1;
+      if (!Number.isSafeInteger(next)) throw new Error("Controller incarnation exhausted");
+      const table = binding.pid === null ? "executor_provisions" : "executor_instances";
+      this.db
+        .prepare(`UPDATE ${table} SET highest_minted_controller_incarnation = ?
+        WHERE executor_instance_id = ? AND root_id = ?`)
+        .run(next, id, this.authority.rootId);
+      return next;
+    });
   }
 
   /** Register only a service-ready/opened reply authenticated to the current child. */
@@ -879,6 +1054,8 @@ export class ExecutionCustodyJournal {
     const witness = epoch(input.highestAdmittedOperationSeq);
     if (!Number.isSafeInteger(input.pid) || input.pid <= 0 || input.pid > 0xffff_ffff)
       throw new Error("Invalid executor PID");
+    if (input.creationTicks !== undefined && !/^[1-9][0-9]{0,19}$/u.test(input.creationTicks))
+      throw new Error("Invalid executor creation time");
     if (witness > 0) this.currentExecutorInventoryRequired = true;
     const contradiction = this.commit("executor-instance", () => {
       const maximum = this.db
@@ -890,9 +1067,18 @@ export class ExecutionCustodyJournal {
         .get() as { storeId: string | null; witness: number | null };
       const existing = this.db
         .prepare(`SELECT root_id AS rootId, authority_instance_id AS authorityInstanceId,
-        pid, boot_id AS bootId FROM executor_instances WHERE executor_instance_id = ?`)
+        pid, boot_id AS bootId, executor_store_id AS storeId, process_creation_time AS creationTicks,
+        control_key IS NOT NULL AS provisioned FROM executor_instances WHERE executor_instance_id = ?`)
         .get(executorInstanceId) as
-        | { rootId: string; authorityInstanceId: string; pid: number; bootId: string }
+        | {
+            rootId: string;
+            authorityInstanceId: string;
+            pid: number;
+            bootId: string;
+            storeId: string;
+            creationTicks: string | null;
+            provisioned: number;
+          }
         | undefined;
       let reason: string | undefined;
       if (this.currentExecutorInstanceId && this.currentExecutorInstanceId !== executorInstanceId)
@@ -906,9 +1092,14 @@ export class ExecutionCustodyJournal {
       else if (
         existing &&
         (existing.rootId !== this.authority.rootId ||
-          existing.authorityInstanceId !== this.authority.authorityInstanceId ||
+          (existing.authorityInstanceId !== this.authority.authorityInstanceId &&
+            (!existing.provisioned ||
+              existing.creationTicks === null ||
+              input.creationTicks !== existing.creationTicks)) ||
           existing.pid !== input.pid ||
-          existing.bootId !== bootId)
+          existing.bootId !== bootId ||
+          existing.storeId !== executorStoreId ||
+          (existing.creationTicks !== null && existing.creationTicks !== input.creationTicks))
       )
         reason = "Executor instance identity conflict";
       if (reason) {
@@ -921,20 +1112,38 @@ export class ExecutionCustodyJournal {
           this.recordContradiction(
             priorInstance.id,
             reason,
-            { phase: "service-ready", ...input },
+            {
+              phase: "service-ready",
+              rootId: input.rootId,
+              executorInstanceId,
+              executorStoreId,
+              highestAcceptedEpoch: highest,
+              highestAdmittedOperationSeq: witness,
+              pid: input.pid,
+              bootId,
+            },
             [],
           );
         return reason;
       }
       const now = Date.now();
+      const provision = this.db
+        .prepare(`SELECT pipe_endpoint AS pipeEndpoint, control_key AS controlKey,
+        highest_minted_controller_incarnation AS incarnation FROM executor_provisions
+        WHERE executor_instance_id = ? AND root_id = ?`)
+        .get(executorInstanceId, this.authority.rootId) as
+        | { pipeEndpoint: string; controlKey: string; incarnation: number }
+        | undefined;
       this.db
         .prepare(`INSERT INTO executor_instances
         (executor_instance_id, root_id, authority_instance_id, root_epoch, highest_accepted_epoch,
-         executor_store_id, highest_admitted_operation_seq, pid, boot_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(executor_instance_id) DO UPDATE SET root_epoch = excluded.root_epoch,
+         executor_store_id, highest_admitted_operation_seq, pid, boot_id, created_at, updated_at,
+         pipe_endpoint, control_key, highest_minted_controller_incarnation, process_creation_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(executor_instance_id) DO UPDATE SET root_epoch = excluded.root_epoch, authority_instance_id = excluded.authority_instance_id,
           highest_accepted_epoch = excluded.highest_accepted_epoch,
-          highest_admitted_operation_seq = excluded.highest_admitted_operation_seq, updated_at = excluded.updated_at`)
+          highest_admitted_operation_seq = excluded.highest_admitted_operation_seq, updated_at = excluded.updated_at,
+          process_creation_time = COALESCE(executor_instances.process_creation_time, excluded.process_creation_time)`)
         .run(
           executorInstanceId,
           this.authority.rootId,
@@ -947,7 +1156,15 @@ export class ExecutionCustodyJournal {
           bootId,
           now,
           now,
+          provision?.pipeEndpoint ?? null,
+          provision?.controlKey ?? null,
+          provision?.incarnation ?? 0,
+          input.creationTicks ?? null,
         );
+      if (provision)
+        this.db
+          .prepare("DELETE FROM executor_provisions WHERE executor_instance_id = ?")
+          .run(executorInstanceId);
       this.db
         .prepare(`INSERT INTO executor_instance_events (executor_instance_id, root_epoch,
         authority_instance_id, highest_accepted_epoch, executor_store_id, highest_admitted_operation_seq, created_at)
@@ -1013,6 +1230,7 @@ export class ExecutionCustodyJournal {
     rootEpoch: number;
     authorityInstanceId: string;
     executorInstanceId: string;
+    controllerIncarnation?: number;
   }): void {
     const executorInstanceId = uuid(input.executorInstanceId);
     if (
@@ -1023,6 +1241,16 @@ export class ExecutionCustodyJournal {
     )
       throw new Error("Executor epoch acknowledgement does not match the current authority");
     this.commit("executor-instance", () => {
+      if (input.controllerIncarnation !== undefined) {
+        const binding = this.getExecutorBinding(executorInstanceId);
+        if (
+          !binding ||
+          !Number.isSafeInteger(input.controllerIncarnation) ||
+          input.controllerIncarnation <= 0 ||
+          binding.highestMintedControllerIncarnation !== input.controllerIncarnation
+        )
+          throw new Error("Executor incarnation acknowledgement is stale");
+      }
       const instance = this.db
         .prepare(`SELECT highest_accepted_epoch AS highest,
         executor_store_id AS storeId, highest_admitted_operation_seq AS witness
@@ -1055,6 +1283,7 @@ export class ExecutionCustodyJournal {
         );
     });
     this.currentExecutorOpenedEpoch = input.rootEpoch;
+    this.currentExecutorOpenedIncarnation = input.controllerIncarnation;
   }
 
   /** Clear the binding only after the caller has fenced or lost the prior child. */
@@ -1064,6 +1293,7 @@ export class ExecutionCustodyJournal {
       throw new Error("Executor instance is not bound to this authority");
     this.currentExecutorInstanceId = undefined;
     this.currentExecutorOpenedEpoch = undefined;
+    this.currentExecutorOpenedIncarnation = undefined;
     this.currentExecutorInventoryRequired = false;
   }
 
@@ -1163,6 +1393,7 @@ export class ExecutionCustodyJournal {
         ![
           "starting",
           "running",
+          "orphaned",
           "exited",
           "retiring",
           "retired",
@@ -1179,6 +1410,11 @@ export class ExecutionCustodyJournal {
             item.jobName.length === 0 ||
             item.jobName.length > 512 ||
             item.jobName.includes("\0"))) ||
+        (item.remainingLeaseMs !== undefined &&
+          item.remainingLeaseMs !== null &&
+          (!Number.isSafeInteger(item.remainingLeaseMs) || item.remainingLeaseMs < 0)) ||
+        (item.state === "orphaned" &&
+          (item.pid === null || item.creationTicks === null || item.remainingLeaseMs == null)) ||
         (item.proof !== null &&
           (typeof item.proof !== "object" ||
             typeof item.proof.executorConfirmed !== "boolean" ||
@@ -1197,6 +1433,7 @@ export class ExecutionCustodyJournal {
         pid: item.pid,
         creationTicks: item.creationTicks,
         jobName: item.jobName,
+        ...(item.remainingLeaseMs !== undefined ? { remainingLeaseMs: item.remainingLeaseMs } : {}),
         proof: item.proof && {
           executorConfirmed: item.proof.executorConfirmed,
           kernelEmpty: item.proof.kernelEmpty,
@@ -1205,6 +1442,13 @@ export class ExecutionCustodyJournal {
         },
       };
     });
+    const inventoryText = JSON.stringify(items);
+    const keys = this.db
+      .prepare(`SELECT control_key AS key FROM executor_instances WHERE control_key IS NOT NULL
+      UNION SELECT control_key AS key FROM executor_provisions`)
+      .all() as { key: string }[];
+    if (keys.some(({ key }) => inventoryText.includes(key)))
+      throw new Error("Invalid executor inventory evidence");
     this.currentExecutorInventoryRequired = true;
     const reconciliation = this.commit(
       "inventory",
@@ -1262,6 +1506,19 @@ export class ExecutionCustodyJournal {
         const knownLaunches = this.db
           .prepare(`${operationSelect} WHERE kind = 'launch'`)
           .all() as ExecutionOperation[];
+        const readoptions = this.db
+          .prepare(`${operationSelect} WHERE kind = 're-adopt' AND operation_seq IS NOT NULL`)
+          .all() as ExecutionOperation[];
+        const storeInstances = new Set(
+          (
+            this.db
+              .prepare(
+                "SELECT executor_instance_id AS id FROM executor_instances WHERE root_id = ? AND executor_store_id = ?",
+              )
+              .all(rootId, executorStoreId) as { id: string }[]
+          ).map(({ id }) => id),
+        );
+        const histories = leaseHistory(this.db, witness);
         const launchesByGeneration = new Map(
           knownLaunches.map((launch) => [launch.executionGenerationId, launch]),
         );
@@ -1361,7 +1618,7 @@ export class ExecutionCustodyJournal {
             old.executionGenerationId !== item.executionGenerationId ||
             old.operationId !== item.operationId ||
             old.scopeKey !== item.scopeKey ||
-            old.leaseId !== item.leaseId ||
+            !leaseAdvanced(histories, old.executionGenerationId, old.leaseId, item.leaseId) ||
             (old.pid !== null && old.pid !== item.pid) ||
             (old.creationTicks !== null && old.creationTicks !== item.creationTicks) ||
             (old.jobName !== null && old.jobName !== item.jobName) ||
@@ -1459,7 +1716,13 @@ export class ExecutionCustodyJournal {
               item.operationId !== launch.operationId ||
               (launch.operationSeq !== null && item.operationSeq !== launch.operationSeq) ||
               item.scopeKey !== claim.scopeKey ||
-              (claim.leaseId !== null && item.leaseId !== claim.leaseId) ||
+              (claim.leaseId !== null &&
+                !leaseAdvanced(
+                  histories,
+                  claim.executionGenerationId,
+                  claim.leaseId,
+                  item.leaseId,
+                )) ||
               (claim.pid !== null && item.pid !== null && item.pid !== claim.pid) ||
               (claim.creationTicks !== null &&
                 item.creationTicks !== null &&
@@ -1478,10 +1741,41 @@ export class ExecutionCustodyJournal {
             }
           }
         }
+        // The v3 inventory keeps one row per launch; re-adoption advances the
+        // same witness without creating another inventory row. An ambiguous
+        // operation is covered only when the exact execution is still present
+        // with either its previous or its journaled replacement lease.
+        const readoptionSequences = readoptions.flatMap((operation) => {
+          if (operation.operationSeq === null || operation.operationSeq > witness) return [];
+          const claim = knownGenerations.get(operation.executionGenerationId);
+          if (!claim?.executorInstanceId || !storeInstances.has(claim.executorInstanceId))
+            return [];
+          if (operation.state === "completed" || operation.state === "failed")
+            return [operation.operationSeq];
+          const item = generations.get(operation.executionGenerationId);
+          const launch = launchesByGeneration.get(operation.executionGenerationId);
+          if (
+            !item ||
+            !launch ||
+            claim.pid === null ||
+            claim.creationTicks === null ||
+            claim.jobName === null ||
+            item.operationId !== launch.operationId ||
+            item.operationSeq !== launch.operationSeq ||
+            item.scopeKey !== claim.scopeKey ||
+            item.pid !== claim.pid ||
+            item.creationTicks !== claim.creationTicks ||
+            item.jobName !== claim.jobName ||
+            (item.leaseId !== claim.leaseId && item.leaseId !== operation.leaseId)
+          )
+            return [];
+          return [operation.operationSeq];
+        });
         const coveredSequences = [
           ...bySequence.keys(),
           ...provenRejectedOperationSeqs,
           ...nonExecutorOperationSeqs,
+          ...readoptionSequences,
         ].sort((a, b) => a - b);
         if (
           coveredSequences.length !== witness ||
@@ -1774,7 +2068,7 @@ export class ExecutionCustodyJournal {
                 old.operationId !== item.operationId ||
                 old.operationSeq !== item.operationSeq ||
                 old.scopeKey !== item.scopeKey ||
-                old.leaseId !== item.leaseId ||
+                !leaseAdvanced(histories, old.executionGenerationId, old.leaseId, item.leaseId) ||
                 (old.pid !== null && old.pid !== item.pid) ||
                 (old.creationTicks !== null && old.creationTicks !== item.creationTicks) ||
                 (old.jobName !== null && old.jobName !== item.jobName),
@@ -2026,7 +2320,11 @@ export class ExecutionCustodyJournal {
           ? claim.state === "prepared" &&
             claim.desiredState === "run" &&
             !this.isScopeQuarantined(claim.scopeKey)
-          : claim.state === "retiring" && claim.desiredState === "retire"),
+          : operation.kind === "re-adopt"
+            ? claim.state === "reconciling" &&
+              claim.desiredState === "run" &&
+              !this.isScopeQuarantined(claim.scopeKey)
+            : claim.state === "retiring" && claim.desiredState === "retire"),
     };
   }
 
@@ -2056,7 +2354,7 @@ export class ExecutionCustodyJournal {
           existing.scopeKey !== input.launch.threadId ||
           existing.requestDigest !== digest ||
           (requestedGeneration && requestedGeneration !== existing.executionGenerationId) ||
-          (requestedLease && requestedLease !== entry.claim.leaseId)
+          (requestedLease && requestedLease !== existing.leaseId)
         )
           throw new Error("Execution operation identity conflict");
         return entry;
@@ -2074,9 +2372,9 @@ export class ExecutionCustodyJournal {
         VALUES (?, ?, 'controlled-windows-terminal', ?, ?, 1, ?, 'prepared', 'run', ?, ?)`)
         .run(generation, this.authority.rootId, input.launch.threadId, digest, leaseId, now, now);
       this.db
-        .prepare(`INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, state, created_at, updated_at)
-        VALUES (?, ?, 'controlled-windows-terminal', ?, 'launch', ?, 'prepared', ?, ?)`)
-        .run(operationId, generation, input.launch.threadId, digest, now, now);
+        .prepare(`INSERT INTO execution_operations (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest, lease_id, state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, 'launch', ?, ?, 'prepared', ?, ?)`)
+        .run(operationId, generation, input.launch.threadId, digest, leaseId, now, now);
       return this.entry(operationId);
     });
   }
@@ -2118,13 +2416,19 @@ export class ExecutionCustodyJournal {
         const instanceId = uuid(executorInstanceId);
         const instance = this.db
           .prepare(`SELECT highest_accepted_epoch AS highest,
-          highest_admitted_operation_seq AS witness FROM executor_instances
+          highest_admitted_operation_seq AS witness,
+          highest_minted_controller_incarnation AS incarnation,
+          control_key IS NOT NULL AS provisioned FROM executor_instances
           WHERE executor_instance_id = ?`)
-          .get(instanceId) as { highest: number; witness: number } | undefined;
+          .get(instanceId) as
+          | { highest: number; witness: number; incarnation: number; provisioned: number }
+          | undefined;
         if (
           instanceId !== this.currentExecutorInstanceId ||
           instance?.highest !== this.authority.rootEpoch ||
           this.currentExecutorOpenedEpoch !== this.authority.rootEpoch ||
+          (instance.provisioned === 1 &&
+            this.currentExecutorOpenedIncarnation !== instance.incarnation) ||
           entry.claim.executionGenerationId !== entry.operation.operationId
         )
           throw new Error("Executor has not accepted the current authority");
@@ -2209,6 +2513,355 @@ export class ExecutionCustodyJournal {
     });
   }
 
+  /** The request is hashed, never persisted; the replacement lease stays pending until confirmation. */
+  prepareReAdoption(input: {
+    operationId: string;
+    executionGenerationId: string;
+    scopeKey: string;
+    launchDigest: string;
+    executorInstanceId: string;
+    executorStoreId: string;
+    leaseId: string;
+    controllerIncarnation: number;
+    request: object;
+  }): JournalEntry {
+    const operationId = uuid(input.operationId);
+    const executionGenerationId = uuid(input.executionGenerationId);
+    const executorInstanceId = uuid(input.executorInstanceId);
+    const executorStoreId = uuid(input.executorStoreId);
+    const leaseId = uuid(input.leaseId);
+    if (!Number.isSafeInteger(input.controllerIncarnation) || input.controllerIncarnation <= 0)
+      throw new Error("Invalid controller incarnation");
+    const digest = controlledLaunchDigest({
+      kind: "re-adopt",
+      rootId: this.authority.rootId,
+      executionGenerationId,
+      scopeKey: input.scopeKey,
+      launchDigest: input.launchDigest,
+      executorInstanceId,
+      executorStoreId,
+      leaseId,
+      controllerIncarnation: input.controllerIncarnation,
+      request: input.request,
+    });
+    return this.commit("readopt-prepare", () => {
+      const existing = this.getOperation(operationId);
+      if (existing) {
+        if (
+          existing.kind !== "re-adopt" ||
+          existing.executionGenerationId !== executionGenerationId ||
+          existing.scopeKey !== input.scopeKey ||
+          existing.requestDigest !== digest ||
+          existing.leaseId !== leaseId ||
+          existing.controllerIncarnation !== input.controllerIncarnation
+        )
+          throw new Error("Execution operation identity conflict");
+        return this.entry(operationId);
+      }
+      const claim = this.getClaim(executionGenerationId);
+      const binding = this.getExecutorBinding(executorInstanceId);
+      if (
+        !claim ||
+        claim.state !== "reconciling" ||
+        claim.desiredState !== "run" ||
+        claim.scopeKey !== input.scopeKey ||
+        claim.launchDigest !== input.launchDigest ||
+        claim.executorInstanceId !== executorInstanceId ||
+        claim.leaseId === null ||
+        claim.pid === null ||
+        claim.creationTicks === null ||
+        claim.jobName === null ||
+        !binding ||
+        binding.executorStoreId !== executorStoreId ||
+        binding.pid === null ||
+        binding.creationTicks === null ||
+        binding.highestMintedControllerIncarnation !== input.controllerIncarnation
+      )
+        throw new Error("Re-adoption does not match the reconciling claim");
+      if (this.isScopeQuarantined(claim.scopeKey))
+        throw new Error("Execution scope has quarantined executor evidence");
+      if (
+        this.db
+          .prepare(`SELECT 1 FROM execution_claims WHERE lease_id = ? UNION ALL
+        SELECT 1 FROM execution_operations WHERE lease_id = ? LIMIT 1`)
+          .get(leaseId, leaseId)
+      )
+        throw new Error("Re-adoption lease is not fresh");
+      if (
+        this.db
+          .prepare(`SELECT 1 FROM execution_operations WHERE execution_generation_id = ?
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged', 'ambiguous')`)
+          .get(executionGenerationId)
+      )
+        throw new Error("Re-adoption already requires reconciliation");
+      const now = Date.now();
+      this.db
+        .prepare(`INSERT INTO execution_operations
+        (operation_id, execution_generation_id, scope_kind, scope_key, kind, request_digest,
+         root_epoch, lease_id, controller_incarnation, state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', ?, 're-adopt', ?, ?, ?, ?, 'prepared', ?, ?)`)
+        .run(
+          operationId,
+          executionGenerationId,
+          claim.scopeKey,
+          digest,
+          this.authority.rootEpoch,
+          leaseId,
+          input.controllerIncarnation,
+          now,
+          now,
+        );
+      return this.entry(operationId);
+    });
+  }
+
+  markReAdoptionDispatching(operationId: string): JournalEntry {
+    return this.commit("readopt-dispatch", () => {
+      const entry = this.entry(operationId);
+      const binding =
+        entry.claim.executorInstanceId && this.getExecutorBinding(entry.claim.executorInstanceId);
+      if (
+        entry.operation.kind !== "re-adopt" ||
+        !entry.canDispatch ||
+        entry.operation.rootEpoch !== this.authority.rootEpoch ||
+        entry.claim.executorInstanceId !== this.currentExecutorInstanceId ||
+        this.currentExecutorOpenedEpoch !== this.authority.rootEpoch ||
+        this.currentExecutorInventoryRequired ||
+        this.currentExecutorOpenedIncarnation !== entry.operation.controllerIncarnation ||
+        !binding ||
+        binding.highestMintedControllerIncarnation !== entry.operation.controllerIncarnation
+      )
+        throw new Error("Re-adoption cannot be dispatched");
+      const current = this.db
+        .prepare("SELECT highest_assigned AS value FROM execution_sequence WHERE id = 1")
+        .get() as { value: number };
+      const operationSeq = current.value + 1;
+      if (!Number.isSafeInteger(operationSeq))
+        throw new Error("Execution operation sequence exhausted");
+      this.db
+        .prepare("UPDATE execution_sequence SET highest_assigned = ? WHERE id = 1")
+        .run(operationSeq);
+      this.db
+        .prepare("UPDATE execution_operations SET operation_seq = ? WHERE operation_id = ?")
+        .run(operationSeq, entry.operation.operationId);
+      this.setOperation(entry.operation.operationId, "dispatching");
+      return this.entry(operationId);
+    });
+  }
+
+  acknowledgeReAdoption(operationId: string): JournalEntry {
+    return this.commit("readopt-ack", () => {
+      const entry = this.entry(operationId);
+      if (
+        entry.operation.kind !== "re-adopt" ||
+        !["dispatching", "acknowledged", "completed"].includes(entry.operation.state)
+      )
+        throw new Error("Re-adoption cannot be acknowledged");
+      if (entry.operation.state === "dispatching")
+        this.setOperation(entry.operation.operationId, "acknowledged");
+      return this.entry(operationId);
+    });
+  }
+
+  /** A caller authenticates the executor's readopted reply and its commit-time checks. */
+  completeReAdoption(
+    operationId: string,
+    evidence: {
+      rootId: string;
+      rootEpoch: number;
+      authorityInstanceId: string;
+      executorInstanceId: string;
+      executorStoreId: string;
+      executionGenerationId: string;
+      operationSeq: number;
+      leaseId: string;
+      controllerIncarnation: number;
+      pid: number;
+      creationTicks: string;
+      jobName: string;
+      executorConfirmed: true;
+      wasOrphaned: true;
+      leaseUnexpiredAtCommit: true;
+    },
+  ): JournalEntry {
+    return this.commit(
+      "readopt-complete",
+      () => {
+        const entry = this.entry(operationId);
+        const binding = this.getExecutorBinding(evidence.executorInstanceId);
+        if (entry.operation.kind !== "re-adopt") throw new Error("Expected re-adoption operation");
+        if (entry.operation.state === "completed") return entry;
+        if (
+          !["dispatching", "acknowledged", "ambiguous"].includes(entry.operation.state) ||
+          entry.claim.state !== "reconciling" ||
+          entry.claim.desiredState !== "run" ||
+          this.isScopeQuarantined(entry.claim.scopeKey) ||
+          evidence.executorConfirmed !== true ||
+          evidence.wasOrphaned !== true ||
+          evidence.leaseUnexpiredAtCommit !== true ||
+          uuid(evidence.rootId) !== this.authority.rootId ||
+          evidence.rootEpoch !== this.authority.rootEpoch ||
+          uuid(evidence.authorityInstanceId) !== this.authority.authorityInstanceId ||
+          uuid(evidence.executorInstanceId) !== this.currentExecutorInstanceId ||
+          entry.claim.executorInstanceId !== uuid(evidence.executorInstanceId) ||
+          !binding ||
+          binding.executorStoreId !== uuid(evidence.executorStoreId) ||
+          binding.highestMintedControllerIncarnation !== evidence.controllerIncarnation ||
+          entry.operation.controllerIncarnation !== evidence.controllerIncarnation ||
+          entry.operation.rootEpoch !== this.authority.rootEpoch ||
+          this.currentExecutorOpenedEpoch !== this.authority.rootEpoch ||
+          this.currentExecutorOpenedIncarnation !== evidence.controllerIncarnation ||
+          this.currentExecutorInventoryRequired ||
+          entry.operation.operationSeq !== evidence.operationSeq ||
+          entry.operation.leaseId !== uuid(evidence.leaseId) ||
+          entry.claim.executionGenerationId !== uuid(evidence.executionGenerationId) ||
+          entry.claim.pid !== evidence.pid ||
+          entry.claim.creationTicks !== evidence.creationTicks ||
+          entry.claim.jobName !== evidence.jobName
+        )
+          throw new Error("Re-adoption outcome does not match the dispatched claim");
+        this.db
+          .prepare(`UPDATE execution_claims SET lease_id = ?, state = 'running', desired_state = 'run',
+        updated_at = ? WHERE execution_generation_id = ?`)
+          .run(entry.operation.leaseId, Date.now(), entry.claim.executionGenerationId);
+        this.setOperation(entry.operation.operationId, "completed");
+        this.db
+          .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+        updated_at = ? WHERE executor_instance_id = ?`)
+          .run(entry.operation.operationSeq, Date.now(), entry.claim.executorInstanceId);
+        return this.entry(operationId);
+      },
+      undefined,
+      (entry) => {
+        if (entry.claim.state === "running") this.recoveryScopes.delete(entry.claim.scopeKey);
+      },
+    );
+  }
+
+  rejectReAdoptionBeforeEffect(operationId: string): JournalEntry {
+    return this.commit("readopt-fail", () => {
+      const entry = this.entry(operationId);
+      if (entry.operation.kind !== "re-adopt") throw new Error("Expected re-adoption operation");
+      if (entry.operation.state === "rejected") return entry;
+      if (entry.operation.state !== "prepared" || entry.claim.state !== "reconciling")
+        throw new Error("Re-adoption may already have taken effect");
+      this.setOperation(entry.operation.operationId, "rejected");
+      return this.entry(operationId);
+    });
+  }
+
+  markReAdoptionAmbiguous(operationId: string): JournalEntry {
+    return this.commit("readopt-ambiguous", () => {
+      const entry = this.entry(operationId);
+      if (entry.operation.kind !== "re-adopt") throw new Error("Expected re-adoption operation");
+      if (entry.operation.state === "ambiguous") return entry;
+      if (
+        !["dispatching", "acknowledged"].includes(entry.operation.state) ||
+        entry.claim.state !== "reconciling"
+      )
+        throw new Error("Re-adoption cannot become ambiguous");
+      this.setOperation(entry.operation.operationId, "ambiguous");
+      return this.entry(operationId);
+    });
+  }
+
+  /** Only authenticated proof of no effect can resolve a dispatched failure. */
+  failReAdoption(
+    operationId: string,
+    evidence: ExecutorOperationIdentity & { noEffect: true },
+  ): JournalEntry {
+    return this.commit("readopt-fail", () => {
+      const entry = this.entry(operationId);
+      const binding = this.getExecutorBinding(evidence.executorInstanceId);
+      if (entry.operation.kind !== "re-adopt") throw new Error("Expected re-adoption operation");
+      if (entry.operation.state === "failed") return entry;
+      if (
+        !["dispatching", "acknowledged", "ambiguous"].includes(entry.operation.state) ||
+        entry.claim.state !== "reconciling" ||
+        evidence.noEffect !== true ||
+        uuid(evidence.executorInstanceId) !== this.currentExecutorInstanceId ||
+        this.currentExecutorOpenedEpoch !== this.authority.rootEpoch ||
+        !binding ||
+        binding.highestMintedControllerIncarnation !== this.currentExecutorOpenedIncarnation ||
+        entry.claim.executorInstanceId !== uuid(evidence.executorInstanceId) ||
+        entry.operation.operationSeq !== evidence.operationSeq ||
+        entry.operation.leaseId !== uuid(evidence.leaseId)
+      )
+        throw new Error("Re-adoption failure lacks exact no-effect evidence");
+      this.setOperation(entry.operation.operationId, "failed");
+      return this.entry(operationId);
+    });
+  }
+
+  /** Reconcile an earlier rotation without treating it as a new live connection. */
+  resolveAmbiguousReAdoption(
+    operationId: string,
+    evidence: {
+      rootId: string;
+      rootEpoch: number;
+      authorityInstanceId: string;
+      executorInstanceId: string;
+      executorStoreId: string;
+      executionGenerationId: string;
+      operationSeq: number;
+      leaseId: string;
+      controllerIncarnation: number;
+      pid: number;
+      creationTicks: string;
+      jobName: string;
+      rotationApplied: boolean;
+      executorConfirmed: true;
+    },
+  ): JournalEntry {
+    return this.commit("readopt-complete", () => {
+      const entry = this.entry(operationId);
+      const binding = this.getExecutorBinding(evidence.executorInstanceId);
+      if (
+        entry.operation.kind !== "re-adopt" ||
+        entry.operation.state !== "ambiguous" ||
+        (entry.claim.state !== "reconciling" &&
+          !(entry.claim.state === "retiring" && entry.claim.desiredState === "retire")) ||
+        this.isScopeQuarantined(entry.claim.scopeKey) ||
+        evidence.executorConfirmed !== true ||
+        typeof evidence.rotationApplied !== "boolean" ||
+        uuid(evidence.rootId) !== this.authority.rootId ||
+        evidence.rootEpoch !== this.authority.rootEpoch ||
+        uuid(evidence.authorityInstanceId) !== this.authority.authorityInstanceId ||
+        uuid(evidence.executorInstanceId) !== this.currentExecutorInstanceId ||
+        entry.claim.executorInstanceId !== uuid(evidence.executorInstanceId) ||
+        !binding ||
+        binding.executorStoreId !== uuid(evidence.executorStoreId) ||
+        binding.highestMintedControllerIncarnation !== evidence.controllerIncarnation ||
+        this.currentExecutorOpenedEpoch !== this.authority.rootEpoch ||
+        this.currentExecutorOpenedIncarnation !== evidence.controllerIncarnation ||
+        this.currentExecutorInventoryRequired ||
+        entry.operation.operationSeq !== evidence.operationSeq ||
+        entry.operation.leaseId !== uuid(evidence.leaseId) ||
+        entry.claim.executionGenerationId !== uuid(evidence.executionGenerationId) ||
+        entry.claim.pid !== evidence.pid ||
+        entry.claim.creationTicks !== evidence.creationTicks ||
+        entry.claim.jobName !== evidence.jobName
+      )
+        throw new Error("Re-adoption reconciliation does not match the dispatched claim");
+      if (evidence.rotationApplied)
+        this.db
+          .prepare(
+            "UPDATE execution_claims SET lease_id = ?, updated_at = ? WHERE execution_generation_id = ?",
+          )
+          .run(entry.operation.leaseId, Date.now(), entry.claim.executionGenerationId);
+      if (evidence.rotationApplied)
+        this.db
+          .prepare(`UPDATE executor_instances SET highest_admitted_operation_seq = MAX(highest_admitted_operation_seq, ?),
+          updated_at = ? WHERE executor_instance_id = ?`)
+          .run(entry.operation.operationSeq, Date.now(), entry.claim.executorInstanceId);
+      this.setOperation(
+        entry.operation.operationId,
+        evidence.rotationApplied ? "completed" : "failed",
+      );
+      return this.entry(operationId);
+    });
+  }
+
   prepareRetirement(executionOperationId: string): JournalEntry {
     const launchId = uuid(executionOperationId);
     const operationId = retirementOperationId(launchId);
@@ -2228,6 +2881,11 @@ export class ExecutionCustodyJournal {
         throw new Error("Execution cannot be retired automatically");
       if (launch.claim.state === "reconciling") this.recoveryScopes.add(launch.claim.scopeKey);
       const now = Date.now();
+      this.db
+        .prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+        THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE execution_generation_id = ?
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`)
+        .run(now, launch.claim.executionGenerationId);
       const digest = controlledLaunchDigest({
         kind: "retire",
         launchId,
@@ -2509,6 +3167,11 @@ export class ExecutionCustodyJournal {
       if (retirement && ["dispatching", "acknowledged"].includes(retirement.state)) {
         this.setOperation(retirement.operationId, "ambiguous");
       }
+      this.db
+        .prepare(`UPDATE execution_operations SET state = CASE WHEN state = 'prepared'
+        THEN 'rejected' ELSE 'ambiguous' END, updated_at = ? WHERE execution_generation_id = ?
+        AND kind = 're-adopt' AND state IN ('prepared', 'dispatching', 'acknowledged')`)
+        .run(Date.now(), launch.claim.executionGenerationId);
       if (["dispatching", "running", "exit_observed", "retiring"].includes(launch.claim.state)) {
         this.setClaim(launch.claim.executionGenerationId, "reconciling", launch.claim.desiredState);
       }

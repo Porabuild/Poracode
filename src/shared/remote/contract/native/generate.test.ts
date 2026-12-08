@@ -130,7 +130,7 @@ describe("remote v3 native binding generator", () => {
         formatVersion: 5,
         protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
         bindingFormatVersion: 2,
-        generatorVersion: 8,
+        generatorVersion: 9,
         outputHash,
         // Optional readonly workspace-grant fields change generated bindings
         // without advertising mutation support or changing wire versions.
@@ -209,6 +209,8 @@ describe("remote v3 native binding generator", () => {
         // Optional terminal-width metadata (ready columnChanges, cursorSync
         // terminalColumns, baseline-chunk terminalColumns) keeps wire
         // versions and moves the source hash while re-chunking both shards.
+        // Terminal generation boundary metadata on cursor-sync types adds one
+        // structural type and moves both authority hashes without re-chunking.
         // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
         // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
         // add one read procedure, two roots, five structural types, and one Kotlin shard.
@@ -221,8 +223,11 @@ describe("remote v3 native binding generator", () => {
         // Protocol 16 raises the crew maxima (roles 6->64, role parallel 4->32, saved crews
         // 24->500), which the generated validators compile in; both hashes move and the
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
-        sourceHash: "sha256:c4ce06f1aeec4cc1c1fb6a4f2815fd9e620c14ed26e761ad1beb0438c5058522",
-        manifestHash: "sha256:345aa53bbe389e9c52bc41b947f1acd51b2f645131332d0fb3ca342a317c4652",
+        // Protocol 17 requires terminal generation boundaries in snapshots and
+        // live events: the cursor contract gains one structural type, both hashes
+        // move, and exact-match pairing keeps v16 peers off re-adopted streams.
+        sourceHash: "sha256:81dd95343b099bc24bc597873219d75547e6869ff18510b1d1bbf8c907c0f52e",
+        manifestHash: "sha256:2884e70ffda82bf8263253be7d1cecb3384b5f9cbcfa8f0de29799b4bb2c11c0",
         counts: {
           routes: 131,
           procedures: 195,
@@ -232,7 +237,7 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
           schemaRoots: 630,
-          structuralTypes: 1658,
+          structuralTypes: 1659,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.

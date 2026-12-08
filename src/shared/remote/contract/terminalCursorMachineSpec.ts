@@ -24,7 +24,7 @@
  */
 
 export const TERMINAL_CURSOR_MACHINE_ID = "terminalCursor" as const;
-export const TERMINAL_CURSOR_MACHINE_SPEC_VERSION = 1 as const;
+export const TERMINAL_CURSOR_MACHINE_SPEC_VERSION = 2 as const;
 
 /** Frame kinds carried by the cursor-sync stream. */
 export const TERMINAL_CURSOR_FRAME_KINDS = ["baseline", "output"] as const;

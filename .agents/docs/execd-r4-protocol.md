@@ -74,16 +74,22 @@ confused about what was signed:
    protected by the client verifying every value against the transcript HMAC
    in step 3.
 2. The client answers with one `connect` line containing the fields above
-   plus `clientProof`. The canonical transcript is the exact UTF-8 bytes of
-   `execd-v3\0` followed by, each terminated by a single NUL byte: endpoint
-   name, root ID, executor instance ID, executor store ID, protocol version
-   as decimal ASCII, root epoch as decimal ASCII, authority instance ID,
-   incarnation as decimal ASCII, server nonce hex, client nonce hex. No JSON,
-   whitespace, or re-orderable encoding is ever signed.
+   plus `clientProof`. The transcript binds the exact received wire bytes of
+   the `server-challenge` line (without its trailing newline) - never
+   re-serialized JSON, so no cross-language canonicalization can diverge.
+   The transcript is `execd-v3` NUL, then the exact challenge bytes NUL,
+   then each of these terminated by a single NUL byte: endpoint name, root
+   ID, root epoch as decimal ASCII, authority instance ID, incarnation as
+   decimal ASCII, client nonce hex. The challenge bytes already carry the
+   executor instance ID, store ID, protocol version, server nonce, and all
+   boot evidence, so every server claim is authenticated byte-exactly.
+   Connect-frame scalars are restricted alphabets (UUID, hex, decimal
+   ASCII), so their encoding is unambiguous. No JSON is ever signed.
 3. `clientProof` is HMAC-SHA256(key, transcript). The server verifies it,
    then answers `connect-accept` carrying `serverProof` = HMAC-SHA256(key,
-   transcript `0x01` byte appended). A rejection is one `connect-reject` line
-   with a sanitized reason; after sending it the server closes the connection.
+   transcript with a single `0x01` byte appended). A rejection is one
+   `connect-reject` line with a sanitized reason; after sending it the
+   server closes the connection.
 4. All later frames on the connection are plain newline-delimited JSON as in
    v2, carrying root identity, strict execution identity, and the negotiated
    incarnation implicit in the connection itself — per-frame HMACs are
@@ -187,6 +193,35 @@ with a stale lease, stale incarnation, or replayed sequence is rejected or
 silently discarded per frame with no process effect and no impact on other
 executions. Service-fatal handling remains only for authentication and
 handshake failures, where the peer itself is unproven.
+
+## Resync boundary contract correction
+
+The first integration embedded an English warning and erase-screen control
+bytes directly in the terminal byte stream, and reused the ordinary transport
+recovery event. That is wrong on three counts: host-injected user-facing text
+cannot be localized, native terminal parsers treat the erase sequence as
+deleting rendered history, and clients cannot distinguish an R4 generation
+boundary from ordinary transport recovery. The binding correction:
+
+1. The host never injects banner text or erase/reset control bytes into
+   terminal output. Output frames carry only bytes the process actually
+   produced.
+2. The generation boundary is typed, not in-band: every output event and
+   every replay snapshot carries the stream generation ID, and a generation
+   change is itself a boundary signal for ordering and replay. Because a
+   silent execution produces no frames, the host additionally emits one
+   explicit re-adoption boundary event carrying the new generation ID at
+   re-adoption time; this event is distinct from ordinary transport
+   recovery and is what clients use for the UX reset. The host stream
+   contract version is audited and bumped per versioning.md with
+   pre-upgrade regression tests.
+3. On detecting a generation change, every client: preserves scrollback as
+   history, resets only live screen state, inserts its own locally composed
+   localized boundary banner outside the byte stream, discards pending
+   typeahead, then renders the replayed ring of the new generation followed
+   by live output. Snapshots opening mid-generation render identically.
+4. Native input fields are cleared on generation change; queued writes stay
+   fenced to their original generation as already implemented on Android.
 
 ## What R4 does not do
 

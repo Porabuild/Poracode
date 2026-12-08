@@ -1,5 +1,6 @@
 import type { RemoteTerminalWatchBaselineChunk, RemoteTerminalWatchResultReady } from "./protocol";
 import { TerminalColumnHistory, knownTerminalColumns } from "../terminalColumnHistory";
+import type { TerminalGenerationBoundary } from "../contracts/thread";
 import {
   CLIENT_UNAVAILABLE_RETRYABLE,
   TerminalWatchSession,
@@ -44,6 +45,7 @@ interface BaselineAssembly {
   units: number;
   /** Bounded per-chunk widths over the assembled range; empty markers add none. */
   readonly history: TerminalColumnHistory;
+  readonly generationBoundaries: TerminalGenerationBoundary[];
 }
 
 export const TERMINAL_FEED_V2_CHUNK_BYTES = 4096;
@@ -101,6 +103,7 @@ export class TerminalWatchSessionV2 extends TerminalWatchSession {
         parts: chunk.data === "" ? [] : [chunk.data],
         units: chunk.data.length,
         history: new TerminalColumnHistory(),
+        generationBoundaries: [],
       };
     } else if (
       chunk.chunkIndex !== assembly.expectedIndex ||
@@ -131,6 +134,7 @@ export class TerminalWatchSessionV2 extends TerminalWatchSession {
         this.assembly?.history.record(chunk.fromCursor, chunk.toCursor, columns);
       }
     }
+    this.assembly?.generationBoundaries.push(...(chunk.generationBoundaries ?? []));
 
     this.sendAck(watchId, chunk.toCursor);
 
@@ -176,6 +180,18 @@ export class TerminalWatchSessionV2 extends TerminalWatchSession {
       done.history.snapshot(done.fromCursor, done.toCursor),
     );
     const columnChanges = geometry.snapshot(fromCursor, done.toCursor);
+    const generationBoundaries = [
+      ...(retained?.generationBoundaries ?? []),
+      ...done.generationBoundaries,
+    ].filter(
+      (boundary, index, all) =>
+        boundary.fromCursor >= fromCursor &&
+        boundary.fromCursor <= done.toCursor &&
+        all.findIndex(
+          (other) =>
+            other.fromCursor === boundary.fromCursor && other.generation === boundary.generation,
+        ) === index,
+    );
     const ready: RemoteTerminalWatchResultReady = {
       status: "ready",
       generation: done.generation,
@@ -185,6 +201,7 @@ export class TerminalWatchSessionV2 extends TerminalWatchSession {
       processState: chunk.processState,
       terminalSize: chunk.terminalSize,
       ...(columnChanges.some((change) => change.columns !== null) ? { columnChanges } : {}),
+      ...(generationBoundaries.length ? { generationBoundaries } : {}),
     };
     this.handleResult(watchId, ready);
   }

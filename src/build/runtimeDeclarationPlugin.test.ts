@@ -194,8 +194,8 @@ it("declares execd inputs and checks its resource and source provenance", async 
     join(nativeRoot, "manifest.json"),
     JSON.stringify({
       formatVersion: 1,
-      protocolVersion: 2,
-      helperVersion: "0.2.0",
+      protocolVersion: 3,
+      helperVersion: "0.3.0",
       sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
       targets: {
         "win32-x64": {

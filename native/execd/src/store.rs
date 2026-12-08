@@ -2,6 +2,7 @@
 use crate::protocol::{Authority, Execution, MAX_FRAME_BYTES, MAX_SAFE_INTEGER, is_uuid};
 use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
@@ -10,6 +11,8 @@ use uuid::Uuid;
 
 // Unreleased v3 stores do not contain durable refusal or saturation evidence.
 const SCHEMA_VERSION: i64 = 4;
+// V5 adds the accepted controller incarnation and re-adoption operation witness.
+const READOPTION_SCHEMA_VERSION: i64 = 5;
 const APPLICATION_ID: i64 = 0x5045_5844;
 // Never prune rows while they are absence evidence. Admission also checks the
 // serialized inventory size because the protocol has no paging in this slice.
@@ -58,6 +61,9 @@ pub struct Store {
     root_id: String,
     pub store_id: String,
     pub highest_epoch: u64,
+    pub highest_incarnation: u64,
+    incarnation_instance: Option<String>,
+    readoption_enabled: bool,
     pub authority: Option<String>,
     pub highest_seq: u64,
     pub saturated: bool,
@@ -76,12 +82,23 @@ pub struct Record {
     pub proof: bool,
 }
 
+pub struct Readoption<'a> {
+    pub authority: &'a Authority,
+    pub operation: &'a str,
+    pub sequence: u64,
+    pub generation: &'a str,
+    pub old_lease: &'a str,
+    pub new_lease: &'a str,
+    pub stream: &'a str,
+}
+
 impl Record {
     fn inventory(&self) -> Value {
         json!({"operationId":self.execution.operation_id, "operationSeq":self.execution.operation_seq,
             "executionGenerationId":self.execution.generation_id, "leaseId":self.execution.lease_id,
             "scopeKey":self.scope, "state":self.state, "pid":self.pid,
             "creationTicks":self.creation, "jobName":self.job,
+            "remainingLeaseMs":null,
             "proof":if self.proof { Some(json!({"executorConfirmed":true,"kernelEmpty":true,
                 "resourcesJoined":true,"launchEffectsFenced":true})) } else { None }})
     }
@@ -131,6 +148,9 @@ impl Store {
                 || i64::from(u32::from_be_bytes(
                     header[60..64].try_into().map_err(|_| ())?,
                 )) != SCHEMA_VERSION
+                    && i64::from(u32::from_be_bytes(
+                        header[60..64].try_into().map_err(|_| ())?,
+                    )) != READOPTION_SCHEMA_VERSION
                 || i64::from(u32::from_be_bytes(
                     header[68..72].try_into().map_err(|_| ())?,
                 )) != APPLICATION_ID
@@ -203,7 +223,10 @@ impl Store {
         let integrity: String = db
             .pragma_query_value(None, "integrity_check", |r| r.get(0))
             .map_err(|_| ())?;
-        if app != APPLICATION_ID || version != SCHEMA_VERSION || integrity != "ok" {
+        if app != APPLICATION_ID
+            || !matches!(version, SCHEMA_VERSION | READOPTION_SCHEMA_VERSION)
+            || integrity != "ok"
+        {
             return Err(StoreOpenError::Invalid);
         }
         let (stored_root, store_id, highest_epoch, authority, highest_seq, admitted_count, saturated): (
@@ -224,6 +247,30 @@ impl Store {
         let (count, max_seq, max_epoch): (i64, i64, i64) = db.query_row(
             "SELECT COUNT(*),COALESCE(MAX(operation_seq),0),COALESCE(MAX(claim_epoch),0) FROM executions", [],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| ())?;
+        let (highest_incarnation, incarnation_instance, readoption_count, readoption_max): (
+            i64,
+            Option<String>,
+            i64,
+            i64,
+        ) = if version == READOPTION_SCHEMA_VERSION {
+            let (incarnation, incarnation_instance, count): (i64, Option<String>, i64) = db.query_row(
+                    "SELECT highest_incarnation,incarnation_instance,readoption_count FROM state WHERE id=1", [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).map_err(|_| ())?;
+            let (actual_count, max): (i64, i64) = db
+                .query_row(
+                    "SELECT COUNT(*),COALESCE(MAX(operation_seq),0) FROM readoptions",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| ())?;
+            if count != actual_count {
+                return Err(StoreOpenError::Invalid);
+            }
+            (incarnation, incarnation_instance, count, max)
+        } else {
+            (0, None, 0, 0)
+        };
         if stored_root != root
             || !is_uuid(&store_id)
             || highest_epoch < 0
@@ -234,17 +281,38 @@ impl Store {
             || authority.as_ref().is_some_and(|s| !is_uuid(s))
             || count > MAX_RECORDS
             || count != admitted_count
-            || max_seq != highest_seq
+            || max_seq.max(readoption_max) != highest_seq
             || max_epoch > highest_epoch
+            || highest_incarnation < 0
+            || highest_incarnation as u64 > MAX_SAFE_INTEGER
+            || incarnation_instance.as_ref().is_some_and(|id| !is_uuid(id))
+            || (highest_incarnation > 0 && incarnation_instance.is_none())
+            || readoption_count < 0
+            || (highest_epoch == 0 && highest_incarnation != 0)
             || !matches!(saturated, 0 | 1)
         {
             return Err(StoreOpenError::Invalid);
+        }
+        if let Some(id) = &incarnation_instance {
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM instances WHERE id=?1)",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| ())?;
+            if !exists {
+                return Err(StoreOpenError::Invalid);
+            }
         }
         let store = Self {
             db,
             root_id: root.to_owned(),
             store_id,
             highest_epoch: highest_epoch as u64,
+            highest_incarnation: highest_incarnation as u64,
+            incarnation_instance,
+            readoption_enabled: version == READOPTION_SCHEMA_VERSION,
             authority,
             highest_seq: highest_seq as u64,
             saturated: saturated == 1,
@@ -252,6 +320,9 @@ impl Store {
         };
         // Reading every record also validates identities and proof/state invariants.
         store.records()?;
+        if version == READOPTION_SCHEMA_VERSION {
+            store.validate_readoptions()?;
+        }
         store
             .db
             .execute(
@@ -315,6 +386,200 @@ impl Store {
                 && self.authority.as_deref() == Some(authority.instance.as_str()))
     }
 
+    /// Migrate the durable v2 evidence without invalidating existing records.
+    pub fn enable_readoption(&mut self) -> Result<(), ()> {
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| ())?;
+        if version == READOPTION_SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version != SCHEMA_VERSION {
+            return Err(());
+        }
+        let tx = self.db.transaction().map_err(|_| ())?;
+        tx.execute_batch("ALTER TABLE state ADD COLUMN highest_incarnation INTEGER NOT NULL DEFAULT 0 CHECK(highest_incarnation>=0);
+            ALTER TABLE state ADD COLUMN incarnation_instance TEXT;
+            ALTER TABLE state ADD COLUMN readoption_count INTEGER NOT NULL DEFAULT 0 CHECK(readoption_count>=0);
+            CREATE TABLE readoptions(operation_id TEXT COLLATE NOCASE PRIMARY KEY,
+              operation_seq INTEGER NOT NULL UNIQUE CHECK(operation_seq>0),
+              generation_id TEXT COLLATE NOCASE NOT NULL, old_lease_id TEXT COLLATE NOCASE NOT NULL,
+              new_lease_id TEXT COLLATE NOCASE NOT NULL UNIQUE, stream_id TEXT COLLATE NOCASE NOT NULL,
+              claim_epoch INTEGER NOT NULL CHECK(claim_epoch>0));
+            PRAGMA user_version=5;").map_err(|_| ())?;
+        tx.commit().map_err(|_| ())?;
+        self.readoption_enabled = true;
+        Ok(())
+    }
+
+    pub fn bind_incarnation_instance(&mut self, instance: &str) -> Result<(), ()> {
+        if !is_uuid(instance) {
+            return Err(());
+        }
+        let exists: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM instances WHERE id=?1)",
+                params![instance],
+                |r| r.get(0),
+            )
+            .map_err(|_| ())?;
+        if !exists {
+            return Err(());
+        }
+        if self.incarnation_instance.as_deref() != Some(instance) {
+            self.db
+                .execute(
+                    "UPDATE state SET incarnation_instance=?1,highest_incarnation=0 WHERE id=1",
+                    params![instance],
+                )
+                .map_err(|_| ())?;
+            self.incarnation_instance = Some(instance.to_owned());
+            self.highest_incarnation = 0;
+        }
+        Ok(())
+    }
+
+    pub fn open_incarnation(&mut self, authority: &Authority, incarnation: u64) -> Result<(), ()> {
+        if self.incarnation_instance.is_none()
+            || incarnation == 0
+            || incarnation > MAX_SAFE_INTEGER
+            || !self.accepts_offer(authority)
+            || (authority.epoch == self.highest_epoch && incarnation <= self.highest_incarnation)
+        {
+            return Err(());
+        }
+        self.db
+            .execute(
+                "UPDATE state SET highest_epoch=?1,authority=?2,highest_incarnation=?3 WHERE id=1",
+                params![authority.epoch, authority.instance, incarnation],
+            )
+            .map_err(|_| ())?;
+        self.highest_epoch = authority.epoch;
+        self.authority = Some(authority.instance.clone());
+        self.highest_incarnation = incarnation;
+        Ok(())
+    }
+
+    fn validate_readoptions(&self) -> Result<(), ()> {
+        let records = self.records()?;
+        let mut operations: HashSet<String> = records
+            .iter()
+            .map(|r| r.execution.operation_id.to_ascii_lowercase())
+            .collect();
+        let mut sequences: HashSet<u64> =
+            records.iter().map(|r| r.execution.operation_seq).collect();
+        let mut new_leases = HashSet::new();
+        let mut latest = HashMap::<String, String>::new();
+        let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch FROM readoptions ORDER BY operation_seq").map_err(|_| ())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, u64>(6)?,
+                ))
+            })
+            .map_err(|_| ())?;
+        for row in rows {
+            let (operation, seq, generation, old, new, stream, claim_epoch) =
+                row.map_err(|_| ())?;
+            let record = records
+                .iter()
+                .find(|r| r.execution.generation_id.eq_ignore_ascii_case(&generation))
+                .ok_or(())?;
+            let key = generation.to_ascii_lowercase();
+            if !is_uuid(&operation)
+                || !is_uuid(&generation)
+                || !is_uuid(&old)
+                || !is_uuid(&new)
+                || !is_uuid(&stream)
+                || old.eq_ignore_ascii_case(&new)
+                || seq <= record.execution.operation_seq
+                || seq > self.highest_seq
+                || claim_epoch == 0
+                || claim_epoch > self.highest_epoch
+                || !operations.insert(operation.to_ascii_lowercase())
+                || !sequences.insert(seq)
+                || !new_leases.insert(new.to_ascii_lowercase())
+                || latest
+                    .get(&key)
+                    .is_some_and(|previous| !previous.eq_ignore_ascii_case(&old))
+            {
+                return Err(());
+            }
+            latest.insert(key, new);
+        }
+        for record in records {
+            if latest
+                .get(&record.execution.generation_id.to_ascii_lowercase())
+                .is_some_and(|lease| !lease.eq_ignore_ascii_case(&record.execution.lease_id))
+            {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record_readoption(
+        &mut self,
+        request: Readoption<'_>,
+        validate_commit: impl FnOnce() -> bool,
+    ) -> Result<(), ()> {
+        let Readoption {
+            authority,
+            operation,
+            sequence,
+            generation,
+            old_lease,
+            new_lease,
+            stream,
+        } = request;
+        if authority.epoch != self.highest_epoch
+            || self.authority.as_deref() != Some(authority.instance.as_str())
+            || !is_uuid(operation)
+            || !is_uuid(generation)
+            || !is_uuid(old_lease)
+            || !is_uuid(new_lease)
+            || !is_uuid(stream)
+            || old_lease.eq_ignore_ascii_case(new_lease)
+            || sequence <= self.highest_seq
+            || sequence > MAX_SAFE_INTEGER
+        {
+            return Err(());
+        }
+        let tx = self.db.transaction().map_err(|_| ())?;
+        let occupied: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM executions WHERE operation_id=?1 COLLATE NOCASE OR lease_id=?2 COLLATE NOCASE) OR EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 COLLATE NOCASE OR old_lease_id=?2 COLLATE NOCASE OR new_lease_id=?2 COLLATE NOCASE)",
+            params![operation, new_lease], |r| r.get(0)).map_err(|_| ())?;
+        if occupied {
+            return Err(());
+        }
+        let changed = tx.execute("UPDATE executions SET lease_id=?3,updated_at=unixepoch() WHERE generation_id=?1 COLLATE NOCASE AND lease_id=?2 COLLATE NOCASE AND state='running'",
+            params![generation, old_lease, new_lease]).map_err(|_| ())?;
+        if changed != 1 {
+            return Err(());
+        }
+        tx.execute("INSERT INTO readoptions(operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![operation, sequence, generation, old_lease, new_lease, stream, authority.epoch]).map_err(|_| ())?;
+        tx.execute(
+            "UPDATE state SET highest_seq=?1,readoption_count=readoption_count+1 WHERE id=1",
+            params![sequence],
+        )
+        .map_err(|_| ())?;
+        if !validate_commit() {
+            return Err(());
+        }
+        tx.commit().map_err(|_| ())?;
+        self.highest_seq = sequence;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn open_epoch(&mut self, authority: &Authority) -> Result<(), ()> {
         if !self.accepts_offer(authority) {
             return Err(());
@@ -416,6 +681,15 @@ impl Store {
         {
             return Err(());
         }
+        if self.readoption_enabled {
+            let reused: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 COLLATE NOCASE OR old_lease_id=?2 COLLATE NOCASE OR new_lease_id=?2 COLLATE NOCASE)",
+                params![execution.operation_id, execution.lease_id], |r| r.get(0),
+            ).map_err(|_| ())?;
+            if reused {
+                return Err(());
+            }
+        }
         if !self.has_capacity(execution, scope, job)? {
             return Ok(false);
         }
@@ -469,6 +743,7 @@ impl Store {
                         operation_seq: r.get(1)?,
                         generation_id: r.get(2)?,
                         lease_id: r.get(3)?,
+                        stream_id: String::new(),
                     },
                     scope: r.get(4)?,
                     state: r.get(5)?,
@@ -571,6 +846,7 @@ mod tests {
             operation_seq: seq,
             generation_id: id,
             lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
         }
     }
     fn job(e: &Execution) -> String {
@@ -712,7 +988,7 @@ mod tests {
             if future {
                 store
                     .db
-                    .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                    .pragma_update(None, "user_version", READOPTION_SCHEMA_VERSION + 1)
                     .unwrap();
             } else {
                 store
@@ -813,7 +1089,7 @@ mod tests {
             file.write_all(&version.to_be_bytes()).unwrap();
             file.flush().unwrap();
         };
-        set_version((SCHEMA_VERSION + 1) as u32);
+        set_version((READOPTION_SCHEMA_VERSION + 1) as u32);
         let future = fs::read(&path).unwrap();
         assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
         assert_eq!(fs::read(&path).unwrap(), future);
@@ -971,5 +1247,102 @@ mod tests {
         assert!(store.refuse(&owner, &e, "scope", &job(&e), 80, 24).is_err());
         assert_eq!(store.highest_seq, 0);
         assert!(store.records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn v4_migrates_without_losing_evidence_and_fences_incarnations() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let e = execution(1);
+        store.admit(&owner, &e, "scope", &job(&e), 80, 24).unwrap();
+        store.started(&e.generation_id, 42, "123456").unwrap();
+        drop(store);
+
+        let controller_instance = Uuid::new_v4().to_string();
+        let mut store = open(&dir.0, ROOT, false, &controller_instance, BOOT).unwrap();
+        store.enable_readoption().unwrap();
+        store
+            .bind_incarnation_instance(&controller_instance)
+            .unwrap();
+        assert!(store.open_incarnation(&owner, 5).is_ok());
+        assert!(store.open_incarnation(&owner, 5).is_err());
+        let new_lease = Uuid::new_v4().to_string();
+        let readoption = Uuid::new_v4().to_string();
+        let stream = Uuid::new_v4().to_string();
+        assert!(
+            store
+                .record_readoption(
+                    Readoption {
+                        authority: &owner,
+                        operation: &readoption,
+                        sequence: 2,
+                        generation: &e.generation_id,
+                        old_lease: &e.lease_id,
+                        new_lease: &new_lease,
+                        stream: &stream,
+                    },
+                    || false,
+                )
+                .is_err()
+        );
+        assert_eq!(store.highest_seq, 1);
+        assert_eq!(
+            store.inventory().unwrap()["items"][0]["leaseId"],
+            e.lease_id
+        );
+        store
+            .record_readoption(
+                Readoption {
+                    authority: &owner,
+                    operation: &readoption,
+                    sequence: 2,
+                    generation: &e.generation_id,
+                    old_lease: &e.lease_id,
+                    new_lease: &new_lease,
+                    stream: &stream,
+                },
+                || true,
+            )
+            .unwrap();
+        assert!(
+            store
+                .record_readoption(
+                    Readoption {
+                        authority: &owner,
+                        operation: &Uuid::new_v4().to_string(),
+                        sequence: 3,
+                        generation: &e.generation_id,
+                        old_lease: &e.lease_id,
+                        new_lease: &Uuid::new_v4().to_string(),
+                        stream: &Uuid::new_v4().to_string()
+                    },
+                    || true
+                )
+                .is_err()
+        );
+        drop(store);
+
+        let replacement_instance = Uuid::new_v4().to_string();
+        let mut reopened = open(&dir.0, ROOT, false, &replacement_instance, BOOT).unwrap();
+        assert_eq!(reopened.highest_epoch, 1);
+        assert_eq!(reopened.highest_incarnation, 5);
+        assert_eq!(reopened.highest_seq, 2);
+        let item = &reopened.inventory().unwrap()["items"][0];
+        assert_eq!(item["operationId"], e.operation_id);
+        assert_eq!(item["operationSeq"], 1);
+        assert_eq!(item["leaseId"], new_lease);
+        assert_eq!(item["pid"], 42);
+        assert!(reopened.open_incarnation(&owner, 5).is_err());
+        assert!(reopened.open_incarnation(&owner, 6).is_ok());
+        reopened
+            .bind_incarnation_instance(&replacement_instance)
+            .unwrap();
+        assert_eq!(reopened.highest_incarnation, 0);
+        assert!(reopened.open_incarnation(&owner, 1).is_ok());
     }
 }

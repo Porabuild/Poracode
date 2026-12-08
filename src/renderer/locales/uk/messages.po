@@ -19751,6 +19751,10 @@ msgstr "Оболонка панелі термінала"
 msgid "Terminal position"
 msgstr "Розташування термінала"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Термінал повторно підключено; частина виводу могла бути втрачена."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

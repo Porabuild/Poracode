@@ -4,7 +4,12 @@ import {
   TerminalColumnHistory,
   type TerminalColumnChange,
 } from "@/shared/terminalColumnHistory";
-import { dbAppendThreadTerminalOutput, dbClearThreadTerminalScrollback } from "@/host/db";
+import {
+  dbAppendThreadTerminalOutput,
+  dbClearThreadTerminalScrollback,
+  dbMarkThreadTerminalGeneration,
+} from "@/host/db";
+import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
 import { runRuntimeControlWrite } from "@/host/db/runtimePersistenceRuntime";
 
 const FLUSH_INTERVAL_MS = 250;
@@ -43,6 +48,7 @@ export interface TerminalScrollbackPersistenceOptions {
     columnChanges?: TerminalColumnChange[],
   ): void;
   clear?(threadId: string): void;
+  markBoundary?(threadId: string, boundary: TerminalGenerationBoundary): void;
   flushIntervalMs?: number;
   /**
    * PTY bytes are rebuildable, so an overflow after a failed write drops the
@@ -67,9 +73,11 @@ export interface TerminalScrollbackPersistenceOptions {
  */
 export class TerminalScrollbackPersistence {
   private readonly pending = new Map<string, PendingOutput>();
+  private readonly pendingBoundaries = new Map<string, TerminalGenerationBoundary[]>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly append: NonNullable<TerminalScrollbackPersistenceOptions["append"]>;
   private readonly clear: NonNullable<TerminalScrollbackPersistenceOptions["clear"]>;
+  private readonly markBoundary: NonNullable<TerminalScrollbackPersistenceOptions["markBoundary"]>;
   private readonly flushIntervalMs: number;
   private readonly maxPendingBytes: number;
   private readonly maxPendingBytesPerThread: number;
@@ -80,6 +88,7 @@ export class TerminalScrollbackPersistence {
   constructor(options: TerminalScrollbackPersistenceOptions = {}) {
     this.append = options.append ?? dbAppendThreadTerminalOutput;
     this.clear = options.clear ?? dbClearThreadTerminalScrollback;
+    this.markBoundary = options.markBoundary ?? dbMarkThreadTerminalGeneration;
     this.flushIntervalMs = options.flushIntervalMs ?? FLUSH_INTERVAL_MS;
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
     this.maxPendingBytesPerThread =
@@ -88,6 +97,14 @@ export class TerminalScrollbackPersistence {
   }
 
   handle(event: SupervisorEvent): void {
+    if (event.type === "thread-stream-generation") {
+      this.flushThread(event.threadId);
+      const boundaries = this.pendingBoundaries.get(event.threadId) ?? [];
+      boundaries.push({ fromCursor: event.fromCursor, generation: event.generation });
+      this.pendingBoundaries.set(event.threadId, boundaries);
+      this.flushBoundaries(event.threadId);
+      return;
+    }
     if (event.type === "thread-output") {
       if (event.threadId.startsWith("shell:")) return;
       this.appendPending(
@@ -101,6 +118,7 @@ export class TerminalScrollbackPersistence {
     }
     if (event.type === "thread-reset") {
       this.dropPending(event.threadId);
+      this.pendingBoundaries.delete(event.threadId);
       runRuntimeControlWrite(() => this.clear(event.threadId), event.threadId);
       return;
     }
@@ -111,6 +129,7 @@ export class TerminalScrollbackPersistence {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     for (const threadId of [...this.pending.keys()]) this.flushThread(threadId);
+    for (const threadId of [...this.pendingBoundaries.keys()]) this.flushBoundaries(threadId);
   }
 
   /** Pending bytes retained for retry (diagnostics/tests). */
@@ -130,44 +149,37 @@ export class TerminalScrollbackPersistence {
     terminalColumns: number | undefined,
   ): void {
     const eventFromCursor = outputLength - data.length;
-    const existing = this.pending.get(threadId);
-    if (existing) {
-      // Never coalesce across terminal generations — a restart must not splice
-      // old instance bytes onto a new cursor space (matches SupervisorIpcSender).
-      if (existing.terminalInstanceId !== terminalInstanceId) {
-        this.flushThread(threadId);
-        // A failed flush reinserted the old batch. The new generation
-        // supersedes it just like a reset; remove its accounting before replace.
+    let existing = this.pending.get(threadId);
+    if (existing && existing.terminalInstanceId !== terminalInstanceId) {
+      this.flushThread(threadId);
+      existing = this.pending.get(threadId);
+      if (existing && eventFromCursor !== existing.outputLength) {
         this.dropPending(threadId);
-        this.insertPending(
-          threadId,
-          data,
-          outputLength,
-          terminalInstanceId,
+        existing = undefined;
+      } else if (existing) {
+        existing.terminalInstanceId = terminalInstanceId;
+      }
+    }
+    if (existing) {
+      if (eventFromCursor !== existing.outputLength) {
+        existing.geometryContiguous = false;
+      }
+      if (existing.geometryContiguous) {
+        this.recordPendingColumns(
+          existing,
           eventFromCursor,
+          outputLength,
+          data.length,
           terminalColumns,
         );
-      } else {
-        if (eventFromCursor !== existing.outputLength) {
-          existing.geometryContiguous = false;
-        }
-        if (existing.geometryContiguous) {
-          this.recordPendingColumns(
-            existing,
-            eventFromCursor,
-            outputLength,
-            data.length,
-            terminalColumns,
-          );
-        }
-        const previousBytes = existing.bytes;
-        existing.data += data;
-        existing.outputLength = outputLength;
-        // A surrogate pair can cross output chunks: encoding the halves
-        // separately overcounts the combined batch and leaves phantom bytes.
-        existing.bytes = Buffer.byteLength(existing.data, "utf8");
-        this.pendingBytes += existing.bytes - previousBytes;
       }
+      const previousBytes = existing.bytes;
+      existing.data += data;
+      existing.outputLength = outputLength;
+      // A surrogate pair can cross output chunks: encoding the halves
+      // separately overcounts the combined batch and leaves phantom bytes.
+      existing.bytes = Buffer.byteLength(existing.data, "utf8");
+      this.pendingBytes += existing.bytes - previousBytes;
     } else {
       this.insertPending(
         threadId,
@@ -274,7 +286,8 @@ export class TerminalScrollbackPersistence {
       threadId,
     );
     if (result.ok) {
-      if (this.pending.size === 0 && this.timer) {
+      this.flushBoundaries(threadId);
+      if (this.pending.size === 0 && this.pendingBoundaries.size === 0 && this.timer) {
         clearTimeout(this.timer);
         this.timer = undefined;
       }
@@ -290,6 +303,22 @@ export class TerminalScrollbackPersistence {
     this.pending.set(threadId, output);
     this.pendingBytes += bytes;
     this.scheduleFlush(RETRY_BACKOFF_MS);
+  }
+
+  private flushBoundaries(threadId: string): void {
+    if (this.pending.has(threadId)) return;
+    const boundaries = this.pendingBoundaries.get(threadId);
+    if (!boundaries) return;
+    while (boundaries.length) {
+      const boundary = boundaries[0]!;
+      const result = runRuntimeControlWrite(() => this.markBoundary(threadId, boundary), threadId);
+      if (!result.ok) {
+        this.scheduleFlush(RETRY_BACKOFF_MS);
+        return;
+      }
+      boundaries.shift();
+    }
+    this.pendingBoundaries.delete(threadId);
   }
 
   private enforceGlobalCap(): void {

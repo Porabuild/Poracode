@@ -2,29 +2,30 @@
 mod execution;
 mod input;
 mod pty;
+mod retention;
+mod security;
+mod transport;
 mod workers;
 
-use crate::protocol::{
-    Action, Authority, CAPABILITIES, Execution, Identity, MAX_FRAME_BYTES, Request,
-};
-use crate::store::{Store, StoreOpenError};
+use crate::protocol::{Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, v3};
+use crate::store::{Readoption, Store, StoreOpenError};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use execution::{Controller, Event, EventKind};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use transport::{Evidence, PipeEvent, TransportState};
 use uuid::Uuid;
-use workers::{Control, WriteItem, cancel, control_thread, join_finished, writer_thread};
+use workers::{Control, WriteItem, cancel, join_finished, pipe_writer_thread};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(5);
 const MAX_DEFERRED_ACTIONS: usize = 4096;
 const MAX_DEFERRED_REFUSALS: usize = 4096;
-// Existing v2 peers treat this as a generic launch error and remain fail-closed.
 const NOT_ADMITTED_DETAIL: &str = "terminal launch not admitted";
 
 fn merge(mut base: Value, other: Value) -> Value {
@@ -96,6 +97,37 @@ fn same_execution(a: &Execution, b: &Execution) -> bool {
         && a.generation_id.eq_ignore_ascii_case(&b.generation_id)
         && a.lease_id.eq_ignore_ascii_case(&b.lease_id)
 }
+fn same_launch(a: &Execution, b: &Execution) -> bool {
+    a.operation_seq == b.operation_seq
+        && a.operation_id.eq_ignore_ascii_case(&b.operation_id)
+        && a.generation_id.eq_ignore_ascii_case(&b.generation_id)
+}
+fn same_live(a: &Execution, b: &Execution) -> bool {
+    same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
+}
+fn reject_control(
+    pending: &mut VecDeque<WriteItem>,
+    identity: &Identity,
+    execution: &Execution,
+) -> Result<(), ()> {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "executor: stale execution control rejected"
+    );
+    if pending.len() >= 16 {
+        return Ok(());
+    }
+    queue(
+        pending,
+        identity,
+        "error",
+        merge(
+            execution.fields(),
+            json!({"code":"control","detail":"stale execution control"}),
+        ),
+    )
+}
 fn overlaps(a: &Execution, b: &Execution) -> bool {
     a.operation_seq == b.operation_seq
         || a.operation_id.eq_ignore_ascii_case(&b.operation_id)
@@ -108,11 +140,78 @@ struct DeferredStart {
     input_bytes: usize,
     canceled: bool,
 }
+struct Replay {
+    execution: Execution,
+    output: retention::RetainedOutput,
+}
+
+fn orphan(
+    controllers: &mut HashMap<String, Controller>,
+    budget: &Arc<Mutex<retention::RetentionBudget>>,
+    replays: &mut VecDeque<Replay>,
+) {
+    for replay in replays.drain(..) {
+        budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(&replay.output);
+    }
+    for controller in controllers.values_mut() {
+        controller.paused.store(false, Ordering::Release);
+        if !controller.orphaned && controller.finished.is_none() {
+            let mut state = controller
+                .retention
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !state.orphaned {
+                let disconnect = controller.output_cursor.load(Ordering::Acquire);
+                state.retained = Some(
+                    budget
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .claim(disconnect),
+                );
+                state.orphaned = true;
+            }
+            controller.orphaned = true;
+        }
+    }
+}
+
+fn inventory(store: &Store, controllers: &HashMap<String, Controller>) -> Result<Value, ()> {
+    let mut inventory = store.inventory()?;
+    let items = inventory["items"].as_array_mut().ok_or(())?;
+    for item in items {
+        let Some(id) = item["executionGenerationId"].as_str() else {
+            return Err(());
+        };
+        if let Some(controller) = controllers.get(&id.to_ascii_lowercase()) {
+            let remaining = controller
+                .lease_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            item["remainingLeaseMs"] =
+                json!(remaining.min(u128::from(crate::protocol::MAX_SAFE_INTEGER)) as u64);
+            if controller.orphaned
+                && controller
+                    .retention
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retained
+                    .is_some()
+                && item["state"] == "running"
+            {
+                item["state"] = json!("orphaned");
+            }
+        }
+    }
+    Ok(inventory)
+}
 fn classify(store: &Store, local_unresolved: &HashSet<String>) -> Result<(), ()> {
     let deadline = Instant::now() + DRAIN_LIMIT;
     for record in store.records()? {
         if matches!(record.state.as_str(), "retired" | "not-admitted")
-            || local_unresolved.contains(&record.execution.generation_id)
+            || local_unresolved.contains(&record.execution.generation_id.to_ascii_lowercase())
         {
             continue;
         }
@@ -151,29 +250,36 @@ fn finish_execution(
             false,
             Some("retirement unconfirmed"),
         )?;
-        queue(
-            pending,
-            identity,
-            "error",
-            merge(
-                execution.fields(),
-                json!({"code":"retirement","detail":"retirement unconfirmed"}),
-            ),
-        )?;
+        if !ending {
+            queue(
+                pending,
+                identity,
+                "error",
+                merge(
+                    execution.fields(),
+                    json!({"code":"retirement","detail":"retirement unconfirmed"}),
+                ),
+            )?;
+        }
     }
     Ok(())
 }
 
-pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
-    let instance = Uuid::new_v4().to_string();
+pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
+    let instance = provisioning.executor_instance_id.clone();
+    let Ok(identity) = Identity::new(provisioning.root_id.clone()) else {
+        return false;
+    };
     let boot = Uuid::new_v4().to_string();
+    let Ok(creation) = pty::service_creation_time() else {
+        return false;
+    };
     let initialize = || -> Result<Store, StoreOpenError> {
-        let creation = pty::service_creation_time()?;
         let session = pty::session_identity()?;
         let store = Store::open(
             &path,
             &identity.root_id,
-            create,
+            provisioning.create,
             &instance,
             &boot,
             (std::process::id(), &creation),
@@ -200,33 +306,66 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             return false;
         }
     };
-    let control_stop = Arc::new(AtomicBool::new(false));
-    let writer_failed = Arc::new(AtomicBool::new(false));
-    let writer_done = Arc::new(AtomicBool::new(false));
-    let writer_stop = Arc::new(AtomicBool::new(false));
-    let (control_tx, control_rx) = mpsc::sync_channel(8);
-    let mut control = Some(control_thread(
-        identity.clone(),
-        control_tx,
-        control_stop.clone(),
-    ));
-    let (write_tx, write_rx) = mpsc::sync_channel(8);
-    let (completion_tx, completion_rx) = mpsc::channel();
-    let mut writer = Some(writer_thread(
-        write_rx,
-        writer_failed.clone(),
-        writer_done.clone(),
-        writer_stop.clone(),
-        completion_tx,
-    ));
+    if store.enable_readoption().is_err() || store.bind_incarnation_instance(&instance).is_err() {
+        return false;
+    }
+    let Ok(security) = security::PipeSecurity::new() else {
+        return false;
+    };
+    let Ok(first_pipe) = security.create(&provisioning.endpoint, true) else {
+        return false;
+    };
+    let active_connection = Arc::new(AtomicU64::new(0));
+    let evidence = Arc::new(Mutex::new(Evidence {
+        store_id: store.store_id.clone(),
+        boot_id: boot.clone(),
+        creation_ticks: creation.clone(),
+        highest_epoch: store.highest_epoch,
+        highest_incarnation: store.highest_incarnation,
+        authority: store.authority.clone(),
+        highest_seq: store.highest_seq,
+    }));
+    let provisioning = Arc::new(provisioning);
+    let authorization_gate = Arc::new(Mutex::new(()));
+    let output_fence = Arc::new(Mutex::new(()));
+    let listener_stop = Arc::new(AtomicBool::new(false));
+    let (pipe_tx, pipe_rx) = mpsc::sync_channel(64);
+    let transport = TransportState {
+        provisioning: provisioning.clone(),
+        evidence: evidence.clone(),
+        handshakes: Arc::new(Mutex::new(security::Handshakes::default())),
+        active: active_connection.clone(),
+        authorization_gate: authorization_gate.clone(),
+        output_fence: output_fence.clone(),
+        stopping: listener_stop.clone(),
+        events: pipe_tx,
+    };
+    let mut listener = Some(transport::listen(security, first_pipe, transport));
+    let mut writer_failed = Arc::new(AtomicBool::new(false));
+    let mut writer_done = Arc::new(AtomicBool::new(false));
+    let mut writer_stop = Arc::new(AtomicBool::new(false));
+    let mut write_tx = None;
+    let (_, mut completion_rx) = mpsc::channel::<String>();
+    let mut writer = None;
     let (events_tx, events_rx) = mpsc::sync_channel::<Event>(16);
     let mut pending = VecDeque::new();
-    if queue(&mut pending, &identity, "service-ready", json!({"executorVersion":env!("CARGO_PKG_VERSION"),
-        "protocolVersion":2,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),
+    let ready = identity.frame("service-ready", json!({"executorVersion":env!("CARGO_PKG_VERSION"),
+        "protocolVersion":3,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
         "bootId":boot,"executorInstanceId":instance,"executorStoreId":store.store_id,
         "highestAcceptedEpoch":store.highest_epoch,"highestAdmittedOperationSeq":store.highest_seq,
-        "capabilities":CAPABILITIES})).is_err() { return false; }
+        "capabilities":v3::CAPABILITIES}));
+    {
+        use std::io::Write;
+        if writeln!(std::io::stdout().lock(), "{ready}").is_err() {
+            return false;
+        }
+    }
     let mut controllers = HashMap::<String, Controller>::new();
+    let mut current_connection = None;
+    let mut offered_incarnation = 0;
+    let mut incoming = VecDeque::<Control>::new();
+    let retention_budget = Arc::new(Mutex::new(retention::RetentionBudget::default()));
+    let mut replays = VecDeque::<Replay>::new();
     let mut deferred_starts = VecDeque::<DeferredStart>::new();
     let mut deferred_refusals = VecDeque::<(Execution, &'static str)>::new();
     let mut ready_actions = VecDeque::new();
@@ -246,8 +385,142 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
     let mut finished_writing = false;
 
     loop {
+        if !ending && listener.as_ref().is_some_and(|thread| thread.is_finished()) {
+            ending = true;
+            fatal = true;
+            active = None;
+            stop_all(&controllers);
+            deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+        }
+        if current_connection.is_some_and(|id| active_connection.load(Ordering::Acquire) != id) {
+            orphan(&mut controllers, &retention_budget, &mut replays);
+            current_connection = None;
+            active = None;
+            offered = None;
+            barrier_sent = false;
+            pending.clear();
+            incoming.clear();
+            deferred_starts.clear();
+            deferred_refusals.clear();
+            ready_actions.clear();
+            held_control = None;
+            forced_starts = 0;
+            pending_completions.clear();
+            writer_stop.store(true, Ordering::Release);
+            if let Some(thread) = &writer {
+                cancel(thread);
+            }
+            write_tx = None;
+            writer = None;
+            abort_writer = false;
+            deadline = None;
+        }
+        for _ in 0..16 {
+            if incoming.len() >= 16 {
+                break;
+            }
+            let Ok(event) = pipe_rx.try_recv() else {
+                break;
+            };
+            match event {
+                PipeEvent::Connected {
+                    id,
+                    authority,
+                    incarnation,
+                    output,
+                } if active_connection.load(Ordering::Acquire) == id => {
+                    current_connection = Some(id);
+                    offered = Some(authority);
+                    offered_incarnation = incarnation;
+                    barrier_sent = false;
+                    let (tx, rx) = mpsc::sync_channel(8);
+                    write_tx = Some(tx);
+                    let (completion_tx, rx_completions) = mpsc::channel();
+                    completion_rx = rx_completions;
+                    writer_failed = Arc::new(AtomicBool::new(false));
+                    writer_done = Arc::new(AtomicBool::new(false));
+                    writer_stop = Arc::new(AtomicBool::new(false));
+                    writer = Some(pipe_writer_thread(
+                        output,
+                        rx,
+                        writer_failed.clone(),
+                        writer_done.clone(),
+                        writer_stop.clone(),
+                        completion_tx.clone(),
+                    ));
+                }
+                PipeEvent::Request { id, request }
+                    if current_connection == Some(id)
+                        && active_connection.load(Ordering::Acquire) == id =>
+                {
+                    incoming.push_back(Control::Request(Box::new((*request).into())));
+                }
+                PipeEvent::Disconnected { id } if current_connection == Some(id) => {
+                    let _fence = output_fence.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = active_connection.compare_exchange(
+                        id,
+                        0,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                PipeEvent::Protocol { id }
+                    if current_connection == Some(id)
+                        && active_connection.load(Ordering::Acquire) == id =>
+                {
+                    incoming.push_back(Control::Protocol);
+                }
+                _ => (),
+            }
+        }
+        {
+            let mut snapshot = evidence.lock().unwrap_or_else(|e| e.into_inner());
+            snapshot.highest_epoch = store.highest_epoch;
+            snapshot.highest_incarnation = store.highest_incarnation;
+            snapshot.authority = store.authority.clone();
+            snapshot.highest_seq = store.highest_seq;
+        }
+        let mut expiry_failed = false;
+        for controller in controllers.values_mut() {
+            if controller.close_deadline.is_none() && Instant::now() >= controller.lease_deadline {
+                if let Some(output) = controller
+                    .retention
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retained
+                    .take()
+                {
+                    retention_budget
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .release(&output);
+                }
+                if controller.started
+                    && store
+                        .transition(
+                            &controller.execution.generation_id,
+                            "retiring",
+                            None,
+                            false,
+                            None,
+                        )
+                        .is_err()
+                {
+                    expiry_failed = true;
+                }
+                controller.gate.stop();
+                controller.close_deadline =
+                    Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+            }
+        }
+        if expiry_failed && !ending {
+            fatal = true;
+            ending = true;
+            stop_all(&controllers);
+            deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+        }
         while let Ok(id) = completion_rx.try_recv() {
-            pending_completions.remove(&id);
+            pending_completions.remove(&id.to_ascii_lowercase());
         }
         let completion_timed_out = pending_completions
             .values()
@@ -294,15 +567,12 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             let drain_deadline = Instant::now() + Duration::from_secs(2);
             deadline = Some(deadline.map_or(drain_deadline, |current| current.min(drain_deadline)));
         }
-        if writer_failed.load(Ordering::Acquire) {
-            abort_writer = true;
-            fatal = true;
-            if !ending {
-                ending = true;
-                active = None;
-                stop_all(&controllers);
-                deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
-            }
+        if writer_failed.load(Ordering::Acquire)
+            && !ending
+            && let Some(id) = current_connection
+        {
+            let _fence = output_fence.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = active_connection.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
         }
         if abort_writer {
             writer_stop.store(true, Ordering::Release);
@@ -311,7 +581,9 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             }
             // Wake a writer waiting for a frame; if the channel is full it
             // will observe writer_stop when it receives its next item.
-            let _ = write_tx.try_send(WriteItem::Finish);
+            if let Some(tx) = &write_tx {
+                let _ = tx.try_send(WriteItem::Finish);
+            }
         }
         if deadline.is_some_and(|t| Instant::now() >= t) {
             for controller in controllers.values() {
@@ -362,10 +634,10 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                     ready_actions.extend(start.actions);
                     (Some(start.event), true, start.canceled)
                 } else {
-                    (control_rx.try_recv().ok(), false, false)
+                    (incoming.pop_front(), false, false)
                 }
             } else if deferred_starts.len() < 8 {
-                (control_rx.try_recv().ok(), false, false)
+                (incoming.pop_front(), false, false)
             } else if deferred_refusals.len() < MAX_DEFERRED_REFUSALS {
                 // A full deferred queue must not indefinitely prevent actions
                 // for unrelated running executions from reaching the dispatcher.
@@ -381,6 +653,16 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 Some(event) => event,
                 None => break,
             };
+            if current_connection.is_none_or(|id| active_connection.load(Ordering::Acquire) != id) {
+                break;
+            }
+            if pending.len() >= 16
+                && matches!(&event, Control::Request(request)
+                if matches!(request.as_ref(), Request::Open(_) | Request::Inventory(_) | Request::Readopt { .. } | Request::Renew(_)))
+            {
+                held_control = Some(event);
+                break;
+            }
             if !ending
                 && pending.len() >= 8
                 && !deferred
@@ -443,55 +725,34 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             }
             let mut invalid = false;
             match event {
-                Control::Eof => {
-                    ending = true;
-                    active = None;
-                    stop_all(&controllers);
-                    deadline.get_or_insert_with(|| {
-                        Instant::now() + DRAIN_LIMIT + Duration::from_secs(2)
-                    });
-                }
-                Control::Protocol | Control::Transport => {
+                Control::Protocol => {
                     invalid = true;
                 }
                 Control::Request(request) if !ending => {
                     match *request {
-                        Request::Offer(authority) => {
-                            if !store.accepts_offer(&authority)
-                                || (offered.is_some() && !barrier_sent)
-                            {
-                                invalid = true;
-                            } else {
-                                active = None;
-                                offered = Some(authority);
-                                barrier_sent = false;
-                                let close_deadline =
-                                    Instant::now() + DRAIN_LIMIT + Duration::from_secs(2);
-                                for completion in pending_completions.values_mut() {
-                                    completion.get_or_insert(close_deadline);
-                                }
-                                for controller in controllers.values_mut() {
-                                    controller.gate.stop();
-                                    controller.close_deadline.get_or_insert(close_deadline);
-                                }
-                                deadline = Some(close_deadline);
-                            }
-                        }
                         Request::Open(authority) => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
                             if !barrier_sent
                                 || offered.as_ref() != Some(&authority)
-                                || store.open_epoch(&authority).is_err()
+                                || current_connection.is_none_or(|id| {
+                                    active_connection.load(Ordering::Acquire) != id
+                                })
+                                || store
+                                    .open_incarnation(&authority, offered_incarnation)
+                                    .is_err()
                             {
                                 invalid = true;
                             } else {
+                                let mut snapshot =
+                                    evidence.lock().unwrap_or_else(|e| e.into_inner());
+                                snapshot.highest_epoch = store.highest_epoch;
+                                snapshot.highest_incarnation = store.highest_incarnation;
+                                snapshot.authority = store.authority.clone();
+                                drop(snapshot);
                                 active = Some(authority.clone());
-                                if queue(
-                                    &mut pending,
-                                    &identity,
-                                    "epoch-opened",
-                                    authority.fields(),
-                                )
-                                .is_err()
+                                if queue(&mut pending, &identity, "opened", authority.fields())
+                                    .is_err()
                                 {
                                     invalid = true;
                                 }
@@ -502,7 +763,7 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                 && !(barrier_sent && offered.as_ref() == Some(&authority))
                             {
                                 invalid = true;
-                            } else if let Ok(inventory) = store.inventory() {
+                            } else if let Ok(inventory) = inventory(&store, &controllers) {
                                 if queue(
                                     &mut pending,
                                     &identity,
@@ -518,12 +779,20 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                             }
                         }
                         Request::Shutdown(authority) => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
                             if active.as_ref() != Some(&authority)
                                 && !(barrier_sent && offered.as_ref() == Some(&authority))
                             {
                                 invalid = true;
                             } else {
                                 ending = true;
+                                listener_stop.store(true, Ordering::Release);
                                 shutdown_reply = true;
                                 active = None;
                                 stop_all(&controllers);
@@ -537,6 +806,13 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                             scope,
                             start,
                         } => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
                             if active.as_ref() != Some(&authority) {
                                 invalid = true;
                             } else {
@@ -612,8 +888,13 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                                         start.cols, start.rows,
                                                     ) {
                                                         Ok(true) => {
-                                                            let id =
-                                                                execution.generation_id.clone();
+                                                            evidence
+                                                                .lock()
+                                                                .unwrap_or_else(|e| e.into_inner())
+                                                                .highest_seq = store.highest_seq;
+                                                            let id = execution
+                                                                .generation_id
+                                                                .to_ascii_lowercase();
                                                             controllers.insert(
                                                                 id,
                                                                 Controller::spawn(
@@ -621,6 +902,12 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                                                     start,
                                                                     job_handle,
                                                                     events_tx.clone(),
+                                                                    active_connection.clone(),
+                                                                    current_connection.unwrap_or(0),
+                                                                    (
+                                                                        retention_budget.clone(),
+                                                                        output_fence.clone(),
+                                                                    ),
                                                                 ),
                                                             );
                                                         }
@@ -661,6 +948,10 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                                         .is_err(),
                                                         Err(()) => true,
                                                     };
+                                                    evidence
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner())
+                                                        .highest_seq = store.highest_seq;
                                                 }
                                             }
                                         }
@@ -672,25 +963,213 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                 }
                             }
                         }
-                        Request::Action { execution, action } => {
-                            if let Some(controller) = controllers.get_mut(&execution.generation_id)
+                        Request::Readopt {
+                            authority,
+                            execution,
+                            executor_instance_id,
+                            executor_store_id,
+                            pid,
+                            creation_ticks,
+                            incarnation,
+                            new_lease_id,
+                        } => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            let connection = current_connection.unwrap_or(0);
+                            let record = store.records().ok().and_then(|records| {
+                                records.into_iter().find(|r| {
+                                    r.execution
+                                        .generation_id
+                                        .eq_ignore_ascii_case(&execution.generation_id)
+                                })
+                            });
+                            let controller =
+                                controllers.get_mut(&execution.generation_id.to_ascii_lowercase());
+                            if active.as_ref() != Some(&authority)
+                                || incarnation != offered_incarnation
+                                || connection == 0
+                                || active_connection.load(Ordering::Acquire) != connection
+                                || executor_instance_id != instance
+                                || executor_store_id != store.store_id
                             {
-                                if controller.execution != execution {
-                                    invalid = true;
-                                } else if active.is_some() || offered.is_none() {
-                                    invalid = controller.dispatch(action).is_err();
+                                invalid = true;
+                            } else if let (Some(controller), Some(record)) = (controller, record) {
+                                let retention = controller.retention.clone();
+                                let mut state = retention.lock().unwrap_or_else(|e| e.into_inner());
+                                if !controller.orphaned
+                                    || state.retained.is_none()
+                                    || Instant::now() >= controller.lease_deadline
+                                    || record.state != "running"
+                                    || record.pid != Some(pid)
+                                    || record.creation.as_deref() != Some(creation_ticks.as_str())
+                                    || !controller
+                                        .execution
+                                        .lease_id
+                                        .eq_ignore_ascii_case(&execution.lease_id)
+                                    || controller
+                                        .stream_ids
+                                        .contains(&execution.stream_id.to_ascii_lowercase())
+                                    || store
+                                        .record_readoption(
+                                            Readoption {
+                                                authority: &authority,
+                                                operation: &execution.operation_id,
+                                                sequence: execution.operation_seq,
+                                                generation: &execution.generation_id,
+                                                old_lease: &execution.lease_id,
+                                                new_lease: &new_lease_id,
+                                                stream: &execution.stream_id,
+                                            },
+                                            || {
+                                                Instant::now() < controller.lease_deadline
+                                                    && pty::process_identity_live(
+                                                        pid,
+                                                        &creation_ticks,
+                                                    ) == Ok(true)
+                                            },
+                                        )
+                                        .is_err()
+                                {
+                                    invalid = reject_control(&mut pending, &identity, &execution)
+                                        .is_err();
+                                } else if let Some(output) = state.retained.take() {
+                                    evidence
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .highest_seq = store.highest_seq;
+                                    let dims = controller.dimensions.load(Ordering::Acquire);
+                                    let mut reply = execution.clone();
+                                    reply.lease_id = new_lease_id.clone();
+                                    controller.execution.lease_id = new_lease_id;
+                                    controller.execution.stream_id = execution.stream_id.clone();
+                                    controller
+                                        .stream_ids
+                                        .insert(execution.stream_id.to_ascii_lowercase());
+                                    controller
+                                        .owner_connection
+                                        .store(connection, Ordering::Release);
+                                    controller.lease_deadline =
+                                        Instant::now() + Duration::from_secs(30);
+                                    controller.skip_before = Some(output.to);
+                                    controller.orphaned = false;
+                                    state.orphaned = false;
+                                    invalid = queue(&mut pending, &identity, "readopted", merge(reply.fields(), json!({
+                                        "retainedFromByte":output.from,"retainedToByte":output.to,
+                                        "disconnectByte":output.disconnect_byte,"highestInputSeq":controller.highest_input_seq(),
+                                        "cols":dims >> 16,"rows":dims & 0xffff}))).is_err();
+                                    replays.push_back(Replay {
+                                        execution: controller.execution.clone(),
+                                        output,
+                                    });
                                 }
                             } else {
-                                invalid = store
-                                    .records()
-                                    .map(|records| {
+                                invalid =
+                                    reject_control(&mut pending, &identity, &execution).is_err();
+                            }
+                        }
+                        Request::Renew(execution) => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
+                            if let Some(controller) =
+                                controllers.get_mut(&execution.generation_id.to_ascii_lowercase())
+                            {
+                                if !same_launch(&controller.execution, &execution) {
+                                    invalid = true;
+                                } else if active.is_none()
+                                    || controller.orphaned
+                                    || controller.owner_connection.load(Ordering::Acquire)
+                                        != current_connection.unwrap_or(0)
+                                    || !same_live(&controller.execution, &execution)
+                                    || Instant::now() >= controller.lease_deadline
+                                {
+                                    invalid = reject_control(&mut pending, &identity, &execution)
+                                        .is_err();
+                                } else {
+                                    controller.lease_deadline =
+                                        Instant::now() + Duration::from_secs(30);
+                                    invalid = queue(
+                                        &mut pending,
+                                        &identity,
+                                        "renewed",
+                                        merge(
+                                            execution.fields(),
+                                            json!({"remainingLeaseMs":30000}),
+                                        ),
+                                    )
+                                    .is_err();
+                                }
+                            } else if store
+                                .records()
+                                .map(|records| {
+                                    records.iter().any(|record| {
+                                        overlaps(&record.execution, &execution)
+                                            && !same_launch(&record.execution, &execution)
+                                    })
+                                })
+                                .unwrap_or(true)
+                            {
+                                invalid = true;
+                            } else {
+                                invalid =
+                                    reject_control(&mut pending, &identity, &execution).is_err();
+                            }
+                        }
+                        Request::Action { execution, action } => {
+                            let _gate =
+                                authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                            if current_connection
+                                .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                            {
+                                continue;
+                            }
+                            if let Some(controller) =
+                                controllers.get_mut(&execution.generation_id.to_ascii_lowercase())
+                            {
+                                if !same_launch(&controller.execution, &execution) {
+                                    invalid = true;
+                                } else if !same_live(&controller.execution, &execution)
+                                    || active.is_none()
+                                    || controller.orphaned
+                                    || controller.owner_connection.load(Ordering::Acquire)
+                                        != current_connection.unwrap_or(0)
+                                    || Instant::now() >= controller.lease_deadline
+                                    || controller.dispatch(action).is_err()
+                                {
+                                    invalid = reject_control(&mut pending, &identity, &execution)
+                                        .is_err();
+                                }
+                            } else {
+                                match store.records() {
+                                    Ok(records)
+                                        if records.iter().any(|record| {
+                                            same_launch(&record.execution, &execution)
+                                                && !record
+                                                    .execution
+                                                    .lease_id
+                                                    .eq_ignore_ascii_case(&execution.lease_id)
+                                        }) =>
+                                    {
+                                        invalid =
+                                            reject_control(&mut pending, &identity, &execution)
+                                                .is_err();
+                                    }
+                                    Ok(records) => {
                                         if matches!(action, Action::Close)
                                             && let Some(record) = records.iter().find(|record| {
                                                 record.state == "retired"
                                                     && same_execution(&record.execution, &execution)
                                             })
-                                            && let Some(deadline) = pending_completions
-                                                .get_mut(&record.execution.generation_id)
+                                            && let Some(deadline) = pending_completions.get_mut(
+                                                &record
+                                                    .execution
+                                                    .generation_id
+                                                    .to_ascii_lowercase(),
+                                            )
                                         {
                                             deadline.get_or_insert_with(|| {
                                                 Instant::now()
@@ -698,16 +1177,17 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                                                     + Duration::from_secs(2)
                                             });
                                         }
-                                        records.iter().any(|record| {
+                                        invalid = records.iter().any(|record| {
                                             overlaps(&record.execution, &execution)
                                                 && !(same_execution(&record.execution, &execution)
                                                     && matches!(
                                                         record.state.as_str(),
                                                         "retired" | "not-admitted"
                                                     ))
-                                        })
-                                    })
-                                    .unwrap_or(true);
+                                        });
+                                    }
+                                    Err(()) => invalid = true,
+                                }
                             }
                         }
                     }
@@ -715,6 +1195,12 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 Control::Request(_) => (),
             }
             if invalid && !ending {
+                let _gate = authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                if current_connection
+                    .is_none_or(|id| active_connection.load(Ordering::Acquire) != id)
+                {
+                    continue;
+                }
                 let _ = queue(
                     &mut pending,
                     &identity,
@@ -731,6 +1217,10 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
         // Keep one pending failure per controller while stdout is backpressured.
         let mut pressure_failed = false;
         for controller in controllers.values_mut() {
+            if active.is_none() || controller.orphaned {
+                controller.pressure_error = None;
+                continue;
+            }
             if pending.len() >= 8 {
                 break;
             }
@@ -761,9 +1251,33 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
         if pressure_failed {
             stop_all(&controllers);
         }
+        while pending.len() < 8 {
+            let Some(mut replay) = replays.pop_front() else {
+                break;
+            };
+            if replay.output.from == replay.output.to {
+                retention_budget
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .release(&replay.output);
+                continue;
+            }
+            let (from, data) = replay.output.take_chunk(48 * 1024);
+            if queue(&mut pending, &identity, "output", merge(replay.execution.fields(),
+                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() {
+                fatal = true;
+                ending = true;
+                stop_all(&controllers);
+                break;
+            }
+            replays.push_front(replay);
+        }
         // While a writer is blocked, do not accumulate unbounded output; once
         // retiring, drain and discard output to let every worker join.
         for _ in 0..32 {
+            if !replays.is_empty() {
+                break;
+            }
             if !ending && offered.is_none() && pending.len() >= 8 {
                 break;
             }
@@ -774,14 +1288,16 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 Ok(event) => event,
                 Err(_) => break,
             };
-            let Some(controller) = controllers.get_mut(&event.execution.generation_id) else {
+            let Some(controller) =
+                controllers.get_mut(&event.execution.generation_id.to_ascii_lowercase())
+            else {
                 fatal = true;
                 ending = true;
                 stop_all(&controllers);
                 deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
                 break;
             };
-            if controller.execution != event.execution {
+            if !same_launch(&controller.execution, &event.execution) {
                 fatal = true;
                 ending = true;
                 stop_all(&controllers);
@@ -789,24 +1305,88 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 break;
             }
             let mut failed = false;
-            let id_fields = event.execution.fields();
+            let id_fields = controller.execution.fields();
+            let deliver = !ending && active.is_some() && !controller.orphaned;
             match event.kind {
-                EventKind::Started { pid, creation, cols, rows } => {
+                EventKind::Started {
+                    pid,
+                    creation,
+                    cols,
+                    rows,
+                } => {
                     failed = store.started(&event.execution.generation_id, pid, &creation).is_err()
-                        || (!ending && queue(&mut pending, &identity, "started", merge(id_fields, json!({"pid":pid,"creationTicks":creation,"cols":cols,"rows":rows,"outputByteCursor":0}))).is_err());
+                        || (deliver && queue(&mut pending, &identity, "started", merge(id_fields, json!({"pid":pid,"creationTicks":creation,"cols":cols,"rows":rows,"outputByteCursor":0}))).is_err());
+                    if !failed {
+                        controller.started = true;
+                        if Instant::now() >= controller.lease_deadline {
+                            failed = store
+                                .transition(
+                                    &event.execution.generation_id,
+                                    "retiring",
+                                    None,
+                                    false,
+                                    None,
+                                )
+                                .is_err();
+                        }
+                    }
                 }
-                EventKind::Output { from, data } => {
-                    if !ending && active.is_some() && queue(&mut pending, &identity, "output", merge(id_fields, json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() { failed = true; }
+                EventKind::Output { mut from, mut data } => {
+                    if deliver {
+                        if let Some(skip_before) = controller.skip_before {
+                            let end = from + data.len() as u64;
+                            if end <= skip_before {
+                                continue;
+                            }
+                            if from < skip_before {
+                                data.drain(..(skip_before - from) as usize);
+                                from = skip_before;
+                            }
+                            controller.skip_before = None;
+                        }
+                        if queue(&mut pending, &identity, "output", merge(id_fields, json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() { failed = true; }
+                    }
                 }
                 EventKind::Exited(code) => {
-                    failed = store.transition(&event.execution.generation_id, "exited", Some(code), false, None).is_err()
-                        || (!ending && queue(&mut pending, &identity, "exited", merge(id_fields, json!({"exitCode":code}))).is_err());
+                    failed = store
+                        .transition(
+                            &event.execution.generation_id,
+                            "exited",
+                            Some(code),
+                            false,
+                            None,
+                        )
+                        .is_err()
+                        || (deliver
+                            && queue(
+                                &mut pending,
+                                &identity,
+                                "exited",
+                                merge(id_fields, json!({"exitCode":code})),
+                            )
+                            .is_err());
                 }
                 EventKind::Error(code, detail) => {
-                    if !ending && queue(&mut pending, &identity, "error", merge(id_fields, json!({"code":code,"detail":detail}))).is_err() { failed = true; }
-                    if code == "protocol" { failed = true; }
+                    if deliver
+                        && queue(
+                            &mut pending,
+                            &identity,
+                            "error",
+                            merge(id_fields, json!({"code":code,"detail":detail})),
+                        )
+                        .is_err()
+                    {
+                        failed = true;
+                    }
+                    if code == "protocol" {
+                        failed = true;
+                    }
                 }
-                EventKind::Finished { retired, workers_joined, natural_exit } => {
+                EventKind::Finished {
+                    retired,
+                    workers_joined,
+                    natural_exit,
+                } => {
                     controller.finished = Some((retired, workers_joined, natural_exit));
                 }
             }
@@ -839,13 +1419,26 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
             if !retired {
                 local_unresolved.insert(id.clone());
             }
+            let suppress = ending || active.is_none() || controller.orphaned;
+            if let Some(output) = controller
+                .retention
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retained
+                .take()
+            {
+                retention_budget
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .release(&output);
+            }
             if finish_execution(
                 &store,
                 &mut pending,
                 &identity,
                 &controller.execution,
                 retired,
-                ending,
+                suppress,
             )
             .is_err()
             {
@@ -854,7 +1447,7 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                 stop_all(&controllers);
                 deadline
                     .get_or_insert_with(|| Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
-            } else if !ending {
+            } else if !suppress {
                 let completion_deadline = controller.close_deadline.or_else(|| {
                     if retired && natural_exit && !controller.gate.is_stopped() {
                         None
@@ -867,18 +1460,22 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
         }
         if !ending
             && !barrier_sent
-            && controllers.is_empty()
             && let Some(authority) = &offered
         {
-            if classify(&store, &local_unresolved).is_err() {
+            let live: HashSet<_> = controllers
+                .keys()
+                .cloned()
+                .chain(local_unresolved.iter().cloned())
+                .collect();
+            if classify(&store, &live).is_err() {
                 fatal = true;
                 ending = true;
                 deadline = Some(Instant::now() + DRAIN_LIMIT);
-            } else if let Ok(inventory) = store.inventory() {
+            } else if let Ok(inventory) = inventory(&store, &controllers) {
                 if queue(
                     &mut pending,
                     &identity,
-                    "epoch-barrier",
+                    "barrier",
                     merge(authority.fields(), inventory),
                 )
                 .is_err()
@@ -898,12 +1495,12 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
         }
         if ending && controllers.is_empty() && deferred_refusals.is_empty() && !finished_writing {
             fatal |= unjoined_workers;
-            control_stop.store(true, Ordering::Release);
-            if let Some(t) = &control {
+            listener_stop.store(true, Ordering::Release);
+            if let Some(t) = &listener {
                 cancel(t);
             }
-            if control.as_ref().is_none_or(|t| t.is_finished()) {
-                fatal |= join_finished(&mut control);
+            if listener.as_ref().is_none_or(|t| t.is_finished()) {
+                fatal |= join_finished(&mut listener);
                 if !unjoined_workers {
                     fatal |= store.close_instance(&instance).is_err();
                 }
@@ -911,14 +1508,19 @@ pub fn serve(identity: Identity, path: PathBuf, create: bool) -> bool {
                     fatal |=
                         queue(&mut pending, &identity, "shutdown-complete", json!({})).is_err();
                 }
-                if !abort_writer {
+                if !abort_writer && write_tx.is_some() {
                     pending.push_back(WriteItem::Finish);
+                } else if write_tx.is_none() {
+                    writer_done.store(true, Ordering::Release);
                 }
                 finished_writing = true;
             }
         }
         while !abort_writer && let Some(item) = pending.pop_front() {
-            match write_tx.try_send(item) {
+            let Some(tx) = &write_tx else {
+                break;
+            };
+            match tx.try_send(item) {
                 Ok(()) => (),
                 Err(mpsc::TrySendError::Full(item)) => {
                     pending.push_front(item);
@@ -1000,6 +1602,7 @@ mod tests {
                 operation_seq: seq,
                 generation_id: id.clone(),
                 lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
             };
             store
                 .admit(
@@ -1072,6 +1675,7 @@ mod tests {
                 operation_seq: 1,
                 generation_id: id.clone(),
                 lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
             };
             let name = format!("Local\\poracode-execd-{ROOT}-{id}");
             let job = pty::create_job(&name).unwrap();
@@ -1188,6 +1792,7 @@ mod tests {
             operation_seq: 1,
             generation_id: id.clone(),
             lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
         };
         let job = format!("Local\\poracode-execd-{root}-{id}");
         store
@@ -1255,6 +1860,7 @@ mod tests {
             operation_seq: 1,
             generation_id: id.clone(),
             lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
         };
         store
             .admit(
@@ -1266,7 +1872,7 @@ mod tests {
                 24,
             )
             .unwrap();
-        let identity = Identity::new("a".repeat(48), root).unwrap();
+        let identity = Identity::new(root).unwrap();
         let mut pending = VecDeque::new();
         finish_execution(&store, &mut pending, &identity, &execution, false, false).unwrap();
         assert_eq!(store.records().unwrap()[0].state, "unresolved");

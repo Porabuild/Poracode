@@ -180,8 +180,8 @@ function writeResourceFixtures(resourceRoot: string, omit?: string) {
       join(directory, "manifest.json"),
       JSON.stringify({
         formatVersion: 1,
-        protocolVersion: resource === "execd" ? 2 : 1,
-        helperVersion: resource === "execd" ? "0.2.0" : "1.0.0",
+        protocolVersion: resource === "execd" ? 3 : 1,
+        helperVersion: resource === "execd" ? "0.3.0" : "1.0.0",
         sourceSha256: "a".repeat(64),
         targets,
       }),

@@ -42,7 +42,7 @@ describe("remote WS/runtime inventory goldens", () => {
   it("derives counts from protocol schemas and the v3 manifest", () => {
     const manifest = readGeneratedManifest();
     expect(manifest.formatVersion).toBe(1);
-    expect(manifest.protocolVersion).toBe(16);
+    expect(manifest.protocolVersion).toBe(17);
 
     const client = discriminatedTypes(remoteWebSocketClientMessageSchema);
     const server = discriminatedTypes(remoteWebSocketServerMessageSchema);

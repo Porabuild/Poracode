@@ -19749,6 +19749,10 @@ msgstr "ターミナルパネルのシェル"
 msgid "Terminal position"
 msgstr "ターミナルの位置"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "ターミナルを再接続しました。一部の出力が失われた可能性があります。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

@@ -7,6 +7,7 @@ import {
 } from "./protocol";
 import { TerminalColumnHistory, knownTerminalColumns } from "../terminalColumnHistory";
 import { reconcileTerminalRange, type TerminalPosition } from "./terminalRange";
+import type { TerminalGenerationBoundary } from "../contracts/thread";
 
 /**
  * Per-terminal reliable (cursor-sync v1) watch state machine behind
@@ -151,6 +152,7 @@ export class TerminalWatchSession {
   protected awaitingBaseline = false;
   private pending: TerminalWatchFrame[] = [];
   private pendingUnits = 0;
+  private generationBoundaries: TerminalGenerationBoundary[] = [];
 
   protected currentWatchId: string | null = null;
   protected cancelBaselineTimer: (() => void) | null = null;
@@ -195,6 +197,9 @@ export class TerminalWatchSession {
       // Geometry is emitted only when at least one width is known; unknown
       // regions already read as null markers inside the clipped range.
       ...(columnChanges.some((change) => change.columns !== null) ? { columnChanges } : {}),
+      ...(this.generationBoundaries.length
+        ? { generationBoundaries: this.generationBoundaries }
+        : {}),
     };
   }
 
@@ -252,6 +257,7 @@ export class TerminalWatchSession {
     this.cacheData = "";
     this.cacheFromCursor = 0;
     this.columnHistory = new TerminalColumnHistory();
+    this.generationBoundaries = [];
     this.stopped = false;
     this.lastStopError = null;
   }
@@ -406,6 +412,10 @@ export class TerminalWatchSession {
     // snapshot's own markers, clipped to the retained cache window.
     this.columnHistory = new TerminalColumnHistory();
     this.columnHistory.recordChanges(this.cacheFromCursor, ready.toCursor, ready.columnChanges);
+    this.generationBoundaries = (ready.generationBoundaries ?? []).filter(
+      (boundary) =>
+        boundary.fromCursor >= this.cacheFromCursor && boundary.fromCursor <= ready.toCursor,
+    );
     this.processState = ready.processState;
     this.terminalSize = ready.terminalSize;
     this.awaitingBaseline = false;
@@ -477,6 +487,9 @@ export class TerminalWatchSession {
       const cut = this.cacheData.length - this.limits.cacheUnits;
       this.cacheData = this.cacheData.slice(cut);
       this.cacheFromCursor += cut;
+      this.generationBoundaries = this.generationBoundaries.filter(
+        (boundary) => boundary.fromCursor >= this.cacheFromCursor,
+      );
     }
     // Commit the accepted span's layout with the transcript before any
     // listener callback: a reentrant watch() sees both together, and a
@@ -512,6 +525,7 @@ export class TerminalWatchSession {
     this.cacheData = "";
     this.cacheFromCursor = 0;
     this.columnHistory = new TerminalColumnHistory();
+    this.generationBoundaries = [];
     this.processState = "running";
     this.terminalSize = null;
     this.retryAttempt = 0;

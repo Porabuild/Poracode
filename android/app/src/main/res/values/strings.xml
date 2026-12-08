@@ -251,4 +251,5 @@
     <string name="settings_memory_suggest_skills">Suggest skills</string>
     <string name="settings_memory_prefer_poracode">Prefer Poracode memory</string>
     <string name="settings_memory_sync_across_environments">Sync across environments</string>
+    <string name="terminal_resync_banner">Terminal reconnected; some output may be missing.</string>
 </resources>

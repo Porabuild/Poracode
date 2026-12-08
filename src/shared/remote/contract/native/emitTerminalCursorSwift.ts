@@ -83,6 +83,13 @@ public struct TerminalCursorColumnChange: Sendable, Equatable {
   public init(fromCursor: Int64, columns: Int?) { self.fromCursor = fromCursor; self.columns = columns }
 }
 
+public struct TerminalCursorGenerationBoundary: Sendable, Equatable {
+  public let fromCursor: Int64
+  public let generation: String
+  public let count: Int
+  public init(fromCursor: Int64, generation: String, count: Int = 1) { self.fromCursor = fromCursor; self.generation = generation; self.count = count }
+}
+
 public struct TerminalCursorFrame: Sendable, Equatable {
   public let kind: TerminalCursorFrameKind
   public let terminalID: String
@@ -93,7 +100,8 @@ public struct TerminalCursorFrame: Sendable, Equatable {
   public let data: String
   /// Optional width markers; only nonempty spans carry width.
   public let columnChanges: [TerminalCursorColumnChange]
-  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = []) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges }
+  public let generationBoundaries: [TerminalCursorGenerationBoundary]
+  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = [], generationBoundaries: [TerminalCursorGenerationBoundary] = []) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges; self.generationBoundaries = generationBoundaries }
 }
 
 public struct TerminalCursorPosition: Sendable, Equatable {
@@ -114,6 +122,7 @@ public struct TerminalCursorState: Sendable, Equatable {
   public var needsResync = false
   /// Bounded width history over the retained tail; empty = all widthless.
   public var columnChanges: [TerminalCursorColumnChange] = []
+  public var generationBoundaries: [TerminalCursorGenerationBoundary] = []
 
   public static func watching(_ watchID: String) -> Self { Self(watchID: watchID) }
 
@@ -122,7 +131,8 @@ public struct TerminalCursorState: Sendable, Equatable {
     generation: String?,
     toCursor: Int64,
     transcript: String = "",
-    columnChanges: [TerminalCursorColumnChange] = []
+    columnChanges: [TerminalCursorColumnChange] = [],
+    generationBoundaries: [TerminalCursorGenerationBoundary] = []
   ) -> Self {
     let tail = TerminalCursorReconciler.boundedTail(transcript)
     return Self(
@@ -131,7 +141,8 @@ public struct TerminalCursorState: Sendable, Equatable {
       generation: generation,
       toCursor: toCursor,
       transcript: tail, bufferedOutput: [], bufferedUTF16Units: 0, needsResync: false,
-      columnChanges: TerminalCursorReconciler.normalizedColumnChanges(toCursor: toCursor, transcriptUTF16Count: tail.utf16.count, changes: columnChanges)
+      columnChanges: TerminalCursorReconciler.normalizedColumnChanges(toCursor: toCursor, transcriptUTF16Count: tail.utf16.count, changes: columnChanges),
+      generationBoundaries: generationBoundaries.filter { $0.fromCursor >= toCursor - Int64(tail.utf16.count) && $0.fromCursor <= toCursor }
     )
   }
 }
@@ -344,6 +355,11 @@ ${rules}
     var next = state
     next.toCursor = frame.toCursor
     next.transcript = boundedTail(state.transcript + suffix)
+    next.generationBoundaries = (state.generationBoundaries + frame.generationBoundaries).filter {
+      $0.fromCursor >= next.toCursor - Int64(next.transcript.utf16.count) && $0.fromCursor <= next.toCursor
+    }.reduce(into: []) { result, boundary in
+      if !result.contains(where: { $0.fromCursor == boundary.fromCursor && $0.generation == boundary.generation }) { result.append(boundary) }
+    }
     applyGeometry(next: &next, frame: frame, previous: state)
     return result(next, overlap == 0 ? .append : .appendUnseenSuffix, appended: suffix)
   }
@@ -356,7 +372,8 @@ ${rules}
       generation: frame.generation,
       toCursor: frame.toCursor,
       transcript: frame.data,
-      columnChanges: frame.columnChanges
+      columnChanges: frame.columnChanges,
+      generationBoundaries: frame.generationBoundaries
     )
     // Buffered pre-baseline frames replay only under a durable generation;
     // the first resync aborts the replay.
@@ -486,5 +503,5 @@ ${rules}
     next.columnChanges = snapshotKnown(spans, toCursor: next.toCursor, transcriptUTF16Count: next.transcript.utf16.count)
   }
 }
-`;
+`.replace(/\n\n/g, "\n");
 }

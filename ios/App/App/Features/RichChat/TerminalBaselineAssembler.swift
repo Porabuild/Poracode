@@ -23,6 +23,7 @@ struct TerminalBaselineChunk: Sendable, Equatable {
   let resumeServed: Bool
   /// Observed PTY width for this chunk's homogeneous span; nil = unknown.
   var terminalColumns: Int? = nil
+  var generationBoundaries: [TerminalCursorGenerationBoundary] = []
 }
 
 /**
@@ -80,6 +81,7 @@ struct TerminalBaselineAssembler: Sendable {
     var parts: [String]
     var units: Int
     var columnSpans: [ColumnSpan] = []
+    var generationBoundaries: [TerminalCursorGenerationBoundary] = []
   }
 
   /// Clears any partial assembly (new attempt, watch change, or discard).
@@ -117,6 +119,7 @@ struct TerminalBaselineAssembler: Sendable {
       )
     }
     recordWidth(chunk)
+    assembly?.generationBoundaries.append(contentsOf: chunk.generationBoundaries)
 
     if chunk.chunkIndex < chunk.chunkCount - 1 {
       if let current = assembly, current.units > maximumAssemblyUTF16Units {
@@ -139,7 +142,8 @@ struct TerminalBaselineAssembler: Sendable {
         fromCursor: done.fromCursor,
         toCursor: done.toCursor,
         data: done.parts.joined(),
-        columnChanges: changes.contains { $0.columns != nil } ? changes : []
+        columnChanges: changes.contains { $0.columns != nil } ? changes : [],
+        generationBoundaries: done.generationBoundaries
       ),
       throughCursor: chunk.toCursor
     )

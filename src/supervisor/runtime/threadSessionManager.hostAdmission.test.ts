@@ -17,7 +17,8 @@ import {
   type HostResourceBusyError,
 } from "./hostResourceAdmission";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
-import type { TerminalPtyFactory } from "../pty/managedPty";
+import { registerManagedPty, type TerminalPtyFactory } from "../pty/managedPty";
+import type { IPty } from "node-pty";
 import { isUnsupportedThreadPresentationError } from "./threadSession/presentationSupport";
 import { STRUCTURED_INTERRUPT_FORCE_STOP_MS } from "./threadSession/userInterrupt";
 import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
@@ -479,6 +480,119 @@ afterEach(async () => {
 });
 
 describe("ThreadSessionManager host resource admission", () => {
+  it("reconstructs the re-adopted session with a fresh stream and retained history", async () => {
+    const emit = vi.fn<NonNullable<ThreadSessionManagerOptions["emit"]>>();
+    const manager = createManager(createAdapter({ presentationMode: "terminal" }), policy(), {
+      emit,
+    });
+    const fake = createFakePty();
+    fake.cols = 80;
+    fake.rows = 24;
+    const pty = fake as unknown as IPty;
+    const closed = Promise.withResolvers<void>();
+    let confirmed = false;
+    registerManagedPty(pty, {
+      closed: closed.promise,
+      get exitConfirmed() {
+        return confirmed;
+      },
+      close: async () => {
+        confirmed = true;
+        fake.emitExit();
+        closed.resolve();
+      },
+      executorAdmission: {
+        ready: Promise.resolve(),
+        evidence: () => ({ pid: fake.pid, creationTicks: "1", jobName: "fixture" }),
+      },
+    });
+    const operationId = randomUUID(),
+      generation = randomUUID();
+    const metadata = {
+      threadId: "recovered",
+      agentKind: THREAD_AGENT,
+      projectLocation: { kind: "windows" as const, path: "C:\\repo" },
+      config: { model: "host-adm/model" },
+      status: "working" as const,
+      attention: "working" as const,
+      canResumeWithConfig: false,
+      scrollback: "prior history",
+      outputLength: 13,
+    };
+    const execution = {
+      operationId,
+      executionGenerationId: operationId,
+      operationSeq: 1,
+      leaseId: randomUUID(),
+      scopeKey: "recovered",
+    };
+    manager.attachRecoveredExecution(metadata, pty, execution, generation);
+    expect(manager.readTerminalSnapshot("recovered")).toMatchObject({
+      generation,
+      processState: "running",
+      terminalSize: { cols: 80, rows: 24 },
+      data: expect.stringContaining("prior history"),
+      generationBoundaries: [{ fromCursor: 13, generation }],
+    });
+    expect(manager.readTerminalScrollback("recovered")).toBe("prior history");
+    expect(emit).toHaveBeenCalledWith({
+      type: "thread-stream-generation",
+      threadId: "recovered",
+      generation,
+      fromCursor: 13,
+    });
+    for (const listener of fake.dataHandlers) listener("replayed output");
+    expect(
+      emit.mock.calls.findIndex(([event]) => event.type === "thread-stream-generation"),
+    ).toBeLessThan(emit.mock.calls.findIndex(([event]) => event.type === "thread-output"));
+    expect(manager.readTerminalScrollback("recovered")).toContain("replayed output");
+    const nextFake = createFakePty();
+    nextFake.cols = 90;
+    nextFake.rows = 30;
+    const nextPty = nextFake as unknown as IPty;
+    const nextClosed = Promise.withResolvers<void>();
+    let nextConfirmed = false;
+    registerManagedPty(nextPty, {
+      closed: nextClosed.promise,
+      get exitConfirmed() {
+        return nextConfirmed;
+      },
+      close: async () => {
+        nextConfirmed = true;
+        nextFake.emitExit();
+        nextClosed.resolve();
+      },
+      executorAdmission: {
+        ready: Promise.resolve(),
+        evidence: () => ({ pid: nextFake.pid, creationTicks: "1", jobName: "fixture" }),
+      },
+    });
+    const newGeneration = randomUUID();
+    emit.mockClear();
+    manager.attachRecoveredExecution(
+      metadata,
+      nextPty,
+      { ...execution, leaseId: randomUUID() },
+      newGeneration,
+    );
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "thread-state", threadId: "recovered", status: "working" }),
+    );
+    for (const listener of fake.dataHandlers) listener("stale output");
+    fake.emitExit();
+    expect(manager.readTerminalSnapshot("recovered")).toMatchObject({
+      generation: newGeneration,
+      processState: "running",
+      terminalSize: { cols: 90, rows: 30 },
+    });
+    expect(manager.readTerminalScrollback("recovered")).not.toContain("stale output");
+    for (const listener of nextFake.dataHandlers) listener("fresh replay");
+    expect(manager.readTerminalScrollback("recovered")).toContain("fresh replay");
+    await expect(
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
+    ).resolves.toMatchObject({ confirmed: true });
+  });
+
   it.each(["workspace", "adapter"] as const)(
     "retains not-attempted evidence when %s validation rejects before the PTY factory",
     async (variant) => {

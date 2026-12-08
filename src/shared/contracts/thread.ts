@@ -170,6 +170,29 @@ export interface TerminalShellSnapshot {
 export { MAX_TERMINAL_COLS };
 export const MAX_TERMINAL_ROWS = 200;
 
+/** A re-adoption boundary in the terminal's absolute UTF-16 cursor space. */
+export const terminalGenerationBoundarySchema = z.object({
+  fromCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  generation: z.string().min(1),
+  count: z.number().int().positive().max(256).optional(),
+});
+export type TerminalGenerationBoundary = z.infer<typeof terminalGenerationBoundarySchema>;
+export const MAX_TERMINAL_GENERATION_BOUNDARIES = 256;
+
+export function appendTerminalGenerationBoundary(
+  previous: readonly TerminalGenerationBoundary[],
+  boundary: TerminalGenerationBoundary,
+): TerminalGenerationBoundary[] {
+  const last = previous.at(-1);
+  if (last?.fromCursor === boundary.fromCursor) {
+    return [
+      ...previous.slice(0, -1),
+      { ...boundary, count: Math.min(256, (last.count ?? 1) + (boundary.count ?? 1)) },
+    ];
+  }
+  return [...previous, boundary].slice(-MAX_TERMINAL_GENERATION_BOUNDARIES);
+}
+
 /**
  * Authoritative terminal transcript snapshot for remote cursor-sync watches.
  * Cursors are opaque JS-string-unit absolute offsets (`outputLength` space).
@@ -189,6 +212,7 @@ export interface TerminalSnapshot {
   terminalSize: TerminalSize | null;
   /** Additive geometry for the retained transcript. Older snapshots omit it. */
   columnChanges?: TerminalColumnChange[];
+  generationBoundaries?: TerminalGenerationBoundary[];
 }
 
 export const terminalSizeSchema = z.object({
@@ -215,6 +239,10 @@ export const terminalSnapshotSchema = z.object({
       }),
     )
     .max(MAX_TERMINAL_COLUMN_CHANGES)
+    .optional(),
+  generationBoundaries: z
+    .array(terminalGenerationBoundarySchema)
+    .max(MAX_TERMINAL_GENERATION_BOUNDARIES)
     .optional(),
 });
 

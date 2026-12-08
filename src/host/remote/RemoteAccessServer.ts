@@ -162,6 +162,8 @@ const REMOTELY_CONSUMED_EVENT_TYPES: ReadonlySet<RemoteBroadcastEvent["type"]> =
   "thread-pending-steer",
   "thread-follow-up-queue",
   "thread-reset",
+  "thread-scrollback-resync",
+  "thread-stream-generation",
   "thread-exited",
   // Agent status.
   "agent-status-updated",
@@ -199,8 +201,6 @@ const DESKTOP_INTERNAL_EVENT_TYPES: ReadonlySet<RemoteBroadcastEvent["type"]> = 
   "experiment-judge-progress",
   // Voice sessions.
   "thread-voice",
-  // Terminal scrollback rebuild requests (drives the scrollback resync).
-  "thread-scrollback-resync",
   // OSC shell notifications and events.
   "thread-osc-notification",
   "thread-osc-shell",

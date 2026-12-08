@@ -74,6 +74,7 @@ import {
   persistAdmittedSupervisorEvent,
 } from "@/host/remote/server/runtimePersistence";
 import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
+import { dbGetThreadTerminalScrollbackRecord } from "@/host/db/terminalScrollback";
 import { RuntimeUsageRecorder } from "@/host/profile/runtimeUsageRecorder";
 import { HostPersistenceProducerControl } from "@/backend/hostPersistenceProducerControl";
 import { HostCanonicalAdmissionControl } from "@/backend/HostCanonicalAdmissionControl";
@@ -340,6 +341,39 @@ export class BackendHostCore {
         baseDir: options.baseDir,
         executorStateDir: options.executorStateDir ?? `${namespace}.host-executor-v1`,
         executionCustody: this.executionCustody,
+        recoverExecutorSession: (threadId) => {
+          const thread = dbGetThread(threadId);
+          const project = thread && dbGetProject(thread.projectId);
+          if (
+            !thread ||
+            !project?.location ||
+            thread.presentationMode === "gui" ||
+            thread.config.executionEnvironment?.kind === "wsl"
+          )
+            return undefined;
+          const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
+          if (projectLocation.kind !== "windows") return undefined;
+          this.terminalScrollbackPersistence.flush();
+          const history = dbGetThreadTerminalScrollbackRecord(threadId);
+          const fenced = thread.errorMessage === EXECUTION_CUSTODY_ERROR;
+          const wasActive =
+            thread.activeTurnStartedAt !== undefined || thread.interruptedTurn === "restart";
+          return {
+            threadId,
+            agentKind: thread.agentKind,
+            projectLocation,
+            config: thread.config,
+            status: fenced ? (wasActive ? "working" : "idle") : thread.status,
+            attention: fenced ? (wasActive ? "working" : "none") : thread.attention,
+            canResumeWithConfig: thread.canResumeWithConfig,
+            scrollback: history?.transcript ?? "",
+            outputLength: history?.outputLength ?? 0,
+            ...(history?.generationBoundaries
+              ? { generationBoundaries: history.generationBoundaries }
+              : {}),
+            ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
+          };
+        },
         onExecutionCustodyChanged: (scopes) => {
           for (const event of refreshExecutionCustody(
             (threadId) => this.isExecutionScopeBlocked(threadId),

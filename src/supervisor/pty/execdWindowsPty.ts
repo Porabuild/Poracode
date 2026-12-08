@@ -22,6 +22,7 @@ import {
 import type { ExecdExecutorService } from "./execdExecutorService";
 
 type ExecutionReply = Extract<ExecdServiceReply, { executionGenerationId: string }>;
+type Readopted = Extract<ExecdServiceReply, { type: "readopted" }>;
 type Control = {
   body: Parameters<ExecdExecutorService["sendExecution"]>[1];
   callback?: () => void;
@@ -94,6 +95,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     private readonly service: ExecdExecutorService,
     private readonly execution: ControlledPtyExecution,
     private readonly authority: ExecdAuthority,
+    adoption?: { result: Readopted; pid: number; creationTicks: string },
   ) {
     const env = sanitizeEnv(options.env ?? sanitizedProcessEnv);
     for (const key of Object.keys(env))
@@ -118,10 +120,9 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     this.flowControl = parsed.data.options.handleFlowControl ?? false;
     const testFrame = {
       v: EXECD_SERVICE_PROTOCOL_VERSION,
-      serviceNonce: "0".repeat(48),
       rootId: authority.rootId,
       ...execution,
-      streamGenerationId: 1,
+      streamGenerationId: this.service.streamGeneration(execution),
       ...this.startFrame(),
     };
     if (
@@ -132,7 +133,17 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     registerManagedPty(this, this);
     void this.ready.catch(() => {});
     void this.closeResult.promise.catch(() => {});
-    queueMicrotask(() => this.initialize());
+    if (adoption) {
+      this.startSent = true;
+      this.started = true;
+      this.processId = adoption.pid;
+      this.creationTicks = adoption.creationTicks;
+      this.columns = adoption.result.cols;
+      this.lines = adoption.result.rows;
+      this.inputSeq = adoption.result.highestInputSeq;
+      this.outputCursor = adoption.result.retainedFromByte;
+      this.readyResult.resolve();
+    } else queueMicrotask(() => this.initialize());
   }
 
   get pid(): number {
@@ -232,6 +243,9 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     if (this.exited) throw new Error("Terminal has exited; no control was accepted.");
     this.paused = false;
     if (this.started && !this.closeRequested) this.send({ type: "resume" });
+  }
+  renew(): void {
+    if (this.started && !this.closeRequested && !this.finished) this.send({ type: "renew" });
   }
   kill(signal?: string): void {
     if (signal !== undefined) throw new Error("Windows PTY termination does not accept a signal.");
@@ -340,12 +354,14 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       frame.operationSeq === this.execution.operationSeq &&
       frame.executionGenerationId === this.execution.executionGenerationId &&
       frame.leaseId === this.execution.leaseId &&
-      frame.streamGenerationId === 1
+      frame.streamGenerationId === this.service.streamGeneration(this.execution)
     );
   }
   receive(frame: ExecutionReply): void {
     if (this.finished) return this.service.fail(new Error("Executor replied after retirement."));
     switch (frame.type) {
+      case "renewed":
+        return;
       case "started":
         if (!this.startSent || this.started || !frame.creationTicks)
           return this.service.fail(

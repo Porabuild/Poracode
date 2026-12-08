@@ -30,8 +30,13 @@ import type {
 } from "@/shared/contracts/liveVoice";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { spawn } from "node-pty";
-import type { TerminalPtyFactory } from "../pty/managedPty";
+import { spawn, type IPty } from "node-pty";
+import {
+  managedPtyCustody,
+  type ControlledPtyExecution,
+  type TerminalPtyFactory,
+} from "../pty/managedPty";
+import type { ExecdRecoverySession } from "@/shared/execdControl";
 import type { McpThreadIdentity } from "@/shared/browserMcpThread";
 import type {
   ResolveMcpSessionIdentityPayload,
@@ -71,6 +76,7 @@ import {
   type RuntimeEvent,
   type McpLaunchSnapshot,
   type ResolvedMcpServer,
+  appendTerminalGenerationBoundary,
   resolveLaunchPluginOverrides,
 } from "@/shared/contracts";
 import { effectiveAgentSettings } from "@/shared/machineSettings";
@@ -80,6 +86,7 @@ import { knownTerminalColumns } from "@/shared/terminalColumnHistory";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
 import {
   createKnownSessionRef,
+  adapterForLaunch,
   defaultFormatPromptSegments,
   getRefreshedWindowsPath,
   isCompletedWithoutTurn,
@@ -177,6 +184,112 @@ const RECENTLY_REMOVED_THREAD_LIMIT = 256;
 
 export class ThreadSessionManager {
   readonly sessions = new Map<string, SessionRuntime>();
+  private readonly sessionRuntimeLifecycle: SessionRuntimeLifecycle;
+
+  attachRecoveredExecution(
+    input: ExecdRecoverySession,
+    pty: IPty,
+    execution: ControlledPtyExecution,
+    streamGenerationId: string,
+  ): void {
+    const registeredAdapter = this.options.adapters.get(input.agentKind);
+    const custody = managedPtyCustody(pty);
+    if (
+      !registeredAdapter ||
+      !custody ||
+      input.projectLocation.kind !== "windows" ||
+      input.threadId !== execution.scopeKey ||
+      input.outputLength < input.scrollback.length
+    )
+      throw new Error("Recovered terminal session does not match persisted thread metadata.");
+    const current = this.sessions.get(input.threadId);
+    if (current) {
+      if (
+        !current.pty ||
+        !managedPtyCustody(current.pty) ||
+        current.ignoreExit ||
+        current.ptyExited
+      )
+        throw new Error("Recovered terminal session does not match the live runtime.");
+      this.executionControl.reattach(execution, custody);
+      current.pty = pty;
+      current.instanceId = streamGenerationId;
+      current.generationBoundaries = appendTerminalGenerationBoundary(
+        current.generationBoundaries ?? [],
+        { fromCursor: current.outputLength, generation: streamGenerationId },
+      );
+      current.terminalSize = { cols: pty.cols, rows: pty.rows };
+      current.prevChunk = "";
+      current.lastStrippedPtyChunk = "";
+      delete current.ptyOscCarry;
+      delete current.pendingLaunchPrompt;
+      delete current.pendingTerminalPreInputs;
+      delete current.pendingTerminalWriteInFlight;
+      delete current.pendingTerminalPrompt;
+      delete current.pendingTerminalSegments;
+      this.sessionRuntimeLifecycle.reattachPty(current);
+      this.outputPipeline.emitState(current);
+      this.options.emit({
+        type: "thread-stream-generation",
+        threadId: input.threadId,
+        generation: streamGenerationId,
+        fromCursor: current.outputLength,
+      });
+      return;
+    }
+    const adapter = adapterForLaunch(registeredAdapter, {
+      location: input.projectLocation,
+      config: input.config,
+      presentationMode: "terminal",
+      ...(input.sessionRef ? { sessionRef: input.sessionRef } : {}),
+    });
+    const lease = acquireOrHandoff(this.hostResourceAdmission, undefined, {
+      resourceClass: "agent-session",
+      key: input.threadId,
+    });
+    try {
+      this.executionControl.adopt(execution, custody);
+      const transcript = new TranscriptBuffer(200_000);
+      transcript.append(input.scrollback);
+      const session: SessionRuntime = {
+        instanceId: streamGenerationId,
+        threadId: input.threadId,
+        agentKind: input.agentKind,
+        adapter,
+        pty,
+        resourceLease: lease,
+        projectLocation: input.projectLocation,
+        config: input.config,
+        mcpLaunchSnapshot: { mcpServers: [], disabledBuiltInMcpServerIds: [] },
+        ...(input.sessionRef ? { sessionRef: input.sessionRef } : {}),
+        status: input.status,
+        attention: input.attention,
+        canResumeWithConfig: input.canResumeWithConfig,
+        terminalSize: { cols: pty.cols, rows: pty.rows },
+        launchPrompt: "",
+        outputLength: input.outputLength,
+        outputTranscript: transcript,
+        generationBoundaries: appendTerminalGenerationBoundary(input.generationBoundaries ?? [], {
+          fromCursor: input.outputLength,
+          generation: streamGenerationId,
+        }),
+        presentationMode: "terminal",
+        prevChunk: "",
+        lastStrippedPtyChunk: "",
+      };
+      this.sessionRuntimeLifecycle.attach(session);
+      lease.activate();
+      this.options.emit({
+        type: "thread-stream-generation",
+        threadId: input.threadId,
+        generation: streamGenerationId,
+        fromCursor: session.outputLength,
+      });
+    } catch (error) {
+      lease.cancel();
+      throw error;
+    }
+  }
   readonly shellSessions = new Map<string, ShellSessionRuntime>();
   /**
    * The one host execution-slot owner for this supervisor. Every counted
@@ -425,6 +538,7 @@ export class ThreadSessionManager {
         this.retiringSessions.delete(session.threadId);
       },
     });
+    this.sessionRuntimeLifecycle = sessionRuntimeLifecycle;
     this.spawnPipeline = new SpawnPipeline({
       options: this.options,
       isExecutionControlled: (threadId) => this.executionControl.ownsThread(threadId),

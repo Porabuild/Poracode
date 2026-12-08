@@ -70,6 +70,51 @@ export class ThreadExecutionControl {
     return execution?.dispatched && !execution.cancelled ? execution.ptyExecution : undefined;
   }
 
+  /** Restore ownership for a journal-confirmed executor generation without launching it. */
+  adopt(execution: ControlledPtyExecution, custody: ManagedPtyCustody): void {
+    this.assertUnowned(execution.scopeKey);
+    this.ports.assertAvailable(execution.scopeKey);
+    if (
+      this.disposed ||
+      this.executions.has(execution.operationId) ||
+      this.retired.has(execution.operationId)
+    )
+      throw new Error("Controlled execution cannot be reattached.");
+    const restored: Execution = {
+      operationId: execution.operationId,
+      threadId: execution.scopeKey,
+      ptyExecution: execution,
+      ...(custody.executorAdmission ? { executorAdmission: custody.executorAdmission } : {}),
+      executorStartAttempted: true,
+      dispatched: true,
+      cancelled: false,
+      requests: new Map(),
+      replies: new Set(),
+    };
+    this.executions.set(restored.operationId, restored);
+    this.owners.set(restored.threadId, restored.operationId);
+  }
+
+  reattach(execution: ControlledPtyExecution, custody: ManagedPtyCustody): void {
+    const current = this.executions.get(execution.operationId);
+    const previous = current?.ptyExecution;
+    if (
+      !current ||
+      !previous ||
+      current.cancelled ||
+      !current.dispatched ||
+      this.owners.get(execution.scopeKey) !== execution.operationId ||
+      previous.executionGenerationId !== execution.executionGenerationId ||
+      previous.operationSeq !== execution.operationSeq ||
+      previous.scopeKey !== execution.scopeKey ||
+      previous.leaseId === execution.leaseId
+    )
+      throw new Error("Controlled execution cannot be reattached.");
+    current.ptyExecution = Object.freeze(execution);
+    if (custody.executorAdmission) current.executorAdmission = custody.executorAdmission;
+    else delete current.executorAdmission;
+  }
+
   attachPty(threadId: string, custody: ManagedPtyCustody): void {
     const operationId = this.owners.get(threadId);
     const execution = operationId ? this.executions.get(operationId) : undefined;
@@ -183,6 +228,8 @@ export class ThreadExecutionControl {
         ...payload.executionIdentity,
         operationId: payload.operationId,
       });
+      if (identity.executionGenerationId !== identity.operationId)
+        throw new Error("Execution generation does not match the initial launch.");
       if (
         identity.operationId !== execution.operationId ||
         identity.scopeKey !== execution.threadId

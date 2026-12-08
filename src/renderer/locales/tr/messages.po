@@ -19751,6 +19751,10 @@ msgstr "Terminal paneli kabuğu"
 msgid "Terminal position"
 msgstr "Terminal konumu"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Terminal yeniden bağlandı; bazı çıktılar eksik olabilir."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

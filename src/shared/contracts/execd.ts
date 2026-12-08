@@ -3,10 +3,10 @@ import { z } from "zod";
 // A new private, non-persistent protocol. There are no earlier execd peers;
 // future versions must be refused before an execution is started.
 export const EXECD_PROTOCOL_VERSION = 1;
-/** R2 service frames are separately versioned until the service replaces the v1 PTY. */
-export const EXECD_SERVICE_PROTOCOL_VERSION = 2;
+/** v3 requires a fresh named-pipe service; v2 stdio services cannot be re-adopted. */
+export const EXECD_SERVICE_PROTOCOL_VERSION = 3;
 export const EXECD_HELPER_VERSION = "0.1.0";
-export const EXECD_SERVICE_HELPER_VERSION = "0.2.0";
+export const EXECD_SERVICE_HELPER_VERSION = "0.3.0";
 export const EXECD_FRAME_MAX_BYTES = 1024 * 1024;
 export const EXECD_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 export const EXECD_INPUT_MAX_CHUNKS = 4096;
@@ -47,12 +47,9 @@ export const execdAdmissionIdentitySchema = z.strictObject({
   leaseId: z.uuid(),
   scopeKey,
 });
-export const execdExecutionIdentitySchema = execdAdmissionIdentitySchema
-  .extend({ operationId: z.uuid() })
-  .refine(
-    (value) => value.operationId === value.executionGenerationId,
-    "Execution generation must match its launch operation.",
-  );
+export const execdExecutionIdentitySchema = execdAdmissionIdentitySchema.extend({
+  operationId: z.uuid(),
+});
 const common = {
   v: z.literal(EXECD_PROTOCOL_VERSION),
   nonce: z.string().regex(/^[0-9a-f]{48}$/u),
@@ -134,7 +131,6 @@ export type ExecdReply = z.infer<typeof execdReplySchema>;
 
 const serviceCommon = {
   v: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
-  serviceNonce: z.string().regex(/^[0-9a-f]{48}$/u),
   rootId: z.uuid(),
 };
 const authority = {
@@ -146,37 +142,118 @@ const execution = {
   operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
   executionGenerationId: z.uuid(),
   leaseId: z.uuid(),
-  streamGenerationId: z.literal(1),
+  streamGenerationId: z.uuid(),
 };
 const creationTicks = z.string().regex(/^[1-9][0-9]{0,19}$/u);
 const executorPid = z.int().positive().max(0xffff_ffff);
-const inventoryItem = z.strictObject({
-  operationId: z.uuid(),
-  operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
-  executionGenerationId: z.uuid(),
-  leaseId: z.uuid(),
-  scopeKey,
-  state: z.enum([
-    "starting",
-    "running",
-    "exited",
-    "retiring",
-    "retired",
-    "unresolved",
-    "not-admitted",
-  ]),
-  pid: executorPid.nullable(),
-  creationTicks: creationTicks.nullable(),
-  jobName: nonemptyText.max(512).nullable(),
-  proof: z
-    .strictObject({
-      executorConfirmed: z.literal(true),
-      kernelEmpty: z.literal(true),
-      resourcesJoined: z.literal(true),
-      launchEffectsFenced: z.literal(true),
-    })
-    .nullable(),
+const nonce = z.string().regex(/^[0-9a-f]{48}$/u);
+const proof = z.string().regex(/^[0-9a-f]{64}$/u);
+const pipeEndpoint = nonemptyText.max(256);
+const capabilities = z
+  .array(z.string().max(128))
+  .max(32)
+  .refine((value) =>
+    [
+      "windows-conpty-v2",
+      "executor-inventory-v2",
+      "epoch-barrier-v1",
+      "named-job-custody-v1",
+      "named-pipe-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
+    ].every((capability) => value.includes(capability)),
+  );
+const bootEvidence = {
+  pid: executorPid,
+  creationTicks,
+  bootId: z.uuid(),
+  highestAcceptedEpoch: cursor,
+  highestAdmittedOperationSeq: cursor,
+  capabilities,
+};
+
+/** The only stdio input; all subsequent control frames use the named pipe. */
+export const execdProvisioningSchema = z
+  .strictObject({
+    rootId: z.uuid(),
+    executorInstanceId: z.uuid(),
+    pipeEndpoint,
+    controlKey: proof,
+    protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+    storeMode: z.enum(["create", "open"]),
+  })
+  .refine(
+    (frame) =>
+      frame.pipeEndpoint ===
+      `\\\\.\\pipe\\poracode-execd-${frame.rootId}-${frame.executorInstanceId}`,
+    "Executor pipe endpoint must match its root and instance.",
+  );
+export type ExecdProvisioning = z.infer<typeof execdProvisioningSchema>;
+
+// Handshake transcript bytes (never reserialize the challenge JSON):
+// UTF8("execd-v3") || 0x00 || exact received server-challenge line without
+// its newline || 0x00 || UTF8(endpointName) || 0x00 || UTF8(rootId) || 0x00 ||
+// ASCII(rootEpoch decimal) || 0x00 || UTF8(authorityInstanceId) || 0x00 ||
+// ASCII(incarnation decimal) || 0x00 || ASCII(clientNonce hex) || 0x00.
+// clientProof is HMAC-SHA256(controlKey, transcript); serverProof is
+// HMAC-SHA256(controlKey, transcript || 0x01).
+const serverChallenge = z.strictObject({
+  type: z.literal("server-challenge"),
+  executorInstanceId: z.uuid(),
+  executorStoreId: z.uuid(),
+  executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
+  pipeEndpoint,
+  protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+  serverNonce: nonce,
+  ...bootEvidence,
 });
+const connect = z.strictObject({
+  type: z.literal("connect"),
+  rootId: z.uuid(),
+  executorInstanceId: z.uuid(),
+  protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+  clientNonce: nonce,
+  ...authority,
+  incarnation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+  clientProof: proof,
+});
+const inventoryItem = z
+  .strictObject({
+    operationId: z.uuid(),
+    operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+    executionGenerationId: z.uuid(),
+    leaseId: z.uuid(),
+    scopeKey,
+    state: z.enum([
+      "starting",
+      "running",
+      "orphaned",
+      "exited",
+      "retiring",
+      "retired",
+      "unresolved",
+      "not-admitted",
+    ]),
+    pid: executorPid.nullable(),
+    creationTicks: creationTicks.nullable(),
+    jobName: nonemptyText.max(512).nullable(),
+    remainingLeaseMs: cursor.nullable(),
+    proof: z
+      .strictObject({
+        executorConfirmed: z.literal(true),
+        kernelEmpty: z.literal(true),
+        resourcesJoined: z.literal(true),
+        launchEffectsFenced: z.literal(true),
+      })
+      .nullable(),
+  })
+  .refine(
+    (item) =>
+      item.state !== "orphaned" ||
+      (item.pid !== null && item.creationTicks !== null && item.remainingLeaseMs !== null),
+    "Orphaned executions require process identity and remaining lease evidence.",
+  );
 const inventory = {
   executorStoreId: z.uuid(),
   highestAcceptedEpoch: cursor,
@@ -190,8 +267,8 @@ const serviceError = {
 
 export const execdServiceRequestSchema = z
   .discriminatedUnion("type", [
-    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("epoch-offer") }),
-    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("epoch-open") }),
+    connect,
+    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("open") }),
     z.strictObject({ ...serviceCommon, ...authority, type: z.literal("inventory") }),
     z.strictObject({
       ...serviceCommon,
@@ -206,6 +283,19 @@ export const execdServiceRequestSchema = z
       cols: dimension,
       rows: dimension,
     }),
+    z.strictObject({
+      ...serviceCommon,
+      ...authority,
+      ...execution,
+      type: z.literal("readopt"),
+      executorInstanceId: z.uuid(),
+      executorStoreId: z.uuid(),
+      pid: executorPid,
+      creationTicks,
+      incarnation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+      newLeaseId: z.uuid(),
+    }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("renew") }),
     z.strictObject({
       ...serviceCommon,
       ...execution,
@@ -229,74 +319,101 @@ export const execdServiceRequestSchema = z
   .refine(
     (frame) => frame.type !== "start" || frame.executionGenerationId === frame.operationId,
     "Initial execution generation must match its launch operation.",
+  )
+  .refine(
+    (frame) => frame.type !== "readopt" || frame.newLeaseId !== frame.leaseId,
+    "Re-adoption must rotate the lease.",
   );
 export type ExecdServiceRequest = z.infer<typeof execdServiceRequestSchema>;
 
-export const execdServiceReplySchema = z.union([
-  z.discriminatedUnion("type", [
-    z.strictObject({
-      ...serviceCommon,
-      type: z.literal("service-ready"),
-      executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
-      protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
-      platform: z.literal("win32"),
-      arch: z.enum(["x64", "arm64"]),
-      executorInstanceId: z.uuid(),
-      executorStoreId: z.uuid(),
-      pid: executorPid,
-      bootId: z.uuid(),
-      highestAcceptedEpoch: cursor,
-      highestAdmittedOperationSeq: cursor,
-      capabilities: z
-        .array(z.string().max(128))
-        .max(32)
-        .refine((value) =>
-          [
-            "windows-conpty-v2",
-            "executor-inventory-v2",
-            "epoch-barrier-v1",
-            "named-job-custody-v1",
-          ].every((capability) => value.includes(capability)),
-        ),
-    }),
-    z.strictObject({
-      ...serviceCommon,
-      ...authority,
-      ...inventory,
-      type: z.literal("epoch-barrier"),
-    }),
-    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("epoch-opened") }),
-    z.strictObject({ ...serviceCommon, ...authority, ...inventory, type: z.literal("inventory") }),
-    z.strictObject({
-      ...serviceCommon,
-      ...execution,
-      type: z.literal("started"),
-      pid: executorPid,
-      creationTicks: creationTicks.optional(),
-      cols: dimension,
-      rows: dimension,
-      outputByteCursor: z.literal(0),
-    }),
-    z.strictObject({
-      ...serviceCommon,
-      ...execution,
-      type: z.literal("output"),
-      fromByte: cursor,
-      toByte: cursor,
-      data: base64,
-    }),
-    z.strictObject({
-      ...serviceCommon,
-      ...execution,
-      type: z.literal("exited"),
-      exitCode: z.int(),
-    }),
-    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("retired") }),
-    z.strictObject({ ...serviceCommon, type: z.literal("shutdown-complete") }),
-  ]),
-  z.strictObject({ ...serviceCommon, type: z.literal("error"), ...serviceError }),
-  z.strictObject({ ...serviceCommon, ...execution, type: z.literal("error"), ...serviceError }),
-]);
+export const execdServiceReplySchema = z
+  .union([
+    z.discriminatedUnion("type", [
+      z.strictObject({
+        ...serviceCommon,
+        type: z.literal("service-ready"),
+        executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
+        protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+        platform: z.literal("win32"),
+        arch: z.enum(["x64", "arm64"]),
+        executorInstanceId: z.uuid(),
+        executorStoreId: z.uuid(),
+        ...bootEvidence,
+      }),
+      serverChallenge,
+      z.strictObject({ type: z.literal("connect-accept"), serverProof: proof }),
+      z.strictObject({
+        type: z.literal("connect-reject"),
+        reason: z.enum(["authentication", "stale-epoch", "stale-incarnation", "protocol"]),
+        detail: z.string().max(1024),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...authority,
+        ...inventory,
+        type: z.literal("barrier"),
+      }),
+      z.strictObject({ ...serviceCommon, ...authority, type: z.literal("opened") }),
+      z.strictObject({
+        ...serviceCommon,
+        ...authority,
+        ...inventory,
+        type: z.literal("inventory"),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("readopted"),
+        retainedFromByte: cursor,
+        retainedToByte: cursor,
+        disconnectByte: cursor,
+        highestInputSeq: cursor,
+        cols: dimension,
+        rows: dimension,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("renewed"),
+        remainingLeaseMs: cursor,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("started"),
+        pid: executorPid,
+        creationTicks: creationTicks.optional(),
+        cols: dimension,
+        rows: dimension,
+        outputByteCursor: z.literal(0),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("output"),
+        fromByte: cursor,
+        toByte: cursor,
+        data: base64,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("exited"),
+        exitCode: z.int(),
+      }),
+      z.strictObject({ ...serviceCommon, ...execution, type: z.literal("retired") }),
+      z.strictObject({ ...serviceCommon, type: z.literal("shutdown-complete") }),
+    ]),
+    z.strictObject({ ...serviceCommon, type: z.literal("error"), ...serviceError }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("error"), ...serviceError }),
+  ])
+  .refine(
+    (frame) =>
+      frame.type !== "readopted" ||
+      (frame.disconnectByte <= frame.retainedFromByte &&
+        frame.retainedFromByte <= frame.retainedToByte),
+    "Retained output must be ordered after the disconnect byte.",
+  );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
 
 /** Host-only IPC; phases keep admission closed while the host records inventory. */

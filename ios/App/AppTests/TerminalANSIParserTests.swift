@@ -3,6 +3,19 @@ import XCTest
 @testable import App
 
 final class TerminalANSIParserTests: XCTestCase {
+  func testGenerationBoundaryKeepsHistoryAcrossScreenEraseAndSilentReconnections() {
+    let old = "old🌐"
+    let boundary = TerminalCursorGenerationBoundary(fromCursor: Int64(old.utf16.count), generation: "g2")
+    XCTAssertEqual(
+      TerminalANSIParser.render(old + "\u{1B}[2Jnew", generationBoundaries: [boundary], generationBanner: "reconnected").plainText,
+      "old🌐\nreconnected\nnew"
+    )
+    let silent = TerminalCursorGenerationBoundary(fromCursor: Int64(old.utf16.count), generation: "g3", count: 2)
+    XCTAssertEqual(
+      TerminalANSIParser.render(old, generationBoundaries: [silent], generationBanner: "reconnected").plainText,
+      "old🌐\nreconnected\n\nreconnected\n"
+    )
+  }
   func testCursorPaddingBoundsTheWholeDocumentAndKeepsTheRecentSuffix() {
     let paddedRow = String(repeating: " ", count: 1_000) + "X\n"
     let source = "oldest sentinel\n" + String(repeating: "\u{1B}[1000CX\n", count: 500) + "tail 漢字🌐"

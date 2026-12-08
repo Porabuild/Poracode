@@ -84,6 +84,7 @@ function makeClient(
       | "prepareStartThread"
       | "prepareWorkspaceLaunch"
       | "executionCustody"
+      | "recoverExecutorSession"
       | "onExecutionCustodyChanged"
       | "onReset"
       | "reportError"
@@ -197,6 +198,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         SupervisorClientOptions,
         | "prepareStartThread"
         | "prepareWorkspaceLaunch"
+        | "recoverExecutorSession"
         | "onExecutionCustodyChanged"
         | "onReset"
         | "reportError"
@@ -241,29 +243,35 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       items?: ExecutorInventoryEvidence["items"];
       dropOpen?: boolean;
       stopAfterBarrier?: boolean;
+      offset?: number;
     } = {},
   ) {
-    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    const prepare = f.requests[0]!;
+    const offset = options.offset ?? 0;
+    await vi.waitFor(() => expect(f.requests).toHaveLength(offset + 1));
+    const prepare = f.requests[offset]!;
     expect(prepare.type).toBe("execution-authority-v1");
     const root = prepare.payload.authority as {
       rootId: string;
       rootEpoch: number;
       authorityInstanceId: string;
     };
-    const serviceNonce = "a".repeat(48),
-      executorInstanceId = randomUUID(),
-      executorStoreId = options.storeId ?? randomUUID();
-    const base = { v: 2, serviceNonce, rootId: root.rootId };
+    const expected = prepare.payload.expected as
+      | { executorStoreId: string; pid: number; bootId: string; creationTicks: string }
+      | undefined;
+    const executorInstanceId = (prepare.payload.provisioning as { executorInstanceId: string })
+        .executorInstanceId,
+      executorStoreId = options.storeId ?? expected?.executorStoreId ?? randomUUID();
+    const base = { v: 3, rootId: root.rootId };
     const ready = {
       ...base,
       type: "service-ready",
-      executorVersion: "0.2.0",
-      protocolVersion: 2,
+      executorVersion: "0.3.0",
+      protocolVersion: 3,
       platform: "win32",
       arch: process.arch,
-      pid: 123,
-      bootId: randomUUID(),
+      pid: expected?.pid ?? process.pid,
+      creationTicks: expected?.creationTicks ?? "132741234567890001",
+      bootId: expected?.bootId ?? randomUUID(),
       executorInstanceId,
       executorStoreId,
       highestAcceptedEpoch: options.highest ?? 0,
@@ -273,29 +281,36 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         "executor-inventory-v2",
         "epoch-barrier-v1",
         "named-job-custody-v1",
+        "named-pipe-custody-v1",
+        "mutual-hmac-v1",
+        "lease-renewal-v1",
+        "execution-readoption-v1",
       ],
     };
-    f.reply(prepare, { version: 1, ready });
-    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
-    const offer = f.requests[1]!;
+    f.reply(prepare, { version: 2, ready });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(offset + 2));
+    const offer = f.requests[offset + 1]!;
     const offered = offer.payload.authority as typeof root;
     f.reply(offer, {
-      version: 1,
+      version: 2,
       barrier: {
         ...base,
-        type: "epoch-barrier",
+        type: "barrier",
         ...offered,
         executorStoreId,
         highestAcceptedEpoch: options.highest ?? 0,
         highestAdmittedOperationSeq: options.witness ?? 0,
-        items: options.items ?? [],
+        items: (options.items ?? []).map((item) => ({
+          ...item,
+          remainingLeaseMs: item.remainingLeaseMs ?? null,
+        })),
       },
     });
     if (options.stopAfterBarrier) return { executorInstanceId, executorStoreId, offered };
-    await vi.waitFor(() => expect(f.requests).toHaveLength(3));
-    const open = f.requests[2]!;
+    await vi.waitFor(() => expect(f.requests).toHaveLength(offset + 3));
+    const open = f.requests[offset + 2]!;
     if (!options.dropOpen)
-      f.reply(open, { version: 1, opened: { ...base, type: "epoch-opened", ...offered } });
+      f.reply(open, { version: 2, opened: { ...base, type: "opened", ...offered } });
     return { executorInstanceId, executorStoreId, offered };
   }
 
@@ -312,6 +327,257 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       },
     };
   }
+
+  it("reconciles an orphan and journals its rotated lease before reattaching", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const first = fixture();
+    const operationId = randomUUID();
+    const starting = start(first.client, operationId);
+    const peer = await negotiate(first);
+    await vi.waitFor(() => expect(first.requests).toHaveLength(4));
+    first.reply(
+      first.requests[3]!,
+      startedExecutor(operationId, launch.threadId, journal.authority.rootId),
+    );
+    await starting;
+    const claim = journal.getClaim(operationId)!;
+    first.child.connected = false;
+    first.child.emit("close", 0);
+    const second = fixture({
+      recoverExecutorSession: () => ({
+        threadId: launch.threadId,
+        agentKind: launch.agentKind,
+        projectLocation: launch.projectLocation,
+        config: launch.config,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: false,
+        scrollback: "previous output",
+        outputLength: 15,
+      }),
+    });
+    await negotiate(second, {
+      storeId: peer.executorStoreId,
+      highest: peer.offered.rootEpoch,
+      witness: 1,
+      items: [
+        {
+          operationId,
+          executionGenerationId: operationId,
+          operationSeq: 1,
+          leaseId: claim.leaseId!,
+          scopeKey: launch.threadId,
+          state: "orphaned",
+          pid: 321,
+          creationTicks: "132741234567890123",
+          jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
+          remainingLeaseMs: 29_000,
+          proof: null,
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(4));
+    const readopt = second.requests[3]!.payload.request as Extract<
+      import("@/shared/contracts/execd").ExecdServiceRequest,
+      { type: "readopt" }
+    >;
+    expect(readopt.leaseId).toBe(claim.leaseId);
+    expect(readopt.newLeaseId).not.toBe(claim.leaseId);
+    expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+    second.reply(second.requests[3]!, {
+      version: 2,
+      readopted: {
+        v: 3,
+        rootId: journal.authority.rootId,
+        type: "readopted",
+        operationId: readopt.operationId,
+        operationSeq: readopt.operationSeq,
+        executionGenerationId: operationId,
+        leaseId: readopt.newLeaseId,
+        streamGenerationId: readopt.streamGenerationId,
+        retainedFromByte: 5,
+        retainedToByte: 7,
+        disconnectByte: 5,
+        highestInputSeq: 3,
+        cols: 80,
+        rows: 24,
+      },
+    });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(5));
+    expect(journal.getClaim(operationId)).toMatchObject({
+      state: "running",
+      leaseId: readopt.newLeaseId,
+    });
+    expect(second.requests[4]!.payload).toMatchObject({
+      action: "attach",
+      executionGenerationId: operationId,
+      session: { threadId: launch.threadId, scrollback: "previous output" },
+    });
+    second.reply(second.requests[4]!, { version: 2, attached: true });
+    const handshake = (
+      second.client as unknown as { executorHandshake: { promise: Promise<unknown> } }
+    ).executorHandshake;
+    await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
+  });
+
+  it("keeps a rejected re-adoption reconciling without blocking unrelated work", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const first = fixture();
+    const operationId = randomUUID();
+    const starting = start(first.client, operationId);
+    const peer = await negotiate(first);
+    await vi.waitFor(() => expect(first.requests).toHaveLength(4));
+    first.reply(
+      first.requests[3]!,
+      startedExecutor(operationId, launch.threadId, journal.authority.rootId),
+    );
+    await starting;
+    const claim = journal.getClaim(operationId)!;
+    first.child.connected = false;
+    first.child.emit("close", 0);
+    const second = fixture({
+      recoverExecutorSession: () => ({
+        threadId: launch.threadId,
+        agentKind: launch.agentKind,
+        projectLocation: launch.projectLocation,
+        config: launch.config,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: false,
+        scrollback: "",
+        outputLength: 0,
+      }),
+    });
+    await negotiate(second, {
+      storeId: peer.executorStoreId,
+      highest: peer.offered.rootEpoch,
+      witness: 1,
+      items: [
+        {
+          operationId,
+          executionGenerationId: operationId,
+          operationSeq: 1,
+          leaseId: claim.leaseId!,
+          scopeKey: launch.threadId,
+          state: "orphaned",
+          pid: 321,
+          creationTicks: "132741234567890123",
+          jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
+          remainingLeaseMs: 29_000,
+          proof: null,
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(4));
+    const reAdoption = second.requests[3]!;
+    const reAdoptionId = (reAdoption.payload.request as { operationId: string }).operationId;
+    second.child.emit("message", {
+      replyTo: reAdoption.id,
+      ok: false,
+      error: "Executor re-adoption was rejected.",
+    });
+    const handshake = (
+      second.client as unknown as { executorHandshake: { promise: Promise<unknown> } }
+    ).executorHandshake;
+    await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
+    expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+    expect(journal.getOperation(reAdoptionId)?.state).toBe("ambiguous");
+    const unrelated = second.client.call("startThread", { ...launch, threadId: "unrelated" });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(5));
+    second.reply(second.requests[4]!, { threadId: "unrelated" });
+    await expect(unrelated).resolves.toEqual({ threadId: "unrelated" });
+  });
+
+  it("reconnects a lost pipe within the same supervisor using a fresh incarnation", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    const f = fixture({
+      recoverExecutorSession: () => ({
+        threadId: launch.threadId,
+        agentKind: launch.agentKind,
+        projectLocation: launch.projectLocation,
+        config: launch.config,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: false,
+        scrollback: "",
+        outputLength: 0,
+      }),
+    });
+    const operationId = randomUUID();
+    const starting = start(f.client, operationId);
+    const peer = await negotiate(f);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+    f.reply(
+      f.requests[3]!,
+      startedExecutor(operationId, launch.threadId, journal.authority.rootId),
+    );
+    await starting;
+    const claim = journal.getClaim(operationId)!;
+    f.child.emit("message", { kind: "execd-control-lost", version: 1 });
+    expect(journal.getClaim(operationId)?.state).toBe("running");
+    f.child.emit("message", { kind: "execd-control-lost", version: 2 });
+    expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+    const recovery = (f.client as unknown as { executorHandshake: { promise: Promise<unknown> } })
+      .executorHandshake.promise;
+    await negotiate(f, {
+      offset: 4,
+      storeId: peer.executorStoreId,
+      highest: peer.offered.rootEpoch,
+      witness: 1,
+      items: [
+        {
+          operationId,
+          executionGenerationId: operationId,
+          operationSeq: 1,
+          leaseId: claim.leaseId!,
+          scopeKey: launch.threadId,
+          state: "orphaned",
+          pid: 321,
+          creationTicks: "132741234567890123",
+          jobName: `Local\\poracode-execd-${journal.authority.rootId}-${operationId}`,
+          remainingLeaseMs: 29_000,
+          proof: null,
+        },
+      ],
+    });
+    expect(f.requests[4]!.payload).toMatchObject({
+      action: "prepare",
+      reconnect: true,
+      incarnation: 2,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(8));
+    const readopt = f.requests[7]!.payload.request as Extract<
+      import("@/shared/contracts/execd").ExecdServiceRequest,
+      { type: "readopt" }
+    >;
+    f.reply(f.requests[7]!, {
+      version: 2,
+      readopted: {
+        v: 3,
+        rootId: journal.authority.rootId,
+        type: "readopted",
+        operationId: readopt.operationId,
+        operationSeq: readopt.operationSeq,
+        executionGenerationId: operationId,
+        leaseId: readopt.newLeaseId,
+        streamGenerationId: readopt.streamGenerationId,
+        retainedFromByte: 0,
+        retainedToByte: 0,
+        disconnectByte: 0,
+        highestInputSeq: 0,
+        cols: 80,
+        rows: 24,
+      },
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(9));
+    f.reply(f.requests[8]!, { version: 2, attached: true });
+    await expect(recovery).resolves.toBe(peer.executorInstanceId);
+    expect(journal.getClaim(operationId)).toMatchObject({
+      state: "running",
+      leaseId: readopt.newLeaseId,
+    });
+    expect(f.child.connected).toBe(true);
+  });
 
   function createProjectionThreads(): void {
     initDatabase(join(directory, "threads.sqlite"));
@@ -423,8 +689,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           status: "error",
           interruptedTurn: "restart",
         });
-        // Executor registration also commits before the inventory is received.
-        expect(onExecutionCustodyChanged).toHaveBeenCalledTimes(committed ? 2 : 1);
+        // Provisioning, incarnation and executor registration commit without changing scopes.
+        expect(onExecutionCustodyChanged).toHaveBeenCalledTimes(committed ? 4 : 3);
+        expect(onExecutionCustodyChanged.mock.calls.slice(0, 3)).toEqual([[[]], [[]], [[]]]);
         expect(published).toEqual(committed ? [blockedEvent] : []);
         expect(dbGetThread("blocked")).toMatchObject(
           committed ? { status: "error", interruptedTurn: "restart" } : { status: "working" },
@@ -601,45 +868,56 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         .call("startThread", { ...launch, threadId: "unrelated" })
         .catch((error: unknown) => error);
       await vi.waitFor(() => expect(replacement.requests).toHaveLength(1));
-      const common = { v: 2, serviceNonce: "b".repeat(48), rootId: journal.authority.rootId };
+      const common = { v: 3, rootId: journal.authority.rootId };
+      const prepare = replacement.requests[0]!;
+      const provisioning = prepare.payload.provisioning as { executorInstanceId: string };
+      const previous = prepare.payload.expected as {
+        pid: number;
+        creationTicks: string;
+        bootId: string;
+      };
+      const readyStore = phase === "ready-store" ? randomUUID() : peer.executorStoreId;
       replacement.reply(replacement.requests[0]!, {
-        version: 1,
+        version: 2,
         ready: {
           ...common,
           type: "service-ready",
-          executorVersion: "0.2.0",
-          protocolVersion: 2,
+          executorVersion: "0.3.0",
+          protocolVersion: 3,
           platform: "win32",
           arch: process.arch,
-          executorInstanceId: randomUUID(),
-          executorStoreId: phase === "ready-store" ? randomUUID() : peer.executorStoreId,
+          executorInstanceId: provisioning.executorInstanceId,
+          executorStoreId: readyStore,
           highestAcceptedEpoch: phase === "ready-epoch" ? 0 : peer.offered.rootEpoch,
           highestAdmittedOperationSeq: phase === "ready" ? 0 : 1,
-          pid: 124,
-          bootId: randomUUID(),
+          pid: previous.pid,
+          creationTicks: previous.creationTicks,
+          bootId: previous.bootId,
           capabilities: [
             "windows-conpty-v2",
             "executor-inventory-v2",
             "epoch-barrier-v1",
             "named-job-custody-v1",
+            "named-pipe-custody-v1",
+            "mutual-hmac-v1",
+            "lease-renewal-v1",
+            "execution-readoption-v1",
           ],
         },
       });
-      if (phase !== "ready" && phase !== "ready-store" && phase !== "ready-epoch") {
+      {
         await vi.waitFor(() => {
           if (replacement.requests.length !== 2) throw new Error("Waiting for the barrier request");
         });
         replacement.reply(replacement.requests[1]!, {
-          version: 1,
+          version: 2,
           barrier: {
             ...common,
             ...(replacement.requests[1]!.payload.authority as object),
-            type: "epoch-barrier",
-            serviceNonce: phase === "nonce" ? "c".repeat(48) : common.serviceNonce,
+            type: "barrier",
+            ...(phase === "nonce" ? { serviceNonce: "c".repeat(48) } : {}),
             executorStoreId:
-              phase === "store" || phase === "malformed-identity"
-                ? randomUUID()
-                : peer.executorStoreId,
+              phase === "store" || phase === "malformed-identity" ? randomUUID() : readyStore,
             highestAcceptedEpoch: peer.offered.rootEpoch,
             highestAdmittedOperationSeq: phase === "malformed" ? -1 : phase === "barrier" ? 0 : 1,
             items:
@@ -655,6 +933,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
                       pid: null,
                       creationTicks: null,
                       jobName: null,
+                      remainingLeaseMs: null,
                       proof: null,
                     },
                   ]
@@ -892,11 +1171,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await vi.waitFor(() => expect(f.requests).toHaveLength(3));
     expect(f.requests.every((request) => request.type === "execution-authority-v1")).toBe(true);
     f.reply(f.requests[2]!, {
-      version: 1,
+      version: 2,
       opened: {
-        v: 2,
-        type: "epoch-opened",
-        serviceNonce: "a".repeat(48),
+        v: 3,
+        type: "opened",
         ...peer.offered,
       },
     });
@@ -1528,7 +1806,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       const pending = f.client.call("startThread", launch).catch((error: unknown) => error);
       await vi.waitFor(() => expect(f.requests).toHaveLength(enabled ? 1 : 0));
       if (enabled) {
-        f.reply(f.requests[0]!, { version: 1, unavailable: true });
+        f.reply(f.requests[0]!, { version: 2, unavailable: true });
       }
       expect(await pending).toMatchObject({ message: expect.stringMatching(/unavailable/u) });
       expect(f.requests).toHaveLength(enabled ? 1 : 0);
@@ -1541,7 +1819,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       operationId = randomUUID(),
       pending = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    f.reply(f.requests[0]!, { version: 1, unavailable: true });
+    f.reply(f.requests[0]!, { version: 2, unavailable: true });
     await vi.waitFor(() => expect(f.requests).toHaveLength(2));
     expect(f.requests[1]!.type).toBe("controlThreadExecution");
     f.reply(f.requests[1]!, started(operationId));
@@ -2030,19 +2308,23 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       operationId = randomUUID(),
       pending = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    const base = { v: 2, serviceNonce: "a".repeat(48), rootId: root.rootId };
+    const base = { v: 3, rootId: root.rootId };
+    const executorInstanceId = (
+      f.requests[0]!.payload.provisioning as { executorInstanceId: string }
+    ).executorInstanceId;
     f.reply(f.requests[0]!, {
-      version: 1,
+      version: 2,
       ready: {
         ...base,
         type: "service-ready",
-        executorVersion: "0.2.0",
-        protocolVersion: 2,
+        executorVersion: "0.3.0",
+        protocolVersion: 3,
         platform: "win32",
         arch: process.arch,
         pid: 123,
+        creationTicks: "132741234567890001",
         bootId: randomUUID(),
-        executorInstanceId: randomUUID(),
+        executorInstanceId,
         executorStoreId: storeId,
         highestAcceptedEpoch: 0,
         highestAdmittedOperationSeq: 3,
@@ -2051,12 +2333,29 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           "executor-inventory-v2",
           "epoch-barrier-v1",
           "named-job-custody-v1",
+          "named-pipe-custody-v1",
+          "mutual-hmac-v1",
+          "lease-renewal-v1",
+          "execution-readoption-v1",
         ],
+      },
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.reply(f.requests[1]!, {
+      version: 2,
+      barrier: {
+        ...base,
+        ...(f.requests[1]!.payload.authority as object),
+        type: "barrier",
+        executorStoreId: storeId,
+        highestAcceptedEpoch: 0,
+        highestAdmittedOperationSeq: 3,
+        items: [],
       },
     });
     await expect(pending).rejects.toThrow(/rolled back/u);
     expect(journal.getOperation(operationId)).toBeUndefined();
-    expect(f.requests).toHaveLength(1);
+    expect(f.requests).toHaveLength(2);
   });
 
   it("refuses a barrier witness that omits its admitted execution", async () => {

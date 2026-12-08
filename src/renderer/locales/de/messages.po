@@ -19751,6 +19751,10 @@ msgstr "Shell des Terminal-Panels"
 msgid "Terminal position"
 msgstr "Terminalposition"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Terminal erneut verbunden; möglicherweise fehlt ein Teil der Ausgabe."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

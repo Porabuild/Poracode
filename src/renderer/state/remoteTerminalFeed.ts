@@ -100,6 +100,14 @@ export function emitRemoteTerminalReset(desktopId: string, id: string): void {
   feedFor(desktopId).emitReset(id);
 }
 
+export function emitRemoteTerminalGenerationBoundary(
+  desktopId: string,
+  id: string,
+  boundary: { fromCursor: number; generation: string },
+): void {
+  feedFor(desktopId).emitGenerationBoundary(id, boundary);
+}
+
 export function emitRemoteTerminalExited(
   desktopId: string,
   id: string,
@@ -192,9 +200,55 @@ export type ManagedTerminalListener = TerminalFeedListener & {
 function watchManagedTerminal(id: string, listener: ManagedTerminalListener): () => void {
   const interest = retainRendererEventInterest("terminal", id);
   let feedUnsubscribe: (() => void) | null = null;
+  let relayEpoch = 0;
+  let closed = false;
+  let relayCursor: number | null = null;
+  let relayBuffer: Array<{
+    data: string;
+    outputLength: number;
+    terminalInstanceId: string;
+  }> | null = null;
+
+  const hydrateRelay = (required = false): void => {
+    if (closed || !listener.onSnapshot) return;
+    const epoch = ++relayEpoch;
+    relayBuffer = [];
+    void readBridge()
+      .readTerminalSnapshot({ threadId: id })
+      .then((snapshot) => {
+        if (epoch !== relayEpoch || managedLegActive) return;
+        const buffered = relayBuffer ?? [];
+        relayBuffer = null;
+        if (!snapshot) {
+          if (required)
+            listener.onWatchError?.({ status: "error", code: "unavailable", retryable: true });
+          else for (const output of buffered) listener.onOutput(output.data);
+          return;
+        }
+        relayCursor = snapshot.toCursor;
+        listener.onSnapshot?.({ status: "ready", ...snapshot });
+        for (const output of buffered) {
+          if (
+            output.terminalInstanceId !== snapshot.generation ||
+            output.outputLength <= relayCursor
+          )
+            continue;
+          const from = output.outputLength - output.data.length;
+          listener.onOutput(output.data.slice(Math.max(0, relayCursor - from)));
+          relayCursor = output.outputLength;
+        }
+      })
+      .catch(() => {
+        if (epoch !== relayEpoch) return;
+        relayBuffer = null;
+        listener.onWatchError?.({ status: "error", code: "unavailable", retryable: true });
+      });
+  };
 
   const enterFeed = (): void => {
     if (feedUnsubscribe) return;
+    relayEpoch++;
+    relayBuffer = null;
     feedUnsubscribe = watchRemoteTerminal(MANAGED_FEED_ID, id, listener);
   };
   const enterRelay = (): void => {
@@ -204,6 +258,7 @@ function watchManagedTerminal(id: string, listener: ManagedTerminalListener): ()
     const unsubscribeFeed = feedUnsubscribe;
     feedUnsubscribe = null;
     unsubscribeFeed?.();
+    hydrateRelay();
   };
 
   const relayUnsubscribe = readBridge().onSupervisorEvent((event) => {
@@ -214,11 +269,26 @@ function watchManagedTerminal(id: string, listener: ManagedTerminalListener): ()
       listener.onResync?.();
       return;
     }
+    if (event.type === "thread-stream-generation") {
+      if (!managedLegActive) {
+        listener.onGenerationBoundary?.(
+          { fromCursor: event.fromCursor, generation: event.generation },
+          relayCursor,
+        );
+        hydrateRelay(true);
+      }
+      return;
+    }
     // While the loopback leg is up, PTY bytes and terminal lifecycle arrive
     // through the feed; the relay is suppressed (also at the transport gate).
     if (managedLegActive) return;
-    if (event.type === "thread-output") listener.onOutput(event.data);
-    else if (event.type === "thread-reset") listener.onReset();
+    if (event.type === "thread-output") {
+      if (relayBuffer) relayBuffer.push(event);
+      else {
+        relayCursor = event.outputLength;
+        listener.onOutput(event.data);
+      }
+    } else if (event.type === "thread-reset") listener.onReset();
     else if (event.type === "thread-exited") listener.onExited(event.exitCode);
   });
 
@@ -228,9 +298,12 @@ function watchManagedTerminal(id: string, listener: ManagedTerminalListener): ()
   };
   managedLegListeners.add(onLegChanged);
   if (managedLegActive) enterFeed();
+  else hydrateRelay();
 
   return () => {
+    closed = true;
     managedLegListeners.delete(onLegChanged);
+    relayEpoch++;
     enterRelay();
     relayUnsubscribe();
     interest.release();

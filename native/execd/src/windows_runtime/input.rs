@@ -49,16 +49,18 @@ impl Drop for InputPermit {
 pub(super) struct InputChunk {
     pub(super) bytes: Vec<u8>,
     pub(super) _permit: InputPermit,
+    pub(super) connection: u64,
 }
 
 #[derive(Default)]
 pub(super) struct PendingInput(VecDeque<InputChunk>);
 
 impl PendingInput {
-    pub(super) fn push(&mut self, bytes: Vec<u8>, permit: InputPermit) {
+    pub(super) fn push(&mut self, bytes: Vec<u8>, permit: InputPermit, connection: u64) {
         self.0.push_back(InputChunk {
             bytes,
             _permit: permit,
+            connection,
         });
     }
 
@@ -96,7 +98,7 @@ mod tests {
         let mut pending = PendingInput::default();
         let (tx, rx) = mpsc::sync_channel(1);
         for value in [1, 2, 3] {
-            pending.push(vec![value], budget.reserve(1).unwrap());
+            pending.push(vec![value], budget.reserve(1).unwrap(), 1);
         }
         pending.drain_to(&tx).unwrap();
         assert_eq!(budget.0.lock().unwrap().bytes, 3);
@@ -143,14 +145,14 @@ mod tests {
         let budget = InputBudget::default();
         let mut pending = PendingInput::default();
         let (tx, rx) = mpsc::sync_channel(1);
-        pending.push(vec![1], budget.reserve(1).unwrap());
-        pending.push(vec![2], budget.reserve(1).unwrap());
+        pending.push(vec![1], budget.reserve(1).unwrap(), 1);
+        pending.push(vec![2], budget.reserve(1).unwrap(), 1);
         pending.drain_to(&tx).unwrap();
         pending.clear();
         assert_eq!(budget.0.lock().unwrap().bytes, 1);
         drop(rx);
         assert_eq!(budget.0.lock().unwrap().bytes, 0);
-        pending.push(vec![3], budget.reserve(1).unwrap());
+        pending.push(vec![3], budget.reserve(1).unwrap(), 1);
         assert!(pending.drain_to(&tx).is_err());
         assert_eq!(budget.0.lock().unwrap().bytes, 0);
     }

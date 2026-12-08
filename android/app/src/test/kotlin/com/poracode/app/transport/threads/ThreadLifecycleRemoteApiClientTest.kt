@@ -40,7 +40,7 @@ class ThreadLifecycleRemoteApiClientTest {
 
     @Test
     fun explicitRuntimeSelectionsUseVersionedCommandsAndResumeOnV15() = runTest {
-        assertEquals(16, ProtocolConstants.REMOTE_PROTOCOL_VERSION)
+        assertEquals(17, ProtocolConstants.REMOTE_PROTOCOL_VERSION)
         for (variant in listOf("cli", "acp", "sdk")) {
             val mode = if (variant == "cli") ThreadPresentationMode.Terminal else ThreadPresentationMode.Gui
             val config = ThreadConfig(runtimeVariant = variant)
@@ -97,7 +97,7 @@ class ThreadLifecycleRemoteApiClientTest {
     }
 
     private fun environment(capabilities: String) = """{
-        "protocolVersion":16,"hostMode":"desktop","desktopId":"existing-host","label":"Fixture",
+        "protocolVersion":17,"hostMode":"desktop","desktopId":"existing-host","label":"Fixture",
         "appVersion":"3.0.0","platform":"darwin",
         "auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["session:operate"]},
         "endpoints":{"httpBaseUrl":"https://poracode.example/","wsBaseUrl":"wss://poracode.example/"},

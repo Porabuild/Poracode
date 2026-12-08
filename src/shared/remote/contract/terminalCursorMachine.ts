@@ -30,6 +30,10 @@ import {
   knownTerminalColumns,
   type TerminalColumnChange,
 } from "../../terminalColumnHistory";
+import {
+  terminalGenerationBoundarySchema,
+  type TerminalGenerationBoundary,
+} from "../../contracts/thread";
 
 export interface TerminalCursorFrame {
   readonly kind: TerminalCursorFrameKind;
@@ -47,6 +51,7 @@ export interface TerminalCursorFrame {
    * generation-mismatched frames never apply it.
    */
   readonly columnChanges?: readonly TerminalColumnChange[];
+  readonly generationBoundaries?: readonly TerminalGenerationBoundary[];
 }
 
 export interface TerminalCursorPosition {
@@ -67,6 +72,7 @@ export interface TerminalCursorState {
    * retained span is widthless.
    */
   readonly columnChanges?: readonly TerminalColumnChange[];
+  readonly generationBoundaries?: readonly TerminalGenerationBoundary[];
   readonly bufferedOutput: readonly TerminalCursorFrame[];
   readonly bufferedUtf16Units: number;
   readonly needsResync: boolean;
@@ -98,6 +104,7 @@ export function terminalCursorEstablished(
   toCursor: number,
   transcript = "",
   columnChanges?: readonly TerminalColumnChange[],
+  generationBoundaries?: readonly TerminalGenerationBoundary[],
 ): TerminalCursorState {
   const tail = boundedTerminalCursorTail(transcript);
   const normalized = normalizeColumnChanges(toCursor, tail.length, columnChanges);
@@ -108,6 +115,14 @@ export function terminalCursorEstablished(
     toCursor,
     transcript: tail,
     ...(normalized === undefined ? {} : { columnChanges: normalized }),
+    ...(generationBoundaries?.length
+      ? {
+          generationBoundaries: generationBoundaries.filter(
+            (boundary) =>
+              boundary.fromCursor >= toCursor - tail.length && boundary.fromCursor <= toCursor,
+          ),
+        }
+      : {}),
     bufferedOutput: [],
     bufferedUtf16Units: 0,
     needsResync: false,
@@ -367,8 +382,25 @@ function appendOutput(
     toCursor: frame.toCursor,
     transcript: boundedTerminalCursorTail(state.transcript + suffix),
   };
+  const generationBoundaries = [
+    ...(state.generationBoundaries ?? []),
+    ...(frame.generationBoundaries ?? []),
+  ].filter(
+    (boundary, index, all) =>
+      boundary.fromCursor >= next.toCursor - next.transcript.length &&
+      boundary.fromCursor <= next.toCursor &&
+      all.findIndex(
+        (other) =>
+          other.fromCursor === boundary.fromCursor && other.generation === boundary.generation,
+      ) === index,
+  );
+  const { generationBoundaries: _previousBoundaries, ...withoutBoundaries } = next;
   return result(
-    applyGeometry(next, frame, state),
+    applyGeometry(
+      { ...withoutBoundaries, ...(generationBoundaries.length ? { generationBoundaries } : {}) },
+      frame,
+      state,
+    ),
     overlap === 0 ? "append" : "append-unseen-suffix",
     suffix,
   );
@@ -385,6 +417,7 @@ function replaceBaseline(
     frame.toCursor,
     frame.data,
     frame.columnChanges,
+    frame.generationBoundaries,
   );
   // Buffered pre-baseline frames replay only under a durable generation; the
   // first resync aborts the replay.
@@ -547,7 +580,7 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
     const data = requiredString(resultObject, "data");
     const fromCursor = exactInt(resultObject.fromCursor);
     const toCursor = exactInt(resultObject.toCursor);
-    if (!data || fromCursor === null || toCursor === null) return null;
+    if (data === null || fromCursor === null || toCursor === null) return null;
     if (!("generation" in resultObject)) return null;
     const rawGeneration = resultObject.generation;
     let generation: string | null = null;
@@ -557,6 +590,15 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
     }
     const columnChanges =
       data.length > 0 ? decodeColumnChanges(resultObject.columnChanges) : undefined;
+    const generationBoundaries = Array.isArray(resultObject.generationBoundaries)
+      ? resultObject.generationBoundaries.flatMap((boundary) => {
+          const parsed = terminalGenerationBoundarySchema.safeParse(boundary);
+          return parsed.success ? [parsed.data] : [];
+        })
+      : [];
+    // Empty ranges carry no output; they survive only when boundary metadata
+    // makes them meaningful (silent re-adoption signals travel without bytes).
+    if (data.length === 0 && generationBoundaries.length === 0) return null;
     const frame: TerminalCursorFrame = {
       kind: "baseline",
       terminalId,
@@ -566,6 +608,7 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
       toCursor,
       data,
       ...(columnChanges === undefined ? {} : { columnChanges }),
+      ...(generationBoundaries.length ? { generationBoundaries } : {}),
     };
     return isValidTerminalCursorFrame(frame) ? frame : null;
   }

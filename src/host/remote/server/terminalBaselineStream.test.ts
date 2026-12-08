@@ -186,6 +186,32 @@ describe("composeTerminalBaselineStream", () => {
     terminalSize: null,
   };
 
+  it("retains generation boundaries, including a silent one, across budgeted replay chunks", () => {
+    const boundaries = [
+      { fromCursor: 3, generation: "first" },
+      { fromCursor: 9, generation: "second", count: 2 },
+    ];
+    const stream = composeTerminalBaselineStream({
+      terminalId: "t1",
+      watchId: "w1",
+      result: {
+        ...result,
+        generation: "second",
+        toCursor: 9,
+        data: "oldreplay",
+        generationBoundaries: boundaries,
+      },
+      resume: undefined,
+      maxChunkBytes: 1024,
+      maxWindowBytes: 2048,
+    });
+    expect(stream.chunks.flatMap((chunk) => chunk.generationBoundaries ?? [])).toEqual(boundaries);
+    expect(stream.chunks.map((chunk) => chunk.data).join("")).toBe("oldreplay");
+    expect(stream.messageBytes.every((bytes) => bytes <= 1024)).toBe(true);
+    for (const message of stream.messages)
+      remoteWebSocketServerMessageSchema.parse(JSON.parse(message));
+  });
+
   it("produces schema-valid chunk messages whose sizes match and cursors are contiguous", () => {
     const stream = composeTerminalBaselineStream({
       terminalId: "t1",

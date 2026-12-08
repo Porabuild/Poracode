@@ -153,9 +153,9 @@ describe("remote v3 generator", () => {
         procedures: Array<{ name: string }>;
       };
       expect(ir.doNotEdit).toMatch(/Do not edit/i);
-      expect(ir.protocolVersion).toBe(16);
+      expect(ir.protocolVersion).toBe(17);
       expect(ir.bindingFormatVersion).toBe(2);
-      expect(ir.generatorVersion).toBe(8);
+      expect(ir.generatorVersion).toBe(9);
       expect(ir.sourceHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.manifestHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.inventory.routes).toBe(131);
@@ -226,7 +226,7 @@ describe("remote v3 binding-format artifacts", () => {
   it("keeps generated IR/schema/inventory current", { timeout: 45_000 }, () => {
     const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
     expect(REMOTE_BINDING_FORMAT_VERSION).toBe(2);
-    expect(REMOTE_GENERATOR_VERSION).toBe(8);
+    expect(REMOTE_GENERATOR_VERSION).toBe(9);
     expect(generatedFilesAndCheck().checkErrors).toEqual([]);
     const inventory = JSON.parse(
       readFileSync(join(repositoryRoot, "protocol/remote/v3/generated/inventory.json"), "utf8"),
@@ -239,7 +239,7 @@ describe("remote v3 binding-format artifacts", () => {
     };
     expect(inventory.inventory).toEqual(REMOTE_CONTRACT_INVENTORY);
     expect(inventory.bindingFormatVersion).toBe(2);
-    expect(inventory.generatorVersion).toBe(8);
+    expect(inventory.generatorVersion).toBe(9);
     expect(inventory.sourceHash).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(inventory.manifestHash).toMatch(/^sha256:[a-f0-9]{64}$/);
   });

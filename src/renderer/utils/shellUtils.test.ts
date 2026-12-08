@@ -8,6 +8,7 @@ const bridge = vi.hoisted(() => ({
   startShell: vi.fn<(payload: unknown) => Promise<void>>(),
   closeThread: vi.fn<(payload: { threadId: string }) => Promise<void>>(),
   setRendererEventInterests: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  readTerminalSnapshot: vi.fn<() => Promise<null>>().mockResolvedValue(null),
 }));
 
 const supervisorHandlers = vi.hoisted(() => [] as Array<(event: SupervisorEvent) => void>);
@@ -61,8 +62,8 @@ function lastWrite(): string {
 }
 
 /** Ordinary prompt text is ready only after a quiet period. */
-function settlePrompt(): void {
-  vi.advanceTimersByTime(250);
+async function settlePrompt(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(250);
 }
 
 function unwrapBashScript(script: string): string {
@@ -117,33 +118,33 @@ describe("startShellWithCurrentSettings", () => {
 });
 
 describe("appendExitOnSuccess", () => {
-  it("uses `&& exit` for posix shells (exit is a command)", () => {
+  it("uses `&& exit` for posix shells (exit is a command)", async () => {
     expect(appendExitOnSuccess("npm ci", "posix")).toBe("npm ci && exit");
   });
 
-  it("uses `&& exit` for wsl (runs bash even on a Windows host)", () => {
+  it("uses `&& exit` for wsl (runs bash even on a Windows host)", async () => {
     expect(appendExitOnSuccess("npm ci", "wsl")).toBe("npm ci && exit");
   });
 
-  it("uses a conditional statement for native Windows (PowerShell `exit` is a keyword)", () => {
+  it("uses a conditional statement for native Windows (PowerShell `exit` is a keyword)", async () => {
     expect(appendExitOnSuccess("npm ci", "windows")).toBe("npm ci; if ($?) { exit }");
   });
 });
 
 describe("buildScriptWithExitOnSuccess", () => {
-  it("uses `&&` for multi-line posix scripts", () => {
+  it("uses `&&` for multi-line posix scripts", async () => {
     expect(buildScriptWithExitOnSuccess("npm install\nnpm run setup", "posix")).toBe(
       "npm install && npm run setup && exit",
     );
   });
 
-  it("uses PowerShell-compatible success guards for multi-line Windows scripts", () => {
+  it("uses PowerShell-compatible success guards for multi-line Windows scripts", async () => {
     expect(buildScriptWithExitOnSuccess("npm install\nnpm run setup", "windows")).toBe(
       "npm install; if ($?) { npm run setup; if ($?) { exit } }",
     );
   });
 
-  it("returns an empty command for blank scripts", () => {
+  it("returns an empty command for blank scripts", async () => {
     expect(buildScriptWithExitOnSuccess("# nope\n\n", "windows")).toBe("");
   });
 });
@@ -167,7 +168,7 @@ describe("eager shell start registry", () => {
     expect(wasShellStartedEagerly("shell:eager")).toBe(false);
   });
 
-  it("clears entries via clearEagerShellStart", () => {
+  it("clears entries via clearEagerShellStart", async () => {
     void startShellWithToast(
       { shellId: "shell:eager2", projectLocation: { kind: "windows", path: "C:\\p" } },
       "dev",
@@ -229,7 +230,7 @@ describe("writeScriptToShell", () => {
     vi.useRealTimers();
   });
 
-  it("writes the normalized command on first output", () => {
+  it("writes the normalized command on first output", async () => {
     writeScriptToShell("shell:1", "npm install\nnpm run dev");
 
     emit({
@@ -239,7 +240,7 @@ describe("writeScriptToShell", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     emit({
       type: "thread-output",
       threadId: "shell:1",
@@ -252,7 +253,7 @@ describe("writeScriptToShell", () => {
     expect(lastWrite()).toBe("npm install && npm run dev\r");
   });
 
-  it("re-sends the command after a thread-reset (PTY respawn)", () => {
+  it("re-sends the command after a thread-reset (PTY respawn)", async () => {
     writeScriptToShell("shell:1", "npm run dev");
 
     emit({
@@ -262,7 +263,7 @@ describe("writeScriptToShell", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(1);
 
     // The terminal panel's viewport-sized respawn replaces the PTY the
@@ -275,13 +276,13 @@ describe("writeScriptToShell", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(2);
     expect(lastWrite()).toBe("npm run dev\r");
   });
 
-  it("stops listening once the shell exits", () => {
+  it("stops listening once the shell exits", async () => {
     writeScriptToShell("shell:1", "npm run dev");
 
     emit({
@@ -296,7 +297,7 @@ describe("writeScriptToShell", () => {
     expect(supervisorHandlers).toHaveLength(0);
   });
 
-  it("returns a disposer for shells removed before an exit event", () => {
+  it("returns a disposer for shells removed before an exit event", async () => {
     const dispose = writeScriptToShell("shell:1", "npm run dev");
 
     expect(supervisorHandlers).toHaveLength(1);
@@ -305,7 +306,7 @@ describe("writeScriptToShell", () => {
     expect(supervisorHandlers).toHaveLength(0);
   });
 
-  it("replaces an existing session for the same shell", () => {
+  it("replaces an existing session for the same shell", async () => {
     writeScriptToShell("shell:1", "npm run first");
     writeScriptToShell("shell:1", "npm run second");
 
@@ -317,13 +318,13 @@ describe("writeScriptToShell", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(bridge.writeTerminal).toHaveBeenCalledOnce();
     expect(lastWrite()).toBe("npm run second\r");
   });
 
-  it("ignores events for other shells", () => {
+  it("ignores events for other shells", async () => {
     writeScriptToShell("shell:1", "npm run dev");
 
     emit({
@@ -355,7 +356,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     vi.useRealTimers();
   });
 
-  it("writes the normalized chain with a posix exit tail on first output", () => {
+  it("writes the normalized chain with a posix exit tail on first output", async () => {
     writeScriptToShellThenExitOnSuccess("shell:1", "npm install\nnpm run setup", "posix", () => {});
 
     emit({
@@ -365,13 +366,13 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(1);
     expect(lastWrite()).toBe("npm install && npm run setup && exit\r");
   });
 
-  it("writes a PowerShell conditional exit tail for native Windows shells", () => {
+  it("writes a PowerShell conditional exit tail for native Windows shells", async () => {
     writeScriptToShellThenExitOnSuccess("shell:1", "npm ci", "windows", () => {});
 
     emit({
@@ -381,12 +382,12 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 4,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(lastWrite()).toBe("npm ci; if ($?) { exit }\r");
   });
 
-  it("writes a PowerShell-compatible guarded chain for native Windows shells", () => {
+  it("writes a PowerShell-compatible guarded chain for native Windows shells", async () => {
     writeScriptToShellThenExitOnSuccess(
       "shell:1",
       "npm install\nnpm run setup",
@@ -401,12 +402,12 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 4,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(lastWrite()).toBe("npm install; if ($?) { npm run setup; if ($?) { exit } }\r");
   });
 
-  it("strips comments and blank lines before joining", () => {
+  it("strips comments and blank lines before joining", async () => {
     writeScriptToShellThenExitOnSuccess("shell:1", "# bootstrap\n\nnpm ci\n", "posix", () => {});
 
     emit({
@@ -416,12 +417,12 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 5,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(lastWrite()).toBe("npm ci && exit\r");
   });
 
-  it("only writes once per PTY, ignoring subsequent output", () => {
+  it("only writes once per PTY, ignoring subsequent output", async () => {
     writeScriptToShellThenExitOnSuccess("shell:1", "echo hi", "posix", () => {});
 
     emit({
@@ -431,7 +432,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     emit({
       type: "thread-output",
       threadId: "shell:1",
@@ -443,7 +444,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it("re-sends the command after a thread-reset (PTY respawn)", () => {
+  it("re-sends the command after a thread-reset (PTY respawn)", async () => {
     writeScriptToShellThenExitOnSuccess("shell:1", "echo hi", "posix", () => {});
 
     emit({
@@ -453,7 +454,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(1);
 
     // A viewport-sized respawn replaces the PTY; the command must land again.
@@ -465,13 +466,13 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(bridge.writeTerminal).toHaveBeenCalledTimes(2);
     expect(lastWrite()).toBe("echo hi && exit\r");
   });
 
-  it("invokes onExit with the exit code and stops listening", () => {
+  it("invokes onExit with the exit code and stops listening", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     writeScriptToShellThenExitOnSuccess("shell:1", "echo hi", "posix", onExit);
 
@@ -488,7 +489,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(supervisorHandlers).toHaveLength(0);
   });
 
-  it("reports a failed command without closing its shell", () => {
+  it("reports a failed command without closing its shell", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     const onCommandComplete = vi.fn<(exitCode: number) => void>();
     writeScriptToShellThenExitOnSuccess(
@@ -506,7 +507,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     const token = /poracode-shell-complete=([^:]+):/u.exec(lastWrite())?.[1];
     expect(token).toBeTruthy();
     expect(lastWrite()).toMatch(/^command bash -c /u);
@@ -539,7 +540,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(supervisorHandlers).toHaveLength(1);
   });
 
-  it("quotes setup scripts before handing completion tracking to bash", () => {
+  it("quotes setup scripts before handing completion tracking to bash", async () => {
     writeScriptToShellThenExitOnSuccess(
       "shell:1",
       'printf "it\'s ready"',
@@ -555,12 +556,12 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
 
     expect(unwrapBashScript(lastWrite())).toContain('printf "it\'s ready"');
   });
 
-  it("reports command completion only once when a successful shell exits", () => {
+  it("reports command completion only once when a successful shell exits", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     const onCommandComplete = vi.fn<(exitCode: number) => void>();
     writeScriptToShellThenExitOnSuccess(
@@ -578,7 +579,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 4,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     const token = /poracode-shell-complete=([^:]+):/u.exec(lastWrite())?.[1];
     const marker = `\u001B]777;poracode-shell-complete=${token}:0\u0007`;
     emit({
@@ -596,7 +597,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(supervisorHandlers).toHaveLength(0);
   });
 
-  it("distinguishes marker completion from a bare shell exit for detailed callers", () => {
+  it("distinguishes marker completion from a bare shell exit for detailed callers", async () => {
     const onCommandCompletion = vi.fn<(exitCode: number, source: string) => void>();
     writeScriptToShellThenExitOnSuccess(
       "shell:detailed-marker",
@@ -615,7 +616,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 2,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     const token = /poracode-shell-complete=([^:]+):/u.exec(lastWrite())?.[1];
     const marker = `\u001B]777;poracode-shell-complete=${token}:0\u0007`;
     emit({
@@ -630,7 +631,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(onCommandCompletion).toHaveBeenCalledExactlyOnceWith(0, "marker");
   });
 
-  it("reports a bare shell exit separately so callers do not treat it as command success", () => {
+  it("reports a bare shell exit separately so callers do not treat it as command success", async () => {
     const onCommandCompletion = vi.fn<(exitCode: number, source: string) => void>();
     writeScriptToShellThenExitOnSuccess(
       "shell:detailed-exit",
@@ -647,7 +648,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(onCommandCompletion).toHaveBeenCalledExactlyOnceWith(0, "exit");
   });
 
-  it("wraps Windows completion scripts in try/catch/finally so terminating errors still emit completion", () => {
+  it("wraps Windows completion scripts in try/catch/finally so terminating errors still emit completion", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     const onCommandComplete = vi.fn<(exitCode: number) => void>();
     writeScriptToShellThenExitOnSuccess(
@@ -665,7 +666,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       outputLength: 4,
       terminalInstanceId: "gen-test",
     });
-    settlePrompt();
+    await settlePrompt();
     const written = lastWrite();
     const token = /poracode-shell-complete=([^:]+):/u.exec(written)?.[1];
     expect(token).toBeTruthy();
@@ -678,7 +679,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     );
   });
 
-  it("ignores events for other shells", () => {
+  it("ignores events for other shells", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     writeScriptToShellThenExitOnSuccess("shell:1", "echo hi", "posix", onExit);
 
@@ -695,7 +696,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(onExit).not.toHaveBeenCalled();
   });
 
-  it("detach() unsubscribes so no command is written afterward", () => {
+  it("detach() unsubscribes so no command is written afterward", async () => {
     const detach = writeScriptToShellThenExitOnSuccess("shell:1", "echo hi", "posix", () => {});
 
     detach();
@@ -711,7 +712,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
     expect(supervisorHandlers).toHaveLength(0);
   });
 
-  it("is a no-op for blank / comments-only scripts", () => {
+  it("is a no-op for blank / comments-only scripts", async () => {
     const onExit = vi.fn<(exitCode: number | null) => void>();
     const detach = writeScriptToShellThenExitOnSuccess(
       "shell:1",
@@ -842,7 +843,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       vi.useRealTimers();
     });
 
-    it("recovers command completion from a reconnect baseline without replaying history", () => {
+    it("recovers command completion from a reconnect baseline without replaying history", async () => {
       const started = startWrittenCommand();
       deliverLive(started.sender, "added 1 package", 21);
       expect(started.onOutput).toHaveBeenCalledExactlyOnceWith("added 1 package");
@@ -860,7 +861,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       expect(started.onExit).not.toHaveBeenCalled();
     });
 
-    it("delivers the reconnect baseline to output handlers before completion scanning", () => {
+    it("delivers the reconnect baseline to output handlers before completion scanning", async () => {
       const started = startWrittenCommand();
       started.onSnapshot.mockClear();
       const tail = `$ npm warn deprecated\u001B]777;poracode-shell-complete=${started.token}:0\u0007`;
@@ -876,7 +877,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       expect(started.onCommandComplete).toHaveBeenCalledWith(0);
     });
 
-    it("recovers from a retained exited baseline", () => {
+    it("recovers from a retained exited baseline", async () => {
       const started = startWrittenCommand();
 
       reconnect(
@@ -888,7 +889,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       expect(started.onExit).not.toHaveBeenCalled();
     });
 
-    it("waits for the full exit code when live output splits it before the terminator", () => {
+    it("waits for the full exit code when live output splits it before the terminator", async () => {
       const started = startWrittenCommand();
       const marker = `\u001B]777;poracode-shell-complete=${started.token}:`;
       deliverLive(started.sender, `${marker}1`, 21);
@@ -899,7 +900,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       expect(started.onCommandComplete).toHaveBeenCalledExactlyOnceWith(127);
     });
 
-    it("ignores a foreign token in the baseline and completes on the live marker", () => {
+    it("ignores a foreign token in the baseline and completes on the live marker", async () => {
       const started = startWrittenCommand();
 
       const tail = `$ npm warn deprecated\u001B]777;poracode-shell-complete=pc_other:0\u0007`;
@@ -915,7 +916,7 @@ describe("writeScriptToShellThenExitOnSuccess", () => {
       expect(started.onCommandComplete).toHaveBeenCalledExactlyOnceWith(0);
     });
 
-    it("never reads the echoed command text as a completion marker", () => {
+    it("never reads the echoed command text as a completion marker", async () => {
       const started = startWrittenCommand();
       deliverLive(started.sender, lastWrite(), 21);
       vi.advanceTimersByTime(2000);
@@ -1006,7 +1007,7 @@ describe("startDeferredPanelShell", () => {
     clearEagerShellStart("shell:deferred");
   });
 
-  it("marks the shell synchronously, before pending settings resolve", () => {
+  it("marks the shell synchronously, before pending settings resolve", async () => {
     waitForPendingSharedSettings.mockReturnValueOnce(new Promise(() => {}));
 
     void startDeferredPanelShell({ shellId: "shell:deferred", projectLocation });

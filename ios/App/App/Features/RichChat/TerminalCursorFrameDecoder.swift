@@ -52,7 +52,8 @@ enum TerminalCursorFrameDecoder {
         fromCursor: from,
         toCursor: to,
         data: data,
-        columnChanges: data.isEmpty ? [] : decodeColumnChanges(result["columnChanges"])
+        columnChanges: data.isEmpty ? [] : decodeColumnChanges(result["columnChanges"]),
+        generationBoundaries: decodeGenerationBoundaries(result["generationBoundaries"])
       )
       guard TerminalCursorReconciler.isValid(frame) else {
         throw RichDomainDecodeError.invalidTerminalFrame
@@ -60,6 +61,24 @@ enum TerminalCursorFrameDecoder {
       return frame
     }
     throw RichDomainDecodeError.invalidTerminalFrame
+  }
+
+  static func decodeGenerationBoundaries(_ value: RichJSON?) -> [TerminalCursorGenerationBoundary] {
+    guard let entries = value?.arrayValue, entries.count <= 256 else { return [] }
+    var boundaries: [TerminalCursorGenerationBoundary] = []
+    var previous: Int64 = -1
+    for entry in entries {
+      guard let object = entry.objectValue,
+        let from = object["fromCursor"]?.exactInt64Value,
+        from >= 0, from <= TerminalCursorReconciler.maximumCursor, from >= previous,
+        let generation = RichDecoding.requiredString(object, "generation", allowEmpty: false)
+      else { return [] }
+      let count = object["count"]?.exactInt64Value ?? 1
+      guard (1...256).contains(count) else { return [] }
+      boundaries.append(TerminalCursorGenerationBoundary(fromCursor: from, generation: generation, count: Int(count)))
+      previous = from
+    }
+    return boundaries
   }
 
   private static func decodeRange(

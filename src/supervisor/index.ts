@@ -30,6 +30,7 @@ import {
 } from "@/shared/threadWorkspaceRuntimeProtocol";
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
 import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
+import { EXECD_CONTROL_VERSION, type ExecdControlLost } from "@/shared/execdControl";
 
 interface ExecdAuthorityIpcRequest {
   id: string;
@@ -67,7 +68,7 @@ let canonicalDroppedBytes = 0;
 // still the advertised retained bound, and message shapes are unchanged.
 const SUPERVISOR_IPC_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 const ipcSender = new SupervisorIpcSender<
-  SupervisorOutputShedSignal | SupervisorFlowControlCapabilities
+  SupervisorOutputShedSignal | SupervisorFlowControlCapabilities | ExecdControlLost
 >({
   ...(performanceDiagnostics ? { queueDiagnostics: performanceDiagnostics.queueCapture } : {}),
   maxQueuedBytes: SUPERVISOR_IPC_MAX_QUEUED_BYTES,
@@ -135,6 +136,10 @@ performanceDiagnostics?.observeIpcQueue("supervisor-to-host", () =>
 let runtimeReady = false;
 const runtime = new SupervisorRuntime((event, meta) => ipcSender.emit(event, meta), {
   canonicalCapacity: () => ipcSender.canonicalSendCapacity(),
+  onExecutorConnectionLost: () => {
+    if (process.connected)
+      ipcSender.sendMessage({ kind: "execd-control-lost", version: EXECD_CONTROL_VERSION });
+  },
 });
 runtimeReady = true;
 

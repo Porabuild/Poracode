@@ -180,6 +180,7 @@ export {
   dbGetThreadTerminalScrollback,
   dbGetThreadTerminalScrollbackRecord,
   dbAppendThreadTerminalOutput,
+  dbMarkThreadTerminalGeneration,
   dbClearThreadTerminalScrollback,
 } from "./db/terminalScrollback";
 

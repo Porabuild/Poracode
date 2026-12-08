@@ -86,6 +86,12 @@ data class TerminalCursorColumnChange(
     val columns: Int?,
 )
 
+data class TerminalCursorGenerationBoundary(
+    val fromCursor: Long,
+    val generation: String,
+    val count: Int = 1,
+)
+
 /** One terminal-cursor frame: an assembled baseline or an output increment.
  * \`fromCursor\`/\`toCursor\` and every bound count UTF-16 code units. */
 data class TerminalCursorFrame(
@@ -98,6 +104,7 @@ data class TerminalCursorFrame(
     val data: String,
     /** Optional width markers; only nonempty spans carry width. */
     val columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+    val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
 )
 
 data class TerminalCursorPosition(
@@ -117,6 +124,7 @@ data class TerminalCursorState(
     val needsResync: Boolean = false,
     /** Bounded width history over the retained tail; empty = all widthless. */
     val columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+    val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
 ) {
     init {
         require(watchId.isNotEmpty()) { "watchId must not be empty" }
@@ -133,12 +141,14 @@ data class TerminalCursorState(
             toCursor: Long,
             transcript: String = "",
             columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+            generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
         ): TerminalCursorState {
             val tail = TerminalCursorReconciler.boundedTail(transcript)
             return TerminalCursorState(
                 watchId = watchId, baselineReceived = true, generation = generation, toCursor = toCursor,
                 transcript = tail,
                 columnChanges = TerminalCursorReconciler.normalizedColumnChanges(toCursor, tail.length, columnChanges),
+                generationBoundaries = generationBoundaries.filter { it.fromCursor >= toCursor - tail.length && it.fromCursor <= toCursor },
             )
         }
     }
@@ -355,6 +365,9 @@ ${rules}
             state.copy(
                 toCursor = frame.toCursor,
                 transcript = boundedTail(state.transcript + suffix),
+                generationBoundaries = (state.generationBoundaries + frame.generationBoundaries)
+                    .distinctBy { it.fromCursor to it.generation }
+                    .filter { it.fromCursor >= frame.toCursor - boundedTail(state.transcript + suffix).length && it.fromCursor <= frame.toCursor },
             ),
             frame,
             state,
@@ -372,6 +385,7 @@ ${rules}
             toCursor = frame.toCursor,
             transcript = frame.data,
             columnChanges = frame.columnChanges,
+            generationBoundaries = frame.generationBoundaries,
         )
         // Buffered pre-baseline frames replay only under a durable generation;
         // the first resync aborts the replay.
@@ -491,5 +505,5 @@ ${rules}
         return next.copy(columnChanges = snapshotKnown(spans, next.toCursor, next.transcript.length))
     }
 }
-`;
+`.replace(/\n\n/g, "\n");
 }

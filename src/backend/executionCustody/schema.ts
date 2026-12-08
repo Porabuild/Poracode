@@ -5,7 +5,8 @@ import type Database from "better-sqlite3";
 // V3 preserves authenticated contradictions independently of successful inventory.
 // V4 separates resolvable rejected-inventory constraints from permanent contradiction scopes.
 // V4 validation checks existing evidence and constraints without changing the stored shape.
-export const EXECUTION_CUSTODY_SCHEMA_VERSION = 4;
+// V5 stores reconnect credentials and the pending lease for journaled re-adoption.
+export const EXECUTION_CUSTODY_SCHEMA_VERSION = 5;
 export const LEGACY_UNVERIFIED_PREDISPATCH = "legacy-unverified-predispatch-v2";
 export const RETIREMENT_OUTCOME = "retirement-proof-v1";
 
@@ -243,6 +244,45 @@ const rejectedConstraintAdditions = [
 
 const schemaV4 = [...schemaV3, ...rejectedConstraintAdditions];
 
+const provisioningAdditions = [
+  [
+    "table",
+    "executor_provisions",
+    `CREATE TABLE executor_provisions (
+    executor_instance_id TEXT PRIMARY KEY NOT NULL,
+    root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+    pipe_endpoint TEXT NOT NULL,
+    control_key TEXT NOT NULL CHECK (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*'),
+    highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0)
+  ) STRICT`,
+  ],
+] as const;
+
+const schemaV5 = [
+  ...schemaV4.map(([type, name, sql]) => {
+    if (name === "executor_instances")
+      return [
+        type,
+        name,
+        sql.replace(
+          /\n  \) STRICT$/u,
+          ", pipe_endpoint TEXT, control_key TEXT CHECK (control_key IS NULL OR (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*')), highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0), process_creation_time TEXT\n  ) STRICT",
+        ),
+      ] as const;
+    if (name === "execution_operations")
+      return [
+        type,
+        name,
+        sql.replace(
+          /\n  \) STRICT$/u,
+          ", lease_id TEXT, controller_incarnation INTEGER CHECK (controller_incarnation IS NULL OR controller_incarnation > 0)\n  ) STRICT",
+        ),
+      ] as const;
+    return [type, name, sql] as const;
+  }),
+  ...provisioningAdditions,
+];
+
 function normalizedSql(sql: string): string {
   return sql
     .trim()
@@ -352,6 +392,7 @@ function validateContradictionEvidence(db: Database.Database, version: number): 
         ![
           "starting",
           "running",
+          "orphaned",
           "exited",
           "retiring",
           "retired",
@@ -370,7 +411,17 @@ function validateContradictionEvidence(db: Database.Database, version: number): 
           (typeof item.jobName !== "string" ||
             item.jobName.length === 0 ||
             item.jobName.length > 512 ||
-            item.jobName.includes("\0")))
+            item.jobName.includes("\0"))) ||
+        (item.remainingLeaseMs !== undefined &&
+          item.remainingLeaseMs !== null &&
+          (typeof item.remainingLeaseMs !== "number" ||
+            !Number.isSafeInteger(item.remainingLeaseMs) ||
+            item.remainingLeaseMs < 0)) ||
+        (item.state === "orphaned" &&
+          (version < 5 ||
+            item.pid === null ||
+            item.creationTicks === null ||
+            item.remainingLeaseMs == null))
       )
         invalid();
       if (item.proof !== null) {
@@ -448,7 +499,15 @@ export function readAndValidateSchema(db: Database.Database): number {
     return version;
   }
   const expected = [
-    ...(version === 1 ? schema : version === 2 ? schemaV2 : version === 3 ? schemaV3 : schemaV4),
+    ...(version === 1
+      ? schema
+      : version === 2
+        ? schemaV2
+        : version === 3
+          ? schemaV3
+          : version === 4
+            ? schemaV4
+            : schemaV5),
   ].sort(([at, an], [bt, bn]) => (at === bt ? an.localeCompare(bn) : at.localeCompare(bt)));
   if (
     actual.length !== expected.length ||
@@ -502,6 +561,7 @@ export function createSchema(db: Database.Database): void {
   migrateV1Schema(db);
   migrateV2Schema(db);
   migrateV3Schema(db);
+  migrateV4Schema(db);
 }
 
 export function migrateV1Schema(db: Database.Database): void {
@@ -539,5 +599,24 @@ export function migrateV2Schema(db: Database.Database): void {
 
 export function migrateV3Schema(db: Database.Database): void {
   for (const [, , sql] of rejectedConstraintAdditions) db.exec(sql);
+  db.pragma("user_version = 4");
+}
+
+export function migrateV4Schema(db: Database.Database): void {
+  db.exec("ALTER TABLE executor_instances ADD COLUMN pipe_endpoint TEXT");
+  db.exec(
+    "ALTER TABLE executor_instances ADD COLUMN control_key TEXT CHECK (control_key IS NULL OR (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*'))",
+  );
+  db.exec(
+    "ALTER TABLE executor_instances ADD COLUMN highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0)",
+  );
+  db.exec("ALTER TABLE executor_instances ADD COLUMN process_creation_time TEXT");
+  db.exec("ALTER TABLE execution_operations ADD COLUMN lease_id TEXT");
+  db.exec(
+    "ALTER TABLE execution_operations ADD COLUMN controller_incarnation INTEGER CHECK (controller_incarnation IS NULL OR controller_incarnation > 0)",
+  );
+  db.exec(`UPDATE execution_operations SET lease_id = (SELECT lease_id FROM execution_claims c
+    WHERE c.execution_generation_id = execution_operations.execution_generation_id) WHERE kind = 'launch'`);
+  for (const [, , sql] of provisioningAdditions) db.exec(sql);
   db.pragma(`user_version = ${EXECUTION_CUSTODY_SCHEMA_VERSION}`);
 }

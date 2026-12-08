@@ -45,8 +45,28 @@ enum TerminalANSIParser {
   static func render(
     _ source: String,
     fromCursor: Int64 = 0,
-    columnChanges: [TerminalCursorColumnChange] = []
+    columnChanges: [TerminalCursorColumnChange] = [],
+    generationBoundaries: [TerminalCursorGenerationBoundary] = [],
+    generationBanner: String = ""
   ) -> TerminalRenderedText {
+    if !generationBoundaries.isEmpty {
+      let text = source as NSString
+      let end = fromCursor + Int64(text.length)
+      var position = fromCursor
+      var runs: [TerminalStyledRun] = []
+      for boundary in generationBoundaries where boundary.fromCursor >= fromCursor && boundary.fromCursor <= end {
+        guard boundary.fromCursor >= position else { continue }
+        let part = text.substring(with: NSRange(location: Int(position - fromCursor), length: Int(boundary.fromCursor - position)))
+        runs.append(contentsOf: render(part, fromCursor: position, columnChanges: columnChanges).runs)
+        for _ in 0..<boundary.count {
+          runs.append(TerminalStyledRun(text: "\n\(generationBanner)\n", style: TerminalANSIStyle()))
+        }
+        position = boundary.fromCursor
+      }
+      let part = text.substring(from: Int(position - fromCursor))
+      runs.append(contentsOf: render(part, fromCursor: position, columnChanges: columnChanges).runs)
+      return TerminalRenderedText(runs: runs)
+    }
     var widthLimit: Int? = nil
     var changeIndex = 0
     var cursorOffset = fromCursor

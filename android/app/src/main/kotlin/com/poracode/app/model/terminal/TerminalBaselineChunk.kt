@@ -1,5 +1,7 @@
 package com.poracode.app.model.terminal
 
+import com.poracode.remote.v3.generated.TerminalCursorGenerationBoundary
+
 /**
  * One ordered slice of a cursor-sync v2 chunked baseline. The final chunk
  * (`chunkIndex == chunkCount - 1`) completes the baseline — there is no
@@ -22,6 +24,7 @@ data class TerminalBaselineChunk(
     val resumeServed: Boolean,
     /** Observed PTY width for this chunk's homogeneous span; null = unknown. */
     val terminalColumns: Int? = null,
+    val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
 ) {
     init {
         require(terminalId.isNotEmpty()) { "terminalId must not be empty" }

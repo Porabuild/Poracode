@@ -48,6 +48,8 @@ export function laneForMessage<AdditionalMessage>(
   if (
     type === "thread-state" ||
     type === "thread-exited" ||
+    type === "thread-stream-generation" ||
+    type === "execd-control-lost" ||
     type === "supervisor-flow-control-capabilities"
   ) {
     return "control";

@@ -51,6 +51,14 @@ process.on("message", (message: { id: string; action: string; payload?: unknown 
         return runtime.threadSessionManager.controlThreadExecution(
           message.payload as ControlThreadExecutionPayload,
         );
+      case "snapshot":
+        return runtime.threadSessionManager.readTerminalSnapshot(message.payload as string);
+      case "shutdown-executor": {
+        const service = (runtime as unknown as { executorService: { shutdown(): Promise<void> } })
+          .executorService;
+        await service.shutdown();
+        return { shutdown: true };
+      }
       case "kill-executor": {
         const service = (runtime as unknown as { executorService: { child: ChildProcess } })
           .executorService;
