@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirtySetSnapshot } from "../git/dirtySetSnapshot";
 import {
+  SHELL_DRAIN_CAP_MS,
   SHELL_SNAPSHOT_INTERVAL_MS,
   ShellEditTracker,
   type MemberRunActivity,
@@ -257,5 +258,106 @@ describe("ShellEditTracker", () => {
     expect(vi.getTimerCount()).toBe(0);
     await nextWindow();
     expect(h.readSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("drains at once when there is nothing to settle", async () => {
+    const h = harness();
+    h.tracker.start();
+    await settle();
+    h.tracker.drain();
+    expect(vi.getTimerCount()).toBe(0);
+    h.tracker.commandCompleted();
+    await nextWindow();
+    expect(h.readSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("drains a pending trailing snapshot instead of dropping it", async () => {
+    const h = harness({ "src/a.ts": "1:1" });
+    h.tracker.start();
+    await settle();
+    h.setWorktree({ "src/a.ts": "1:1", "src/b.ts": "1:1" });
+    h.tracker.commandCompleted();
+    h.tracker.drain();
+    expect(vi.getTimerCount()).toBe(2);
+    await nextWindow();
+    expect(h.onLeadEdit).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ends a drain after one completed comparison without an edit", async () => {
+    const h = harness();
+    h.tracker.start();
+    await settle();
+    h.tracker.commandCompleted();
+    h.tracker.drain();
+    await nextWindow();
+    expect(h.readSnapshot).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    h.tracker.commandCompleted();
+    await nextWindow();
+    expect(h.readSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs a follow-up snapshot when a command completed during the drain's read", async () => {
+    const h = harness();
+    const reads: Array<(snapshot: DirtySetSnapshot | undefined) => void> = [];
+    h.readSnapshot.mockImplementation(
+      () => new Promise<DirtySetSnapshot | undefined>((resolve) => reads.push(resolve)),
+    );
+    h.tracker.start();
+    reads[0]!(new Map());
+    await settle();
+
+    // The lead's last command lands while the read that follows its previous
+    // one is still in flight: the pending follow-up owns that command's writes.
+    await vi.advanceTimersByTimeAsync(SHELL_SNAPSHOT_INTERVAL_MS);
+    h.tracker.commandCompleted();
+    expect(reads).toHaveLength(2);
+    h.tracker.commandCompleted();
+    h.tracker.drain();
+
+    // The in-flight comparison is clean, but the drain may not discard the
+    // queued follow-up snapshot.
+    reads[1]!(new Map());
+    await settle();
+    await nextWindow();
+    expect(reads).toHaveLength(3);
+    reads[2]!(new Map([["src/a.ts", "1:1"]]));
+    await settle();
+    expect(h.onLeadEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a drain after a baseline-only snapshot settles", async () => {
+    const h = harness();
+    const reads: Array<(snapshot: DirtySetSnapshot) => void> = [];
+    h.readSnapshot.mockImplementation(
+      () => new Promise<DirtySetSnapshot>((resolve) => reads.push(resolve)),
+    );
+    h.tracker.start();
+    h.tracker.drain();
+    expect(vi.getTimerCount()).toBe(1);
+    h.tracker.commandCompleted();
+    reads[0]!(new Map([["src/a.ts", "1:1"]]));
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    h.tracker.commandCompleted();
+    await nextWindow();
+    expect(h.readSnapshot).toHaveBeenCalledTimes(1);
+    expect(h.onLeadEdit).not.toHaveBeenCalled();
+  });
+
+  it("stops a drain at the hard cap when a read never settles", async () => {
+    const h = harness();
+    const reads: Array<(snapshot: DirtySetSnapshot) => void> = [];
+    h.readSnapshot.mockImplementation(
+      () => new Promise<DirtySetSnapshot>((resolve) => reads.push(resolve)),
+    );
+    h.tracker.start();
+    h.tracker.drain();
+    await vi.advanceTimersByTimeAsync(SHELL_DRAIN_CAP_MS);
+    expect(vi.getTimerCount()).toBe(0);
+    reads[0]!(new Map([["src/a.ts", "1:1"]]));
+    await settle();
+    expect(h.onLeadEdit).not.toHaveBeenCalled();
   });
 });

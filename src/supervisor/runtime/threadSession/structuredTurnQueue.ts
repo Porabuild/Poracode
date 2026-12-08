@@ -129,7 +129,18 @@ export class StructuredTurnQueue {
     if (session.presentationMode === "gui" && prompt.length > 0) {
       this.noteTurnModel(session.threadId, session.config.model);
     }
-    void session.structuredSession.startTurn(prompt, session.config).catch((error) => {
+    // A launch that queued its first prompt still owes it the session's crew
+    // text (brief/reminder) and startup instructions; apply them exactly as a
+    // normal start would rather than delivering the prompt bare.
+    const textOptions = structuredTurnTextOptions(session, {
+      prompt,
+      config: session.config,
+    });
+    const startTurn =
+      Object.keys(textOptions).length > 0
+        ? session.structuredSession.startTurn(prompt, session.config, undefined, textOptions)
+        : session.structuredSession.startTurn(prompt, session.config);
+    void startTurn.catch((error) => {
       if (this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId) {
         return;
       }

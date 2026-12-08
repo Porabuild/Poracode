@@ -88,6 +88,7 @@ export const BUILT_IN_MCP_SERVER_TOOL_NAMES = {
     "run_workflow",
     "list_agents",
     "get_agent",
+    "crew_instructions",
     "spawn_agent",
     "list_routing_preferences",
     "set_routing_preference",

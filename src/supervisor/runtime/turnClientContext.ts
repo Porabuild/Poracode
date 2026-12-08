@@ -125,6 +125,8 @@ export interface TurnContextTarget {
   onCrewBriefDelivered?: ((fingerprint: string) => void) | undefined;
   /** Set when the lead edited files itself; consumed by the next submitted prompt. */
   crewLeadEditedFiles?: boolean | undefined;
+  /** Lead-edit ordering token captured with the reminder; see `SessionRuntime`. */
+  crewLeadEditGeneration?: number | undefined;
   crossagentsMcpAvailable?: boolean | undefined;
   /** When supplied, reflects the resolved MCP set for this exact turn. */
   crossagentsMcpAttached?: boolean | undefined;
@@ -166,6 +168,10 @@ export function structuredTurnTextOptions(
   const crewBrief = invokesCommand ? undefined : crewBriefForTurn(target, turn);
   const editNudge =
     invokesCommand || delivery.steersRunningTurn ? undefined : crewEditNudgeForTurn(target, turn);
+  // The reminder covers the edits known when it was built. A later edit that
+  // re-sets the flag (past the steer cap, after a refusal, or during a steer)
+  // must survive admission of this prompt, so only clear an unchanged token.
+  const editGeneration = target?.crewLeadEditGeneration;
   const placesTurnContext = target?.structuredSession?.placesTurnContext === true;
   // Providers with `placesTurnContext` treat `inlineInstructions` as "inlined
   // fallback for a non-native skill", which overrides leading slash skills.
@@ -188,7 +194,9 @@ export function structuredTurnTextOptions(
             target.crewBriefDelivered = crewBrief.fingerprint;
             target.onCrewBriefDelivered?.(crewBrief.fingerprint);
           }
-          if (editNudge) target.crewLeadEditedFiles = undefined;
+          if (editNudge && target.crewLeadEditGeneration === editGeneration) {
+            target.crewLeadEditedFiles = undefined;
+          }
         }
       : undefined;
   const admission = onPromptSubmitted ? { onPromptSubmitted } : {};

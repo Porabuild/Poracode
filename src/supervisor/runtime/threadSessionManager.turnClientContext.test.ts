@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TurnClientContext } from "@/shared/contracts";
-import type { ThreadCrewBinding } from "@/shared/crew";
+import { crewFingerprint, threadCrewBinding, type ThreadCrewBinding } from "@/shared/crew";
 import type { SupervisorEvent } from "@/shared/ipc";
-import { crewLeadEditNudgeText } from "@/supervisor/crossagentMcp/crewBrief";
+import { crewLeadEditNudgeText, crewSetBriefText } from "@/supervisor/crossagentMcp/crewBrief";
 import type {
   AgentAdapter,
   CreateStructuredSessionInput,
@@ -475,6 +475,7 @@ describe("per-turn client context across a session restart", () => {
       policy: "crew-only",
       roles: [{ id: "sidekick", label: "Sidekick", selection: { agentKind: "x", model: "m" } }],
     };
+    const fingerprint = crewFingerprint(threadCrewBinding({ crew }));
     const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => {});
     const launches: CreateStructuredSessionInput[] = [];
     const adapter = {
@@ -539,6 +540,7 @@ describe("per-turn client context across a session restart", () => {
       projectLocation: { kind: "windows", path: "C:\\fixture" },
       config: { model: "fixture-model", crew },
       crewLeadEditedFiles: true,
+      crewBriefDelivered: fingerprint,
       terminalSize: { cols: 80, rows: 24 },
       launchPrompt: "",
       status: "idle",
@@ -561,11 +563,125 @@ describe("per-turn client context across a session restart", () => {
       await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1));
       expect(launches).toHaveLength(1);
       expect(launches[0]?.mayReceiveContextSteers).toBe(true);
-      // The replacement's first turn carries the reminder the old session owed.
-      expect(optionsOf(startTurn, 0)?.inlineInstructions).toContain(crewLeadEditNudgeText(crew));
+      // The replacement's first turn carries the reminder the old session owed,
+      // but not a second copy of the brief the old session already delivered.
+      const inline = optionsOf(startTurn, 0)?.inlineInstructions ?? "";
+      expect(inline).toContain(crewLeadEditNudgeText(crew));
+      expect(inline).not.toContain(crewSetBriefText(crew));
       expect(manager.sessions.get(threadId)?.crewLeadEditedFiles).toBe(true);
+      expect(manager.sessions.get(threadId)?.crewBriefDelivered).toBe(fingerprint);
       optionsOf(startTurn, 0)?.onPromptSubmitted?.();
       expect(manager.sessions.get(threadId)?.crewLeadEditedFiles).toBeUndefined();
+      expect(manager.sessions.get(threadId)?.crewBriefDelivered).toBe(fingerprint);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it("carries the owed reminder and delivered brief across a live session replacement", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "poracode-turn-context-"));
+    tempDirs.push(tempDir);
+    const crew: ThreadCrewBinding = {
+      version: 1,
+      name: "Ship crew",
+      policy: "crew-only",
+      roles: [{ id: "sidekick", label: "Sidekick", selection: { agentKind: "x", model: "m" } }],
+    };
+    const fingerprint = crewFingerprint(threadCrewBinding({ crew }));
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => {});
+    const adapter = {
+      kind: "fixture-agent",
+      label: "fixture-agent",
+      binary: "fixture-agent",
+      capabilities: {
+        models: [],
+        efforts: [],
+        modelEfforts: {},
+        modes: [],
+        approvalPolicies: [],
+        sandboxModes: [],
+        supportsResume: true,
+        supportsDirectInput: true,
+        liveInputMode: "server",
+        presentationMode: "gui",
+        presentationModes: ["gui"],
+        mcpScope: { gui: "launch" },
+        settingDefs: [],
+      },
+      createStructuredSession: async () =>
+        ({
+          launchOptions: {},
+          activate: async () => undefined,
+          openThread: async () => "provider-thread",
+          startTurn,
+          setListener: () => undefined,
+          dispose: async () => undefined,
+        }) satisfies StructuredSessionHandle,
+    } as unknown as AgentAdapter;
+    const crossagents = {
+      url: "http://127.0.0.1:9/mcp",
+      token: "token",
+      headers: { Authorization: "Bearer token" },
+    };
+    const manager = new ThreadSessionManager({
+      emit: () => undefined,
+      isDev: false,
+      logsDir: join(tempDir, "logs"),
+      settingsPath: join(tempDir, "settings.json"),
+      readDisableCliHookPlugin: () => false,
+      adapters: new Map([[adapter.kind, adapter]]),
+      resolveWindowsShell: () => ({ shell: "powershell.exe", kind: "powershell", args: [] }),
+      crossagentMcp: {
+        register: () => crossagents,
+        registerProviderSession: () => crossagents,
+        unregister: () => undefined,
+        interrupt: async () => undefined,
+        cancelAll: () => undefined,
+        resolveChildRequest: async () => false,
+      },
+    });
+    const threadId = "thread-crew-replacement";
+    const launch = (prompt: string) =>
+      manager.startThread({
+        threadId,
+        projectLocation: { kind: "windows", path: "C:\\fixture" },
+        agentKind: adapter.kind,
+        config: { model: "fixture-model", crew },
+        prompt,
+        initialSize: { cols: 80, rows: 24 },
+        presentationMode: "gui",
+      });
+    try {
+      await launch("first");
+      const predecessor = manager.sessions.get(threadId)!;
+      predecessor.crewLeadEditedFiles = true;
+      predecessor.crewBriefDelivered = fingerprint;
+
+      await launch("second");
+      await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(2));
+      const replacement = manager.sessions.get(threadId)!;
+      expect(replacement).not.toBe(predecessor);
+      const inline = optionsOf(startTurn, 1)?.inlineInstructions ?? "";
+      expect(inline).toContain(crewLeadEditNudgeText(crew));
+      expect(inline).not.toContain(crewSetBriefText(crew));
+      expect(replacement.crewLeadEditedFiles).toBe(true);
+      expect(replacement.crewBriefDelivered).toBe(fingerprint);
+      // The first admitted prompt consumes the reminder; the fingerprint stays.
+      optionsOf(startTurn, 1)?.onPromptSubmitted?.();
+      expect(replacement.crewLeadEditedFiles).toBeUndefined();
+      expect(replacement.crewBriefDelivered).toBe(fingerprint);
+
+      // A later prompt repeats neither the reminder nor the full brief.
+      replacement.status = "idle";
+      await manager.sendThreadInput({
+        threadId,
+        prompt: "third",
+        config: { model: "fixture-model", crew },
+      });
+      await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(3));
+      const later = optionsOf(startTurn, 2)?.inlineInstructions ?? "";
+      expect(later).not.toContain(crewLeadEditNudgeText(crew)!);
+      expect(later).not.toContain(crewSetBriefText(crew));
     } finally {
       await manager.dispose();
     }

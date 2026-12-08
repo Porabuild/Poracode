@@ -4,7 +4,12 @@ import type { ThreadCrewBinding } from "@/shared/crew";
 import { crewLeadMidTurnNudgeText } from "@/supervisor/crossagentMcp/crewBrief";
 import type { StructuredSessionHandle } from "../agents/base";
 import type { DirtySetSnapshot } from "../git/dirtySetSnapshot";
-import { countOtherWorkingSessions, CrewLeadEditMonitor } from "./crewLeadEditMonitor";
+import {
+  countOtherWorkingSessions,
+  CrewLeadEditMonitor,
+  MAX_MIDTURN_REMINDERS_PER_TURN,
+  type CrewLeadReminderEvent,
+} from "./crewLeadEditMonitor";
 import type { SessionRuntime } from "./sessionTypes";
 import { SHELL_SNAPSHOT_INTERVAL_MS, type MemberRunActivity } from "./shellEditTracker";
 
@@ -95,6 +100,7 @@ function harness(options: HarnessOptions = {}) {
   } as unknown as SessionRuntime;
   let pendingUserInput = false;
   let otherWorking = 0;
+  const reminders: CrewLeadReminderEvent[] = [];
   const readDirtySetSnapshot = vi.fn<() => Promise<DirtySetSnapshot | undefined>>(async () =>
     options.shell?.snapshots.shift(),
   );
@@ -102,6 +108,7 @@ function harness(options: HarnessOptions = {}) {
     isCurrentSession: (candidate) => candidate === session,
     hasPendingUserInput: () => pendingUserInput,
     otherWorkingSessions: () => otherWorking,
+    onReminder: (event) => reminders.push(event),
     ...(options.shell
       ? {
           memberRunActivity: () => options.shell?.activity ?? { active: 0, started: 0 },
@@ -113,6 +120,7 @@ function harness(options: HarnessOptions = {}) {
     session,
     steerContext,
     readDirtySetSnapshot,
+    reminders,
     send: (...events: RuntimeEvent[]) => {
       for (const event of events) monitor.onRuntimeEvent(session, event);
     },
@@ -144,20 +152,28 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
   });
 
-  it("sends at most one per turn; later edits re-arm the next-turn reminder", async () => {
+  it("sends a second reminder on a later edit, then keeps the flag at the cap", async () => {
     const h = harness();
     h.send(turnStarted("turn-1"), edit("e1"));
     await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
     h.send(edit("e2"));
     await settle();
-    expect(h.steerContext).toHaveBeenCalledTimes(1);
+    expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+
+    // Edits past the cap wait for the next prompt, and flag only once.
+    h.send(edit("e3"), edit("e4"));
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBe(true);
+    expect(h.reminders.filter((event) => event.outcome === "next-prompt-flag")).toHaveLength(1);
   });
 
-  it("covers edits made while the reminder is being delivered", async () => {
+  it("does not let a completed delivery clear the flag of a newer edit", async () => {
     const h = harness();
     let accept!: () => void;
-    h.steerContext.mockImplementation(
+    h.steerContext.mockImplementationOnce(
       () =>
         new Promise<void>((resolve) => {
           accept = resolve;
@@ -165,10 +181,22 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     );
     h.send(turnStarted("turn-1"), edit("e1"));
     await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
+
+    // The edit lands after the nudge was handed over but before it settles.
     h.send(edit("e2"));
+    expect(h.session.crewLeadEditedFiles).toBe(true);
+
+    // The first delivery settles after the newer edit: it must leave the flag.
     accept();
     await settle();
+    expect(h.session.crewLeadEditedFiles).toBe(true);
     expect(h.steerContext).toHaveBeenCalledTimes(1);
+
+    // A later edit re-arms a reminder, and only its clean delivery clears it.
+    h.send(edit("e3"));
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(2);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
   });
 
@@ -212,8 +240,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     await settle();
     expect(admitting.steerContext).not.toHaveBeenCalled();
     expect(admitting.session.crewLeadEditedFiles).toBe(true);
-    // Once the user's input is admitted, a later edit still gets the turn's
-    // one reminder, and it covers the earlier edit: no second reminder later.
+    // Once the user's input is admitted, a later edit still gets a reminder,
+    // and it covers the earlier edit: no second one is needed.
     admitting.setPendingUserInput(false);
     admitting.send(edit("e2"));
     await settle();
@@ -237,7 +265,7 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     expect(staged.session.crewLeadEditedFiles).toBe(true);
   });
 
-  it("falls back to the next turn, silently, when the provider refuses", async () => {
+  it("re-arms once after a refusal, then falls back to the next turn", async () => {
     const h = harness();
     h.steerContext.mockRejectedValue(new Error("no active turn"));
     h.send(turnStarted("turn-1"), edit("e1"));
@@ -245,12 +273,49 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     expect(h.steerContext).toHaveBeenCalledTimes(1);
     expect(h.session.crewLeadEditedFiles).toBe(true);
 
-    // The refused attempt was this turn's one reminder.
+    // The refusal left the turn's second attempt to a later edit.
     h.session.crewLeadEditedFiles = undefined;
     h.send(edit("e2"));
     await settle();
-    expect(h.steerContext).toHaveBeenCalledTimes(1);
+    expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBe(true);
+
+    // The cap is spent: the next edit only re-flags the next prompt.
+    h.session.crewLeadEditedFiles = undefined;
+    h.send(edit("e3"));
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
+    expect(h.session.crewLeadEditedFiles).toBe(true);
+  });
+
+  it("reports the accepted mid-turn reminder", async () => {
+    const h = harness();
+    h.send(turnStarted("turn-1"), edit("e1"));
+    await settle();
+    const accepted = {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      editGeneration: 1,
+      remindersSent: 1,
+    };
+    expect(h.reminders).toEqual([
+      { outcome: "midturn-send", ...accepted },
+      { outcome: "midturn-accepted", ...accepted },
+    ]);
+  });
+
+  it("reports the refused mid-turn reminder", async () => {
+    const h = harness();
+    h.steerContext.mockRejectedValue(new Error("no active turn"));
+    h.send(turnStarted("turn-1"), edit("e1"));
+    await settle();
+    expect(h.reminders.map((event) => event.outcome)).toEqual(["midturn-send", "midturn-refused"]);
+    expect(h.reminders[1]).toMatchObject({
+      threadId: "thread-1",
+      turnId: "turn-1",
+      editGeneration: 1,
+      remindersSent: 1,
+    });
   });
 
   it("ignores items of members and provider-native sub-agents", async () => {
@@ -435,6 +500,99 @@ describe("CrewLeadEditMonitor shell edits", () => {
     await nextWindow();
     expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(2);
     expect(h.steerContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("flags a shell edit detected after the turn ended", async () => {
+    const h = harness({ shell: { snapshots: [clean, edited] } });
+    h.send(turnStarted("turn-1"));
+    await settle();
+    h.send(command("cmd-1", "started"), command("cmd-1", "completed"));
+    // The turn ends inside the snapshot throttle window: the trailing snapshot
+    // still runs, and its edit is kept for the next prompt instead of steered.
+    h.send(turnCompleted("turn-1"));
+    await nextWindow();
+    expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(2);
+    expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBe(true);
+    expect(h.reminders.map((event) => event.outcome)).toEqual(["late-shell-flag"]);
+    expect(h.reminders[0]).toMatchObject({ threadId: "thread-1", turnId: "turn-1" });
+
+    // The drain settled: no further snapshots.
+    h.send(command("cmd-2", "started"), command("cmd-2", "completed"));
+    await nextWindow();
+    expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a late shell edit of an ended turn when a newer turn's reminder settles", async () => {
+    const h = harness({ shell: { snapshots: [] } });
+    const reads: Array<(snapshot: DirtySetSnapshot | undefined) => void> = [];
+    h.readDirtySetSnapshot.mockImplementation(
+      () => new Promise<DirtySetSnapshot | undefined>((resolve) => reads.push(resolve)),
+    );
+    let accept!: () => void;
+    h.steerContext.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          accept = resolve;
+        }),
+    );
+
+    // Turn 1 takes its baseline, runs a command, and ends inside the throttle
+    // window: its drain still has a trailing snapshot left to settle.
+    h.send(turnStarted("turn-1"));
+    reads[0]!(clean);
+    await settle();
+    h.send(command("cmd-1", "started"), command("cmd-1", "completed"));
+    h.send(turnCompleted("turn-1"));
+
+    // Turn 2 starts, takes its own baseline, and edits directly: its reminder
+    // is in flight when turn 1's drain finally compares.
+    h.send(turnStarted("turn-2"));
+    expect(reads).toHaveLength(2);
+    reads[1]!(clean);
+    await settle();
+    h.send(edit("e1"));
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
+
+    await nextWindow();
+    expect(reads).toHaveLength(3);
+    reads[2]!(edited);
+    await settle();
+    expect(h.session.crewLeadEditedFiles).toBe(true);
+    expect(h.reminders.map((event) => event.outcome)).toContain("late-shell-flag");
+
+    // The delivery was sent before that late edit settled, so it cannot cover
+    // it: its completion must leave the next-prompt flag in place.
+    accept();
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
+    expect(h.session.crewLeadEditedFiles).toBe(true);
+  });
+
+  it("drops a late shell edit when member work overlapped the interval", async () => {
+    const activity = { active: 0, started: 0 };
+    const h = harness({ shell: { snapshots: [clean, edited], activity } });
+    h.send(turnStarted("turn-1"));
+    await settle();
+    h.send(command("cmd-1", "started"), command("cmd-1", "completed"));
+    h.send(turnCompleted("turn-1"));
+    activity.started = 1;
+    await nextWindow();
+    expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(2);
+    expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+  });
+
+  it("stops snapshotting at once when the turn ends with nothing to settle", async () => {
+    const h = harness({ shell: { snapshots: [clean, edited] } });
+    h.send(turnStarted("turn-1"));
+    await settle();
+    expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(1);
+    h.send(turnCompleted("turn-1"));
+    await nextWindow();
+    expect(h.readDirtySetSnapshot).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

@@ -16,17 +16,20 @@ export function watchesCrewLeadEdits(config: ThreadConfig | undefined): boolean 
 }
 
 /**
- * Whether a launch is for a GUI crew lead the edit monitor may steer
- * (`CreateStructuredSessionInput.mayReceiveContextSteers`): its crew has a
- * role that may edit and the launch attached Crossagents. A crew change after
- * launch takes effect at the session's next launch.
+ * Whether a launch is for a GUI session the crew edit monitor may steer
+ * (`CreateStructuredSessionInput.mayReceiveContextSteers`): only a GUI launch
+ * with Crossagents attached. The provider installs the hook once per session,
+ * so this must cover any session that could later gain a crew; those with
+ * Crossagents attached do so without a relaunch (`useCrewSessionRelaunch`).
+ * Firing stays gated on the live crew state by the monitor
+ * (`remindsOfLeadEdits`), so a crew-less or read-only-crew launch simply never
+ * steers until its crew qualifies.
  */
 export function launchMayReceiveContextSteers(
-  launchConfig: ThreadConfig,
   presentationMode: ThreadPresentationMode,
   crossagentsAttached: boolean,
 ): boolean {
-  return presentationMode === "gui" && crossagentsAttached && watchesCrewLeadEdits(launchConfig);
+  return presentationMode === "gui" && crossagentsAttached;
 }
 
 /**
