@@ -1,31 +1,33 @@
+//! The directory entries of a tree listing resolve through the shared
+//! containment crate: every walk is handle-relative, so racing renames and
+//! link swaps cannot redirect the listing outside the project root. This
+//! replaces the former canonicalize-and-prefix check, which compared
+//! strings against a path that could be rebound underneath the operation.
+//!
+//! Behavior preserved from the canonical implementation:
+//! - contained directory links are reported as directories, escaping links
+//!   and links to files as files;
+//! - `has_children` probes for any non-`.git` child;
+//! - `.git` entries are always skipped and entry paths stay lexical.
+//!
+//! One intentional tightening: a link chain that leaves the root and
+//! re-enters it is now refused at the escape hop instead of being accepted
+//! when the final canonical target happened to land inside the root.
+
 use crate::protocol::NativeProjectTreeEntry;
-use std::fs;
+use poracode_paths::{ContainedDir, ContainedRoot, EntryKind, LinkPolicy};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_CHILD_WORKERS: usize = 8;
 
-fn contained(root: &Path, target: PathBuf) -> io::Result<PathBuf> {
-    if !target.starts_with(root) {
-        return Err(io::Error::other("Path escapes the project root."));
-    }
-    Ok(target)
-}
-
-fn visible_children(path: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(path) else {
+fn visible_children(dir: &ContainedDir) -> bool {
+    let Ok(entries) = dir.entries() else {
         return false;
     };
-    for entry in entries {
-        match entry {
-            Ok(entry) if entry.file_name() != ".git" => return true,
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    false
+    entries.iter().any(|entry| entry.name != ".git")
 }
 
 pub(super) fn list(
@@ -44,44 +46,40 @@ pub(super) fn list(
         return Err(io::Error::other("Path traversal is not allowed."));
     }
     let directory_path = parts.join("/");
-    let root = fs::canonicalize(root_path)?;
+    let root = ContainedRoot::open(Path::new(root_path))?;
     let directory = if directory_path.is_empty() {
-        root.clone()
+        root.root_dir()
     } else {
-        let lexical = contained(
-            &root,
-            parts
-                .iter()
-                .fold(root.clone(), |path, part| path.join(part)),
-        )?;
-        contained(&root, fs::canonicalize(lexical)?)?
-    };
+        root.open_dir(Path::new(&directory_path), LinkPolicy::FollowContained)
+    }
+    .map_err(|error| match error {
+        poracode_paths::ContainmentError::Refused(refusal) => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("containment refused: {refusal}"),
+        ),
+        poracode_paths::ContainmentError::Io(error) => error,
+    })?;
+
     let mut entries = Vec::new();
-    for entry in fs::read_dir(directory)? {
+    for entry in directory.entries()? {
         if start.elapsed() >= timeout {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "listTree timed out",
             ));
         }
-        let entry = entry?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Non-Unicode file name"))?;
+        let name = entry.name;
         if name == ".git" {
             continue;
         }
-        let file_type = entry.file_type()?;
-        let child_directory = if file_type.is_dir() {
-            Some(entry.path())
-        } else if file_type.is_symlink() {
-            fs::canonicalize(entry.path())
-                .and_then(|target| contained(&root, target))
-                .ok()
-                .filter(|target| target.is_dir())
-        } else {
-            None
+        // Contained directory links resolve to directory handles; escaping
+        // links and links to files degrade to plain file entries, matching
+        // the canonical implementation's classification.
+        let child_directory = match entry.kind {
+            EntryKind::Directory | EntryKind::Symlink => directory
+                .open_child_dir(&name, LinkPolicy::FollowContained)
+                .ok(),
+            EntryKind::File | EntryKind::Other => None,
         };
         let path = if directory_path.is_empty() {
             name.clone()
@@ -116,7 +114,7 @@ pub(super) fn list(
                         if start.elapsed() >= timeout {
                             break;
                         }
-                        entry.has_children = path.as_ref().map(|path| visible_children(path));
+                        entry.has_children = path.as_ref().map(visible_children);
                     }
                 })?;
             }
@@ -134,6 +132,7 @@ pub(super) fn list(
 }
 
 #[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
 

@@ -1677,13 +1677,14 @@ version = "0.1.0"
 
 [[package]]
 name = "poracode-git-helper"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "git2",
  "gix-config",
  "gix-glob",
  "libgit2-sys",
  "notify",
+ "poracode-paths",
  "serde",
  "serde_json",
  "unicode-normalization",
