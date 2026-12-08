@@ -26,7 +26,8 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
   },
 }));
 
-import { closeDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
+import { closeDatabase, initDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
+import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { BackendHostCore, type RetainedStartupCustody } from "./BackendHostCore";
 import { HostDataFence, HostDataFenceInUseError } from "./ownership/hostDataFence";
 import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
@@ -58,6 +59,72 @@ function coreOptions(dir: string) {
 describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps a previously dispatched controlled execution blocked across startup", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-boot-"));
+    const operationId = randomUUID();
+    try {
+      initDatabase(join(dir, "state.sqlite"));
+      dbUpsertProject(
+        {
+          id: "project",
+          name: "Fixture",
+          location: { kind: "windows", path: "C:\\fixture" },
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      for (const id of ["blocked", "unrelated"]) {
+        dbUpsertThread(
+          {
+            id,
+            projectId: "project",
+            title: id,
+            agentKind: "fixture",
+            config: { model: "model" },
+            status: "working",
+            attention: "working",
+            presentationMode: "terminal",
+            canResumeWithConfig: true,
+            archived: false,
+            done: false,
+            starred: false,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+          0,
+        );
+      }
+      closeDatabase();
+      const journal = ExecutionCustodyJournal.open({
+        path: join(dir, "execution-custody.sqlite"),
+        ownerGeneration: randomUUID(),
+        writerGeneration: randomUUID(),
+      });
+      journal.prepareControlledLaunch({ operationId, launch: { threadId: "blocked" } });
+      journal.markLaunchDispatching(operationId);
+      journal.markOwnerLost(operationId);
+      journal.close();
+
+      expect(
+        () =>
+          new BackendHostCore({
+            ...coreOptions(dir),
+            markLiveThreadsInactiveOnOpen: true,
+          }),
+      ).toThrow("supervisor-constructor-boom");
+
+      initDatabase(join(dir, "state.sqlite"));
+      expect(dbGetThread("blocked")).toMatchObject({
+        status: "error",
+        errorMessage: expect.stringContaining("custody is unresolved"),
+      });
+      expect(dbGetThread("unrelated")).toMatchObject({ status: "inactive" });
+    } finally {
+      closeDatabase();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("releases custody when the failed-startup close succeeds", () => {

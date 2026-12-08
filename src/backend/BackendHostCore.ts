@@ -1,7 +1,11 @@
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { retirePendingThreadState } from "@/host/remote/server/pendingInterruptedTurns";
+import {
+  pendingInterruptedTurn,
+  pendingThreadActivity,
+  retirePendingThreadState,
+} from "@/host/remote/server/pendingInterruptedTurns";
 import {
   closeAsyncDatabaseReads,
   enableAsyncDatabaseReads,
@@ -18,7 +22,6 @@ import {
   dbGetThread,
   dbFindProjectByLocation,
   dbGetProject,
-  dbMarkLiveThreadsInactive,
   dbTruncateThreadRuntimeAfter,
   initDatabase,
   dbClaimCheckpointRevertOperation,
@@ -64,6 +67,8 @@ import { prepareLaunchMemory, recordMemoryUsage } from "@/host/memory/runtime";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
 import { HOST_ROOT_SUFFIX } from "@/backend/ownership/hostRootPaths";
 import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
+import { EXECUTION_CUSTODY_ERROR } from "@/host/db/projectsThreads";
 import {
   persistSupervisorEvent,
   persistAdmittedSupervisorEvent,
@@ -181,7 +186,12 @@ export interface BackendHostCoreOptions {
   onStartupCustodyRetained?(custody: RetainedStartupCustody): void;
   supervisor: Omit<
     SupervisorClientOptions,
-    "baseDir" | "executorStateDir" | "onEvent" | "onReset" | "onOutputShed"
+    | "baseDir"
+    | "executorStateDir"
+    | "onEvent"
+    | "onReset"
+    | "onOutputShed"
+    | "onExecutionCustodyChanged"
   >;
   onEvent(event: SupervisorEvent): void;
   onReset(): void;
@@ -296,7 +306,8 @@ export class BackendHostCore {
         // alive instead of force-failing it.
         this.settleOrphanedDelegatedAgentRuns("boot");
       }
-      if (options.markLiveThreadsInactiveOnOpen) dbMarkLiveThreadsInactive();
+      if (options.markLiveThreadsInactiveOnOpen)
+        inactivateLiveThreads((threadId) => this.isExecutionScopeBlocked(threadId));
       if (options.databaseSchemaMode !== "validate") {
         // Canonical Home row before this host can serve its first catalog or
         // launch: a managed root launches Home threads against
@@ -329,6 +340,13 @@ export class BackendHostCore {
         baseDir: options.baseDir,
         executorStateDir: options.executorStateDir ?? `${namespace}.host-executor-v1`,
         executionCustody: this.executionCustody,
+        onExecutionCustodyChanged: (scopes) => {
+          for (const event of refreshExecutionCustody(
+            (threadId) => this.isExecutionScopeBlocked(threadId),
+            scopes,
+          ))
+            options.onEvent(event);
+        },
         // B1 pre-launch bridge: every host launch funnels through
         // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and
         // this hook runs before the request is built and sent. It composes any
@@ -415,9 +433,22 @@ export class BackendHostCore {
                 }
               },
             } satisfies import("@/host/remote/server/runtimePersistence").PersistSupervisorEventOptions;
+            let projectedEvent = event;
+            if (event.type === "thread-state" && this.isExecutionScopeBlocked(event.threadId)) {
+              const blockedEvent = {
+                ...event,
+                status: "error" as const,
+                attention: "error" as const,
+                errorMessage: EXECUTION_CUSTODY_ERROR,
+              };
+              // The recovery marker belongs to the host, not this stale session.
+              delete blockedEvent.interruptedTurn;
+              delete blockedEvent.turnStopRequested;
+              projectedEvent = blockedEvent;
+            }
             const outcome = custody
               ? persistAdmittedSupervisorEvent(custody, persistOptions)
-              : persistSupervisorEvent(event, persistOptions);
+              : persistSupervisorEvent(projectedEvent, persistOptions);
             // The original envelope's credit is resolved even on an explicit
             // refusal. Publication uses only the accepted envelope/prefix.
             this.persistenceProducerControl?.acknowledgeCanonicalFlow(event);
@@ -433,6 +464,40 @@ export class BackendHostCore {
               if (outcome.event.type === "thread-reset")
                 this.delegatedAgentRecovery?.forget(outcome.event.threadId);
               options.onEvent(outcome.event);
+              if (
+                outcome.event.type === "thread-exited" &&
+                this.isExecutionScopeBlocked(outcome.event.threadId)
+              ) {
+                // Clients use the exit to close terminal resources; publish the
+                // still-blocked state after it so their catalog stays fenced.
+                const updates = refreshExecutionCustody(
+                  (threadId) => this.isExecutionScopeBlocked(threadId),
+                  [outcome.event.threadId],
+                );
+                if (updates.length > 0) {
+                  for (const update of updates) options.onEvent(update);
+                } else {
+                  const thread = dbGetThread(outcome.event.threadId);
+                  if (thread) {
+                    const activity = pendingThreadActivity(thread);
+                    const interruptedTurn = pendingInterruptedTurn(thread);
+                    options.onEvent({
+                      type: "thread-state",
+                      threadId: thread.id,
+                      agentKind: thread.agentKind,
+                      status: "error",
+                      attention: "error",
+                      errorMessage: EXECUTION_CUSTODY_ERROR,
+                      canResumeWithConfig:
+                        activity?.canResumeWithConfig ?? thread.canResumeWithConfig,
+                      interruptedTurn:
+                        interruptedTurn === undefined
+                          ? (thread.interruptedTurn ?? null)
+                          : interruptedTurn,
+                    });
+                  }
+                }
+              }
             }
           } catch (error) {
             console.error("[backend] supervisor event persistence failed:", error);
@@ -588,6 +653,25 @@ export class BackendHostCore {
           assertActive: (expectedGeneration) => fence.assertActive(expectedGeneration),
         }
       : null;
+  }
+
+  isExecutionScopeBlocked(threadId: string): boolean {
+    if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
+    return this.executionCustody.isScopeRecoveryBlocked(threadId);
+  }
+
+  executionRetirementStatus(
+    threadId: string,
+    operationId: string,
+  ): "untracked" | "confirmed" | "unresolved" {
+    if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
+    const operation = this.executionCustody.getOperation(operationId);
+    if (!operation) return "untracked";
+    if (operation.kind !== "launch" || operation.scopeKey !== threadId) return "unresolved";
+    return !this.executionCustody.hasUnresolvedScopeEvidence(threadId) &&
+      this.executionCustody.hasExactRetirementEvidence(operationId)
+      ? "confirmed"
+      : "unresolved";
   }
 
   /** Revalidate the successfully prepared connection and root at every write checkpoint.

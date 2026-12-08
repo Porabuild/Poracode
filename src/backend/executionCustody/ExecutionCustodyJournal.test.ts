@@ -115,6 +115,60 @@ describe("execution custody journal", () => {
     return entry;
   }
 
+  it("publishes journal mutations after commit and before post-commit faults", () => {
+    let injected: string | undefined;
+    const journal = open({
+      fault: (point) => {
+        if (point === injected) throw new Error("fault");
+      },
+    });
+    journal.prepareControlledLaunch({ operationId: launchId, launch });
+    journal.markLaunchDispatching(launchId);
+    const reader = sqlite();
+    try {
+      const observed: {
+        state: unknown;
+        epoch: number;
+        storedEpoch: unknown;
+        scopes: readonly string[] | null;
+      }[] = [];
+      const unsubscribe = journal.onCommitted((scopes) => {
+        observed.push({
+          state: reader
+            .prepare("SELECT state FROM execution_claims WHERE execution_generation_id = ?")
+            .pluck()
+            .get(launchId),
+          epoch: journal.authority.rootEpoch,
+          storedEpoch: reader.prepare("SELECT root_epoch FROM execution_authority").pluck().get(),
+          scopes,
+        });
+      });
+      injected = "before-launch-ambiguous-commit";
+      expect(() => journal.markLaunchAmbiguous(launchId)).toThrow("fault");
+      expect(observed).toEqual([]);
+      expect(journal.getClaim(launchId)?.state).toBe("dispatching");
+
+      injected = "after-launch-ambiguous-commit";
+      expect(() => journal.markLaunchAmbiguous(launchId)).toThrow("fault");
+      expect(observed).toEqual([
+        { state: "reconciling", epoch: 1, storedEpoch: 1, scopes: [launch.threadId] },
+      ]);
+
+      injected = "after-epoch-reserve-commit";
+      expect(() => journal.reserveEpochAbove(4)).toThrow("fault");
+      expect(observed).toEqual([
+        { state: "reconciling", epoch: 1, storedEpoch: 1, scopes: [launch.threadId] },
+        { state: "reconciling", epoch: 5, storedEpoch: 5, scopes: [] },
+      ]);
+      unsubscribe();
+      injected = undefined;
+      journal.prepareRetirement(launchId);
+      expect(observed).toHaveLength(2);
+    } finally {
+      reader.close();
+    }
+  });
+
   function inventory(
     journal: ExecutionCustodyJournal,
     items: ExecutorInventoryEvidence["items"] = [],
@@ -2154,10 +2208,36 @@ describe("execution custody journal", () => {
     expect(() => next.reconcileInventory(inventory(next, [], 1, 0))).toThrow(/rolled back/u);
     expect(next.getClaim(launchId)?.state).toBe("reconciling");
     expect(next.isScopeBlocked("unrelated")).toBe(true);
+    expect(next.isScopeRecoveryBlocked("unrelated")).toBe(false);
+    expect(next.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
     next.close();
     const reopened = open();
     expect(reopened.isScopeBlocked("unrelated")).toBe(true);
+    expect(reopened.isScopeRecoveryBlocked("unrelated")).toBe(false);
+    expect(reopened.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
     expect(reopened.getClaim(launchId)?.state).toBe("reconciling");
+  });
+
+  it("keeps an unclaimed scoped quarantine visible even under a global contradiction", () => {
+    const journal = open();
+    instance(journal, replacementExecutorId, 0);
+    const changes: (readonly string[] | null)[] = [];
+    journal.onCommitted((scopes) => changes.push(scopes));
+    const orphan = { ...retiredItem(otherId), state: "unresolved" as const, proof: null };
+    journal.reconcileInventory(inventory(journal, [orphan], 0));
+    expect(changes).toEqual([[launch.threadId]]);
+    journal.recordExecutorBarrierIdentityContradiction(replacementExecutorId, {
+      ...journal.authority,
+      executorStoreId,
+      highestAcceptedEpoch: 0,
+      highestAdmittedOperationSeq: 1,
+    });
+    expect(changes).toEqual([[launch.threadId], null]);
+    expect(journal.isGloballyBlocked()).toBe(true);
+    expect(journal.getScopeClaim(launch.threadId)).toBeUndefined();
+    expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
+    expect(journal.isScopeBlocked("unrelated")).toBe(true);
+    expect(journal.isScopeRecoveryBlocked("unrelated")).toBe(false);
   });
 
   it("keeps immutable identity contradictions scoped after a later clean inventory", () => {
@@ -4316,10 +4396,13 @@ describe("execution custody journal", () => {
     const retired = retiredItem(otherId);
     const unresolved = { ...retired, state: "unresolved" as const, proof: null };
     journal.reconcileInventory(inventory(journal, [unresolved], 0));
+    const changes: (readonly string[] | null)[] = [];
+    journal.onCommitted((scopes) => changes.push(scopes));
     abort = true;
     expect(() => journal.reconcileInventory(inventory(journal, [retired], 0))).toThrow(
       "inventory fault",
     );
+    expect(changes).toEqual([]);
     expect(journal.isScopeBlocked(launch.threadId)).toBe(true);
     const db = sqlite();
     expect(db.prepare("SELECT COUNT(*) AS count FROM executor_inventory").get()).toEqual({
@@ -4484,6 +4567,8 @@ describe("execution custody journal", () => {
     first.close();
     const next = open();
     instance(next, replacementExecutorId, 1, 1);
+    const changes: (readonly string[] | null)[] = [];
+    next.onCommitted((scopes) => changes.push(scopes));
     const claimed = {
       ...retiredItem(entry.claim.leaseId!),
       state: "running" as const,
@@ -4503,6 +4588,7 @@ describe("execution custody journal", () => {
     expect(next.reconcileInventory(inventory(next, [claimed, orphan], 1, 2)).unresolved).toEqual([
       launchId,
     ]);
+    expect(changes.at(-1)).toEqual(expect.arrayContaining([launch.threadId, "thread-b"]));
     expect(next.isScopeBlocked(launch.threadId)).toBe(true);
     expect(next.isScopeBlocked("thread-b")).toBe(true);
     const independent = {
@@ -4517,6 +4603,7 @@ describe("execution custody journal", () => {
       unresolved: [launchId],
       unclaimed: [otherId],
     });
+    expect(changes.at(-1)).toEqual(expect.arrayContaining([launch.threadId, "thread-b"]));
     expect(next.isScopeBlocked("thread-b")).toBe(false);
     expect(
       next.reconcileInventory(

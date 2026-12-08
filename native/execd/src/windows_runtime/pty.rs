@@ -991,4 +991,45 @@ mod reconciliation_tests {
             assert!(service_identity_live(pid, &creation, previous, current).unwrap());
         }
     }
+
+    #[test]
+    fn mismatched_creation_time_neither_claims_nor_terminates_a_live_process() {
+        let session = session_identity().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let name = format!("Local\\poracode-execd-test-{id}");
+        let job = create_job(&name).unwrap();
+        let mut child = ChildGuard(
+            Command::new("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        let process = HANDLE(child.0.as_raw_handle());
+        unsafe { AssignProcessToJobObject(job.0, process).unwrap() };
+        let actual_creation = creation_time(process).unwrap();
+        let wrong_creation = (actual_creation.parse::<u64>().unwrap() + 1).to_string();
+        let record = Record {
+            execution: Execution {
+                operation_id: id.clone(),
+                operation_seq: 1,
+                generation_id: id,
+                lease_id: Uuid::new_v4().to_string(),
+            },
+            scope: "scope".into(),
+            state: "running".into(),
+            pid: Some(child.0.id()),
+            creation: Some(wrong_creation.clone()),
+            job: name,
+            session: session.clone(),
+            proof: false,
+        };
+        assert!(service_identity_live(child.0.id(), &actual_creation, &session, &session).unwrap());
+        assert!(!service_identity_live(child.0.id(), &wrong_creation, &session, &session).unwrap());
+        assert!(reconcile(&record, &session, Instant::now() + Duration::from_secs(5)).is_err());
+        assert!(child.0.try_wait().unwrap().is_none());
+        let mut member = windows::core::BOOL(0);
+        unsafe { IsProcessInJob(process, Some(job.0), &mut member).unwrap() };
+        assert!(member.as_bool());
+        assert!(!job_empty(job.0).unwrap());
+    }
 }

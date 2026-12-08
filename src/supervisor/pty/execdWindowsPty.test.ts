@@ -1,6 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { fork, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +13,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
+import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
 import { DEVICE_WORKSPACE_AGENT_KEY_ENV } from "@/shared/deviceWorkspaceAgentProof";
 import {
   EXECD_FRAME_MAX_BYTES,
@@ -19,6 +26,7 @@ import {
   EXECD_INPUT_MAX_BYTES,
   execdRequestSchema,
   type ExecdAuthority,
+  type ExecdServiceReply,
 } from "@/shared/contracts/execd";
 import { ExecdExecutorService } from "./execdExecutorService";
 import { ExecdWindowsPty } from "./execdWindowsPty";
@@ -118,8 +126,10 @@ if (process.send) process.send({initialized:true});
 
 let tempRoot = "";
 let fakePath = "";
+let crashFixture = "";
 let realSpawn: typeof spawn;
 const children: ChildProcessWithoutNullStreams[] = [];
+const crashedExecutors = new Set<number>();
 let fixtureNumber = 0;
 
 beforeAll(async () => {
@@ -129,6 +139,29 @@ beforeAll(async () => {
   writeFileSync(fakePath, fakeSource);
   realSpawn = (await vi.importActual<typeof import("node:child_process")>("node:child_process"))
     .spawn;
+  if (realExecutor) {
+    crashFixture = join(tempRoot, "supervisor-crash-fixture.mjs");
+    const resolveWorkspace = createRequire(resolve("package.json"));
+    await build({
+      entryPoints: [resolve("src/supervisor/pty/execdWindowsPty.crashFixture.ts")],
+      outfile: crashFixture,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      alias: { "@": resolve("src") },
+      plugins: [
+        {
+          name: "bundle-workspace-usage",
+          setup(builder) {
+            builder.onResolve({ filter: /^@poracode\/agents-usage(\/.*)?$/ }, (args) => ({
+              path: resolveWorkspace.resolve(args.path),
+            }));
+          },
+        },
+      ],
+    });
+  }
 });
 afterEach(async () => {
   for (const child of children.splice(0)) {
@@ -137,6 +170,8 @@ afterEach(async () => {
     child.kill();
     await closed;
   }
+  for (const pid of crashedExecutors) await waitForProcessExit(pid);
+  crashedExecutors.clear();
   vi.resetAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
@@ -1274,4 +1309,419 @@ it.runIf(realExecutor !== undefined)(
     await service.shutdown();
   },
   20_000,
+);
+
+type RealReady = Extract<ExecdServiceReply, { type: "service-ready" }>;
+type RealBarrier = Extract<ExecdServiceReply, { type: "epoch-barrier" }>;
+
+async function waitForProcessExit(pid: number): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      // Signal zero only queries the process; never terminate a recovered PID.
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
+    }
+    if (Date.now() > deadline) throw new Error(`Executor ${pid} did not exit`);
+    await delay(50);
+  }
+}
+
+function realSupervisor(directory: string) {
+  if (!realExecutor || !statSync(realExecutor, { throwIfNoEntry: false })?.isFile())
+    throw new Error("A real executor executable is required.");
+  if (process.platform !== "win32") throw new Error("Real executor integration requires Windows.");
+  const child = fork(crashFixture, [directory, join(directory, "launches")], {
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    env: {
+      ...process.env,
+      PORACODE_DATA_DIR: join(directory, "supervisor-profile"),
+      PORACODE_EXECD_STATE_DIR: join(directory, "executor"),
+      PORACODE_CONTROLLED_WINDOWS_EXECD: "1",
+      PORACODE_CONTROLLED_WINDOWS_EXECD_PATH: resolve(realExecutor),
+      PORACODE_DISABLE_USAGE_COLLECTION: "1",
+      PORACODE_TELEMETRY_ENABLED: "0",
+      DO_NOT_TRACK: "1",
+    },
+    windowsHide: true,
+  }) as ChildProcessWithoutNullStreams;
+  children.push(child);
+  let stderr = "";
+  child.stdout.resume();
+  child.stderr.on("data", (part: Buffer) => {
+    stderr += part.toString();
+  });
+  let counter = 0;
+  function request<T>(action: string, payload?: unknown): Promise<T> {
+    const id = String(++counter);
+    return new Promise((resolveRequest, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        child.off("message", onMessage);
+        child.off("exit", onExit);
+      };
+      const onExit = () => {
+        cleanup();
+        reject(new Error(`Supervisor exited during ${action}: ${stderr}`));
+      };
+      const onMessage = (reply: { id?: string; value?: T; error?: string }) => {
+        if (reply.id !== id) return;
+        cleanup();
+        if (reply.error) reject(new Error(reply.error));
+        else resolveRequest(reply.value as T);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Supervisor timed out during ${action}: ${stderr}`));
+      }, 30_000);
+      child.on("message", onMessage);
+      child.once("exit", onExit);
+      child.send({ id, action, payload }, (error) => {
+        if (error) {
+          cleanup();
+          reject(error);
+        }
+      });
+    });
+  }
+  return { child, request };
+}
+
+function realJournal(path: string): ExecutionCustodyJournal {
+  if (nativeBindingEnv) vi.stubEnv("PORACODE_BETTER_SQLITE3_NATIVE_BINDING", nativeBindingEnv);
+  return ExecutionCustodyJournal.open({
+    path,
+    ownerGeneration: randomUUID(),
+    writerGeneration: randomUUID(),
+  });
+}
+
+function journalAuthority(journal: ExecutionCustodyJournal): ExecdAuthority {
+  const { rootId, rootEpoch, authorityInstanceId } = journal.authority;
+  return { rootId, rootEpoch, authorityInstanceId };
+}
+
+async function prepareRealExecutor(
+  supervisor: ReturnType<typeof realSupervisor>,
+  journal: ExecutionCustodyJournal,
+) {
+  const response = await supervisor.request<{ ready: RealReady }>("authority", {
+    version: 1,
+    action: "prepare",
+    authority: journalAuthority(journal),
+    storeMode: journal.getExecutorWitness() ? "open" : "create",
+  });
+  const ready = response.ready;
+  crashedExecutors.add(ready.pid);
+  if (ready.highestAcceptedEpoch >= journal.authority.rootEpoch)
+    journal.reserveEpochAbove(ready.highestAcceptedEpoch);
+  return ready;
+}
+
+async function reconcileRealExecutor(
+  supervisor: ReturnType<typeof realSupervisor>,
+  journal: ExecutionCustodyJournal,
+  ready: RealReady,
+) {
+  journal.recordExecutorInstance(ready);
+  const selected = journalAuthority(journal);
+  const { barrier } = await supervisor.request<{ barrier: RealBarrier }>("authority", {
+    version: 1,
+    action: "offer",
+    authority: selected,
+  });
+  expect(barrier.serviceNonce).toBe(ready.serviceNonce);
+  expect(barrier.executorStoreId).toBe(ready.executorStoreId);
+  const outcome = journal.reconcileInventory({
+    ...selected,
+    executorInstanceId: ready.executorInstanceId,
+    executorStoreId: barrier.executorStoreId,
+    highestAcceptedEpoch: barrier.highestAcceptedEpoch,
+    highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
+    items: barrier.items,
+  });
+  await supervisor.request("authority", { version: 1, action: "open", authority: selected });
+  journal.confirmExecutorEpochOpened({ ...selected, executorInstanceId: ready.executorInstanceId });
+  return { barrier, outcome };
+}
+
+const realLaunch = (directory: string) => ({
+  threadId: "strict-r3-thread",
+  projectLocation: { kind: "windows" as const, path: directory },
+  agentKind: "strict-r3-fixture",
+  config: { model: "fixture" },
+  prompt: "",
+  initialSize: { cols: 80, rows: 24 },
+  presentationMode: "terminal" as const,
+});
+
+async function launchRealTerminal(
+  supervisor: ReturnType<typeof realSupervisor>,
+  journal: ExecutionCustodyJournal,
+  ready: RealReady,
+  directory: string,
+) {
+  const operationId = randomUUID();
+  const launchRequest = realLaunch(directory);
+  const previousLaunches = launchCount(directory);
+  const heartbeat = join(directory, "heartbeat");
+  const previousHeartbeat = existsSync(heartbeat) ? readFileSync(heartbeat, "utf8").length : 0;
+  const prepared = journal.prepareControlledLaunch({ operationId, launch: launchRequest });
+  await supervisor.request("reserve", {
+    version: 1,
+    action: "prepare",
+    operationId,
+    threadId: launchRequest.threadId,
+  });
+  const dispatched = journal.markLaunchDispatching(operationId, ready.executorInstanceId);
+  const result = await supervisor.request<{
+    state: string;
+    executorEvidence: { pid: number; creationTicks: string; jobName: string };
+  }>("start", {
+    version: 2,
+    action: "start",
+    operationId,
+    launch: launchRequest,
+    executionIdentity: {
+      operationSeq: dispatched.operation.operationSeq,
+      executionGenerationId: operationId,
+      leaseId: prepared.claim.leaseId,
+      scopeKey: launchRequest.threadId,
+    },
+  });
+  expect(result.state).toBe("started");
+  journal.recordExecutionIdentity({
+    operationId,
+    executorInstanceId: ready.executorInstanceId,
+    leaseId: prepared.claim.leaseId!,
+    ...result.executorEvidence,
+  });
+  journal.acknowledgeLaunch(operationId);
+  journal.completeLaunch(operationId);
+  await vi.waitFor(
+    () => {
+      expect(launchCount(directory)).toBe(previousLaunches + 1);
+      expect(readFileSync(heartbeat, "utf8").length).toBeGreaterThan(previousHeartbeat + 1);
+    },
+    { timeout: 20_000 },
+  );
+  expect(supervisor.child.exitCode).toBeNull();
+  return operationId;
+}
+
+async function killRealSupervisor(
+  supervisor: ReturnType<typeof realSupervisor>,
+  ready: RealReady,
+  killExecutor: boolean,
+) {
+  const killed = killExecutor ? await supervisor.request("kill-executor") : { killed: true };
+  expect(killed).toEqual({ killed: true });
+  const exit = once(supervisor.child, "exit");
+  expect(supervisor.child.kill("SIGKILL")).toBe(true);
+  await exit;
+  await waitForProcessExit(ready.pid);
+  crashedExecutors.delete(ready.pid);
+}
+
+function launchCount(directory: string): number {
+  const marker = join(directory, "launches");
+  return existsSync(marker) ? readFileSync(marker, "utf8").split("launch\n").length - 1 : 0;
+}
+
+it.runIf(realExecutor !== undefined)(
+  "reconciles a real Windows supervisor killed with a live controlled terminal before replacement",
+  async () => {
+    const directory = mkdtempSync(join(tempRoot, "supervisor-crash-"));
+    const path = join(directory, "host.sqlite");
+    let journal = realJournal(path);
+    try {
+      const original = realSupervisor(directory);
+      const first = await prepareRealExecutor(original, journal);
+      await reconcileRealExecutor(original, journal, first);
+      const operationId = await launchRealTerminal(original, journal, first, directory);
+      await killRealSupervisor(original, first, false);
+      journal.close();
+      journal = realJournal(path);
+      expect(journal.isScopeBlocked(realLaunch(directory).threadId)).toBe(true);
+      expect(() =>
+        journal.prepareControlledLaunch({
+          operationId: randomUUID(),
+          launch: realLaunch(directory),
+        }),
+      ).toThrow(/claimed/u);
+
+      const successor = realSupervisor(directory);
+      const next = await prepareRealExecutor(successor, journal);
+      const { barrier, outcome } = await reconcileRealExecutor(successor, journal, next);
+      const item = barrier.items.find((entry) => entry.operationId === operationId);
+      const retired = item?.state === "retired";
+      expect(["retired", "unresolved"]).toContain(item?.state);
+      expect(item?.proof).toEqual(
+        retired
+          ? {
+              executorConfirmed: true,
+              kernelEmpty: true,
+              resourcesJoined: true,
+              launchEffectsFenced: true,
+            }
+          : null,
+      );
+      expect(outcome.retired).toEqual(retired ? [operationId] : []);
+      expect(outcome.unresolved).toEqual(retired ? [] : [operationId]);
+      expect(journal.isScopeBlocked(realLaunch(directory).threadId)).toBe(!retired);
+      let blocked: unknown;
+      if (retired) await launchRealTerminal(successor, journal, next, directory);
+      else {
+        try {
+          journal.prepareControlledLaunch({
+            operationId: randomUUID(),
+            launch: realLaunch(directory),
+          });
+        } catch (error) {
+          blocked = error;
+        }
+      }
+      expect(retired || (blocked instanceof Error && /claimed/u.test(blocked.message))).toBe(true);
+      expect(launchCount(directory)).toBe(retired ? 2 : 1);
+    } finally {
+      journal.close();
+    }
+  },
+  120_000,
+);
+
+it.runIf(realExecutor !== undefined)(
+  "keeps a real Windows terminal unresolved after both supervisor and executor are killed",
+  async () => {
+    const directory = mkdtempSync(join(tempRoot, "both-crash-"));
+    const path = join(directory, "host.sqlite");
+    let journal = realJournal(path);
+    const foreign = realSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    }) as ChildProcessWithoutNullStreams;
+    children.push(foreign);
+    await once(foreign, "spawn");
+    try {
+      const original = realSupervisor(directory);
+      const first = await prepareRealExecutor(original, journal);
+      await reconcileRealExecutor(original, journal, first);
+      const operationId = await launchRealTerminal(original, journal, first, directory);
+      await killRealSupervisor(original, first, true);
+      journal.close();
+      journal = realJournal(path);
+      expect(journal.isScopeBlocked(realLaunch(directory).threadId)).toBe(true);
+      const successor = realSupervisor(directory);
+      const next = await prepareRealExecutor(successor, journal);
+      const { barrier, outcome } = await reconcileRealExecutor(successor, journal, next);
+      expect(barrier.items).toMatchObject([{ operationId, state: "unresolved", proof: null }]);
+      expect(outcome.unresolved).toEqual([operationId]);
+      expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+      expect(
+        journal.prepareControlledLaunch({ operationId, launch: realLaunch(directory) }).canDispatch,
+      ).toBe(false);
+      expect(() =>
+        journal.prepareControlledLaunch({
+          operationId: randomUUID(),
+          launch: realLaunch(directory),
+        }),
+      ).toThrow(/claimed/u);
+      expect(launchCount(directory)).toBe(1);
+      expect(foreign.exitCode).toBeNull();
+      expect(foreign.signalCode).toBeNull();
+    } finally {
+      journal.close();
+    }
+  },
+  120_000,
+);
+
+it.runIf(realExecutor !== undefined)(
+  "quarantines real Windows executor evidence after independent host database rollback",
+  async () => {
+    const directory = mkdtempSync(join(tempRoot, "host-rollback-"));
+    const path = join(directory, "host.sqlite");
+    const backup = join(directory, "host-backup.sqlite");
+    let journal = realJournal(path);
+    journal.close();
+    copyFileSync(path, backup);
+    journal = realJournal(path);
+    try {
+      const original = realSupervisor(directory);
+      const first = await prepareRealExecutor(original, journal);
+      await reconcileRealExecutor(original, journal, first);
+      const operationId = await launchRealTerminal(original, journal, first, directory);
+      await killRealSupervisor(original, first, true);
+      journal.close();
+      rmSync(`${path}-wal`, { force: true });
+      rmSync(`${path}-shm`, { force: true });
+      copyFileSync(backup, path);
+      journal = realJournal(path);
+      const successor = realSupervisor(directory);
+      const next = await prepareRealExecutor(successor, journal);
+      expect(next.highestAcceptedEpoch).toBe(2);
+      expect(journal.authority.rootEpoch).toBe(3);
+      const { barrier, outcome } = await reconcileRealExecutor(successor, journal, next);
+      expect(barrier.items).toMatchObject([{ operationId, state: "unresolved", proof: null }]);
+      expect(outcome.unclaimed).toEqual([operationId]);
+      expect(journal.getClaim(operationId)).toBeUndefined();
+      expect(journal.isScopeBlocked(realLaunch(directory).threadId)).toBe(true);
+      expect(() =>
+        journal.prepareControlledLaunch({
+          operationId: randomUUID(),
+          launch: realLaunch(directory),
+        }),
+      ).toThrow(/quarantined/u);
+      expect(launchCount(directory)).toBe(1);
+    } finally {
+      journal.close();
+    }
+  },
+  120_000,
+);
+
+it.runIf(realExecutor !== undefined)(
+  "rejects a real Windows executor high-water rollback before opening admission",
+  async () => {
+    const directory = mkdtempSync(join(tempRoot, "executor-rollback-"));
+    const path = join(directory, "host.sqlite");
+    const store = join(directory, "executor", "custody.sqlite3");
+    const backup = join(directory, "executor-backup.sqlite");
+    let journal = realJournal(path);
+    try {
+      const firstSupervisor = realSupervisor(directory);
+      const first = await prepareRealExecutor(firstSupervisor, journal);
+      await reconcileRealExecutor(firstSupervisor, journal, first);
+      await killRealSupervisor(firstSupervisor, first, false);
+      copyFileSync(store, backup);
+      journal.close();
+      journal = realJournal(path);
+      const secondSupervisor = realSupervisor(directory);
+      const second = await prepareRealExecutor(secondSupervisor, journal);
+      await reconcileRealExecutor(secondSupervisor, journal, second);
+      expect(journal.authority.rootEpoch).toBeGreaterThan(first.highestAcceptedEpoch + 1);
+      await killRealSupervisor(secondSupervisor, second, false);
+      journal.close();
+      copyFileSync(backup, store);
+      journal = realJournal(path);
+      const successor = realSupervisor(directory);
+      const rolledBack = await prepareRealExecutor(successor, journal);
+      expect(rolledBack.executorStoreId).toBe(first.executorStoreId);
+      expect(rolledBack.highestAcceptedEpoch).toBe(first.highestAcceptedEpoch + 1);
+      expect(() => journal.recordExecutorInstance(rolledBack)).toThrow(/high-water rolled back/u);
+      expect(journal.isGloballyBlocked()).toBe(true);
+      expect(() =>
+        journal.prepareControlledLaunch({
+          operationId: randomUUID(),
+          launch: realLaunch(directory),
+        }),
+      ).toThrow(/quarantined/u);
+      expect(launchCount(directory)).toBe(0);
+    } finally {
+      journal.close();
+    }
+  },
+  120_000,
 );

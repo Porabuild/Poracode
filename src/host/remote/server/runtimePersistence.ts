@@ -34,6 +34,7 @@ import {
   pendingInterruptedTurn,
   pendingThreadActivity,
   pendingThreadErrorMessage,
+  pendingThreadRecoveryState,
   resetPendingInterruptedTurnsForTests,
 } from "./pendingInterruptedTurns";
 import { persistThreadStateEvent } from "./threadStatePersistence";
@@ -304,18 +305,22 @@ function dispatchPersist(
             }
           }
           if (!isPendingThreadStateCurrent(event.threadId, admission)) return;
-          if (thread) {
-            const interruptedTurn = pendingInterruptedTurn(thread);
-            persistThreadStateEvent({
-              ...persistedEvent,
-              // Legacy events without an owner are bound at admission, so a
-              // provider switch while queued cannot adopt them either.
-              agentKind: thread.agentKind,
-              ...(interruptedTurn === undefined ? {} : { interruptedTurn }),
-            });
-          } else {
-            persistThreadStateEvent(persistedEvent);
+          const recovery = pendingThreadRecoveryState(event.threadId, admission);
+          const interruptedTurn = thread ? pendingInterruptedTurn(thread) : undefined;
+          const state = {
+            ...persistedEvent,
+            // Legacy events without an owner are bound at admission, so a
+            // provider switch while queued cannot adopt them either.
+            ...(thread ? { agentKind: thread.agentKind } : {}),
+            ...(interruptedTurn === undefined ? {} : { interruptedTurn }),
+            ...recovery,
+          };
+          if (recovery) {
+            // Recovery already committed the marker, including private Stop.
+            delete state.interruptedTurn;
+            delete state.turnStopRequested;
           }
+          persistThreadStateEvent(state);
           retirePendingThreadState(event.threadId);
         },
       });
@@ -327,6 +332,7 @@ function dispatchPersist(
         agentKind: owner?.agentKind,
         status: event.status,
         attention: event.attention,
+        canResumeWithConfig: event.canResumeWithConfig,
         ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
       });
       if (thread && event.interruptedTurn !== undefined) {

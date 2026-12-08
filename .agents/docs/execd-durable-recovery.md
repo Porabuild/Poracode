@@ -340,8 +340,11 @@ enabled:
 - host reset that preserves the executor must mark affected executions
   `reconciling`, not inactive/retired;
 - replacement admission waits for reconciliation;
-- CLI run completion must not report confirmed retirement from supervisor exit
-  alone;
+- CLI run completion for a custody-controlled execution must not report
+  confirmed retirement from supervisor exit alone. Runs outside execution
+  custody (structured provider runtimes, uncontrolled shells) have no
+  retirement proof by construction; their completion reporting is unchanged
+  and never implies custody semantics;
 - machine reboot invalidates live-handle and lease-deadline claims, but durable
   claims still require reconciliation before replacement.
 
@@ -397,6 +400,43 @@ retire/reconcile if unacknowledged bytes exhaust it.
 - rotate leases and preserve or replace stream generations according to proof;
 - validate multi-client reconnect behavior and no input replay.
 
+Binding lead decisions for R4:
+
+1. **Transport and key provisioning.** The executor listens on a per-instance
+   named pipe `\\.\pipe\poracode-execd-<rootId>-<executorInstanceId>` whose DACL
+   is restricted to the owning user; the server additionally verifies client
+   process user and session evidence. The 32-byte control key is generated per
+   executor instance by the host, provisioned once over the inherited anonymous
+   bootstrap pipe at spawn (never the command line or environment), and stored
+   only in the owner-private host custody database. Each connection performs a
+   mutual HMAC-SHA256 challenge/response over a transcript binding the root ID,
+   executor instance, protocol version, epoch offer, controller incarnation,
+   both random nonces, and the endpoint name.
+2. **No preserved stream generations in R4.** Byte-exact deduplication is
+   impossible without the durable stream ledger and acknowledgements, so every
+   re-adoption starts a new stream generation. Durable byte-range commits,
+   decoder-state persistence, and generation preservation are entirely R5.
+   Because generations are never preserved in R4, the retire-at-cap rule from
+   the write-back dependency section does not apply to R4 retention; retained
+   bytes are advisory recovery context only.
+3. **Replacement semantics.** On re-adoption the renderer keeps existing
+   scrollback as history, resets the live screen state, and inserts a visible
+   resynchronization banner. The executor snapshots its output byte offset when
+   the control channel drops and retains only post-drop output in a bounded
+   ring (4 MiB per execution, 64 MiB aggregate per root) with overwrite-oldest
+   semantics; it never applies backpressure to the child for output emitted
+   while disconnected and never retires an execution for buffer exhaustion.
+   Post-drop bytes are guaranteed never to have reached the client, so the
+   ring is replayed after the banner without duplication; in-flight loss at the
+   drop is honestly covered by the banner rather than fabricated over.
+4. **Controller incarnation fencing.** The host custody journal mints a
+   persisted, monotonically increasing controller incarnation per executor
+   instance. Every control connection authenticates with its (epoch,
+   incarnation) pair; the executor accepts only the highest incarnation within
+   the current epoch and immediately fences lower ones. Supervisor-only
+   restarts therefore reconnect under the same epoch with a fresh incarnation
+   and do not inflate root epochs; host takeover epoch fencing is unchanged.
+
 ### Slice R5 — stream write-back continuity
 
 - add the durable stream ledger and atomic high-water commits;
@@ -423,6 +463,26 @@ The milestone is not complete until fault-injection tests cover:
   gaps, generation replacement, and lost durable range/decoder acknowledgements;
 - desktop and standalone compositions, including CLI run reporting;
 - no automatic replacement while a scope is unresolved.
+
+Strict-R3 acceptance evidence levels, decided after the coverage audit:
+
+1. Host-side crash boundaries (the six claim/dispatch/ACK/retirement points)
+   are covered by real-process durable fault injection that kills the journal
+   owner against real SQLite, with executor effects simulated. That is the
+   honest level for these points: at a host crash boundary the executor effect
+   is inherently uncertain, which is exactly why ambiguous/reconciling states
+   exist. End-to-end real-executor variants cover the key integration paths
+   (supervisor kill, combined kill, host and executor rollback).
+2. Fencing proofs include native real-executor tests for strictly-lower epoch
+   rejection, wrong-lease control frames, and creation-time-mismatched live
+   foreign processes.
+3. Foreign-pipe-peer authentication and executor-survives-supervisor recovery
+   are untestable in the R2 stdio topology by construction; they are R4
+   entrance criteria under the named-pipe transport, not R3 gaps.
+4. Desktop/standalone composition tests prove publication logic over the real
+   journal with persistence unit-tested in layers below; CLI reporting
+   coverage applies to custody-controlled executions per the narrowed reset
+   wording above.
 
 ## Explicit non-goals for this milestone
 

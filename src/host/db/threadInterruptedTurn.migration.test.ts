@@ -108,6 +108,21 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
     expect(dbGetThread("thread-1")).not.toHaveProperty("interruptedTurn");
   });
 
+  it("retains a pre-upgrade live turn through custody block and release", () => {
+    upgradeSchema68();
+    dbMarkLiveThreadsInactive([], ["thread-2"]);
+    expect(dbGetThread("thread-2")).toMatchObject({
+      status: "error",
+      interruptedTurn: "restart",
+      errorMessage: expect.stringContaining("custody is unresolved"),
+    });
+    dbMarkLiveThreadsInactive([], [], ["thread-2"]);
+    expect(dbGetThread("thread-2")).toMatchObject({
+      status: "inactive",
+      interruptedTurn: "restart",
+    });
+  });
+
   it("preserves markers from the unpublished schema66 PR when applying migration70", () => {
     const { path, sqlite: old } = schema53Fixture("pr-build.sqlite");
     migrateSchema53FixtureThrough(old, 65);

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { HOST_RESOURCE_BUSY_CODE, isHostResourceBusyError } from "@/shared/hostResourceAdmission";
@@ -19,6 +20,10 @@ import {
   isThreadSessionAbsenceRefusal,
 } from "@/shared/threadSessionRefusal";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
+import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
 import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
 import {
   controlledLaunchDigest,
@@ -73,9 +78,16 @@ function makeFakeChild(): FakeChild {
 }
 
 function makeClient(
-  options: Pick<
-    SupervisorClientOptions,
-    "prepareStartThread" | "prepareWorkspaceLaunch" | "executionCustody"
+  options: Partial<
+    Pick<
+      SupervisorClientOptions,
+      | "prepareStartThread"
+      | "prepareWorkspaceLaunch"
+      | "executionCustody"
+      | "onExecutionCustodyChanged"
+      | "onReset"
+      | "reportError"
+    >
   > = {},
 ) {
   const child = makeFakeChild();
@@ -180,7 +192,16 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   function fixture(
-    options: Pick<SupervisorClientOptions, "prepareStartThread" | "prepareWorkspaceLaunch"> = {},
+    options: Partial<
+      Pick<
+        SupervisorClientOptions,
+        | "prepareStartThread"
+        | "prepareWorkspaceLaunch"
+        | "onExecutionCustodyChanged"
+        | "onReset"
+        | "reportError"
+      >
+    > = {},
   ) {
     const { client, child } = makeClient({ executionCustody: journal, ...options });
     const requests: Request[] = [];
@@ -291,6 +312,131 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       },
     };
   }
+
+  function createProjectionThreads(): void {
+    initDatabase(join(directory, "threads.sqlite"));
+    dbUpsertProject(
+      {
+        id: "project",
+        name: "Fixture",
+        location: { kind: "windows", path: "C:\\repo" },
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      0,
+    );
+    for (const [index, id] of [launch.threadId, "unrelated"].entries())
+      dbUpsertThread(
+        {
+          id,
+          projectId: "project",
+          title: id,
+          agentKind: "neutral",
+          config: { model: "test" },
+          status: "working",
+          attention: "working",
+          presentationMode: "terminal",
+          canResumeWithConfig: true,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        index,
+      );
+  }
+
+  it.each(["contradiction", "invalid", "before-commit", "after-commit"] as const)(
+    "publishes inventory quarantine only after a committed %s",
+    async (boundary) => {
+      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+      initDatabase(join(directory, "threads.sqlite"));
+      try {
+        dbUpsertProject(
+          {
+            id: "project",
+            name: "Fixture",
+            location: { kind: "windows", path: "C:\\repo" },
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+          0,
+        );
+        for (const [index, id] of ["blocked", "unrelated"].entries())
+          dbUpsertThread(
+            {
+              id,
+              projectId: "project",
+              title: id,
+              agentKind: "neutral",
+              config: { model: "test" },
+              status: "working",
+              attention: "working",
+              presentationMode: "terminal",
+              canResumeWithConfig: true,
+              archived: false,
+              done: false,
+              starred: false,
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+            index,
+          );
+        const published: SupervisorEvent[] = [];
+        const onExecutionCustodyChanged = vi.fn<
+          NonNullable<SupervisorClientOptions["onExecutionCustodyChanged"]>
+        >((scopes) => {
+          published.push(
+            ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+          );
+        });
+        const f = fixture({ onExecutionCustodyChanged });
+        if (boundary === "before-commit" || boundary === "after-commit")
+          fault = (point) => {
+            if (point === `${boundary === "before-commit" ? "before" : "after"}-inventory-commit`)
+              throw new Error("inventory fault");
+          };
+        const pending = start(f.client, randomUUID()).catch((error: unknown) => error);
+        const item = (id: string, pid: number) => ({
+          operationId: id,
+          executionGenerationId: id,
+          operationSeq: 1,
+          leaseId: randomUUID(),
+          scopeKey: "blocked",
+          state: "running" as const,
+          pid,
+          creationTicks: String(pid),
+          jobName: `Local\\poracode-execd-${journal.authority.rootId}-${id}`,
+          proof: null,
+        });
+        await negotiate(f, {
+          witness: 1,
+          items:
+            boundary === "invalid"
+              ? [{ ...item(randomUUID(), 301), operationSeq: 2 }]
+              : [item(randomUUID(), 301), item(randomUUID(), 302)],
+          stopAfterBarrier: true,
+        });
+        expect(await pending).toBeInstanceOf(Error);
+        const committed = boundary === "contradiction" || boundary === "after-commit";
+        const blockedEvent = expect.objectContaining({
+          threadId: "blocked",
+          status: "error",
+          interruptedTurn: "restart",
+        });
+        // Executor registration also commits before the inventory is received.
+        expect(onExecutionCustodyChanged).toHaveBeenCalledTimes(committed ? 2 : 1);
+        expect(published).toEqual(committed ? [blockedEvent] : []);
+        expect(dbGetThread("blocked")).toMatchObject(
+          committed ? { status: "error", interruptedTurn: "restart" } : { status: "working" },
+        );
+        expect(journal.isScopeRecoveryBlocked("blocked")).toBe(committed);
+        expect(refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id))).toEqual([]);
+        expect(dbGetThread("unrelated")?.status).toBe("working");
+      } finally {
+        closeDatabase();
+      }
+    },
+  );
 
   it.each(["named", "unnamed", "ensure", "controlled"] as const)(
     "blocks a %s launch after a global rollback even after a clean handshake",
@@ -760,6 +906,137 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await expect(pending).resolves.toEqual({ threadId: "unrelated" });
   });
 
+  it.each(["launch", "retirement"] as const)(
+    "publishes a confirmed-false %s as recovery immediately after its journal commit",
+    async (stage) => {
+      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+      createProjectionThreads();
+      try {
+        const published: SupervisorEvent[] = [];
+        const f = fixture({
+          onExecutionCustodyChanged: (scopes) => {
+            published.push(
+              ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+            );
+          },
+        });
+        const operationId = randomUUID();
+        const starting = start(f.client, operationId);
+        const peer = await negotiate(f);
+        await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+        if (stage === "retirement") {
+          f.reply(
+            f.requests[3]!,
+            startedExecutor(operationId, launch.threadId, peer.offered.rootId),
+          );
+          await starting;
+        }
+        const pending =
+          stage === "launch"
+            ? starting
+            : f.client.call("controlThreadExecution", {
+                version: 2,
+                action: "cancel",
+                operationId,
+              });
+        const responseIndex = stage === "launch" ? 3 : 4;
+        await vi.waitFor(() => expect(f.requests).toHaveLength(responseIndex + 1));
+        f.reply(f.requests[responseIndex]!, cancelled(operationId, false));
+        await expect(pending).resolves.toMatchObject({ confirmed: false });
+        expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+        expect(dbGetThread(launch.threadId)).toMatchObject({ status: "error", attention: "error" });
+        expect(dbGetThread("unrelated")?.status).toBe("working");
+        expect(published).toEqual([
+          expect.objectContaining({ threadId: launch.threadId, status: "error" }),
+        ]);
+      } finally {
+        closeDatabase();
+      }
+    },
+  );
+
+  it("publishes exact no-admission release before an after-commit failure and retry", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    createProjectionThreads();
+    try {
+      const published: SupervisorEvent[] = [];
+      const f = fixture({
+        onExecutionCustodyChanged: (scopes) => {
+          published.push(
+            ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+          );
+        },
+      });
+      const operationId = randomUUID();
+      const starting = start(f.client, operationId);
+      await negotiate(f);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+      f.reply(f.requests[3]!, cancelled(operationId, false));
+      await starting;
+      expect(dbGetThread(launch.threadId)?.status).toBe("error");
+
+      const retiring = f.client.call("controlThreadExecution", {
+        version: 2,
+        action: "cancel",
+        operationId,
+      });
+      await vi.waitFor(() => expect(f.requests).toHaveLength(5));
+      expect(dbGetThread(launch.threadId)?.status).toBe("error");
+      fault = (point) => {
+        if (point === "after-retire-complete-commit") throw new Error("after commit");
+      };
+      f.reply(f.requests[4]!, { ...cancelled(operationId, true), executorOutcome: "not-admitted" });
+      await expect(retiring).rejects.toThrow("after commit");
+      expect(journal.getClaim(operationId)?.state).toBe("retired");
+      expect(dbGetThread(launch.threadId)?.status).toBe("inactive");
+      expect(published).toEqual([
+        expect.objectContaining({ threadId: launch.threadId, status: "error" }),
+        expect.objectContaining({ threadId: launch.threadId, status: "inactive" }),
+      ]);
+      fault = undefined;
+      await expect(
+        f.client.call("controlThreadExecution", { version: 2, action: "cancel", operationId }),
+      ).resolves.toMatchObject({ confirmed: true });
+      expect(f.requests).toHaveLength(5);
+      expect(dbGetThread(launch.threadId)?.status).toBe("inactive");
+      expect(published).toHaveLength(2);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it("publishes owner-loss recovery only once across the commit and reset sweep", async () => {
+    createProjectionThreads();
+    try {
+      const published: SupervisorEvent[] = [];
+      const f = fixture({
+        onExecutionCustodyChanged: (scopes) => {
+          published.push(
+            ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+          );
+        },
+        onReset: () => {
+          const events = inactivateLiveThreads((id) => journal.isScopeRecoveryBlocked(id));
+          published.push(...events.inactiveEvents, ...events.blockedEvents);
+        },
+      });
+      const operationId = randomUUID();
+      const starting = start(f.client, operationId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await starting;
+      published.length = 0;
+      f.child.connected = false;
+      f.child.emit("close", 0);
+      expect(
+        published.filter((event) => "threadId" in event && event.threadId === launch.threadId),
+      ).toEqual([expect.objectContaining({ type: "thread-state", status: "error" })]);
+      expect(dbGetThread(launch.threadId)?.status).toBe("error");
+    } finally {
+      closeDatabase();
+    }
+  });
+
   it.each(["not-admitted", "not-attempted", "retired"] as const)(
     "confirms exact %s cancellation after host restart and clean inventory",
     async (outcome) => {
@@ -1020,8 +1297,11 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     "reconciles an already claimed scope before %s when inventory is %s",
     async (procedure, state) => {
       vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-      const f = fixture();
       const operationId = randomUUID();
+      const onExecutionCustodyChanged = vi.fn<() => string | undefined>(
+        () => journal.getClaim(operationId)?.state,
+      );
+      const f = fixture({ onExecutionCustodyChanged });
       const starting = start(f.client, operationId);
       const first = await negotiate(f);
       await vi.waitFor(() => expect(f.requests).toHaveLength(4));
@@ -1030,6 +1310,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       const claim = journal.getClaim(operationId)!;
       f.child.connected = false;
       f.child.emit("close", 0);
+      expect(onExecutionCustodyChanged).toHaveLastReturnedWith("reconciling");
+      onExecutionCustodyChanged.mockClear();
 
       const replacement = makeFakeChild();
       const requests: Request[] = [];
@@ -1075,6 +1357,9 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
           },
         ],
       });
+      expect(onExecutionCustodyChanged).toHaveReturnedWith(
+        state === "retired" ? "retired" : "reconciling",
+      );
       await vi.waitFor(() => expect(requests).toHaveLength(state === "retired" ? 4 : 3));
       if (state === "retired") second.reply(requests[3]!, { threadId: launch.threadId });
       expect(await next).toMatchObject(
@@ -1087,6 +1372,152 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       );
     },
   );
+
+  it("retains and retries a lost owner when the journal write is locked", async () => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    initDatabase(join(directory, "threads.sqlite"));
+    try {
+      dbUpsertProject(
+        {
+          id: "project",
+          name: "Fixture",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      dbUpsertThread(
+        {
+          id: launch.threadId,
+          projectId: "project",
+          title: "Terminal",
+          agentKind: "neutral",
+          config: { model: "test" },
+          status: "working",
+          attention: "working",
+          presentationMode: "terminal",
+          canResumeWithConfig: true,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      const published: SupervisorEvent[] = [];
+      const reportError = vi.fn<NonNullable<SupervisorClientOptions["reportError"]>>();
+      const f = fixture({
+        reportError,
+        onReset: () => {
+          const events = inactivateLiveThreads((id) => journal.isScopeRecoveryBlocked(id));
+          published.push(...events.inactiveEvents, ...events.blockedEvents);
+        },
+        onExecutionCustodyChanged: (scopes) => {
+          published.push(
+            ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+          );
+        },
+      });
+      const operationId = randomUUID();
+      const starting = start(f.client, operationId);
+      const first = await negotiate(f);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+      f.reply(f.requests[3]!, startedExecutor(operationId, launch.threadId, first.offered.rootId));
+      await starting;
+      const claim = journal.getClaim(operationId)!;
+      expect(claim.state).toBe("running");
+      published.length = 0;
+
+      const journalDb = (journal as unknown as { db: Database.Database }).db;
+      journalDb.pragma("busy_timeout = 0");
+      const lock = new Database(
+        join(directory, "custody.sqlite"),
+        resolveBetterSqliteNativeBindingOptions(),
+      );
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        f.child.connected = false;
+        f.child.emit("close", 0);
+        expect(reportError).toHaveBeenCalledWith(
+          expect.objectContaining({ code: "SQLITE_BUSY" }),
+          expect.anything(),
+        );
+        expect(journal.getClaim(operationId)?.state).toBe("running");
+        const owners = (f.client as unknown as { controlledLaunchChildren: Map<string, unknown> })
+          .controlledLaunchChildren;
+        expect(owners.get(operationId)).toBe(f.child);
+        expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(true);
+        expect(journal.isScopeBlocked(launch.threadId)).toBe(true);
+        expect(dbGetThread(launch.threadId)?.status).toBe("error");
+        expect(published).toEqual([
+          expect.objectContaining({ threadId: launch.threadId, status: "error" }),
+        ]);
+        expect(refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id))).toEqual([]);
+      } finally {
+        lock.exec("ROLLBACK");
+        lock.close();
+      }
+
+      const replacement = makeFakeChild();
+      const requests: Request[] = [];
+      replacement.send.mockImplementation((message, callback) => {
+        requests.push(message as Request);
+        callback?.();
+        return true;
+      });
+      forkMock.mockReturnValue(replacement);
+      await f.client.start();
+      const next = f.client.call("startThread", launch);
+      const second = {
+        client: f.client,
+        child: replacement,
+        requests,
+        reply: (request: Request, data: unknown) =>
+          replacement.emit("message", { replyTo: request.id, ok: true, data }),
+      };
+      expect(journal.getClaim(operationId)?.state).toBe("reconciling");
+      expect(
+        (
+          f.client as unknown as { controlledLaunchChildren: Map<string, unknown> }
+        ).controlledLaunchChildren.has(operationId),
+      ).toBe(false);
+      expect(dbGetThread(launch.threadId)?.status).toBe("error");
+      await negotiate(second, {
+        storeId: first.executorStoreId,
+        highest: first.offered.rootEpoch,
+        witness: 1,
+        items: [
+          {
+            operationId,
+            executionGenerationId: operationId,
+            operationSeq: 1,
+            leaseId: claim.leaseId!,
+            scopeKey: launch.threadId,
+            state: "retired",
+            pid: 321,
+            creationTicks: "132741234567890123",
+            jobName: `Local\\poracode-execd-${first.offered.rootId}-${operationId}`,
+            proof: {
+              executorConfirmed: true,
+              kernelEmpty: true,
+              resourcesJoined: true,
+              launchEffectsFenced: true,
+            },
+          },
+        ],
+      });
+      await vi.waitFor(() => expect(requests).toHaveLength(4));
+      second.reply(requests[3]!, { threadId: launch.threadId });
+      await expect(next).resolves.toEqual({ threadId: launch.threadId });
+      expect(journal.getClaim(operationId)?.state).toBe("retired");
+      expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(false);
+      expect(dbGetThread(launch.threadId)?.status).toBe("inactive");
+      expect(published.at(-1)).toMatchObject({ threadId: launch.threadId, status: "inactive" });
+    } finally {
+      closeDatabase();
+    }
+  });
 
   it.each([true, false])(
     "fails closed with a witnessed store when executor service is unavailable (enabled: %s)",
@@ -2034,6 +2465,94 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it.each([
+    ["started", "committed"],
+    ["started", "before-commit"],
+    ["started", "after-commit"],
+    ["cancelled", "committed"],
+    ["cancelled", "before-commit"],
+    ["cancelled", "after-commit"],
+  ] as const)("publishes a late %s contradiction only after %s", async (replyKind, boundary) => {
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+    initDatabase(join(directory, "threads.sqlite"));
+    try {
+      dbUpsertProject(
+        {
+          id: "project",
+          name: "Fixture",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      for (const [index, id] of [launch.threadId, "unrelated"].entries())
+        dbUpsertThread(
+          {
+            id,
+            projectId: "project",
+            title: id,
+            agentKind: "neutral",
+            config: { model: "test" },
+            status: "working",
+            attention: "working",
+            presentationMode: "terminal",
+            canResumeWithConfig: true,
+            archived: false,
+            done: false,
+            starred: false,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+          index,
+        );
+      const published: SupervisorEvent[] = [];
+      const onExecutionCustodyChanged = vi.fn<
+        NonNullable<SupervisorClientOptions["onExecutionCustodyChanged"]>
+      >((scopes) => {
+        published.push(
+          ...refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id), scopes),
+        );
+      });
+      const f = fixture({ onExecutionCustodyChanged });
+      const operationId = randomUUID();
+      const starting = start(f.client, operationId).catch((error: unknown) => error);
+      const peer = await negotiate(f);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(4));
+      const retiring = f.client.call("controlThreadExecution", {
+        version: 2,
+        action: "cancel",
+        operationId,
+      });
+      await vi.waitFor(() => expect(f.requests).toHaveLength(5));
+      f.reply(f.requests[4]!, { ...cancelled(operationId, true), executorOutcome: "not-admitted" });
+      await retiring;
+      onExecutionCustodyChanged.mockClear();
+      published.length = 0;
+      if (boundary !== "committed")
+        fault = (point) => {
+          if (point === `${boundary === "before-commit" ? "before" : "after"}-contradiction-commit`)
+            throw new Error("contradiction fault");
+        };
+      f.reply(
+        f.requests[3]!,
+        replyKind === "started"
+          ? startedExecutor(operationId, launch.threadId, peer.offered.rootId)
+          : { ...cancelled(operationId, true), executorOutcome: "retired" },
+      );
+      expect(await starting).toBeInstanceOf(Error);
+      const committed = boundary !== "before-commit";
+      const blockedEvent = expect.objectContaining({ threadId: launch.threadId, status: "error" });
+      expect(onExecutionCustodyChanged).toHaveBeenCalledTimes(committed ? 1 : 0);
+      expect(published).toEqual(committed ? [blockedEvent] : []);
+      expect(journal.isScopeRecoveryBlocked(launch.threadId)).toBe(committed);
+      expect(dbGetThread(launch.threadId)?.status).toBe(committed ? "error" : "working");
+      expect(dbGetThread("unrelated")?.status).toBe("working");
+      expect(refreshExecutionCustody((id) => journal.isScopeRecoveryBlocked(id))).toEqual([]);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it.each([
     ["not-admitted", "after launch reply"],
     ["retired", "after launch reply"],
     ["not-admitted", "before launch reply"],
@@ -2504,7 +3023,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("does not let a late start reply undo an already confirmed concurrent retirement", async () => {
     const operationId = randomUUID();
-    const f = fixture();
+    const onExecutionCustodyChanged = vi.fn<() => string | undefined>(
+      () => journal.getClaim(operationId)?.state,
+    );
+    const f = fixture({ onExecutionCustodyChanged });
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
     const retiring = f.client.call("reserveThreadExecution", {
@@ -2516,6 +3038,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await vi.waitFor(() => expect(f.requests).toHaveLength(2));
     f.reply(f.requests[1]!, { ...cancelled(operationId, true), version: 1 });
     await retiring;
+    expect(onExecutionCustodyChanged).toHaveReturnedWith("retired");
     f.reply(f.requests[0]!, started(operationId));
     await expect(starting).resolves.toMatchObject({ state: "started" });
     expect(journal.getOperation(operationId)?.state).toBe("ambiguous");

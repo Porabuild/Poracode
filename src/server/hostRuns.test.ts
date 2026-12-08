@@ -12,6 +12,7 @@ import * as fs from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import { initDatabase, closeDatabase, getSqlite } from "@/host/db/connection";
 import { dbGetThread, dbUpsertThread, dbUpsertProject } from "@/host/db";
 import { dbReadThreadRuntimeItems } from "@/host/db/runtimeItems";
@@ -200,12 +201,30 @@ async function fixture(resume = false, withFiles = false) {
     }
     throw new Error(`Unexpected fixture call ${name}`);
   });
+  const journal = ExecutionCustodyJournal.open({
+    path: join(root, "execution-custody.sqlite"),
+    ownerGeneration: randomUUID(),
+    writerGeneration: randomUUID(),
+  });
+  close.push(async () => journal.close());
   const changed = vi.fn<() => void>();
   const save = vi.fn<(input: Parameters<typeof saveUploadedAttachmentFile>[1]) => Promise<string>>(
     (input) => saveUploadedAttachmentFile(owned.paths, input),
   );
+  const executionRetirementStatus = vi.fn<
+    (threadId: string, operationId: string) => "untracked" | "confirmed" | "unresolved"
+  >((threadId, operationId) => {
+    const operation = journal.getOperation(operationId);
+    if (!operation) return "untracked";
+    if (operation.kind !== "launch" || operation.scopeKey !== threadId) return "unresolved";
+    return !journal.hasUnresolvedScopeEvidence(threadId) &&
+      journal.hasExactRetirementEvidence(operationId)
+      ? "confirmed"
+      : "unresolved";
+  });
   const runs = new HostRuns({
     call,
+    executionRetirementStatus,
     readSettings: () => settings,
     publishCatalogChanged: changed,
     attachments: { save },
@@ -347,6 +366,8 @@ async function fixture(resume = false, withFiles = false) {
     prepared,
     command,
     call,
+    executionRetirementStatus,
+    journal,
     launchPort,
     retirePort,
     respondPort,
@@ -404,6 +425,287 @@ it.each([false, true])(
     expect(dbGetThread(f.prepared.threadId)?.title).toBe(resume ? f.saved.title : f.command.prompt);
   },
 );
+
+it("reports blocked retirement after owner loss when the exact controlled claim is unresolved", async () => {
+  const f = await fixture();
+  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+  await f.launched.promise;
+  const startCall = f.call.mock.calls.find(
+    ([name, payload]) =>
+      name === "controlThreadExecution" && (payload as { action: string }).action === "start",
+  );
+  const operationId = (startCall![1] as { operationId: string }).operationId;
+  // Current CLI launches are GUI; inject a matching controlled claim to exercise
+  // the retirement guard if a controlled execution is ever composed here.
+  f.journal.prepareControlledLaunch({ operationId, launch: { threadId: f.prepared.threadId } });
+  f.journal.markLaunchDispatching(operationId);
+  f.journal.markOwnerLost(operationId);
+
+  f.runs.reset();
+
+  expect(hostRunResultSchema.parse(await starting).result).toMatchObject({
+    state: "blocked",
+    retirementConfirmed: false,
+    error: expect.stringContaining("custody is unresolved"),
+  });
+  expect(
+    hostRunReadSchema.parse(
+      await f.runs.execute({ action: "run-read", runId: f.prepared.runId, cursor: 0 }, f.context),
+    ).events,
+  ).toContainEqual(
+    expect.objectContaining({ type: "run.finished", state: "blocked", retirementConfirmed: false }),
+  );
+  await expect(
+    f.runs.execute({ action: "run-cancel", runId: f.prepared.runId }, f.context),
+  ).rejects.toThrow("retirement is unconfirmed");
+
+  f.journal.prepareRetirement(operationId);
+  f.journal.markRetirementDispatching(operationId);
+  f.journal.completeRetirement(operationId, {
+    executorConfirmed: true,
+    kernelEmpty: true,
+    resourcesJoined: true,
+    launchEffectsFenced: true,
+  });
+  await expect(
+    f.runs.execute({ action: "run-cancel", runId: f.prepared.runId }, f.context),
+  ).resolves.toMatchObject({ retired: true });
+  const contradiction = vi.spyOn(f.journal, "hasUnresolvedScopeEvidence").mockReturnValue(true);
+  await expect(
+    f.runs.execute({ action: "run-cancel", runId: f.prepared.runId }, f.context),
+  ).rejects.toThrow("retirement is unconfirmed");
+  await expect(f.runs.dispose()).rejects.toThrow("CLI run retirement is unconfirmed");
+  contradiction.mockRestore();
+  await expect(f.runs.dispose()).resolves.toBeUndefined();
+});
+
+it("does not assign a different controlled operation's custody to a GUI run", async () => {
+  const f = await fixture();
+  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+  await f.launched.promise;
+  const otherOperationId = randomUUID();
+  f.journal.prepareControlledLaunch({
+    operationId: otherOperationId,
+    launch: { threadId: f.prepared.threadId },
+  });
+  f.journal.markLaunchDispatching(otherOperationId);
+  f.journal.markOwnerLost(otherOperationId);
+  expect(f.journal.isScopeBlocked(f.prepared.threadId)).toBe(true);
+
+  f.runs.reset();
+
+  expect(hostRunResultSchema.parse(await starting).result).toMatchObject({
+    state: "failed",
+    retirementConfirmed: true,
+  });
+});
+
+it.each(["cancel", "shutdown"] as const)(
+  "retains an expired unconfirmed run for %s until exact evidence arrives",
+  async (action) => {
+    const f = await fixture();
+    const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+    await f.launched.promise;
+    const startCall = f.call.mock.calls.find(
+      ([name, payload]) =>
+        name === "controlThreadExecution" && (payload as { action: string }).action === "start",
+    );
+    const operationId = (startCall![1] as { operationId: string }).operationId;
+    f.journal.prepareControlledLaunch({ operationId, launch: { threadId: f.prepared.threadId } });
+    f.journal.markLaunchDispatching(operationId);
+    f.journal.markOwnerLost(operationId);
+    f.runs.reset();
+    expect(hostRunResultSchema.parse(await starting).result.retirementConfirmed).toBe(false);
+
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => now() + 121_000);
+    const page = hostRunReadSchema.parse(
+      await f.runs.execute({ action: "run-read", runId: f.prepared.runId, cursor: 0 }, f.context),
+    );
+    expect(page.events).toContainEqual(
+      expect.objectContaining({ type: "run.finished", retirementConfirmed: false }),
+    );
+    const retry = () =>
+      action === "cancel"
+        ? f.runs.execute({ action: "run-cancel", runId: f.prepared.runId }, f.context)
+        : f.runs.dispose();
+    await expect(retry()).rejects.toThrow("retirement is unconfirmed");
+
+    f.journal.prepareRetirement(operationId);
+    f.journal.markRetirementDispatching(operationId);
+    f.journal.completeRetirement(operationId, {
+      executorConfirmed: true,
+      kernelEmpty: true,
+      resourcesJoined: true,
+      launchEffectsFenced: true,
+    });
+    expect(await retry()).toEqual(
+      action === "cancel"
+        ? {
+            formatVersion: HOST_RUN_FORMAT_VERSION,
+            scope: "controlled-run",
+            runId: f.prepared.runId,
+            threadId: f.prepared.threadId,
+            retired: true,
+          }
+        : undefined,
+    );
+  },
+);
+
+it("expires a blocked result after exact retirement while retaining unresolved or untracked runs", async () => {
+  const f = await fixture();
+  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+  await f.launched.promise;
+  const startCall = f.call.mock.calls.find(
+    ([name, payload]) =>
+      name === "controlThreadExecution" && (payload as { action: string }).action === "start",
+  );
+  const operationId = (startCall![1] as { operationId: string }).operationId;
+  f.journal.prepareControlledLaunch({ operationId, launch: { threadId: f.prepared.threadId } });
+  f.journal.markLaunchDispatching(operationId);
+  f.journal.markOwnerLost(operationId);
+  f.runs.reset();
+  expect(hostRunResultSchema.parse(await starting).result.retirementConfirmed).toBe(false);
+
+  const now = Date.now.bind(Date);
+  let elapsed = 121_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+  const read = (cursor: number) =>
+    f.runs.execute({ action: "run-read", runId: f.prepared.runId, cursor }, f.context);
+  const unresolved = hostRunReadSchema.parse(await read(0));
+  expect(unresolved.events).toContainEqual(
+    expect.objectContaining({ type: "run.finished", retirementConfirmed: false }),
+  );
+  elapsed += 121_000;
+  f.executionRetirementStatus.mockReturnValueOnce("untracked");
+  expect(hostRunReadSchema.parse(await read(unresolved.nextCursor)).finished).toBe(true);
+
+  f.journal.prepareRetirement(operationId);
+  f.journal.markRetirementDispatching(operationId);
+  f.journal.completeRetirement(operationId, {
+    executorConfirmed: true,
+    kernelEmpty: true,
+    resourcesJoined: true,
+    launchEffectsFenced: true,
+  });
+  elapsed += 121_000;
+  await expect(read(unresolved.nextCursor)).rejects.toThrow("Unknown or expired CLI run");
+});
+
+it.each([true, false])(
+  "keeps an expired result when retirement evidence cannot be read (confirmed=%s)",
+  async (confirmed) => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const f = await fixture();
+    const timer = (f.runs as unknown as { timer: ReturnType<typeof setInterval> }).timer;
+    const timerIndex = intervals.mock.results.findIndex(
+      (result) => result.type === "return" && result.value === timer,
+    );
+    const tick = intervals.mock.calls[timerIndex]?.[0];
+    if (typeof tick !== "function") throw new Error("CLI prune timer was not registered");
+    const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+    await f.launched.promise;
+    if (confirmed) f.completed();
+    else {
+      f.executionRetirementStatus.mockReturnValue("unresolved");
+      f.runs.reset();
+    }
+    expect(hostRunResultSchema.parse(await starting).result.retirementConfirmed).toBe(confirmed);
+
+    const now = Date.now.bind(Date);
+    let elapsed = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+    f.executionRetirementStatus.mockReset().mockImplementation(() => {
+      throw new Error("custody evidence unavailable");
+    });
+    expect(() => tick()).not.toThrow();
+    expect(f.executionRetirementStatus).not.toHaveBeenCalled();
+    elapsed = 121_000;
+    expect(() => tick()).not.toThrow();
+    expect(f.executionRetirementStatus).toHaveBeenCalled();
+    const read = () =>
+      f.runs.execute({ action: "run-read", runId: f.prepared.runId, cursor: 0 }, f.context);
+    expect(hostRunReadSchema.parse(await read()).finished).toBe(true);
+
+    f.executionRetirementStatus.mockReturnValue("confirmed");
+    elapsed += 121_000;
+    await expect(read()).rejects.toThrow("Unknown or expired CLI run");
+  },
+);
+
+it("rechecks exact retirement after the final background-work await", async () => {
+  const f = await fixture();
+  const background = Promise.withResolvers<BackgroundTask[]>();
+  f.gates.background = background.promise;
+  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+  try {
+    await f.launched.promise;
+    const startCall = f.call.mock.calls.find(
+      ([name, payload]) =>
+        name === "controlThreadExecution" && (payload as { action: string }).action === "start",
+    );
+    const operationId = (startCall![1] as { operationId: string }).operationId;
+    f.journal.prepareControlledLaunch({ operationId, launch: { threadId: f.prepared.threadId } });
+    f.journal.markLaunchDispatching(operationId);
+    f.completed();
+    await vi.waitFor(() =>
+      expect(f.call.mock.calls.some(([name]) => name === "readThreadBackgroundTasks")).toBe(true),
+    );
+    f.journal.markOwnerLost(operationId);
+    f.runs.reset();
+    await vi.waitFor(() => expect(f.executionRetirementStatus).toHaveReturnedWith("unresolved"));
+
+    f.journal.prepareRetirement(operationId);
+    f.journal.markRetirementDispatching(operationId);
+    f.journal.completeRetirement(operationId, {
+      executorConfirmed: true,
+      kernelEmpty: true,
+      resourcesJoined: true,
+      launchEffectsFenced: true,
+    });
+    background.resolve([]);
+    expect(hostRunResultSchema.parse(await starting).result).toMatchObject({
+      state: "failed",
+      retirementConfirmed: true,
+    });
+  } finally {
+    background.resolve([]);
+  }
+});
+
+it("does not accept a supervisor retirement reply after controlled custody becomes unresolved", async () => {
+  const f = await fixture();
+  const gate = Promise.withResolvers<void>();
+  f.gates.retirement = gate.promise;
+  const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+  await f.launched.promise;
+  const startCall = f.call.mock.calls.find(
+    ([name, payload]) =>
+      name === "controlThreadExecution" && (payload as { action: string }).action === "start",
+  );
+  const operationId = (startCall![1] as { operationId: string }).operationId;
+  f.journal.prepareControlledLaunch({ operationId, launch: { threadId: f.prepared.threadId } });
+  f.journal.markLaunchDispatching(operationId);
+  f.completed();
+  await vi.waitFor(() => expect(f.retirePort).toHaveBeenCalledOnce());
+  f.journal.markOwnerLost(operationId);
+  f.runs.reset();
+  gate.resolve();
+
+  expect(hostRunResultSchema.parse(await starting).result).toMatchObject({
+    state: "blocked",
+    retirementConfirmed: false,
+  });
+  f.journal.prepareRetirement(operationId);
+  f.journal.markRetirementDispatching(operationId);
+  f.journal.completeRetirement(operationId, {
+    executorConfirmed: true,
+    kernelEmpty: true,
+    resourcesJoined: true,
+    launchEffectsFenced: true,
+  });
+});
 
 it("keeps unpublished attachment copies owned across a reclaim scan", async () => {
   const f = await fixture(false, true);
@@ -569,6 +871,31 @@ it("runs through the real persisted writer, reserved controller and committed hi
     f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context),
   ).rejects.toThrow("Unknown");
 });
+
+it.each([false, true])(
+  "keeps GUI run retirement semantics on supervisor reset with saved=%s",
+  async (resume) => {
+    const f = await fixture(resume);
+    const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
+    await f.launched.promise;
+    expect(f.launchPort.mock.calls[0]![0].presentationMode).toBe("gui");
+
+    f.runs.reset();
+
+    expect(hostRunResultSchema.parse(await starting).result).toMatchObject({
+      state: "failed",
+      retirementConfirmed: true,
+      error: "The owning supervisor retired. Inspect the retained session before retrying.",
+    });
+    expect(
+      f.call.mock.calls.filter(
+        ([name, payload]) =>
+          (name === "controlThreadExecution" || name === "reserveThreadExecution") &&
+          (payload as { action: string }).action === "cancel",
+      ),
+    ).toHaveLength(0);
+  },
+);
 
 it("keeps legacy run streams at format 1 without tool records", async () => {
   const f = await fixture();

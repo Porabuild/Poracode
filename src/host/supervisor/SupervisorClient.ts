@@ -22,6 +22,7 @@ import {
 } from "@/shared/contracts/threadExecution";
 import {
   retirementOperationId,
+  type ExecutionCustodyChangedScopes,
   type ExecutionCustodyJournal,
   type JournalEntry,
   type RetirementProof,
@@ -252,6 +253,7 @@ export interface SupervisorClientOptions {
    */
   onOutputShed?(threadIds: string[]): void;
   onReset(): void;
+  onExecutionCustodyChanged?(scopes: ExecutionCustodyChangedScopes): void;
   /**
    * Invoked after every (re)spawn of the supervisor process — including
    * crash-restarts — once requests can be sent. Used to push state the
@@ -413,12 +415,40 @@ export class SupervisorClient {
   private pendingAckSeq = 0;
   private ackScheduled: ReturnType<typeof setImmediate> | null = null;
 
-  constructor(private readonly options: SupervisorClientOptions) {}
+  private readonly unsubscribeExecutionCustody: (() => void) | undefined;
+
+  constructor(private readonly options: SupervisorClientOptions) {
+    this.unsubscribeExecutionCustody = options.onExecutionCustodyChanged
+      ? options.executionCustody?.onCommitted((scopes) =>
+          this.notifyExecutionCustodyChanged(scopes),
+        )
+      : undefined;
+  }
+
+  private notifyExecutionCustodyChanged(scopes: ExecutionCustodyChangedScopes): void {
+    try {
+      this.options.onExecutionCustodyChanged?.(scopes);
+    } catch (error) {
+      console.error("[supervisor] execution custody projection failed:", error);
+    }
+  }
 
   private rejectPendingRequests(error: Error): void {
     for (const [id, pending] of this.pendingRequests) {
       pending.reject(error);
       this.pendingRequests.delete(id);
+    }
+  }
+
+  private retryLostControlledLaunches(): void {
+    for (const [operationId, owner] of this.controlledLaunchChildren) {
+      if (owner === this.child) continue;
+      try {
+        this.options.executionCustody?.markOwnerLost(operationId);
+        this.controlledLaunchChildren.delete(operationId);
+      } catch (custodyError) {
+        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+      }
     }
   }
 
@@ -436,14 +466,7 @@ export class SupervisorClient {
     this.executorHandshake = undefined;
     this.executorAdmissionPoisoned = undefined;
     this.rejectPendingRequests(error);
-    for (const operationId of this.controlledLaunchChildren.keys()) {
-      try {
-        this.options.executionCustody?.markOwnerLost(operationId);
-      } catch (custodyError) {
-        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
-      }
-    }
-    this.controlledLaunchChildren.clear();
+    this.retryLostControlledLaunches();
     this.options.onReset();
   }
 
@@ -922,7 +945,11 @@ export class SupervisorClient {
       try {
         await this.stop(new Error("Supervisor exited"));
       } finally {
-        await this.drainThreadMutations();
+        try {
+          await this.drainThreadMutations();
+        } finally {
+          this.unsubscribeExecutionCustody?.();
+        }
       }
     })();
     return this.disposePromise;
@@ -1186,6 +1213,8 @@ export class SupervisorClient {
       type === "reserveThreadExecution"
         ? threadExecutionReservationPayloadSchema.parse(payload)
         : undefined;
+    if (controlled || reservation || type === "startThread" || type === "ensureThreadRunning")
+      this.retryLostControlledLaunches();
     const journal = this.options.executionCustody;
     const retirement =
       controlled?.action === "cancel"

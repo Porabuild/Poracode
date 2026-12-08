@@ -153,6 +153,9 @@ export interface InventoryReconciliation {
   unclaimed: string[];
 }
 
+/** Null means a global change; an empty array means no scope projection changed. */
+export type ExecutionCustodyChangedScopes = readonly string[] | null;
+
 export interface ExecutionCustodyOpenOptions {
   path: string;
   ownerGeneration: string;
@@ -275,12 +278,58 @@ export class ExecutionCustodyJournal {
   private currentExecutorInstanceId: string | undefined;
   private currentExecutorOpenedEpoch: number | undefined;
   private currentExecutorInventoryRequired = false;
+  private readonly recoveryScopes: Set<string>;
+  private readonly commitListeners = new Set<(scopes: ExecutionCustodyChangedScopes) => void>();
+  private activeChanges: { scopes: Set<string>; global: boolean } | undefined;
 
   private constructor(
     private readonly db: Database.Database,
     private currentAuthority: ExecutionAuthority,
     private readonly options: ExecutionCustodyOpenOptions,
-  ) {}
+  ) {
+    this.recoveryScopes = new Set(
+      (
+        db
+          .prepare("SELECT scope_key AS scopeKey FROM execution_claims WHERE state <> 'retired'")
+          .all() as { scopeKey: string }[]
+      ).map(({ scopeKey }) => scopeKey),
+    );
+    db.function("poracode_custody_scope_changed", (scope: string | null) => {
+      if (this.activeChanges) {
+        if (scope === null) this.activeChanges.global = true;
+        else this.activeChanges.scopes.add(scope);
+      }
+      return 0;
+    });
+    // Temporary triggers collect actual row changes, including quarantine and
+    // contradiction writes made by inventory helpers, without changing the
+    // durable schema or relying on each caller to name its affected scopes.
+    for (const table of [
+      "execution_claims",
+      "execution_operations",
+      "executor_quarantined_scopes",
+      "executor_rejected_constraints",
+      "executor_contradiction_scopes",
+    ]) {
+      db.exec(`
+        CREATE TEMP TRIGGER ${table}_scope_insert AFTER INSERT ON main.${table}
+        BEGIN SELECT poracode_custody_scope_changed(NEW.scope_key); END;
+        CREATE TEMP TRIGGER ${table}_scope_update AFTER UPDATE ON main.${table}
+        BEGIN SELECT poracode_custody_scope_changed(OLD.scope_key);
+          SELECT poracode_custody_scope_changed(NEW.scope_key); END;
+        CREATE TEMP TRIGGER ${table}_scope_delete AFTER DELETE ON main.${table}
+        BEGIN SELECT poracode_custody_scope_changed(OLD.scope_key); END;
+      `);
+    }
+    db.exec(`
+      CREATE TEMP TRIGGER custody_global_insert AFTER INSERT ON main.executor_contradictions
+      WHEN NEW.global = 1 BEGIN SELECT poracode_custody_scope_changed(NULL); END;
+      CREATE TEMP TRIGGER custody_global_update AFTER UPDATE ON main.executor_contradictions
+      WHEN OLD.global = 1 OR NEW.global = 1 BEGIN SELECT poracode_custody_scope_changed(NULL); END;
+      CREATE TEMP TRIGGER custody_global_delete AFTER DELETE ON main.executor_contradictions
+      WHEN OLD.global = 1 BEGIN SELECT poracode_custody_scope_changed(NULL); END;
+    `);
+  }
 
   get authority(): ExecutionAuthority {
     return this.currentAuthority;
@@ -395,9 +444,18 @@ export class ExecutionCustodyJournal {
     if (this.closed) return;
     this.db.close();
     this.closed = true;
+    this.commitListeners.clear();
   }
 
-  private assertCurrent(): void {
+  onCommitted(listener: (scopes: ExecutionCustodyChangedScopes) => void): () => void {
+    if (this.closed) throw new Error("Execution custody journal is closed");
+    this.commitListeners.add(listener);
+    return () => {
+      this.commitListeners.delete(listener);
+    };
+  }
+
+  private assertCurrent(authority: ExecutionAuthority = this.authority): void {
     if (this.closed) throw new Error("Execution custody journal is closed");
     this.options.assertActive?.();
     const row = this.db
@@ -407,27 +465,51 @@ export class ExecutionCustodyJournal {
       .get() as ExecutionAuthority | undefined;
     if (
       !row ||
-      row.rootId !== this.authority.rootId ||
-      row.rootEpoch !== this.authority.rootEpoch ||
-      row.authorityInstanceId !== this.authority.authorityInstanceId ||
-      row.ownerGeneration !== this.authority.ownerGeneration ||
-      row.writerGeneration !== this.authority.writerGeneration
+      row.rootId !== authority.rootId ||
+      row.rootEpoch !== authority.rootEpoch ||
+      row.authorityInstanceId !== authority.authorityInstanceId ||
+      row.ownerGeneration !== authority.ownerGeneration ||
+      row.writerGeneration !== authority.writerGeneration
     )
       throw new Error("Execution custody authority has been superseded");
   }
 
-  private commit<T>(name: CommitName, action: () => T): T {
+  // All runtime journal writes use this boundary so publication cannot precede
+  // a commit or be skipped when a post-commit fault interrupts the caller.
+  private commit<T>(
+    name: CommitName,
+    action: () => T,
+    committedAuthority?: (result: T) => ExecutionAuthority,
+    applyCommitted?: (result: T) => void,
+  ): T {
     this.assertCurrent();
-    const result = this.db
-      .transaction(() => {
-        this.assertCurrent();
-        const value = action();
-        this.assertCurrent();
-        this.options.fault?.(`before-${name}-commit`);
-        this.assertCurrent();
-        return value;
-      })
-      .immediate();
+    if (this.activeChanges) throw new Error("Nested execution custody commit");
+    const changes = { scopes: new Set<string>(), global: false };
+    this.activeChanges = changes;
+    let result: T;
+    try {
+      result = this.db
+        .transaction(() => {
+          this.assertCurrent();
+          const value = action();
+          this.assertCurrent(committedAuthority?.(value));
+          this.options.fault?.(`before-${name}-commit`);
+          this.assertCurrent(committedAuthority?.(value));
+          return value;
+        })
+        .immediate();
+    } finally {
+      this.activeChanges = undefined;
+    }
+    applyCommitted?.(result);
+    const scopes = changes.global ? null : [...changes.scopes];
+    for (const listener of this.commitListeners) {
+      try {
+        listener(scopes);
+      } catch (error) {
+        console.error("[execution-custody] post-commit listener failed:", error);
+      }
+    }
     this.options.fault?.(`after-${name}-commit`);
     return result;
   }
@@ -457,7 +539,11 @@ export class ExecutionCustodyJournal {
     return id;
   }
 
-  private isScopeQuarantined(scopeKey: string, excludedRejectedGeneration?: string): boolean {
+  private isScopeQuarantined(
+    scopeKey: string,
+    excludedRejectedGeneration?: string,
+    includeGlobal = true,
+  ): boolean {
     return (
       this.db
         .prepare("SELECT 1 FROM executor_quarantined_scopes WHERE scope_key = ?")
@@ -468,9 +554,9 @@ export class ExecutionCustodyJournal {
         .get(scopeKey, excludedRejectedGeneration ?? null, excludedRejectedGeneration ?? null) !==
         undefined ||
       this.db
-        .prepare(`SELECT 1 FROM executor_contradictions c WHERE c.global = 1 OR EXISTS
+        .prepare(`SELECT 1 FROM executor_contradictions c WHERE (? = 1 AND c.global = 1) OR EXISTS
         (SELECT 1 FROM executor_contradiction_scopes s WHERE s.contradiction_id = c.id AND s.scope_key = ?) LIMIT 1`)
-        .get(scopeKey) !== undefined ||
+        .get(includeGlobal ? 1 : 0, scopeKey) !== undefined ||
       this.db
         .prepare(`SELECT 1 FROM execution_claims c JOIN execution_operations o
         ON o.execution_generation_id = c.execution_generation_id AND o.kind = 'launch'
@@ -751,10 +837,9 @@ export class ExecutionCustodyJournal {
   /** Reserve a fresh epoch before offering it to the executor. */
   reserveEpochAbove(highestAcceptedEpoch: number): ExecutionAuthority {
     const observed = epoch(highestAcceptedEpoch);
-    this.assertCurrent();
-    const next = this.db
-      .transaction(() => {
-        this.assertCurrent();
+    return this.commit(
+      "epoch-reserve",
+      () => {
         const rootEpoch = Math.max(this.authority.rootEpoch, observed) + 1;
         if (!Number.isSafeInteger(rootEpoch)) throw new Error("Execution custody epoch exhausted");
         const authority = Object.freeze({ ...this.authority, rootEpoch });
@@ -772,17 +857,15 @@ export class ExecutionCustodyJournal {
             authority.writerGeneration,
             now,
           );
-        this.options.assertActive?.();
-        this.options.fault?.("before-epoch-reserve-commit");
-        this.options.assertActive?.();
         return authority;
-      })
-      .immediate();
-    this.currentAuthority = next;
-    this.currentExecutorOpenedEpoch = undefined;
-    this.currentExecutorInventoryRequired = true;
-    this.options.fault?.("after-epoch-reserve-commit");
-    return next;
+      },
+      (next) => next,
+      (next) => {
+        this.currentAuthority = next;
+        this.currentExecutorOpenedEpoch = undefined;
+        this.currentExecutorInventoryRequired = true;
+      },
+    );
   }
 
   /** Register only a service-ready/opened reply authenticated to the current child. */
@@ -1840,6 +1923,20 @@ export class ExecutionCustodyJournal {
     return this.getScopeClaim(threadId) !== undefined || this.isScopeQuarantined(threadId);
   }
 
+  /** Scope recovery excludes global launch blocks that identify no affected thread. */
+  isScopeRecoveryBlocked(threadId: string): boolean {
+    this.assertCurrent();
+    const claim = this.getScopeClaim(threadId);
+    if (!claim) this.recoveryScopes.delete(threadId);
+    return (
+      (claim !== undefined &&
+        (this.recoveryScopes.has(threadId) ||
+          claim.state === "reconciling" ||
+          claim.state === "unresolved")) ||
+      this.isScopeQuarantined(threadId, undefined, false)
+    );
+  }
+
   isGloballyBlocked(): boolean {
     this.assertCurrent();
     return (
@@ -1968,6 +2065,7 @@ export class ExecutionCustodyJournal {
         throw new Error("Execution scope is already claimed");
       if (this.isScopeQuarantined(input.launch.threadId))
         throw new Error("Execution scope has quarantined executor evidence");
+      this.recoveryScopes.delete(input.launch.threadId);
       const generation = requestedGeneration ?? operationId;
       const leaseId = requestedLease ?? randomUUID();
       const now = Date.now();
@@ -2128,6 +2226,7 @@ export class ExecutionCustodyJournal {
       }
       if (["retired", "unresolved"].includes(launch.claim.state))
         throw new Error("Execution cannot be retired automatically");
+      if (launch.claim.state === "reconciling") this.recoveryScopes.add(launch.claim.scopeKey);
       const now = Date.now();
       const digest = controlledLaunchDigest({
         kind: "retire",
@@ -2396,6 +2495,10 @@ export class ExecutionCustodyJournal {
   }
 
   markOwnerLost(executionOperationId: string): void {
+    const claim = this.entry(executionOperationId).claim;
+    // Keep the scope fenced even if the owner-loss transaction cannot acquire
+    // the SQLite write lock. A retired claim needs no recovery projection.
+    if (claim.state !== "retired") this.recoveryScopes.add(claim.scopeKey);
     this.commit("scope-exit", () => {
       const launch = this.entry(executionOperationId);
       if (launch.operation.kind !== "launch") throw new Error("Expected launch operation");

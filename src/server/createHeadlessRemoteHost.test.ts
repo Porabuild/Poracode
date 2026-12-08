@@ -34,6 +34,7 @@ import * as remoteConfig from "@/host/remote/config";
 import { requestHostAdministration } from "./cliAdmin";
 import { callHostControl } from "@/backend/ownership/hostControlClient";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 
 // Mutable state shared with the hoisted vi.mock factories.
 const h = vi.hoisted(() => ({
@@ -49,6 +50,15 @@ const h = vi.hoisted(() => ({
   initDatabase: vi.fn<(dbPath: string) => void>(),
   closeDatabase: vi.fn<() => void>(),
   assertPreparedDatabaseForWrite: vi.fn<(dataRoot: string) => void>(),
+  dbMarkLiveThreadsInactive:
+    vi.fn<
+      (
+        pending: readonly string[],
+        blocked: readonly string[],
+        only?: readonly string[],
+        admitted?: readonly unknown[],
+      ) => void
+    >(),
   projects: [] as unknown[],
   threads: [] as unknown[],
   sharedSettings: {} as SharedSettings,
@@ -89,7 +99,11 @@ vi.mock("@/host/db", async (importOriginal) => {
     armRuntimeThreadForLaunch: vi.fn<(threadId: string) => void>(),
     addRuntimePersistenceHealthListener: vi.fn<() => () => void>(() => () => undefined),
     setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
-    dbGetThread: () => null,
+    dbGetThread: (threadId: string) =>
+      h.threads.find(
+        (thread) =>
+          typeof thread === "object" && thread !== null && "id" in thread && thread.id === threadId,
+      ) ?? null,
     dbGetThreads: () => h.threads,
     dbGetProjects: () => h.projects,
     dbGetProject: (projectId: string) =>
@@ -115,7 +129,7 @@ vi.mock("@/host/db", async (importOriginal) => {
     dbFailRemoteCommand: () => undefined,
     dbReplaceThreadRuntimeSnapshot: () => undefined,
     dbUpsertThread: () => undefined,
-    dbMarkLiveThreadsInactive: () => undefined,
+    dbMarkLiveThreadsInactive: h.dbMarkLiveThreadsInactive,
     dbAppendThreadTerminalOutput: () => undefined,
     dbClearThreadTerminalScrollback: () => undefined,
     dbGetThreadTerminalScrollback: () => null,
@@ -220,6 +234,7 @@ describe("createHeadlessRemoteHost", () => {
     h.initDatabase.mockReset();
     h.closeDatabase.mockReset();
     h.assertPreparedDatabaseForWrite.mockReset();
+    h.dbMarkLiveThreadsInactive.mockReset();
     h.supervisorCall.mockReset();
     h.supervisorCall.mockResolvedValue({});
     h.supervisorProvenAbsent.mockReset();
@@ -1060,6 +1075,73 @@ describe("createHeadlessRemoteHost", () => {
       );
     } finally {
       await host.dispose();
+    }
+  });
+
+  it("publishes unresolved custody on reset without inactivating that thread", async () => {
+    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    const observed = vi.fn<(event: SupervisorEvent) => void>();
+    const host = await makeHost({ onSupervisorEvent: observed });
+    try {
+      await host.start();
+      const journal = open.mock.results.at(-1)!.value;
+      const operationId = randomUUID();
+      journal.prepareControlledLaunch({ operationId, launch: { threadId: "blocked" } });
+      journal.markLaunchDispatching(operationId);
+      journal.markOwnerLost(operationId);
+      const base = {
+        projectId: "project",
+        title: "Fixture",
+        agentKind: "fixture",
+        config: { model: "model" },
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: true,
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      h.threads = [
+        { ...base, id: "blocked" },
+        { ...base, id: "unrelated" },
+      ];
+      h.dbMarkLiveThreadsInactive.mockImplementation((_pending, blocked) => {
+        h.threads = (h.threads as Array<typeof base & { id: string }>).map((thread) =>
+          blocked.includes(thread.id)
+            ? {
+                ...thread,
+                status: "error",
+                attention: "error",
+                errorMessage: "Execution custody is unresolved.",
+              }
+            : { ...thread, status: "inactive", attention: "none" },
+        );
+      });
+      const publish = vi.spyOn(host.server, "publishSupervisorEvent");
+
+      h.capturedOnReset?.();
+
+      expect(h.dbMarkLiveThreadsInactive).toHaveBeenLastCalledWith([], ["blocked"], undefined, []);
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: "blocked", status: "error" }),
+      );
+      expect(publish).not.toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: "blocked", status: "inactive" }),
+      );
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: "unrelated", status: "inactive" }),
+      );
+      expect(observed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: "blocked",
+          errorMessage: expect.stringContaining("custody is unresolved"),
+        }),
+      );
+    } finally {
+      await host.dispose();
+      open.mockRestore();
     }
   });
 

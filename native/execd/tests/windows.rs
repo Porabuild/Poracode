@@ -2024,6 +2024,88 @@ fn late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail(
 }
 
 #[test]
+fn wrong_live_lease_controls_fail_closed_and_retire_the_execution() {
+    for (kind, fields) in [
+        (
+            "input",
+            json!({"inputSeq":2,"data":STANDARD.encode(b"forbidden\r\n")}),
+        ),
+        ("resize", json!({"cols":120,"rows":40})),
+        ("close", json!({})),
+    ] {
+        let dir = Dir::new();
+        let marker = dir.0.join("unauthorized-input");
+        let e = execution(1);
+        let mut service = Service::new(&dir, "create");
+        service.open(1);
+        service.start(
+            &e,
+            "scope",
+            &format!(
+                "set /p x=&echo AUTHORIZED_!x!&set /p y=&echo !y! > \"{}\"&ping -n 30 127.0.0.1 >nul",
+                marker.display()
+            ),
+        );
+        let mut cursor = 0;
+        let mut output = Vec::new();
+        let started = loop {
+            let frame = service.next();
+            assert_ne!(frame["type"], "error");
+            if frame["type"] == "output" {
+                append_output(&frame, &mut cursor, &mut output);
+            } else if frame["type"] == "started" {
+                break frame;
+            }
+        };
+        let process = JobGuard(unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE,
+                false,
+                started["pid"].as_u64().unwrap() as u32,
+            )
+            .unwrap()
+        });
+        service.send(
+            "input",
+            merge(
+                e.clone(),
+                json!({"inputSeq":1,"data":STANDARD.encode(b"allowed\r\n")}),
+            ),
+        );
+        while !String::from_utf8_lossy(&output).contains("AUTHORIZED_allowed") {
+            let frame = service.next();
+            assert_ne!(frame["type"], "error");
+            if frame["type"] == "output" {
+                append_output(&frame, &mut cursor, &mut output);
+            }
+        }
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
+        assert!(!marker.exists());
+
+        let mut wrong = e.clone();
+        wrong["leaseId"] = json!(Uuid::new_v4().to_string());
+        service.send(kind, merge(wrong, fields));
+        let error = loop {
+            let frame = service.next();
+            if frame["type"] == "error" {
+                break frame;
+            }
+        };
+        assert_eq!(error["code"], "protocol", "{kind}");
+        assert!(!service.wait().success(), "{kind}");
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_OBJECT_0);
+        assert!(!marker.exists(), "{kind}");
+
+        let mut reopened = Service::new(&dir, "open");
+        let inventory = reopened.open(1);
+        assert_eq!(inventory["items"][0]["leaseId"], e["leaseId"]);
+        assert_eq!(inventory["items"][0]["state"], "retired");
+        assert_eq!(inventory["items"][0]["proof"]["kernelEmpty"], true);
+        reopened.shutdown();
+    }
+}
+
+#[test]
 fn other_sessions_never_authorize_job_absence_or_termination() {
     let dir = Dir::new();
     let mut initial = Service::new(&dir, "create");
@@ -2845,4 +2927,70 @@ fn stale_epoch_and_lower_operation_sequence_fail_closed() {
         }
     }
     assert!(!s.wait().success());
+}
+
+#[test]
+fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let original = execution(1);
+    service.start(&original, "original", "echo done");
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    service.open(2);
+    service.send("inventory", authority(2, AUTHORITY));
+    let before = service.next();
+    assert_eq!(before["highestAcceptedEpoch"], 2);
+    assert_eq!(before["highestAdmittedOperationSeq"], 1);
+    assert_eq!(before["items"][0]["state"], "retired");
+
+    service.send("epoch-offer", authority(1, AUTHORITY));
+    let error = service.next();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "protocol");
+    assert!(!service.wait().success());
+
+    let mut reopened = Service::new(&dir, "open");
+    let after_offer = reopened.open(2);
+    for field in [
+        "executorStoreId",
+        "highestAcceptedEpoch",
+        "highestAdmittedOperationSeq",
+        "items",
+    ] {
+        assert_eq!(after_offer[field], before[field], "{field}");
+    }
+    let marker = dir.0.join("stale-epoch-launched");
+    let stale = execution(2);
+    // Service::start sends epoch 1 while the reopened authority is at epoch 2.
+    reopened.start(
+        &stale,
+        "stale",
+        &format!("echo spawned > \"{}\"", marker.display()),
+    );
+    let error = reopened.next();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "protocol");
+    assert!(!reopened.wait().success());
+    assert!(!marker.exists());
+
+    let mut final_service = Service::new(&dir, "open");
+    let after_start = final_service.open(2);
+    for field in [
+        "executorStoreId",
+        "highestAcceptedEpoch",
+        "highestAdmittedOperationSeq",
+        "items",
+    ] {
+        assert_eq!(after_start[field], before[field], "{field}");
+    }
+    final_service.send("shutdown", authority(2, AUTHORITY));
+    assert_eq!(final_service.next()["type"], "shutdown-complete");
+    assert!(final_service.wait().success());
 }

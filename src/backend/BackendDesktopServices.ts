@@ -543,6 +543,8 @@ export class BackendDesktopServices {
         authority,
         capabilities: { ...desktop.hostCapabilities, ssh: Boolean(options.environments) },
         call: (name, payload, callOptions) => this.callSupervisor(name, payload, callOptions),
+        executionRetirementStatus: (threadId, operationId) =>
+          host.executionRetirementStatus(threadId, operationId),
         server: () => {
           const server = this.remote?.getServer();
           if (!server)
@@ -650,8 +652,10 @@ export class BackendDesktopServices {
   }
 
   markLiveThreadsInactive(): SupervisorEvent[] {
-    const { queueEvents, inactiveEvents } = inactivateLiveThreads();
-    return [...queueEvents, ...inactiveEvents];
+    const { queueEvents, inactiveEvents, blockedEvents } = inactivateLiveThreads((threadId) =>
+      this.options.host.isExecutionScopeBlocked(threadId),
+    );
+    return [...queueEvents, ...inactiveEvents, ...blockedEvents];
   }
 
   databaseChanged(call: BackendDatabaseCall): void {

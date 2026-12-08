@@ -1,8 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
 
 const mocks = vi.hoisted(() => ({
   onProjectThreadDataChanged: vi.fn<() => () => void>(() => () => {}),
+  threads: [] as import("@/shared/contracts").Thread[],
+  dbMarkLiveThreadsInactive:
+    vi.fn<
+      (
+        pending: readonly string[],
+        blocked: readonly string[],
+        only?: readonly string[],
+        admitted?: readonly unknown[],
+      ) => void
+    >(),
   durableOptions: [] as Array<Record<string, unknown>>,
   durableInstances: [] as Array<{
     gitSummaries: {
@@ -54,8 +68,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/host/db", () => ({
   dbGetProjects: vi.fn<() => never[]>(() => []),
-  dbGetThreads: vi.fn<() => never[]>(() => []),
-  dbMarkLiveThreadsInactive: vi.fn<() => void>(() => {}),
+  dbGetThreads: () => mocks.threads,
+  dbGetThread: (threadId: string) => mocks.threads.find((thread) => thread.id === threadId) ?? null,
+  dbMarkLiveThreadsInactive: mocks.dbMarkLiveThreadsInactive,
   onProjectThreadDataChanged: mocks.onProjectThreadDataChanged,
 }));
 
@@ -155,6 +170,7 @@ import {
 import { writeSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
 import type { Project } from "@/shared/contracts";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
 
 function initialize(
   desktop: boolean,
@@ -345,6 +361,8 @@ describe("BackendDesktopServices settings notifications", () => {
 describe("BackendDesktopServices supervisor reset", () => {
   beforeEach(() => {
     mocks.createDesktopRemoteAccessController.mockClear();
+    mocks.dbMarkLiveThreadsInactive.mockReset();
+    mocks.threads = [];
   });
 
   it("reports renderer presence and drops supplemental summaries once no window remains", async () => {
@@ -380,6 +398,69 @@ describe("BackendDesktopServices supervisor reset", () => {
     expect(
       mocks.durableInstances.at(-1)!.handleSupervisorReset.mock.invocationCallOrder[0],
     ).toBeLessThan(handleSupervisorReset.mock.invocationCallOrder[0]!);
+  });
+
+  it("publishes a recovery error rather than inactivity for blocked custody", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-desktop-custody-"));
+    const journal = ExecutionCustodyJournal.open({
+      path: join(dir, "custody.sqlite"),
+      ownerGeneration: randomUUID(),
+      writerGeneration: randomUUID(),
+    });
+    try {
+      const operationId = randomUUID();
+      journal.prepareControlledLaunch({ operationId, launch: { threadId: "blocked" } });
+      journal.markLaunchDispatching(operationId);
+      journal.markOwnerLost(operationId);
+      const base = {
+        projectId: "project",
+        title: "Fixture",
+        agentKind: "fixture",
+        config: { model: "model" },
+        status: "working" as const,
+        attention: "working" as const,
+        canResumeWithConfig: true,
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      mocks.threads = [
+        { ...base, id: "blocked" },
+        { ...base, id: "unrelated" },
+      ];
+      mocks.dbMarkLiveThreadsInactive.mockImplementation((_pending, blocked) => {
+        mocks.threads = mocks.threads.map((thread) =>
+          blocked.includes(thread.id)
+            ? {
+                ...thread,
+                status: "error",
+                attention: "error",
+                errorMessage: "Execution custody is unresolved.",
+              }
+            : { ...thread, status: "inactive", attention: "none" },
+        );
+      });
+      const config = options(true);
+      config.host.isExecutionScopeBlocked = (threadId) => journal.isScopeBlocked(threadId);
+      const services = new BackendDesktopServices(config);
+      const events = services.markLiveThreadsInactive();
+      expect(mocks.dbMarkLiveThreadsInactive).toHaveBeenCalledWith([], ["blocked"], undefined, []);
+      expect(events).toContainEqual(
+        expect.objectContaining({ threadId: "blocked", status: "error" }),
+      );
+      expect(events).not.toContainEqual(
+        expect.objectContaining({ threadId: "blocked", status: "inactive" }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({ threadId: "unrelated", status: "inactive" }),
+      );
+    } finally {
+      mocks.threads = [];
+      journal.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("resets durable schedules without desktop remote access", () => {

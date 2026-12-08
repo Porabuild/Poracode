@@ -434,7 +434,9 @@ export async function composeHeadlessRemoteHost(
         // Match the desktop backend: a supervisor crash leaves durable rows
         // `working`, and without a renderer launch sweep those statuses stay
         // live. Clients then try to steer a session that no longer exists.
-        const { queueEvents, inactiveEvents } = inactivateLiveThreads();
+        const { queueEvents, inactiveEvents, blockedEvents } = inactivateLiveThreads((threadId) =>
+          backendHostRef!.isExecutionScopeBlocked(threadId),
+        );
         // No `thread-exited` is emitted for the sessions that died with the old
         // supervisor process, so their cached background-task levels would
         // otherwise shadow the fresh supervisor's live reads forever.
@@ -442,7 +444,7 @@ export async function composeHeadlessRemoteHost(
         for (const event of queueEvents) {
           serverRef?.publishSupervisorEvent(event);
         }
-        for (const event of inactiveEvents) {
+        for (const event of [...inactiveEvents, ...blockedEvents]) {
           options.onSupervisorEvent?.(event);
           durableServices?.observeSupervisorEvent(event);
           serverRef?.publishSupervisorEvent(event);
@@ -788,6 +790,8 @@ export async function composeHeadlessRemoteHost(
         callOptions
           ? supervisorClient.call(name, payload, callOptions)
           : supervisorClient.call(name, payload),
+      executionRetirementStatus: (threadId, operationId) =>
+        backendHost.executionRetirementStatus(threadId, operationId),
       resolveMcpLaunchSnapshot: (projectId) =>
         resolveMcpLaunchSnapshot(getSharedSettings(), dbGetProject(projectId)),
       ...(options.sessionExportWorkerPath
