@@ -6,6 +6,7 @@ import {
   type BackendHostRequest,
   type BackendNativeRequest,
 } from "@/shared/backendHostProtocol";
+import type { ServerLogFileHandle } from "@/server/serverLogFile";
 import { LATE_SHUTDOWN_EXIT_MS } from "./shutdownEscalation";
 
 const state = vi.hoisted(() => ({
@@ -47,6 +48,16 @@ vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   }),
 }));
 vi.mock("@/shared/secretStorage", () => ({ configureSecretStorageKey: state.configureKey }));
+// The owned-initialize test uses a synthetic root (`/owned`). Real file-sink
+// startup would mkdir under it (EROFS on read-only roots) and replace the
+// global console hooks; the sink itself is covered by serverLogFile.test.ts.
+vi.mock("@/server/serverLogFile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/serverLogFile")>();
+  return {
+    ...actual,
+    startServerLogFile: (): ServerLogFileHandle => ({ level: "info", stop: () => {} }),
+  };
+});
 vi.mock("@/host/db/databaseRpc", () => ({ callDatabaseRpc: () => null }));
 vi.mock("./BackendHostCore", () => ({
   BackendEventRouter: class {
