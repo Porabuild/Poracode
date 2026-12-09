@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "@/shared/contracts/execd";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -180,8 +184,8 @@ function writeResourceFixtures(resourceRoot: string, omit?: string) {
       join(directory, "manifest.json"),
       JSON.stringify({
         formatVersion: 1,
-        protocolVersion: resource === "execd" ? 3 : 1,
-        helperVersion: resource === "execd" ? "0.3.0" : "1.0.0",
+        protocolVersion: resource === "execd" ? EXECD_SERVICE_PROTOCOL_VERSION : 1,
+        helperVersion: resource === "execd" ? EXECD_SERVICE_HELPER_VERSION : "1.0.0",
         sourceSha256: "a".repeat(64),
         targets,
       }),

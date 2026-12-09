@@ -899,6 +899,10 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
         ].flatMap((name) =>
           before.some((table) => table.name === name) ? [] : [{ name, rows: [] }],
         ),
+        // Schema 83 adds the terminal stream ledger, empty on upgrade.
+        ...(before.some((table) => table.name === "thread_terminal_stream_ledger")
+          ? []
+          : [{ name: "thread_terminal_stream_ledger", rows: [] }]),
       ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       expect(canonicalEvidence(sqlite)).toEqual(expected);
       expect(

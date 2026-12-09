@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "@/shared/contracts/execd";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { once } from "node:events";
@@ -194,8 +198,8 @@ it("declares execd inputs and checks its resource and source provenance", async 
     join(nativeRoot, "manifest.json"),
     JSON.stringify({
       formatVersion: 1,
-      protocolVersion: 3,
-      helperVersion: "0.3.0",
+      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+      helperVersion: EXECD_SERVICE_HELPER_VERSION,
       sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
       targets: {
         "win32-x64": {

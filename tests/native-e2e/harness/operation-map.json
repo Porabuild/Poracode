@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "contract": "poracode.remote",
-  "protocolVersion": 16,
+  "protocolVersion": 17,
   "bindingFormatVersion": 2,
   "manifestHash": "sha256:4ae8eaac42308d3019603dd4c2cdf0ddcd96ecabedde71f1ca44a93491cc56a2",
   "keyCount": 382,
