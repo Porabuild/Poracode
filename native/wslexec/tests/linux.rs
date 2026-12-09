@@ -502,7 +502,14 @@ fn hello_line_matches_client_contract() -> TestResult {
         Some(1)
     );
     assert_eq!(value.get("platform").and_then(Value::as_str), Some("linux"));
-    assert_eq!(value.get("arch").and_then(Value::as_str), Some("x64"));
+    assert_eq!(
+        value.get("arch").and_then(Value::as_str),
+        Some(match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            value => value,
+        })
+    );
     Ok(())
 }
 
