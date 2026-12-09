@@ -410,6 +410,11 @@ export interface AcpStructuredSessionOptions {
    * copy; the pending resolver keeps the original request.
    */
   projectElicitationPresentation?: (request: CreateElicitationRequest) => CreateElicitationRequest;
+  /**
+   * Optional response transform that maps a client's reply to a projected
+   * elicitation back onto the original request schema before normalization.
+   */
+  mapElicitationResponse?: (response: unknown, request: CreateElicitationRequest) => unknown;
   /** Provider-specific lifecycle behavior layered over the shared ACP transport. */
   behavior?: AcpSessionBehavior;
   /**
@@ -554,6 +559,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
   private readonly resolveLocalImage: ((pathOrFileUri: string) => string | undefined) | undefined;
   private readonly projectElicitationPresentation:
     | ((request: CreateElicitationRequest) => CreateElicitationRequest)
+    | undefined;
+  private readonly mapElicitationResponse:
+    | ((response: unknown, request: CreateElicitationRequest) => unknown)
     | undefined;
   private planModeToolTrackerInstance: AcpPlanModeToolTracker | undefined;
   /** Poracode thread id (stable identifier we report in RuntimeEvents). */
@@ -877,6 +885,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         ...(this.projectElicitationPresentation
           ? { projectElicitationPresentation: this.projectElicitationPresentation }
           : {}),
+        ...(this.mapElicitationResponse
+          ? { mapElicitationResponse: this.mapElicitationResponse }
+          : {}),
       });
     }
     return this._sessionRequests;
@@ -977,6 +988,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     this.fsTextCapability = options?.fsTextCapability !== false;
     this.terminalCapability = options?.terminalCapability !== false;
     this.projectElicitationPresentation = options?.projectElicitationPresentation;
+    this.mapElicitationResponse = options?.mapElicitationResponse;
     this.resolveLocalImage =
       options?.localResourceResolution !== false
         ? createAcpLocalImageResolver(this.projectLocation)

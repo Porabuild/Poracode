@@ -342,6 +342,34 @@ describe("createAcpStructuredSession baseSpawnEnv merge", () => {
     expect(createSpy.mock.calls[0]?.[3]).toMatchObject({ textStreamExtension });
   });
 
+  it("forwards override elicitation presentation and response mapping", () => {
+    const createSpy = spyOnCreate();
+    const projectElicitationPresentation = (request: CreateElicitationRequest) => request;
+    const mapElicitationResponse = (response: unknown) => response;
+    createAcpStructuredSession({ command: "vendor-acp", args: [] }, makeInput(), {
+      projectElicitationPresentation,
+      mapElicitationResponse,
+    });
+    expect(createSpy.mock.calls[0]?.[3]).toMatchObject({
+      projectElicitationPresentation,
+      mapElicitationResponse,
+    });
+  });
+
+  it("prefers an override elicitation presentation over the launch input", () => {
+    const createSpy = spyOnCreate();
+    const fromInput = (request: CreateElicitationRequest) => request;
+    const fromOverride = (request: CreateElicitationRequest) => request;
+    createAcpStructuredSession(
+      { command: "vendor-acp", args: [] },
+      makeInput({ acpElicitationPresentation: fromInput }),
+      { projectElicitationPresentation: fromOverride },
+    );
+    expect(createSpy.mock.calls[0]?.[3]).toMatchObject({
+      projectElicitationPresentation: fromOverride,
+    });
+  });
+
   it("forwards the opened-session hook and unlisted-select guard", () => {
     const createSpy = spyOnCreate();
     const configureOpenedSession = () => {};

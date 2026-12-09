@@ -13,12 +13,18 @@ import { buildAgentRegistry } from "../registry";
 import {
   buildFactoryCommand,
   buildFactoryProbeCapabilities,
+  extractFactoryModelThoughtLevels,
   FACTORY_ACP_ARGS,
   FACTORY_DISABLE_AUTO_UPDATE_ENV,
   factoryDetectionSpec,
   normalizeFactoryModels,
 } from "./detection";
+import {
+  mapFactoryElicitationResponse,
+  projectFactoryElicitationPresentation,
+} from "./elicitation";
 import { createFactoryAcpRegistryAdapter, createFactoryAdapter } from "./index";
+import { FACTORY_ACP_PROMPT_STEERING } from "./promptSteering";
 
 const probeAcpCapabilitiesMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<AcpProbeResult | undefined>>(),
@@ -141,6 +147,79 @@ describe("Factory Droid detection", () => {
     );
   });
 
+  it("extracts Droid per-model reasoning ladders from option metadata", () => {
+    expect(
+      extractFactoryModelThoughtLevels("claude-fable-5.2", {
+        factory: {
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+          defaultReasoningEffort: "high",
+        },
+      }),
+    ).toEqual({
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "high",
+    });
+    expect(
+      extractFactoryModelThoughtLevels("auto", {
+        factory: { supportedReasoningEfforts: ["none"], defaultReasoningEffort: "none" },
+      }),
+    ).toEqual({ efforts: ["none"], defaultEffort: "none" });
+    expect(
+      extractFactoryModelThoughtLevels("claude-fable-5.1", {
+        factory: {
+          supportedReasoningEfforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+          defaultReasoningEffort: "high",
+        },
+      }),
+    ).toEqual({
+      efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      defaultEffort: "high",
+    });
+  });
+
+  it("filters non-string efforts and omits an unusable default", () => {
+    expect(
+      extractFactoryModelThoughtLevels("model-a", {
+        factory: {
+          supportedReasoningEfforts: ["low", 42, "", "  ", null, "high"],
+          defaultReasoningEffort: 42,
+        },
+      }),
+    ).toEqual({ efforts: ["low", "high"] });
+    expect(
+      extractFactoryModelThoughtLevels("model-a", {
+        factory: { supportedReasoningEfforts: ["low"], defaultReasoningEffort: " " },
+      }),
+    ).toEqual({ efforts: ["low"] });
+  });
+
+  it.each([
+    ["absent meta", undefined],
+    ["empty meta", {}],
+    ["null factory", { factory: null }],
+    ["array factory", { factory: ["supportedReasoningEfforts"] }],
+    ["primitive factory", { factory: "supportedReasoningEfforts" }],
+    ["missing efforts", { factory: { defaultReasoningEffort: "high" } }],
+    ["non-array efforts", { factory: { supportedReasoningEfforts: "low" } }],
+    ["empty efforts", { factory: { supportedReasoningEfforts: [] } }],
+    ["no usable efforts", { factory: { supportedReasoningEfforts: [42, "", null] } }],
+  ])("returns undefined for %s", (_label, meta) => {
+    expect(extractFactoryModelThoughtLevels("model-a", meta)).toBeUndefined();
+  });
+
+  it("wires thought-level extraction into the built-in detection probe", async () => {
+    probeAcpCapabilitiesMock.mockReset();
+    probeAcpCapabilitiesMock.mockResolvedValue(undefined);
+    await factoryDetectionSpec.capabilitiesProbe?.({
+      location: { kind: "windows", path: "C:\\repo" },
+      executablePath: "C:\\bin\\droid.exe",
+      probeEnv: { ...FACTORY_DISABLE_AUTO_UPDATE_ENV },
+    });
+    expect(probeAcpCapabilitiesMock.mock.calls[0]?.[3]).toMatchObject({
+      extractModelThoughtLevels: extractFactoryModelThoughtLevels,
+    });
+  });
+
   it("keeps the Factory token rate compact while retaining the full tooltip", () => {
     expect(
       normalizeFactoryModels([
@@ -241,6 +320,43 @@ describe("Factory Droid adapter", () => {
     },
   );
 
+  it.each(["builtin", "registry"])(
+    "wires native steering and elicitation transforms into the %s session",
+    async (kind) => {
+      const adapter =
+        kind === "builtin"
+          ? createFactoryAdapter()
+          : createFactoryAcpRegistryAdapter({
+              id: "factory-droid",
+              driver: "acp-generic",
+              config: { binary: "droid", args: ["exec", "--output-format", "acp"] },
+            });
+      await adapter.createStructuredSession?.({
+        threadId: "thread-1",
+        projectLocation: { kind: "windows", path: "C:\\repo" },
+        config: { model: "auto" },
+      });
+      expect(vi.mocked(createAcpStructuredSession).mock.calls[0]?.[2]).toMatchObject({
+        promptSteering: FACTORY_ACP_PROMPT_STEERING,
+        projectElicitationPresentation: projectFactoryElicitationPresentation,
+        mapElicitationResponse: mapFactoryElicitationResponse,
+      });
+    },
+  );
+
+  it("wires thought-level extraction into the registry adapter probe", async () => {
+    probeAcpCapabilitiesMock.mockResolvedValue({ models: [] });
+    const adapter = createFactoryAcpRegistryAdapter({
+      id: "factory-droid",
+      driver: "acp-generic",
+      config: { binary: "droid", args: ["exec", "--output-format", "acp"] },
+    });
+    await adapter.detectInstall();
+    expect(probeAcpCapabilitiesMock.mock.calls.at(-1)?.[3]).toMatchObject({
+      extractModelThoughtLevels: extractFactoryModelThoughtLevels,
+    });
+  });
+
   it("owns Factory skills and projects canonical skills into Droid's native root", () => {
     expect(createFactoryAdapter().skillSupport).toMatchObject({
       roots: [
@@ -292,6 +408,9 @@ describe("Factory Droid adapter", () => {
     expect(vi.mocked(createAcpStructuredSession).mock.calls[0]?.[2]).toEqual({
       assumedMcpCapabilities: { http: true },
       behavior: { closeOnOrphanTurnInterrupt: true },
+      promptSteering: FACTORY_ACP_PROMPT_STEERING,
+      projectElicitationPresentation: projectFactoryElicitationPresentation,
+      mapElicitationResponse: mapFactoryElicitationResponse,
     });
   });
 
@@ -312,6 +431,9 @@ describe("Factory Droid adapter", () => {
     expect(overrides).toEqual({
       assumedMcpCapabilities: { http: true },
       behavior: { closeOnOrphanTurnInterrupt: true },
+      promptSteering: FACTORY_ACP_PROMPT_STEERING,
+      projectElicitationPresentation: projectFactoryElicitationPresentation,
+      mapElicitationResponse: mapFactoryElicitationResponse,
     });
   });
 
@@ -334,6 +456,9 @@ describe("Factory Droid adapter", () => {
     expect(vi.mocked(createAcpStructuredSession).mock.calls[0]?.[2]).toEqual({
       assumedMcpCapabilities: { http: true },
       behavior: { closeOnOrphanTurnInterrupt: true },
+      promptSteering: FACTORY_ACP_PROMPT_STEERING,
+      projectElicitationPresentation: projectFactoryElicitationPresentation,
+      mapElicitationResponse: mapFactoryElicitationResponse,
     });
   });
 

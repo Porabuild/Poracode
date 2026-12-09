@@ -50,6 +50,8 @@ export type AcpSessionOverrides = Pick<
   | "allowUnlistedSelectValue"
   | "promptSteering"
   | "goalCommandMapper"
+  | "projectElicitationPresentation"
+  | "mapElicitationResponse"
 >;
 
 /**
@@ -87,6 +89,8 @@ function buildAcpSessionOptions(
   input: CreateStructuredSessionInput,
   overrides?: AcpSessionOverrides,
 ): AcpStructuredSessionOptions {
+  const projectElicitationPresentation =
+    overrides?.projectElicitationPresentation ?? input.acpElicitationPresentation;
   return {
     ...(input.additionalDirectories ? { additionalDirectories: input.additionalDirectories } : {}),
     ...(input.loadSessionErrorRewriter
@@ -134,8 +138,9 @@ function buildAcpSessionOptions(
     ...(input.acpLocalResourceResolution !== undefined
       ? { localResourceResolution: input.acpLocalResourceResolution }
       : {}),
-    ...(input.acpElicitationPresentation
-      ? { projectElicitationPresentation: input.acpElicitationPresentation }
+    ...(projectElicitationPresentation ? { projectElicitationPresentation } : {}),
+    ...(overrides?.mapElicitationResponse
+      ? { mapElicitationResponse: overrides.mapElicitationResponse }
       : {}),
     ...(overrides?.assumedMcpCapabilities
       ? { assumedMcpCapabilities: overrides.assumedMcpCapabilities }

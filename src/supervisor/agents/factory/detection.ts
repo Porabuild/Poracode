@@ -1,5 +1,11 @@
 import type { AgentCapability, ProjectLocation } from "@/shared/contracts";
-import { dedupeAcpAuthMethods, probeAcpCapabilities, type AcpProbeResult } from "../acp";
+import {
+  dedupeAcpAuthMethods,
+  probeAcpCapabilities,
+  type AcpExtractedModelThoughtLevels,
+  type AcpProbeResult,
+} from "../acp";
+import { asRecord } from "../base/sessionImport";
 import {
   buildAgentCommand,
   envVarAuthProbe,
@@ -79,6 +85,33 @@ export function normalizeFactoryModels(
   });
 }
 
+/**
+ * Droid 1.30.0 inlines each model's reasoning ladder on its model select
+ * option: `_meta.factory.supportedReasoningEfforts` plus an optional
+ * `_meta.factory.defaultReasoningEffort`. Models without a usable ladder
+ * (older builds, malformed metadata) return `undefined` so the shared probe
+ * falls back to its per-model config sweep for them.
+ */
+export function extractFactoryModelThoughtLevels(
+  _modelId: string,
+  modelMeta: Record<string, unknown> | undefined,
+): AcpExtractedModelThoughtLevels | undefined {
+  const factoryMeta = asRecord(modelMeta?.["factory"]);
+  const supported = factoryMeta?.["supportedReasoningEfforts"];
+  if (!Array.isArray(supported)) return undefined;
+  const efforts = supported.filter(
+    (effort): effort is string => typeof effort === "string" && effort.trim().length > 0,
+  );
+  if (efforts.length === 0) return undefined;
+  const defaultRaw = factoryMeta?.["defaultReasoningEffort"];
+  return {
+    efforts,
+    ...(typeof defaultRaw === "string" && defaultRaw.trim().length > 0
+      ? { defaultEffort: defaultRaw }
+      : {}),
+  };
+}
+
 export function buildFactoryProbeCapabilities(probe: AcpProbeResult): CapabilitiesProbeResult {
   const authMethods = probe.authMethods?.length
     ? dedupeAcpAuthMethods(probe.authMethods)
@@ -119,6 +152,7 @@ async function probeCapabilities(
       ...(processCwd ? { processCwd } : {}),
       ...(command.env ? { env: command.env } : {}),
       timeoutMs: 30_000,
+      extractModelThoughtLevels: extractFactoryModelThoughtLevels,
       ...(signal ? { signal } : {}),
       label:
         location.kind === "wsl" ? `factory:wsl:${location.distro}` : `factory:${location.kind}`,

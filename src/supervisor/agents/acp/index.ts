@@ -24,6 +24,8 @@ export {
   humanizeModelId,
   logoutAcpAgent,
   probeAcpCapabilities,
+  type AcpExtractedModelThoughtLevels,
+  type AcpModelThoughtLevelExtractor,
   type AcpProbeResult,
 } from "./probe";
 export {

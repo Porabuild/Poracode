@@ -34,6 +34,7 @@ import {
   isAcpTerminalAuthMethod,
   logoutAcpAgent,
   probeAcpCapabilities,
+  type AcpModelThoughtLevelExtractor,
   type AcpSessionBehavior,
   type AcpStructuredSession,
   type AcpTextStreamExtension,
@@ -84,6 +85,12 @@ export interface AcpGenericAdapterOptions {
    * `efforts` fallback in the composer.
    */
   preserveEmptyModelEfforts?: boolean;
+  /**
+   * Provider-owned extraction of per-model thought levels from advertised
+   * model metadata during the capability probe (see
+   * `probeAcpCapabilities`); unresolved models keep the config sweep.
+   */
+  extractModelThoughtLevels?: AcpModelThoughtLevelExtractor;
   /** Provider-owned normalization of discovered capabilities before merging defaults. */
   normalizeProbeResult?: (result: AcpProbeResult) => AcpProbeResult;
   synthesizeApprovalPolicies?: boolean;
@@ -108,6 +115,8 @@ export interface AcpGenericAdapterOptions {
   promptSteering?: AcpPromptSteering;
   /** Provider-supplied `/goal` slash-command mapper for custom goal syntaxes. */
   goalCommandMapper?: AcpStructuredSessionOptions["goalCommandMapper"];
+  projectElicitationPresentation?: AcpStructuredSessionOptions["projectElicitationPresentation"];
+  mapElicitationResponse?: AcpStructuredSessionOptions["mapElicitationResponse"];
   /** Provider-owned translation of probe metadata into account/plan status metadata. */
   providerMetadataFromProbe?: (
     result: AcpProbeResult,
@@ -155,6 +164,7 @@ export function createAcpGenericAdapter(
             options.probeTimeoutMs,
             undefined,
             options.preserveEmptyModelEfforts,
+            options.extractModelThoughtLevels,
           )
         : undefined;
       const normalizedProbe =
@@ -240,6 +250,12 @@ export function createAcpGenericAdapter(
             : {}),
           ...(options.promptSteering ? { promptSteering: options.promptSteering } : {}),
           ...(options.goalCommandMapper ? { goalCommandMapper: options.goalCommandMapper } : {}),
+          ...(options.projectElicitationPresentation
+            ? { projectElicitationPresentation: options.projectElicitationPresentation }
+            : {}),
+          ...(options.mapElicitationResponse
+            ? { mapElicitationResponse: options.mapElicitationResponse }
+            : {}),
         },
       );
       if (session) {
@@ -343,6 +359,7 @@ async function probeGenericCapabilities(
   timeoutMs?: number,
   onFailureDetail?: (reason: string) => void,
   preserveEmptyModelEfforts?: boolean,
+  extractModelThoughtLevels?: AcpModelThoughtLevelExtractor,
 ): Promise<AcpProbeResult | undefined> {
   const location = detectProbeLocation(ctx);
   await prepareAgentLocationEnvironment(location, { signal: ctx?.signal });
@@ -362,6 +379,7 @@ async function probeGenericCapabilities(
     label,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(preserveEmptyModelEfforts ? { preserveEmptyModelEfforts } : {}),
+    ...(extractModelThoughtLevels ? { extractModelThoughtLevels } : {}),
     ...(onFailureDetail ? { onFailureDetail } : {}),
     ...(ctx?.signal ? { signal: ctx.signal } : {}),
   });
