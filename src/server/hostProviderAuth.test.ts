@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { spawn as spawnPty, type IPty } from "node-pty";
+import { spawnExecdPty as spawnPty } from "../supervisor/pty/execdPtySpawn";
+import type { IPty } from "../supervisor/pty/managedPty";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentCapabilitySchema, type AgentStatus } from "@/shared/contracts/agent";
 import { HostProviderAuth, type AdminSupervisorCall } from "./hostProviderAuth";

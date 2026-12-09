@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub mod v3;
 
-pub const PROTOCOL_VERSION: u64 = 4;
+pub const PROTOCOL_VERSION: u64 = 5;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug)]
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn strict_v3_envelopes_and_nested_duplicates() {
         let root = "3b241101-e2bb-4255-8caf-4136c566a962";
-        let frame = json!({"v":4,"rootId":root,"type":"open","rootEpoch":1,
+        let frame = json!({"v":5,"rootId":root,"type":"open","rootEpoch":1,
             "authorityInstanceId":"3b241101-e2bb-4255-8caf-4136c566a963"});
         assert!(v3::parse(frame.to_string().as_bytes(), root).is_ok());
         let legacy = format!(
@@ -335,7 +335,7 @@ mod tests {
         );
         assert!(v3::parse(legacy.as_bytes(), root).is_err());
         let duplicate =
-            format!(r#"{{"v":4,"rootId":"{root}","type":"start","env":{{"x":"a","x":"b"}}}}"#);
+            format!(r#"{{"v":5,"rootId":"{root}","type":"start","env":{{"x":"a","x":"b"}}}}"#);
         assert!(v3::parse(duplicate.as_bytes(), root).is_err());
     }
     #[test]

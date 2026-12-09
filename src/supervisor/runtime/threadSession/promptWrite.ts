@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { IPty } from "node-pty";
+import type { IPty } from "../../pty/managedPty";
 import type { ProjectLocation } from "@/shared/contracts";
 
 export async function writeSubmittedPrompt(

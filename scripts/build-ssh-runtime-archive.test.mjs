@@ -45,7 +45,7 @@ void test("release SSH archives include declared execd targets and reject drift 
     shrinkwrap: false,
     rootPackage: {
       version: "2.0.0-fixture",
-      dependencies: { "node-pty": "1.1.0", "better-sqlite3": "13.0.3" },
+      dependencies: { "better-sqlite3": "13.0.3" },
     },
   };
   const old = buildSshRuntimeArchive(options);
@@ -75,8 +75,8 @@ void test("release SSH archives include declared execd targets and reject drift 
     join(root, "manifest.json"),
     JSON.stringify({
       formatVersion: 1,
-      protocolVersion: 2,
-      helperVersion: "0.2.0",
+      protocolVersion: 5,
+      helperVersion: "0.5.0",
       sourceSha256: "a".repeat(64),
       targets,
     }),
@@ -125,7 +125,6 @@ function writeFixture() {
   mkdirSync(wslHelpersDir, { recursive: true });
   mkdirSync(join(skillsDir, "demo"), { recursive: true });
   mkdirSync(join(pluginsDir, "demo"), { recursive: true });
-  mkdirSync(join(nodeModulesDir, "node-pty"), { recursive: true });
   mkdirSync(join(nodeModulesDir, "better-sqlite3"), { recursive: true });
 
   const serverBytes = Buffer.from("module.exports = { server: true };\n");
@@ -154,7 +153,7 @@ function writeFixture() {
           sha256: sha256("module.exports = {};\n"),
         },
       ],
-      dependencies: ["node-pty", "better-sqlite3"],
+      dependencies: ["better-sqlite3"],
       resources: [],
     })}\n`,
   );
@@ -177,10 +176,6 @@ function writeFixture() {
   writeFileSync(join(wslHelpersDir, "git-helper", "linux-x64", "poracode-git-helper"), "elf\n");
   writeFileSync(join(skillsDir, "demo", "SKILL.md"), "skill\n");
   writeFileSync(join(pluginsDir, "demo", "plugin.json"), "{}\n");
-  writeFileSync(
-    join(nodeModulesDir, "node-pty", "package.json"),
-    '{"name":"node-pty","version":"1.1.0"}\n',
-  );
   writeFileSync(
     join(nodeModulesDir, "better-sqlite3", "package.json"),
     '{"name":"better-sqlite3","version":"13.0.3"}\n',
@@ -256,7 +251,7 @@ void test("the release SSH archive preserves the declared native resource", () =
     shrinkwrap: false,
     rootPackage: {
       version: "2.0.0-fixture",
-      dependencies: { "node-pty": "1.1.0", "better-sqlite3": "13.0.3" },
+      dependencies: { "better-sqlite3": "13.0.3" },
     },
   });
   const extract = join(fixture.root, "native-extract");
@@ -321,7 +316,7 @@ void test("buildSshRuntimeArchive emits the loader manifest from the frozen clos
     rootPackage: {
       version: "1.8.1",
       engines: { node: ">=24.10.0" },
-      dependencies: { "node-pty": "^1.1.0", "better-sqlite3": "^13.0.3" },
+      dependencies: { "better-sqlite3": "^13.0.3" },
     },
     npmRun: fixture.npmRun,
   });
@@ -379,7 +374,6 @@ void test("buildSshRuntimeArchive emits the loader manifest from the frozen clos
   assert.ok(existsSync(join(extract, "npm-shrinkwrap.json")));
   const stagePackage = JSON.parse(readFileSync(join(extract, "package.json"), "utf8"));
   assert.deepEqual(stagePackage.dependencies, {
-    "node-pty": "1.1.0",
     "better-sqlite3": "13.0.3",
   });
   assert.equal(stagePackage.version, "1.8.1");

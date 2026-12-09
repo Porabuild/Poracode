@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IPty } from "node-pty";
+import type { IPty } from "./pty/managedPty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, ThreadConfig } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc/events";
@@ -37,8 +37,8 @@ vi.mock("node:fs/promises", async (importActual) => {
   };
 });
 
-vi.mock("node-pty", () => ({
-  spawn: ptySpawnMock,
+vi.mock("./pty/execdPtySpawn", () => ({
+  spawnExecdPty: ptySpawnMock,
 }));
 
 // Skip the slow $SHELL -l -c probe on non-Windows hosts. The tests using
@@ -1454,7 +1454,7 @@ describe("SupervisorRuntime thread input", () => {
     vi.useRealTimers();
   });
 
-  it("uses taskkill instead of pty.kill when closing a Windows shell session", async () => {
+  it("uses the bridge kill instead of taskkill when closing a Windows shell session", async () => {
     const runtime = makeRuntime(() => undefined);
     const shell = {
       instanceId: "shell-instance-1",
@@ -1499,15 +1499,8 @@ describe("SupervisorRuntime thread input", () => {
       }
     }
 
-    expect(taskkillSpawnSyncMock).toHaveBeenCalledWith(
-      "taskkill",
-      ["/PID", "4242", "/T", "/F"],
-      expect.objectContaining({
-        stdio: "ignore",
-        windowsHide: true,
-      }),
-    );
-    expect(shell.pty.kill).not.toHaveBeenCalled();
+    expect(taskkillSpawnSyncMock).not.toHaveBeenCalled();
+    expect(shell.pty.kill).toHaveBeenCalledOnce();
   });
 
   it("starts the queued launch prompt when isReadyForInitialPrompt fires", async () => {

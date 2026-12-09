@@ -1,5 +1,53 @@
-import type { IPty, IWindowsPtyForkOptions } from "node-pty";
 import type { ProjectLocation } from "@/shared/contracts";
+
+/** Local PTY surface shared by every executor-backed terminal. */
+export interface IDisposable {
+  dispose(): void;
+}
+
+export interface IExitEvent {
+  /** Normal exit code, or 128+signal when the child died by signal. */
+  exitCode: number;
+  signal?: number;
+}
+
+export type IEvent<T> = (listener: (event: T) => unknown) => IDisposable;
+
+export interface IPtyForkOptions {
+  name?: string;
+  cols?: number;
+  rows?: number;
+  cwd?: string;
+  env?: { [key: string]: string | undefined };
+  encoding?: string | null;
+  handleFlowControl?: boolean;
+  flowControlPause?: string;
+  flowControlResume?: string;
+  uid?: number;
+  gid?: number;
+}
+
+export interface IWindowsPtyForkOptions extends IPtyForkOptions {
+  useConpty?: boolean;
+  useConptyDll?: boolean;
+  conptyInheritCursor?: boolean;
+}
+
+export interface IPty {
+  readonly pid: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly process: string;
+  handleFlowControl: boolean;
+  readonly onData: IEvent<string>;
+  readonly onExit: IEvent<IExitEvent>;
+  resize(columns: number, rows: number, pixelSize?: { width: number; height: number }): void;
+  clear(): void;
+  write(data: string | Buffer): void;
+  kill(signal?: string): void;
+  pause(): void;
+  resume(): void;
+}
 
 export interface ControlledPtyExecution {
   readonly operationId: string;

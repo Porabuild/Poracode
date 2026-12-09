@@ -304,18 +304,11 @@ pub struct Relay {
 
 /// `keepAlive: false` parity plus the no-proxy rule: `node:http` ignores
 /// proxy environment variables, so the agent is built with `.proxy(None)`
-/// and pooling disabled — every request opens a fresh connection.
+/// and pooling disabled — every request opens a fresh connection. TLS uses
+/// rustls with platform roots (plus any `SSL_CERT_FILE` /
+/// `NODE_EXTRA_CA_CERTS` extras) via the shared framing agent builder.
 fn build_agent(timeout: Option<Duration>) -> Agent {
-    Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_idle_connections(0)
-        .user_agent("")
-        .accept("")
-        .timeout_global(timeout)
-        .build()
-        .into()
+    crate::framing::build_agent(timeout)
 }
 
 fn header_value(response: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {

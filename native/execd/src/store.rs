@@ -56,6 +56,26 @@ fn immutable_uri(path: &Path) -> Result<String, ()> {
     Ok(format!("file://{path}?immutable=1"))
 }
 
+/// POSIX custody names the session-leader process group that owns the PTY
+/// child (`pgid:<pid>`). A record admitted before its pid is known carries
+/// `pgid:0:<generation>`; once `started` binds a pid, the name must match it
+/// exactly. Windows records keep the named-job form validated by the caller.
+fn posix_job_valid(job: &str, pid: Option<u32>) -> bool {
+    let Some(rest) = job.strip_prefix("pgid:") else {
+        return false;
+    };
+    match pid {
+        Some(pid) => rest == pid.to_string(),
+        None => {
+            let mut parts = rest.splitn(2, ':');
+            let head = parts.next().unwrap_or_default();
+            !head.is_empty()
+                && head.bytes().all(|b| b.is_ascii_digit())
+                && parts.next().is_none_or(|tail| !tail.is_empty())
+        }
+    }
+}
+
 pub struct Store {
     db: Connection,
     root_id: String,
@@ -771,11 +791,12 @@ impl Store {
                 || r.scope.contains('\0')
                 || r.session.is_empty()
                 || r.session.len() > 100
-                || r.job
-                    != format!(
+                || !(r.job
+                    == format!(
                         "Local\\poracode-execd-{}-{}",
                         self.root_id, r.execution.generation_id
                     )
+                    || posix_job_valid(&r.job, r.pid))
                 || (r.state == "retired") != r.proof
                 || !matches!(
                     r.state.as_str(),

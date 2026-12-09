@@ -393,7 +393,7 @@ const MAX_PTY_OSC_CARRY = 64 * 1024;
 /**
  * If `cleaned` ends with a handled OSC (0 / 1 / 2 / 9 / 777 / 99 / 133 / 633 /
  * 7501) that has no ST/BEL terminator yet, split it off for the next PTY read —
- * sequences are often split across `node-pty` chunks (notably on Windows /
+ * sequences are often split across PTY chunks (notably on Windows /
  * ConPTY).
  */
 function takeTrailingIncompleteOsc(s: string): { head: string; carry: string } {

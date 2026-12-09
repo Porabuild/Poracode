@@ -3,7 +3,6 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import {
   EXECD_MAX_BYTES,
-  EXECD_FILENAME,
   execdManifestSchema,
   type ExecdTarget,
 } from "./contracts/execdArtifact.ts";
@@ -32,8 +31,12 @@ export function readExecdArtifact(root: string, target: ExecdTarget) {
   root = resolve(root);
   for (const pending of [
     "manifest.json.pending",
-    `win32-x64/${EXECD_FILENAME}.pending.exe`,
-    `win32-arm64/${EXECD_FILENAME}.pending.exe`,
+    "win32-x64/execd-v1.exe.pending.exe",
+    "win32-arm64/execd-v1.exe.pending.exe",
+    "darwin-x64/execd-v1.pending",
+    "darwin-arm64/execd-v1.pending",
+    "linux-x64/execd-v1.pending",
+    "linux-arm64/execd-v1.pending",
   ]) {
     try {
       lstatSync(join(root, pending));
@@ -57,7 +60,10 @@ export function readExecdArtifact(root: string, target: ExecdTarget) {
     throw new Error("Execd artifact size differs from its manifest.");
   if (createHash("sha256").update(bytes).digest("hex") !== artifact.sha256)
     throw new Error("Execd artifact digest differs from its manifest.");
-  if (!isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES))
+  if (
+    (target === "win32-x64" || target === "win32-arm64") &&
+    !isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES)
+  )
     throw new Error("Execd artifact is not the selected native Windows executable.");
   return { path, manifest, artifact };
 }

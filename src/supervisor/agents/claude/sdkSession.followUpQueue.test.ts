@@ -15,7 +15,7 @@ const sdk = vi.hoisted(() => ({
   query: vi.fn<(input: { prompt: AsyncIterable<SDKUserMessage> }) => Query>(),
 }));
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: sdk.query }));
 vi.mock("../binaryResolver", () => ({ resolveAgentBinaryPath: () => undefined }));
 

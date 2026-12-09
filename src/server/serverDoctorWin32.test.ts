@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";
 import { describe, expect, it } from "vitest";
 import type { OwnerAclExec } from "@/shared/restrictToOwner";
@@ -55,9 +54,6 @@ function run(fixture: Fixture, platform: NodeJS.Platform = "win32") {
   return { checks, calls, byName: (name: string) => checks.find((check) => check.name === name) };
 }
 
-const PREBUILDS = join(PREFIX, "node_modules", "node-pty", "prebuilds", "win32-x64");
-const CONPTY_FILES = [join(PREBUILDS, "conpty.node"), join(PREBUILDS, "conpty", "OpenConsole.exe")];
-
 describe("broadIcaclsPrincipals", () => {
   it("finds granted broad principals and ignores deny entries", () => {
     expect(broadIcaclsPrincipals(OPEN_ACL, ROOT)).toEqual(["BUILTIN\\Users"]);
@@ -84,14 +80,6 @@ describe("win32 doctor checks", () => {
     expect(open?.status).toBe("warn");
     expect(open?.detail).toContain("BUILTIN\\Users");
     expect(run({ icacls: new Error("boom") }).byName("owner-acl")?.status).toBe("warn");
-  });
-
-  it("conpty errors when OpenConsole.exe or conpty.node is missing", () => {
-    expect(run({ icacls: PRIVATE_ACL, files: CONPTY_FILES }).byName("conpty")?.status).toBe("ok");
-    const missing = run({ icacls: PRIVATE_ACL, files: [CONPTY_FILES[0]!] }).byName("conpty");
-    expect(missing?.status).toBe("error");
-    expect(missing?.detail).toContain("conpty/OpenConsole.exe");
-    expect(run({ icacls: PRIVATE_ACL }).byName("conpty")?.detail).toContain("conpty.node");
   });
 
   it("path-length warns beyond the threshold without LongPathsEnabled", () => {

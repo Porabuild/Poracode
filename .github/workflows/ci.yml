@@ -490,7 +490,7 @@ jobs:
     # Unit tests run via vitest in node/jsdom and never launch the Electron
     # runtime, so skip the flaky Chromium binary download and the root
     # postinstall, which validates native dependencies under Electron. SQLite
-    # ships N-API prebuilds; only node-pty needs a Linux build below.
+    # ships N-API prebuilds.
     # ELECTRON_OVERRIDE_DIST_PATH lets `require("electron")` resolve to a path
     # string without the binary present, so suites that import the module (but
     # never spawn it) load instead of throwing from electron/index.js.
@@ -508,13 +508,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Build test native dependencies
-        # Compile against setup-node's local headers; CI must not download the
-        # same Node headers independently in every isolated test job.
-        # Renderer-only shards never touch node-pty.
-        if: ${{ needs.changes.outputs.test_projects != 'renderer' }}
-        run: scripts/ci-rebuild-node-pty.sh
 
       - name: Test shard
         # The generated Swift/Kotlin compiler fixture belongs to the scoped
@@ -549,10 +542,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Build test native dependencies
-        # The perf runner exercises the supervisor's node-pty runtime chain.
-        run: scripts/ci-rebuild-node-pty.sh
 
       - name: CLI hook perf suite
         run: bun run test:perf:cli-hook

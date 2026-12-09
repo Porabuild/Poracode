@@ -1,0 +1,299 @@
+/**
+ * Drive the Rust `native/hostdb-writer` child process: one-shot `--migrate`
+ * runs and the long-lived `--serve` NDJSON RPC loop used by the Slice 5c
+ * parity suite against the TypeScript oracle.
+ */
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+
+const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
+
+export interface RustWriterHello {
+  readonly helper: string;
+  readonly helperVersion: string;
+  readonly protocolVersion: number;
+  readonly latestSchemaVersion: number;
+  readonly registryDigest: string;
+}
+
+export interface RustWriterMigrateResult {
+  readonly schemaVersion: number;
+}
+
+export interface RustWriterRpcError extends Error {
+  code: string;
+}
+
+function nativeDirectory(): string {
+  return resolve("native");
+}
+
+function executableName(): string {
+  return process.platform === "win32" ? "poracode-hostdb-writer.exe" : "poracode-hostdb-writer";
+}
+
+function candidateBinaryPaths(): string[] {
+  const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
+  const target = targetDirectory
+    ? isAbsolute(targetDirectory)
+      ? targetDirectory
+      : resolve(nativeDirectory(), targetDirectory)
+    : join(nativeDirectory(), "target");
+  return [join(target, "debug", executableName())];
+}
+
+function buildWriterBinary(): string {
+  const result = spawnSync("cargo", ["build", "--quiet", "-p", "poracode-hostdb-writer"], {
+    cwd: nativeDirectory(),
+    maxBuffer: MAX_CAPTURE_BYTES,
+  });
+  if (result.error)
+    throw new Error(
+      `Failed to run cargo for native/hostdb-writer: ${result.error.message}. ` +
+        "Install the Rust toolchain or set PORACODE_HOSTDB_WRITER_BIN.",
+    );
+  if (result.status !== 0)
+    throw new Error(
+      `cargo build -p poracode-hostdb-writer failed (${String(result.status)}): ` +
+        `${result.stderr?.toString("utf8") ?? ""}`,
+    );
+  for (const candidate of candidateBinaryPaths()) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    `cargo build completed but no writer binary was found at ${candidateBinaryPaths().join(", ")}. ` +
+      "Set PORACODE_HOSTDB_WRITER_BIN to the built executable.",
+  );
+}
+
+let resolvedBinary: string | undefined;
+
+/** Resolve (building once if needed) the native writer executable. */
+export function resolveHostDbWriterBinary(): string {
+  if (resolvedBinary) return resolvedBinary;
+  const override = process.env.PORACODE_HOSTDB_WRITER_BIN?.trim();
+  if (override) {
+    if (!existsSync(override))
+      throw new Error(
+        `PORACODE_HOSTDB_WRITER_BIN points to a file that does not exist: ${override}`,
+      );
+    resolvedBinary = override;
+    return resolvedBinary;
+  }
+  for (const candidate of candidateBinaryPaths()) {
+    if (existsSync(candidate)) {
+      resolvedBinary = candidate;
+      return resolvedBinary;
+    }
+  }
+  resolvedBinary = buildWriterBinary();
+  return resolvedBinary;
+}
+
+/** Read the binary's `--hello` handshake document. */
+export function readHostDbWriterHello(): RustWriterHello {
+  const binary = resolveHostDbWriterBinary();
+  const result = spawnSync(binary, ["--hello"], { maxBuffer: MAX_CAPTURE_BYTES });
+  if (result.error) throw new Error(`Failed to run ${binary}: ${result.error.message}`);
+  if (result.status !== 0)
+    throw new Error(
+      `poracode-hostdb-writer --hello exited ${String(result.status)}: ${result.stderr?.toString("utf8") ?? ""}`,
+    );
+  return JSON.parse(result.stdout.toString("utf8")) as RustWriterHello;
+}
+
+/** Run the Rust migration engine (`--migrate`) against one database file. */
+export function migrateDatabaseWithRustWriter(
+  dbPath: string,
+  dataDir?: string,
+): RustWriterMigrateResult {
+  const binary = resolveHostDbWriterBinary();
+  const args = ["--migrate", "--database", dbPath];
+  if (dataDir !== undefined) args.push("--data-dir", dataDir);
+  const result = spawnSync(binary, args, { maxBuffer: MAX_CAPTURE_BYTES });
+  if (result.error) throw new Error(`Failed to run ${binary}: ${result.error.message}`);
+  if (result.status !== 0)
+    throw new Error(
+      `poracode-hostdb-writer --migrate exited ${String(result.status)}: ${result.stderr?.toString("utf8") ?? ""}`,
+    );
+  const stdout = result.stdout.toString("utf8").trim();
+  if (!stdout) return { schemaVersion: 84 };
+  try {
+    const parsed = JSON.parse(stdout) as { schemaVersion?: number };
+    return { schemaVersion: parsed.schemaVersion ?? 84 };
+  } catch {
+    return { schemaVersion: 84 };
+  }
+}
+
+export interface RustWriterBatchOperation {
+  readonly op: string;
+  readonly params?: Record<string, unknown>;
+}
+
+/**
+ * Run a straight-line op sequence against `--batch` synchronously and return
+ * each op's result. The synchronous dual-write harness cannot await the
+ * long-lived client's promises, so it drives the same ops through this
+ * one-shot batch transport (same binary, same connection lifecycle).
+ */
+export function runRustWriterBatchSync(
+  dbPath: string,
+  operations: readonly RustWriterBatchOperation[],
+  dataDir?: string,
+): unknown[] {
+  const binary = resolveHostDbWriterBinary();
+  const args = ["--batch", "--database", dbPath];
+  if (dataDir !== undefined) args.push("--data-dir", dataDir);
+  const input =
+    operations
+      .map((operation, index) =>
+        JSON.stringify({ id: index + 1, op: operation.op, params: operation.params ?? {} }),
+      )
+      .join("\n") + "\n";
+  const result = spawnSync(binary, args, { input, maxBuffer: MAX_CAPTURE_BYTES });
+  if (result.error) throw new Error(`Failed to run ${binary}: ${result.error.message}`);
+  if (result.status !== 0)
+    throw new Error(
+      `poracode-hostdb-writer --batch exited ${String(result.status)}: ${result.stderr?.toString("utf8") ?? ""}`,
+    );
+  const results: unknown[] = [];
+  for (const line of result.stdout.toString("utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const parsed = JSON.parse(line) as {
+      ok?: boolean;
+      result?: unknown;
+      error?: { code?: string; message?: string };
+    };
+    if (!parsed.ok) {
+      const error = new Error(
+        parsed.error?.message ?? "hostdb writer batch operation failed",
+      ) as RustWriterRpcError;
+      error.code = parsed.error?.code ?? "error";
+      throw error;
+    }
+    results.push(parsed.result ?? null);
+  }
+  return results;
+}
+
+interface PendingRequest {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+}
+
+/**
+ * Long-lived `--serve` NDJSON client. Requests are
+ * `{"id": n, "op": "...", "params": {...}}` lines; responses arrive as
+ * `{"id": n, "ok": true, "result": ...}` or a typed error object.
+ */
+export class RustHostDbWriterClient {
+  readonly #child: ChildProcessWithoutNullStreams;
+  readonly #pending = new Map<number, PendingRequest>();
+  #nextId = 1;
+  #buffer = "";
+  #exitPromise: Promise<{ readonly code: number | null; readonly signal: string | null }>;
+  #stderr = "";
+  #shuttingDown = false;
+
+  constructor(dbPath: string, dataDir?: string) {
+    const binary = resolveHostDbWriterBinary();
+    const args = ["--serve", "--database", dbPath];
+    if (dataDir !== undefined) args.push("--data-dir", dataDir);
+    this.#child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.#exitPromise = new Promise((resolveExit) => {
+      this.#child.once("exit", (code, signal) => {
+        resolveExit({ code, signal });
+        for (const [id, pending] of this.#pending) {
+          pending.reject(
+            new Error(
+              `poracode-hostdb-writer exited (code ${String(code)}) with request ${id} in flight` +
+                (this.#stderr ? `: ${this.#stderr}` : ""),
+            ),
+          );
+        }
+        this.#pending.clear();
+      });
+    });
+    this.#child.stderr.setEncoding("utf8");
+    this.#child.stderr.on("data", (chunk: string) => {
+      this.#stderr = (this.#stderr + chunk).slice(-8192);
+    });
+    this.#child.stdout.setEncoding("utf8");
+    this.#child.stdout.on("data", (chunk: string) => {
+      this.#buffer += chunk;
+      let newline = this.#buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = this.#buffer.slice(0, newline);
+        this.#buffer = this.#buffer.slice(newline + 1);
+        if (line.trim()) this.#handleLine(line);
+        newline = this.#buffer.indexOf("\n");
+      }
+    });
+  }
+
+  #handleLine(line: string): void {
+    let parsed: {
+      id?: number;
+      ok?: boolean;
+      result?: unknown;
+      error?: { code?: string; message?: string };
+    };
+    try {
+      parsed = JSON.parse(line) as typeof parsed;
+    } catch {
+      return;
+    }
+    const id = parsed.id;
+    if (typeof id !== "number") return;
+    const pending = this.#pending.get(id);
+    if (!pending) return;
+    this.#pending.delete(id);
+    if (parsed.ok) {
+      pending.resolve(parsed.result ?? null);
+    } else {
+      const message = parsed.error?.message ?? "hostdb writer request failed";
+      const error = new Error(message) as RustWriterRpcError;
+      error.code = parsed.error?.code ?? "error";
+      pending.reject(error);
+    }
+  }
+
+  /** Send one typed RPC request and await its result. */
+  exec(op: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    if (this.#child.exitCode !== null || this.#child.killed) {
+      return Promise.reject(new Error("poracode-hostdb-writer process is not running"));
+    }
+    const id = this.#nextId;
+    this.#nextId += 1;
+    const promise = new Promise<unknown>((resolvePromise, rejectPromise) => {
+      this.#pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
+    });
+    const line = `${JSON.stringify({ id, op, params })}\n`;
+    this.#child.stdin.write(line, (error) => {
+      if (error) {
+        const pending = this.#pending.get(id);
+        if (pending) {
+          this.#pending.delete(id);
+          pending.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+    });
+    return promise;
+  }
+
+  /** Ask the process to shut down and await its clean exit. */
+  async shutdown(): Promise<void> {
+    if (this.#child.exitCode !== null) return;
+    if (!this.#shuttingDown) {
+      this.#shuttingDown = true;
+      try {
+        await this.exec("shutdown", {});
+      } catch {
+        // The process may already be exiting; the exit promise is the truth.
+      }
+    }
+    await this.#exitPromise;
+  }
+}

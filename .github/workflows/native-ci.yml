@@ -380,14 +380,6 @@ jobs:
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
-      - name: Build test native dependencies
-        # The mock journey is pure Node, but the E.2 real-peer leg below runs
-        # the production host, whose PTY sessions need node-pty (install runs
-        # with --ignore-scripts). The real-peer leg runs only on shard 1, so
-        # only that shard needs this rebuild.
-        if: ${{ matrix.shard == 1 }}
-        run: scripts/ci-rebuild-node-pty.sh
-
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey: the real harness boots
         # dist/main/server.cjs with the strict checkout-shape layout. That leg
@@ -548,11 +540,6 @@ jobs:
 
       - name: Install native harness dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Build test native dependencies
-        # The E.2 real-peer leg below boots the production host, whose PTY
-        # sessions need node-pty (install runs with --ignore-scripts).
-        run: scripts/ci-rebuild-node-pty.sh
 
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey (native-e2e.mjs
@@ -827,12 +814,6 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Build test native dependencies
-        # node-pty ships no Linux prebuild, so the plain-node headless host
-        # used by the foundation smoke compiles it from source (the install
-        # step above runs with --ignore-scripts).
-        run: scripts/ci-rebuild-node-pty.sh
 
       - name: Build the production headless host
         run: |

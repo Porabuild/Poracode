@@ -14,7 +14,7 @@ vi.mock("./agents/base", async (importOriginal) => ({
   prepareAgentLocationEnvironment: vi.fn<() => Promise<void>>(async () => {}),
 }));
 vi.mock("@/shared/processTree", () => ({ terminateProcessTree: terminateProcessTreeMock }));
-vi.mock("node-pty", () => ({ spawn: spawnPtyMock }));
+vi.mock("./pty/execdPtySpawn", () => ({ spawnExecdPty: spawnPtyMock }));
 
 import { ONE_SHOT_OUTPUT_MARKER } from "./oneShotOutputMarker";
 import { buildOneShotSpec, prepareOneShot, spawnAgent, spawnAgentPty } from "./oneShotSpawn";
@@ -123,7 +123,7 @@ describe("spawnAgentPty", () => {
     await expect(result).resolves.toBe("Fix WSL cold-boot thread titles");
   });
 
-  it("terminates the process tree on Windows instead of invoking node-pty's console helper", async () => {
+  it("times out through the bridge kill instead of a platform console helper", async () => {
     vi.useFakeTimers();
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     let onExit: ((event: { exitCode: number }) => void) | undefined;
@@ -147,8 +147,8 @@ describe("spawnAgentPty", () => {
       const result = spawnAgentPty({ command: "agy", args: [] }, "", 10);
       await vi.advanceTimersByTimeAsync(10);
 
-      expect(terminateProcessTreeMock).toHaveBeenCalledWith(4321);
-      expect(kill).not.toHaveBeenCalled();
+      expect(kill).toHaveBeenCalledOnce();
+      expect(terminateProcessTreeMock).not.toHaveBeenCalled();
 
       onExit?.({ exitCode: 1 });
       await expect(result).rejects.toThrow("Agent timed out");
@@ -158,7 +158,7 @@ describe("spawnAgentPty", () => {
     }
   });
 
-  it("reclaims Windows node-pty worker isolate on natural one-shot exit", async () => {
+  it("settles a natural one-shot exit without platform teardown helpers", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     let onData: ((chunk: string) => void) | undefined;
     let onExit: ((event: { exitCode: number }) => void) | undefined;
@@ -193,8 +193,8 @@ describe("spawnAgentPty", () => {
       onData?.("Title output\r\n");
       onExit?.({ exitCode: 0 });
       await expect(result).resolves.toBe("Title output");
-      expect(inDestroy).toHaveBeenCalledOnce();
-      expect(workerTerminate).toHaveBeenCalledOnce();
+      expect(inDestroy).not.toHaveBeenCalled();
+      expect(workerTerminate).not.toHaveBeenCalled();
     } finally {
       platform.mockRestore();
     }

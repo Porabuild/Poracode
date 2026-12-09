@@ -2,7 +2,8 @@ import { fork, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
-import { constants as osConstants, setPriority } from "node:os";
+import { constants as osConstants, setPriority, tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
 import { stopSupervisorChild } from "./stopSupervisorChild";
 import { WorkspaceLaunchBridge, type WorkspaceLaunchSelection } from "./WorkspaceLaunchBridge";
@@ -207,6 +208,20 @@ const DIAGNOSTICS_REQUEST_TIMEOUT_MS = 1_000;
  * Pipe stdout/stderr and write through the parent's stdio so hook-debug and
  * other supervisor logs are visible next to `[db]` / main-process lines.
  */
+/**
+ * POSIX custody endpoint: prefer a socket beside the custody store, but
+ * macOS `sun_path` caps the total at 104 bytes, so fall back to a short
+ * tmpdir name when the state directory would overflow the daemon's
+ * 100-byte bound.
+ */
+function posixExecdSocketPath(stateDir: string | undefined, executorInstanceId: string): string {
+  if (stateDir) {
+    const candidate = join(stateDir, `execd-${executorInstanceId}.sock`);
+    if (Buffer.byteLength(candidate, "utf8") <= 100) return candidate;
+  }
+  return join(tmpdir(), `pxd-${executorInstanceId.slice(0, 8)}.sock`);
+}
+
 function pipeSupervisorStreamsToParent(child: ChildProcess): void {
   const pipeTo = (stream: Readable | null | undefined, out: NodeJS.WriteStream): void => {
     if (!stream) return;
@@ -1633,7 +1648,9 @@ export class SupervisorClient {
       const executorInstanceId = previous?.executorInstanceId ?? randomUUID();
       const pipeEndpoint =
         previous?.pipeEndpoint ??
-        `\\\\.\\pipe\\poracode-execd-${authority.rootId}-${executorInstanceId}`;
+        (process.platform === "win32"
+          ? `\\\\.\\pipe\\poracode-execd-${authority.rootId}-${executorInstanceId}`
+          : posixExecdSocketPath(this.options.executorStateDir, executorInstanceId));
       const controlKey = previous?.controlKey ?? randomBytes(32).toString("hex");
       journal.recordExecutorBinding({
         executorInstanceId,

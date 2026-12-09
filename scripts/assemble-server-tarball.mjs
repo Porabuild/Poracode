@@ -49,12 +49,7 @@ import {
   listStagedMembers,
   longestMemberPath,
 } from "./server-tarball-members.mjs";
-import {
-  overlayTargets,
-  readBetterSqlite3Overlay,
-  readNodePtyOverlay,
-  runtimePlatformKey,
-} from "./server-native-overlay.mjs";
+import { readBetterSqlite3Overlay, runtimePlatformKey } from "./server-native-overlay.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -106,19 +101,17 @@ function parseArgs(argv) {
 }
 
 /**
- * Every advertised target must be covered by BOTH staged native modules. The
+ * Every advertised target must be covered by the staged native module. The
  * overlay records its own targets; a missing shape fails the build instead of
  * publishing an artifact that cannot install there.
  */
 export function assertTargetCoverage(overlayRoot, targets) {
-  const nodePtyDirs = overlayTargets(readNodePtyOverlay(overlayRoot)).map((target) => target.dir);
   const sqliteOverlay = readBetterSqlite3Overlay(overlayRoot);
   const sqliteDirs = sqliteOverlay
     ? (sqliteOverlay.targets ?? []).map((target) => target.dir)
     : legacyBetterSqlite3Targets(overlayRoot);
   const missing = [];
   for (const target of targets) {
-    if (!nodePtyDirs.includes(target)) missing.push(`node-pty/${target}`);
     if (!sqliteDirs.includes(target)) missing.push(`better-sqlite3/${target}`);
   }
   if (missing.length > 0) {
@@ -127,7 +120,7 @@ export function assertTargetCoverage(overlayRoot, targets) {
         "Run `bun run prepare:server-native --require-target <target>` for every advertised shape.",
     );
   }
-  return { nodePtyDirs, sqliteDirs };
+  return { sqliteDirs };
 }
 
 function legacyBetterSqlite3Targets(overlayRoot) {
@@ -275,7 +268,7 @@ export function assertNoLinkEntries(root) {
 
 /** Copy only the native-overlay layout the installers consume. */
 export function copyNativeOverlay(overlaySource, destination) {
-  for (const entry of ["node-pty", "better-sqlite3", "better_sqlite3.node"]) {
+  for (const entry of ["better-sqlite3", "better_sqlite3.node"]) {
     const source = join(overlaySource, entry);
     if (existsSync(source)) cpSync(source, join(destination, entry), { recursive: true });
   }
@@ -448,9 +441,7 @@ export function assembleServerTarball(options = {}) {
 
   const webClient = copyWebClient(stage, webDir, apiOnly);
 
-  const extra = ["node-pty", "better-sqlite3"].filter(
-    (name) => !closure.dependencies.includes(name),
-  );
+  const extra = ["better-sqlite3"].filter((name) => !closure.dependencies.includes(name));
   const dependencies = pinInstalledVersions([...closure.dependencies, ...extra], {
     rootPackage,
     nodeModulesDir: join(repoRoot, "node_modules"),
@@ -488,7 +479,6 @@ export function assembleServerTarball(options = {}) {
     "lib/server.cjs",
     "THIRD_PARTY_NOTICES/@kitlangton-hex-MIT.txt",
     "renderer/index.html",
-    "native-overlay/node-pty/overlay.json",
     "native-overlay/better-sqlite3/overlay.json",
     "scripts/install-server-prefix.mjs",
     "scripts/server-release-install.mjs",
@@ -512,10 +502,9 @@ export function assembleServerTarball(options = {}) {
       packaging: process.versions.node,
     },
     runtime: {
-      nodePty: dependencies["node-pty"],
       betterSqlite3: dependencies["better-sqlite3"],
       dependencies,
-      overlayTargets: { nodePty: coverage.nodePtyDirs, betterSqlite3: coverage.sqliteDirs },
+      overlayTargets: { betterSqlite3: coverage.sqliteDirs },
     },
     webClient,
     tarball: { name: tarballName, sha256, bytes: tarballBytes.length },

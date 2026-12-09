@@ -58,7 +58,7 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
       captureProtocolVersion: 1,
       settingsServiceVersion: 0,
       files: [{ path: "server.cjs", format: "commonjs", bytes: 0, sha256: "a".repeat(64) }],
-      dependencies: ["ws", "node-pty"],
+      dependencies: ["ws", "yaml"],
       resources: [],
     })}\n`,
   );
@@ -71,13 +71,13 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
       captureProtocolVersion: 1,
       settingsServiceVersion: 0,
       files: [{ path: "supervisor.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
-      dependencies: ["node-pty"],
+      dependencies: ["yaml"],
       resources: [],
     })}\n`,
   );
   const closure = readRuntimeClosure(mainBundleDir);
   assert.deepEqual(closure.files.map((file) => file.path).sort(), ["server.cjs", "supervisor.cjs"]);
-  assert.deepEqual(closure.dependencies, ["node-pty", "ws"]);
+  assert.deepEqual(closure.dependencies, ["ws", "yaml"]);
   assert.deepEqual(closure.manifestFiles, [
     "server.ssh-runtime-manifest.json",
     "supervisor.ssh-runtime-manifest.json",
@@ -140,16 +140,16 @@ void test("readRuntimeClosure refuses an invalid second manifest or conflicting 
 
 void test("pinInstalledVersions freezes the installed version, not the range", () => {
   const nodeModulesDir = tempDir("poracode-closure-modules-");
-  mkdirSync(join(nodeModulesDir, "node-pty"), { recursive: true });
+  mkdirSync(join(nodeModulesDir, "yaml"), { recursive: true });
   writeFileSync(
-    join(nodeModulesDir, "node-pty", "package.json"),
-    '{"name":"node-pty","version":"1.1.0"}\n',
+    join(nodeModulesDir, "yaml", "package.json"),
+    '{"name":"yaml","version":"1.1.0"}\n',
   );
-  const dependencies = pinInstalledVersions(["node-pty"], {
+  const dependencies = pinInstalledVersions(["yaml"], {
     nodeModulesDir,
-    rootPackage: { dependencies: { "node-pty": "^1.1.0" } },
+    rootPackage: { dependencies: { yaml: "^1.1.0" } },
   });
-  assert.deepEqual(dependencies, { "node-pty": "1.1.0" });
+  assert.deepEqual(dependencies, { yaml: "1.1.0" });
   assert.throws(
     () =>
       pinInstalledVersions(["better-sqlite3"], {
@@ -165,14 +165,14 @@ void test("buildStagePackageJson keeps the pinned stage shape", () => {
     buildStagePackageJson({
       version: "1.8.1",
       engines: { node: ">=24.10.0" },
-      dependencies: { "node-pty": "1.1.0" },
+      dependencies: { yaml: "1.1.0" },
     }),
     {
       name: "poracode-server",
       version: "1.8.1",
       private: true,
       engines: { node: ">=24.10.0" },
-      dependencies: { "node-pty": "1.1.0" },
+      dependencies: { yaml: "1.1.0" },
     },
   );
 });

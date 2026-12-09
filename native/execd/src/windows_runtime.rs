@@ -1,7 +1,7 @@
 //! Root-scoped service: one durable writer and multiplexed ConPTY controllers.
-mod execution;
+pub(crate) mod execution;
 mod input;
-mod pty;
+pub(crate) mod pty;
 mod retention;
 mod security;
 mod transport;
@@ -157,10 +157,7 @@ struct FinalRecord {
     output: retention::RetainedOutput,
 }
 
-fn orphan(
-    controllers: &mut HashMap<String, Controller>,
-    replays: &mut VecDeque<Replay>,
-) {
+fn orphan(controllers: &mut HashMap<String, Controller>, replays: &mut VecDeque<Replay>) {
     // In-flight replays die with the connection; the bytes stay retained
     // and replay afresh from the host's high-water at the next re-adoption.
     replays.clear();
@@ -1062,9 +1059,10 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                     // replay range is identical either way;
                                     // only generation continuity differs.
                                     let preserved = output.from <= committed_high_water_byte
-                                        && controller.execution.stream_id.eq_ignore_ascii_case(
-                                            &preserved_stream_generation_id,
-                                        );
+                                        && controller
+                                            .execution
+                                            .stream_id
+                                            .eq_ignore_ascii_case(&preserved_stream_generation_id);
                                     let replay_from = committed_high_water_byte.max(output.from);
                                     // Copy the scalar retention positions up
                                     // front so the state borrow can end before
@@ -1206,9 +1204,8 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 if !same_launch(&record.execution, &execution) {
                                     invalid = true;
                                 } else {
-                                    let mut budget = retention_budget
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner());
+                                    let mut budget =
+                                        retention_budget.lock().unwrap_or_else(|e| e.into_inner());
                                     record
                                         .output
                                         .acknowledge(committed_high_water_byte, &mut budget);
@@ -1400,7 +1397,10 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             let limit = (replay.end - replay.position).min(48 * 1024) as usize;
             let key = replay.execution.generation_id.to_ascii_lowercase();
             let chunk = if let Some(controller) = controllers.get(&key) {
-                let state = controller.retention.lock().unwrap_or_else(|e| e.into_inner());
+                let state = controller
+                    .retention
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 state
                     .retained
                     .as_ref()

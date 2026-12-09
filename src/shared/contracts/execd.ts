@@ -5,9 +5,10 @@ import { z } from "zod";
 export const EXECD_PROTOCOL_VERSION = 1;
 /** v3 requires a fresh named-pipe service; v2 stdio services cannot be re-adopted. */
 /** v4 adds stream write-back continuity: output acknowledgements, high-water re-adoption, final records. */
-export const EXECD_SERVICE_PROTOCOL_VERSION = 4;
+/** v5 adds POSIX custody (Unix-socket endpoints, process-group custody) beside Windows ConPTY. */
+export const EXECD_SERVICE_PROTOCOL_VERSION = 5;
 export const EXECD_HELPER_VERSION = "0.1.0";
-export const EXECD_SERVICE_HELPER_VERSION = "0.4.0";
+export const EXECD_SERVICE_HELPER_VERSION = "0.5.0";
 export const EXECD_FRAME_MAX_BYTES = 1024 * 1024;
 export const EXECD_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 export const EXECD_INPUT_MAX_CHUNKS = 4096;
@@ -150,21 +151,35 @@ const executorPid = z.int().positive().max(0xffff_ffff);
 const nonce = z.string().regex(/^[0-9a-f]{48}$/u);
 const proof = z.string().regex(/^[0-9a-f]{64}$/u);
 const pipeEndpoint = nonemptyText.max(256);
+const WINDOWS_CAPABILITIES = [
+  "windows-conpty-v2",
+  "executor-inventory-v2",
+  "epoch-barrier-v1",
+  "named-job-custody-v1",
+  "named-pipe-custody-v1",
+  "mutual-hmac-v1",
+  "lease-renewal-v1",
+  "execution-readoption-v1",
+  "stream-writeback-v1",
+];
+const POSIX_CAPABILITIES = [
+  "posix-pty-v1",
+  "executor-inventory-v2",
+  "epoch-barrier-v1",
+  "process-group-custody-v1",
+  "unix-socket-custody-v1",
+  "mutual-hmac-v1",
+  "lease-renewal-v1",
+  "execution-readoption-v1",
+  "stream-writeback-v1",
+];
 const capabilities = z
   .array(z.string().max(128))
   .max(32)
-  .refine((value) =>
-    [
-      "windows-conpty-v2",
-      "executor-inventory-v2",
-      "epoch-barrier-v1",
-      "named-job-custody-v1",
-      "named-pipe-custody-v1",
-      "mutual-hmac-v1",
-      "lease-renewal-v1",
-      "execution-readoption-v1",
-      "stream-writeback-v1",
-    ].every((capability) => value.includes(capability)),
+  .refine(
+    (value) =>
+      WINDOWS_CAPABILITIES.every((capability) => value.includes(capability)) ||
+      POSIX_CAPABILITIES.every((capability) => value.includes(capability)),
   );
 const bootEvidence = {
   pid: executorPid,
@@ -185,12 +200,22 @@ export const execdProvisioningSchema = z
     protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
     storeMode: z.enum(["create", "open"]),
   })
-  .refine(
-    (frame) =>
-      frame.pipeEndpoint ===
-      `\\\\.\\pipe\\poracode-execd-${frame.rootId}-${frame.executorInstanceId}`,
-    "Executor pipe endpoint must match its root and instance.",
-  );
+  .refine((frame) => {
+    if (frame.pipeEndpoint.startsWith("\\\\.\\pipe\\")) {
+      return (
+        frame.pipeEndpoint ===
+        `\\\\.\\pipe\\poracode-execd-${frame.rootId}-${frame.executorInstanceId}`
+      );
+    }
+    // POSIX custody endpoint: absolute Unix-socket path bounded to fit
+    // macOS sun_path (104 bytes incl. NUL; the daemon requires <= 100).
+    return (
+      frame.pipeEndpoint.startsWith("/") &&
+      frame.pipeEndpoint.endsWith(".sock") &&
+      Buffer.byteLength(frame.pipeEndpoint, "utf8") <= 100 &&
+      !frame.pipeEndpoint.includes("\0")
+    );
+  }, "Executor endpoint must be its instance pipe or a bounded POSIX socket path.");
 export type ExecdProvisioning = z.infer<typeof execdProvisioningSchema>;
 
 // Handshake transcript bytes (never reserialize the challenge JSON):
@@ -377,7 +402,7 @@ export const execdServiceReplySchema = z
         type: z.literal("service-ready"),
         executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
         protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
-        platform: z.literal("win32"),
+        platform: z.enum(["win32", "darwin", "linux"]),
         arch: z.enum(["x64", "arm64"]),
         executorInstanceId: z.uuid(),
         executorStoreId: z.uuid(),

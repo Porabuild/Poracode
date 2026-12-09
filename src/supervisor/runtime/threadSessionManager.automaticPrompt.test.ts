@@ -30,8 +30,8 @@ vi.mock("../agents/base", async (importActual) => {
   };
 });
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => unknown>(() => ({
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => unknown>(() => ({
     pid: 123,
     kill: vi.fn<() => void>(),
     onData: vi.fn<() => void>(),

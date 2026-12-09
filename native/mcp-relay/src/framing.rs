@@ -2,17 +2,19 @@
 //! lifecycle, environment filtering, and plain Streamable HTTP client support
 //! used by `schema_proxy` and `filter_proxy`.
 
-use crate::config::{HttpTransportConfig, MCP_HELPER_CONFIG_ENVS};
-use crate::messages::parse_messages;
+use crate::config::{HttpTransportConfig, MCP_HELPER_CONFIG_ENVS, SseTransportConfig};
+use crate::messages::{IdKey, id_key, parse_messages};
 use crate::stdio_launcher::{remove_env, upsert_env};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use ureq::Agent;
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, TlsProvider};
 
 /// Matches `@modelcontextprotocol/server`'s `STDIO_DEFAULT_MAX_BUFFER_SIZE` (10 MiB).
 pub const STDIO_MAX_BUFFER_BYTES: usize = 10 * 1024 * 1024;
@@ -544,7 +546,63 @@ fn terminate_child_tree(child: &mut Child) {
     }
 }
 
-/// Plain Streamable HTTP client peer (`http:` only; `https:` stays on Node).
+/// Extracts every `CERTIFICATE` PEM item; non-certificate and malformed items
+/// are skipped so a bundle with extra content still yields its usable roots.
+fn extra_root_certificates_from_pem(pem: &[u8]) -> Vec<Certificate<'static>> {
+    ureq::tls::parse_pem(pem)
+        .filter_map(|item| match item {
+            Ok(PemItem::Certificate(cert)) => Some(cert),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Extra root certificates from `SSL_CERT_FILE` (preferred) or
+/// `NODE_EXTRA_CA_CERTS` when either names a readable PEM bundle. `None` when
+/// neither is set/readable or the bundle holds no certificates.
+fn extra_root_certificates() -> Option<Vec<Certificate<'static>>> {
+    let path = std::env::var("SSL_CERT_FILE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("NODE_EXTRA_CA_CERTS")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })?;
+    let pem = std::fs::read(path).ok()?;
+    let certs = extra_root_certificates_from_pem(&pem);
+    if certs.is_empty() { None } else { Some(certs) }
+}
+
+fn tls_config() -> TlsConfig {
+    let builder = TlsConfig::builder().provider(TlsProvider::Rustls);
+    match extra_root_certificates() {
+        Some(certs) => builder
+            .root_certs(RootCerts::Specific(Arc::new(certs)))
+            .build(),
+        None => builder.root_certs(RootCerts::PlatformVerifier).build(),
+    }
+}
+
+/// Shared upstream agent: rustls TLS (platform roots, plus any extra PEM roots
+/// named by `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS`), never via an ambient
+/// proxy, no redirects or connection pooling. `timeout` is the optional global
+/// per-request ceiling.
+pub fn build_agent(timeout: Option<Duration>) -> Agent {
+    Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_idle_connections(0)
+        .user_agent("")
+        .accept("")
+        .tls_config(tls_config())
+        .timeout_global(timeout)
+        .build()
+        .into()
+}
+
+/// Streamable HTTP client peer (`http:` and `https:`).
 pub struct HttpPeer {
     url: String,
     headers: Vec<(String, String)>,
@@ -556,15 +614,7 @@ pub struct HttpPeer {
 
 impl HttpPeer {
     pub fn new(config: &HttpTransportConfig) -> Self {
-        let agent: Agent = Agent::config_builder()
-            .proxy(None)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(0)
-            .user_agent("")
-            .accept("")
-            .build()
-            .into();
+        let agent = build_agent(None);
         Self {
             url: config.url.clone(),
             headers: config.headers.clone(),
@@ -693,6 +743,417 @@ impl HttpPeer {
     }
 }
 
+/// Resolves a legacy-SSE `endpoint` event payload against the SSE base URL:
+/// absolute `http:`/`https:` URLs pass through, protocol-relative and
+/// absolute-path values suspend onto the base scheme/authority, and other
+/// relative values resolve against the base path's directory.
+pub fn resolve_endpoint_url(base_url: &str, endpoint: &str) -> Option<String> {
+    let endpoint = endpoint.trim();
+    if endpoint.is_empty() {
+        return None;
+    }
+    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        return Some(endpoint.to_string());
+    }
+    let uri = base_url.parse::<ureq::http::Uri>().ok()?;
+    let scheme = uri.scheme_str()?;
+    let authority = uri.authority()?.to_string();
+    if let Some(rest) = endpoint.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    if let Some(path) = endpoint.strip_prefix('/') {
+        return Some(format!("{scheme}://{authority}/{path}"));
+    }
+    let path = uri.path();
+    let directory = match path.rfind('/') {
+        Some(index) => &path[..=index],
+        None => "/",
+    };
+    Some(format!("{scheme}://{authority}{directory}{endpoint}"))
+}
+
+/// Sink for server-initiated messages arriving on the SSE stream: anything
+/// that is not a reply matched to a pending caller.
+pub type SseSink = Arc<dyn Fn(Value) + Send + Sync>;
+
+type SsePendingSlot = Arc<(Mutex<Option<Value>>, std::sync::Condvar)>;
+
+/// Legacy MCP SSE upstream peer. A background reader thread holds the
+/// `GET <base_url>` event stream open; the server's `endpoint` event names
+/// the POST target and JSON-RPC replies/notifications arrive as `message`
+/// events. Sends wait for the endpoint, POST, return a direct JSON-RPC body
+/// when the POST answers inline, and otherwise wait for the matching `id` on
+/// the stream. Unmatched messages go to the registered sink.
+pub struct SsePeer {
+    base_url: String,
+    headers: Vec<(String, String)>,
+    agent: Agent,
+    endpoint: Arc<(Mutex<Option<String>>, std::sync::Condvar)>,
+    pending: Arc<Mutex<HashMap<IdKey, SsePendingSlot>>>,
+    sink: Arc<Mutex<Option<SseSink>>>,
+    protocol_version: Mutex<Option<String>>,
+    closed: AtomicBool,
+}
+
+fn sse_request_id_key(message: &Value) -> Option<IdKey> {
+    message.get("method")?;
+    message.get("id").and_then(id_key)
+}
+
+impl SsePeer {
+    pub fn new(config: &SseTransportConfig) -> Arc<Self> {
+        let peer = Arc::new(Self {
+            base_url: config.url.clone(),
+            headers: config.headers.clone(),
+            agent: build_agent(None),
+            endpoint: Arc::new((Mutex::new(None), std::sync::Condvar::new())),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            sink: Arc::new(Mutex::new(None)),
+            protocol_version: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        });
+        let reader_peer = Arc::clone(&peer);
+        std::thread::spawn(move || reader_peer.run_reader());
+        peer
+    }
+
+    pub fn set_sink(&self, sink: SseSink) {
+        let mut guard = self
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(sink);
+    }
+
+    pub fn set_protocol_version(&self, version: String) {
+        let mut guard = self
+            .protocol_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(version);
+    }
+
+    pub fn close(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.endpoint.1.notify_all();
+        let slots: Vec<SsePendingSlot> = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            slot.1.notify_all();
+        }
+    }
+
+    fn wait_for_endpoint(&self, timeout: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + timeout;
+        let (lock, cv) = &*self.endpoint;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err("MCP SSE transport is closed".to_string());
+            }
+            if let Some(url) = guard.as_ref() {
+                return Ok(url.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err("Timed out waiting for MCP SSE endpoint".to_string());
+            }
+            let (next_guard, _) = cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|error| error.into_inner());
+            guard = next_guard;
+        }
+    }
+
+    fn unregister(&self, key: Option<&IdKey>, slot: Option<&SsePendingSlot>) {
+        let (Some(key), Some(slot)) = (key, slot) else {
+            return;
+        };
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, slot))
+        {
+            pending.remove(key);
+        }
+    }
+
+    fn wait_for_response(&self, slot: &SsePendingSlot, timeout: Duration) -> Option<Value> {
+        let deadline = Instant::now() + timeout;
+        let (lock, cv) = &**slot;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while guard.is_none() {
+            if self.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next_guard, _) = cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|error| error.into_inner());
+            guard = next_guard;
+        }
+        guard.take()
+    }
+
+    fn post_to_endpoint(
+        &self,
+        endpoint: &str,
+        message: &Value,
+        timeout: Duration,
+    ) -> Result<(u16, String, String), String> {
+        let body = serde_json::to_string(message).map_err(|error| error.to_string())?;
+        let mut request = self
+            .agent
+            .post(endpoint)
+            .config()
+            .timeout_global(Some(timeout))
+            .build();
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        request = request
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
+        if let Some(version) = self
+            .protocol_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            request = request.header("mcp-protocol-version", version);
+        }
+        let mut response = request
+            .send(body.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+            .unwrap_or_default();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| error.to_string())?;
+        Ok((status, content_type, text))
+    }
+
+    /// Sends one JSON-RPC message upstream (see the type docs for the exact
+    /// direct-body and stream-wait semantics).
+    pub fn post_json(&self, message: &Value, timeout: Duration) -> Result<Vec<Value>, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("MCP SSE transport is closed".to_string());
+        }
+        let endpoint = self.wait_for_endpoint(timeout)?;
+        let request_id = sse_request_id_key(message);
+        let slot: Option<SsePendingSlot> = request_id
+            .as_ref()
+            .map(|_| Arc::new((Mutex::new(None), std::sync::Condvar::new())));
+        if let (Some(key), Some(slot)) = (&request_id, &slot) {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key.clone(), Arc::clone(slot));
+        }
+
+        let (status, content_type, text) = match self.post_to_endpoint(&endpoint, message, timeout)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                self.unregister(request_id.as_ref(), slot.as_ref());
+                return Err(error);
+            }
+        };
+        if !(200..300).contains(&status) {
+            self.unregister(request_id.as_ref(), slot.as_ref());
+            return Err(format!("MCP SSE error: status {status}"));
+        }
+        if !text.trim().is_empty() {
+            self.unregister(request_id.as_ref(), slot.as_ref());
+            let messages = parse_messages(&content_type, &text)
+                .map_err(|error| format!("Invalid MCP SSE response body: {error:?}"))?;
+            return Ok(messages.into_iter().map(|message| message.value).collect());
+        }
+        match (&request_id, &slot) {
+            (Some(_), Some(slot)) => {
+                let response = self.wait_for_response(slot, timeout);
+                self.unregister(request_id.as_ref(), Some(slot));
+                match response {
+                    Some(value) => Ok(vec![value]),
+                    None => {
+                        if self.closed.load(Ordering::Acquire) {
+                            Err("MCP SSE transport is closed".to_string())
+                        } else {
+                            Err("MCP SSE request timed out".to_string())
+                        }
+                    }
+                }
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Fire-and-forget send for notifications and replies to server-initiated
+    /// requests; identical wire behavior to `post_json`.
+    pub fn send_message(&self, message: &Value, timeout: Duration) -> Result<Vec<Value>, String> {
+        self.post_json(message, timeout)
+    }
+
+    fn route_message(&self, message: Value) {
+        if message.get("method").is_none()
+            && let Some(key) = message.get("id").and_then(id_key)
+        {
+            let slot = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&key);
+            if let Some(slot) = slot {
+                let (lock, cv) = &*slot;
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard = Some(message);
+                cv.notify_all();
+                return;
+            }
+        }
+        let sink = self
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(sink) = sink {
+            sink(message);
+        }
+    }
+
+    fn dispatch_event(&self, event: &str, data: &str, has_data: bool) {
+        if event == "endpoint" {
+            if has_data && let Some(url) = resolve_endpoint_url(&self.base_url, data) {
+                let (lock, cv) = &*self.endpoint;
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard = Some(url);
+                cv.notify_all();
+            }
+            return;
+        }
+        if event == "message" || event.is_empty() {
+            if !has_data || data.trim().is_empty() {
+                return;
+            }
+            if let Ok(messages) = parse_messages("application/json", data) {
+                for message in messages {
+                    self.route_message(message.value);
+                }
+            }
+        }
+    }
+
+    fn read_events<R: BufRead>(&self, reader: &mut R) {
+        let mut event = String::new();
+        let mut data = String::new();
+        let mut has_data = false;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+            let text = line.trim_end_matches(['\r', '\n']);
+            if text.is_empty() {
+                self.dispatch_event(&event, &data, has_data);
+                event.clear();
+                data.clear();
+                has_data = false;
+            } else if let Some(value) = text.strip_prefix("event:") {
+                event = value.strip_prefix(' ').unwrap_or(value).trim().to_string();
+            } else if let Some(value) = text.strip_prefix("data:") {
+                if has_data {
+                    data.push('\n');
+                }
+                data.push_str(value.strip_prefix(' ').unwrap_or(value));
+                has_data = true;
+            }
+            // Comment (`:`) and unknown-field lines are ignored, per SSE.
+        }
+        // A trailing event without its blank-line separator still dispatches.
+        self.dispatch_event(&event, &data, has_data);
+    }
+
+    fn connect_and_read(&self) -> Result<(), String> {
+        let mut request = self
+            .agent
+            .get(&self.base_url)
+            .config()
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        request = request.header("Accept", "text/event-stream");
+        if let Some(version) = self
+            .protocol_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            request = request.header("mcp-protocol-version", version);
+        }
+        let response = request.call().map_err(|error| error.to_string())?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("MCP SSE error: status {status}"));
+        }
+        let reader = response.into_body().into_reader();
+        let mut buffered = BufReader::new(reader);
+        self.read_events(&mut buffered);
+        Ok(())
+    }
+
+    fn run_reader(self: &Arc<Self>) {
+        while !self.closed.load(Ordering::Acquire) {
+            let _ = self.connect_and_read();
+            // A dropped stream invalidates the announced endpoint; a fresh
+            // `endpoint` event on reconnect replaces it.
+            let (lock, cv) = &*self.endpoint;
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = None;
+            cv.notify_all();
+            drop(guard);
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +1207,42 @@ mod tests {
             env.iter()
                 .any(|(k, v)| k == "EXPLICIT_ONLY_KEY" && v == "present")
         );
+    }
+
+    #[test]
+    fn resolves_sse_endpoint_urls() {
+        let base = "http://127.0.0.1:8123/sse";
+        assert_eq!(
+            resolve_endpoint_url(base, "/messages?sessionId=123").as_deref(),
+            Some("http://127.0.0.1:8123/messages?sessionId=123")
+        );
+        assert_eq!(
+            resolve_endpoint_url(base, "https://elsewhere.test/post").as_deref(),
+            Some("https://elsewhere.test/post")
+        );
+        assert_eq!(
+            resolve_endpoint_url(base, "//other.test/post").as_deref(),
+            Some("http://other.test/post")
+        );
+        assert_eq!(
+            resolve_endpoint_url("https://example.com/a/b/sse", "messages").as_deref(),
+            Some("https://example.com/a/b/messages")
+        );
+        assert_eq!(
+            resolve_endpoint_url("https://example.com/a/b/sse?x=1", " messages ").as_deref(),
+            Some("https://example.com/a/b/messages")
+        );
+        assert_eq!(resolve_endpoint_url(base, "  "), None);
+        assert_eq!(resolve_endpoint_url("not a url", "/messages"), None);
+    }
+
+    #[test]
+    fn parses_extra_root_certificates_from_pem() {
+        // Test CA certificate, generated for this suite.
+        let pem: &[u8] = b"junk before\n-----BEGIN CERTIFICATE-----\nMIIDBjCCAe6gAwIBAgIUW6288tzjxCjiUyYTyzOe4b1Ld1IwDQYJKoZIhvcNAQEL\nBQAwGzEZMBcGA1UEAwwQUG9yYWNvZGUgVGVzdCBDQTAeFw0yNjEyMDkxOTM1NTha\nFw0zNjEyMDYxOTM1NThaMBsxGTAXBgNVBAMMEFBvcmFjb2RlIFRlc3QgQ0EwggEi\nMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDcgeOcSiALq8f+NgQd8kUywQdR\nAROSCCXb8cBz5TNO6Ct+/gtVNEYSZ7qtnoWSGnyANyTZHiyyPAdjAReUN14bFNMD\nl+lLsGQ31IaBzH1MhVQqRIofS0Nnj8kMWUHjKsXj5jHJq0zbdefUovOUPD5/34iW\n0UxLucT1IFCPJmGm5z+dPHhfwOgt9EMjYAu3RoKih03RX0h926tYHEzXPVDob+wH\neTVDL1EqNkf+qfk2jkxTb0nTGXJdGBn/vzch1x3SzCcCPgsvXs1h/L7nqzQciBQC\no4YdJtv00x9EM77DAm12Kck3swRiQN9z8/S5TI+XyKZYF0bMI6DKA3qmKTeZAgMB\nAAGjQjBAMB0GA1UdDgQWBBRAbbalSmD/heW/tdZeb49stzwdXjAPBgNVHRMBAf8E\nBTADAQH/MA4GA1UdDwEB/wQEAwIBBjANBgkqhkiG9w0BAQsFAAOCAQEALyMJfzlj\nTen7GGd5OgKZvRt/JbBNBkwuDPfx4KMDgNhnBy+ghELIy5jP1rV377WmEe31eeYY\nkUh/yrbib7ZBXjjQYForPiWhs1ktGEb4Fsng/MzHLW03WOkzw0eZlSUx8XqlqAZa\no3paLqhMM7tcOaQdzzacrNmdfofQmOEZ94mwllbGCh2jwoGOTE55ZCX9sbeYMJGv\ni6UvIVxyBQsCnMTfMlCX+0Uy4do1smAR91WSnJGz/XwCaj2VHagHwiagADufRwIE\nzzeej8ZctNqN+t/Rc8tARifwoD/z7kW50A1kp1yQA3OkHaK72X0jRKMRpQ+herXJ\nlwRIcqUNt53UCg==\n-----END CERTIFICATE-----\n";
+        let certs = extra_root_certificates_from_pem(pem);
+        assert_eq!(certs.len(), 1);
+        assert!(extra_root_certificates_from_pem(b"no pem here").is_empty());
+        assert!(extra_root_certificates_from_pem(b"").is_empty());
     }
 }

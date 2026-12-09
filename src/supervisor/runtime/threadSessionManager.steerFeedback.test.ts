@@ -3,7 +3,7 @@ import type { RuntimeEvent } from "@/shared/contracts";
 import type { StructuredSessionHandle } from "../agents/base";
 import { createFollowUpQueueHarness } from "./threadSessionManager.followUpQueueTestHarness";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 type Harness = ReturnType<typeof createFollowUpQueueHarness>;
 

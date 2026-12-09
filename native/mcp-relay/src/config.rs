@@ -2,13 +2,14 @@
 //! `src/supervisor/mcp/mcpToolFilterConfig.ts` and `mcpStdioWorker.ts`.
 //!
 //! Supported envelopes:
-//! - `PORACODE_MCP_HTTP_RELAY_CONFIG`: plain-`http:` host endpoint relay
+//! - `PORACODE_MCP_HTTP_RELAY_CONFIG`: streamable-HTTP host endpoint relay
+//!   (`http:` and `https:` URLs)
 //! - `PORACODE_MCP_STDIO_CONFIG`: execution-only stdio `cwd`/`env` wrapper
 //! - `PORACODE_MCP_FILTER_CONFIG_V3` / `V2` / `V1` / `PORACODE_MCP_FILTER_CONFIG`:
 //!   protocol-preserving schema proxy (`schemaOnly: true`), schema depth
-//!   limiting (`maxSchemaDepth`), and tool-filtering proxy (`stdio` or
-//!   plain-`http:` upstream), including `isolateConnectionFailures: true`.
-//!   `https:` and `sse` stay on the JavaScript fallback and fail closed here.
+//!   limiting (`maxSchemaDepth`), and tool-filtering proxy (`stdio`, streamable
+//!   HTTP `http:`/`https:`, or legacy `sse` upstream), including
+//!   `isolateConnectionFailures: true`.
 
 use base64::Engine;
 use serde_json::Value;
@@ -91,10 +92,20 @@ pub struct HttpTransportConfig {
     pub headers: Vec<(String, String)>,
 }
 
+/// Legacy MCP SSE upstream: the client `GET`s `url` for the `text/event-stream`
+/// (the server announces its `endpoint` event with the POST target) and every
+/// JSON-RPC message is `POST`ed there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseTransportConfig {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamTransportConfig {
     Stdio(StdioTransportConfig),
     Http(HttpTransportConfig),
+    Sse(SseTransportConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,13 +145,16 @@ fn decode_json_object(encoded: &str) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
-/// `new URL(url).protocol === "http:"` with an authority, the only HTTP shape
-/// the native helper serves (TLS stays on Node).
-pub fn is_plain_http_url(url: &str) -> bool {
+/// `new URL(url).protocol` is `"http:"` or `"https:"` with a non-empty
+/// authority — the only HTTP(S) shapes the native helper serves.
+pub fn is_http_or_https_url(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return false;
     };
-    uri.scheme_str() == Some("http") && uri.authority().is_some()
+    matches!(uri.scheme_str(), Some("http" | "https"))
+        && uri
+            .authority()
+            .is_some_and(|authority| !authority.as_str().is_empty())
 }
 
 /// Every map value must be a string — the JS helpers reject non-string header
@@ -207,20 +221,27 @@ fn parse_upstream_transport(value: Option<&Value>) -> Option<UpstreamTransportCo
     let transport = value?.as_object()?;
     match transport.get("type").and_then(Value::as_str)? {
         "stdio" => parse_stdio_transport(transport).map(UpstreamTransportConfig::Stdio),
-        "http" => {
+        "http" | "sse" => {
             let url = transport
                 .get("url")
                 .and_then(Value::as_str)
-                .filter(|url| is_plain_http_url(url))?
+                .filter(|url| is_http_or_https_url(url))?
                 .to_string();
             let headers = match transport.get("headers") {
                 None | Some(Value::Null) => Vec::new(),
                 other => parse_string_map(other)?,
             };
-            Some(UpstreamTransportConfig::Http(HttpTransportConfig {
-                url,
-                headers,
-            }))
+            if transport.get("type").and_then(Value::as_str) == Some("sse") {
+                Some(UpstreamTransportConfig::Sse(SseTransportConfig {
+                    url,
+                    headers,
+                }))
+            } else {
+                Some(UpstreamTransportConfig::Http(HttpTransportConfig {
+                    url,
+                    headers,
+                }))
+            }
         }
         _ => None,
     }
@@ -242,7 +263,7 @@ pub fn parse_relay_config(encoded: Option<&str>) -> Result<RelayConfig, ConfigEr
     let url = object
         .get("url")
         .and_then(Value::as_str)
-        .filter(|url| is_plain_http_url(url))
+        .filter(|url| is_http_or_https_url(url))
         .map(str::to_string);
     let headers = parse_string_map(object.get("headers")).ok_or(ConfigError::Unsupported)?;
     let timeout = parse_positive_timeout_ms(object.get("timeoutMs"));
@@ -468,7 +489,7 @@ mod tests {
         for json in [
             r#"{"version":2,"url":"http://h/","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
             r#"{"version":"1","url":"http://h/","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
-            r#"{"version":1,"url":"https://h/","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
+            r#"{"version":1,"url":"https:///no-authority","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
             r#"{"version":1,"url":"ftp://h/","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
             r#"{"version":1,"url":"not a url","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
             r#"{"version":1}"#,
@@ -604,13 +625,62 @@ mod tests {
             Err(ConfigError::InvalidSchemaOnly)
         );
 
-        // https upstream fails closed natively.
+        // https upstreams are accepted natively (TLS via rustls).
         let https_filter = encode(
             r#"{"disabledTools":["x"],"server":{"name":"s","timeoutMs":1000,"transport":{"type":"http","url":"https://example.com/mcp","headers":{}}}}"#,
         );
+        let parsed_https = parse_filter_config(None, None, None, Some(&https_filter)).unwrap();
         assert_eq!(
-            parse_filter_config(None, None, None, Some(&https_filter)),
-            Err(ConfigError::UnsupportedFilter)
+            parsed_https.transport,
+            UpstreamTransportConfig::Http(HttpTransportConfig {
+                url: "https://example.com/mcp".to_string(),
+                headers: Vec::new(),
+            })
         );
+
+        // Legacy SSE upstreams are accepted natively over http and https.
+        for url in ["http://127.0.0.1:8123/sse", "https://example.com/sse"] {
+            let sse_filter = encode(&format!(
+                r#"{{"disabledTools":[],"server":{{"name":"s","timeoutMs":1000,"transport":{{"type":"sse","url":"{url}","headers":{{"x-a":"b"}}}}}}}}"#
+            ));
+            let parsed_sse = parse_filter_config(None, None, None, Some(&sse_filter)).unwrap();
+            assert_eq!(
+                parsed_sse.transport,
+                UpstreamTransportConfig::Sse(SseTransportConfig {
+                    url: url.to_string(),
+                    headers: vec![("x-a".to_string(), "b".to_string())],
+                })
+            );
+        }
+
+        // Unsupported upstream schemes and missing authorities fail closed.
+        for transport in [
+            r#"{"type":"sse","url":"ftp://example.com/sse","headers":{}}"#,
+            r#"{"type":"http","url":"https:///mcp","headers":{}}"#,
+            r#"{"type":"websocket","url":"http://127.0.0.1:8123/mcp","headers":{}}"#,
+        ] {
+            let bad = encode(&format!(
+                r#"{{"disabledTools":[],"server":{{"name":"s","timeoutMs":1000,"transport":{transport}}}}}"#
+            ));
+            assert_eq!(
+                parse_filter_config(None, None, None, Some(&bad)),
+                Err(ConfigError::UnsupportedFilter),
+                "expected rejection: {transport}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_https_relay_config() {
+        let config = parse_relay_config(Some(&encode(
+            r#"{"version":1,"url":"https://example.com/mcp","headers":{},"timeoutMs":5000,"disabledTools":[]}"#,
+        )))
+        .unwrap();
+        assert_eq!(config.url, "https://example.com/mcp");
+        assert!(is_http_or_https_url("https://example.com/mcp"));
+        assert!(is_http_or_https_url("http://127.0.0.1:8123/mcp"));
+        assert!(!is_http_or_https_url("https:///mcp"));
+        assert!(!is_http_or_https_url("ftp://example.com/mcp"));
+        assert!(!is_http_or_https_url("/relative/path"));
     }
 }

@@ -41,7 +41,7 @@ export interface ThreadSessionManagerOptions {
   settingsPath: string;
   readDisableCliHookPlugin(): boolean;
   adapters: Map<AgentKind, AgentAdapter>;
-  /** Platform PTY owner; absent uses the existing direct node-pty route. */
+  /** Platform PTY owner; absent uses the execd PTY bridge route. */
   createPty?: TerminalPtyFactory;
   resolveWindowsShell(runtime?: "preferred" | "powershell"): WindowsShellPreference;
   /** Live host diagnostics for the exact execution location; unavailable is distinct from empty. */

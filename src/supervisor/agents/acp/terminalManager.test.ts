@@ -14,12 +14,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { spawn as spawnPty } from "node-pty";
+import { spawnExecdPty as spawnPty } from "../../pty/execdPtySpawn";
 import { AcpTerminalManager } from "./terminalManager";
 
 // Reproduce the host's exhausted PTY pool without consuming any real PTYs.
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<typeof import("node-pty").spawn>(() => {
+vi.mock("../../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<typeof import("../../pty/execdPtySpawn").spawnExecdPty>(() => {
     throw new Error("posix_spawnp failed.");
   }),
 }));

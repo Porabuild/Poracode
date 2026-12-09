@@ -17,7 +17,7 @@ after(() => {
 
 void test("portable members pass", () => {
   assert.deepEqual(
-    windowsMemberProblems("native-overlay/node-pty/win32-x64/conpty/OpenConsole.exe"),
+    windowsMemberProblems("native-overlay/better-sqlite3/win32-x64/better_sqlite3.node"),
     [],
   );
   assert.deepEqual(windowsMemberProblems("lib/console.cjs"), [], "console.cjs is not CON");

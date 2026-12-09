@@ -1,7 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { IPty } from "node-pty";
+import type { IPty } from "../../pty/managedPty";
 import { managedPtyCustody } from "../../pty/managedPty";
-import { disposeNodePtyAfterExit, terminateNodePty } from "../../pty/nodePtyTeardown";
 import type { SessionRuntime, ShellSessionRuntime } from "../sessionTypes";
 
 /**
@@ -31,7 +30,6 @@ export class PtyLifecycle {
 
   resolveExit(session: SessionRuntime | ShellSessionRuntime): void {
     this.finishExitTracking(session);
-    disposeNodePtyAfterExit(session.pty);
   }
 
   private finishExitTracking(session: SessionRuntime | ShellSessionRuntime): void {
@@ -43,10 +41,10 @@ export class PtyLifecycle {
   }
 
   /**
-   * Resize only while the tracked PTY is live. node-pty can report process
-   * exit just before its JS exit callback runs, so the native resize itself
-   * remains a race. Suppress only the two exact node-pty lifecycle errors at
-   * this typed boundary; every other resize failure still propagates.
+   * Resize only while the tracked PTY is live. The executor can report
+   * process exit just before its JS exit callback runs, so the native
+   * resize itself remains a race. Suppress only the two exact lifecycle
+   * errors at this typed boundary; every other resize failure propagates.
    */
   resize(session: SessionRuntime | ShellSessionRuntime, cols: number, rows: number): void {
     if (session.ptyExited || session.ignoreExit) return;
@@ -123,16 +121,20 @@ export class PtyLifecycle {
     if (ptyExited) {
       return;
     }
-    if (process.platform === "win32") {
-      terminateNodePty(pty);
-      return;
-    }
     try {
       process.kill(pty.pid, 0);
     } catch {
       return;
     }
-    terminateNodePty(pty);
+    try {
+      pty.kill();
+    } catch {
+      try {
+        process.kill(pty.pid);
+      } catch {
+        // The process exited between the liveness probe and the kill.
+      }
+    }
   }
 }
 

@@ -98,7 +98,12 @@ impl RetainedOutput {
 
     /// Contiguous append at the stream end. Never evicts: continuity is
     /// absolute because bytes survive until the host acknowledges them.
-    pub(super) fn append(&mut self, from: u64, bytes: &[u8], budget: &mut RetentionBudget) -> Result<(), ()> {
+    pub(super) fn append(
+        &mut self,
+        from: u64,
+        bytes: &[u8],
+        budget: &mut RetentionBudget,
+    ) -> Result<(), ()> {
         if from != self.to {
             return Err(());
         }

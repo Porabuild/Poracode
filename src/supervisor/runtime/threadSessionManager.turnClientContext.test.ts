@@ -16,7 +16,7 @@ import type { SessionRuntime } from "./sessionTypes";
 import { createFollowUpQueueHarness as createHarness } from "./threadSessionManager.followUpQueueTestHarness";
 import { ThreadSessionManager } from "./threadSessionManager";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 function tabContext(tabId: number, title: string): TurnClientContext {
   return { browserFocus: { activeTab: { tabId, title, url: `https://example.test/${tabId}` } } };

@@ -75,30 +75,20 @@ void test("crossTargetsForHost stages the other macOS arch and never the host's 
 });
 
 void test("a required target must be covered by every staged native module (V6 D.2)", () => {
-  // The D.2 regression: node-pty staged a target but better-sqlite3 did not.
   assert.deepEqual(
     missingRequiredTargets(["linux-arm64"], {
-      "node-pty": ["linux-x64", "linux-arm64"],
       "better-sqlite3": ["linux-x64"],
     }),
     ["better-sqlite3/linux-arm64"],
   );
   assert.deepEqual(
-    missingRequiredTargets(["linux-arm64", "linuxmusl-x64"], {
-      "node-pty": ["linux-arm64"],
-      "better-sqlite3": ["linux-arm64", "linuxmusl-x64"],
-    }),
-    ["node-pty/linuxmusl-x64"],
-  );
-  assert.deepEqual(
     missingRequiredTargets(["linux-arm64"], {
-      "node-pty": ["linux-arm64"],
       "better-sqlite3": ["linux-arm64"],
     }),
     [],
   );
   // Targets nobody required may stay unstaged (the warn+skip contract).
-  assert.deepEqual(missingRequiredTargets([], { "node-pty": [], "better-sqlite3": [] }), []);
+  assert.deepEqual(missingRequiredTargets([], { "better-sqlite3": [] }), []);
 });
 
 void test("stageBetterSqlite3 stages the host binding plus every present cross prebuild", () => {

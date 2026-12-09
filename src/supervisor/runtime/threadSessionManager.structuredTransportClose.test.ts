@@ -11,8 +11,8 @@ import type {
 } from "../agents/base";
 import type { SessionRuntime } from "./sessionTypes";
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => unknown>(() => ({
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => unknown>(() => ({
     pid: 123,
     kill: vi.fn<() => void>(),
     onData: vi.fn<() => void>(),

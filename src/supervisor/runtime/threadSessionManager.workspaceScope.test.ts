@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import type { StartThreadRuntimeInput } from "./workspaceScope";
 import { SpawnPipeline, type SpawnPipelineContext } from "./threadSession/spawnPipeline";
-import { spawn } from "node-pty";
+import { spawnExecdPty as spawn } from "../pty/execdPtySpawn";
 import { STRUCTURED_INTERRUPT_FORCE_STOP_MS } from "./threadSession/userInterrupt";
 import {
   primeProjectShellEnv,
@@ -14,8 +14,8 @@ import {
 } from "../agents/base";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => never>(() => {
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => never>(() => {
     throw new Error("Unexpected PTY spawn");
   }),
 }));

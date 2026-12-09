@@ -64,7 +64,6 @@ const RUNTIME_DEPS = [
   "json5",
   "jsonc-parser",
   "minimatch",
-  "node-pty",
   "proper-lockfile",
   "qrcode",
   "sharp",
@@ -476,7 +475,7 @@ async function main() {
     }
 
     pruneStageBinaries(stageRoot);
-    // SQLite and node-pty ship N-API prebuilds; afterPack keeps the target architecture.
+    // SQLite ships N-API prebuilds; afterPack keeps the target architecture.
     const targetArches = arch ? [arch] : DEFAULT_TARGET_ARCHES[platform];
     await preparePackagedDeviceHub(stageRoot, { platform, arches: targetArches });
 
@@ -616,11 +615,6 @@ export function buildElectronBuilderConfig(
   const execdResources = includeExecd
     ? '\n  - from: resources/execd\n    to: execd\n    filter:\n      - "**/*"'
     : "";
-  // The broker is a real child entry. Its captured CJS chunks must be readable
-  // by both the desktop and desktop-CLI Node children outside app.asar.
-  const ptyBrokerUnpack = includePtyOwner
-    ? "\n  - dist/main/**/*.cjs\n  - dist/cli-runtime/lib/**/*.cjs"
-    : "";
   const desktopCliUnpack = includeDesktopCli
     ? [
         "claudeSdkProbeWorker.mjs",
@@ -674,8 +668,8 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   # Native modules load their compiled binaries; compiler inputs and link/debug
   # outputs are only needed while building the stage.
   - "!node_modules/better-sqlite3/{src,deps}/**/*"
-  - "!node_modules/{better-sqlite3,node-pty}/build/**/obj/**/*"
-  - "!node_modules/{better-sqlite3,node-pty}/build/**/*.{iobj,ipdb,lib,pdb,exp}"
+  - "!node_modules/better-sqlite3/build/**/obj/**/*"
+  - "!node_modules/better-sqlite3/build/**/*.{iobj,ipdb,lib,pdb,exp}"
 
 extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}
   - from: resources/third-party
@@ -736,7 +730,6 @@ toolsets:
 
 asar: true
 asarUnpack:
-  - node_modules/node-pty/**/*
   - node_modules/better-sqlite3/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
@@ -746,7 +739,7 @@ asarUnpack:
   - dist/main/remoteHttpBridge.cjs
   # Same rule for the SSH environment utility: main forks this file path.
   - dist/main/sshEnvironmentWorker.cjs
-  - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}${ptyBrokerUnpack}
+  - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
 
 afterPack: build/after-pack.cjs
 

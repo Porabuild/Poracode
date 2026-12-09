@@ -2644,16 +2644,16 @@ describe("ACP client protocol helpers", () => {
       disabledTools: ["delete_project"],
       transport: {
         type: "stdio" as const,
-        command: "/app/node",
-        args: ["/helpers/mcp-relay.mjs"],
+        command: "/helpers/poracode-mcp-relay",
+        args: [],
         env: { PORACODE_MCP_HTTP_RELAY_CONFIG: "relay-envelope" },
       },
       directTransport: route,
     };
     const relayEntry = {
       name: "sentry",
-      command: "/app/node",
-      args: ["/helpers/mcp-relay.mjs"],
+      command: "/helpers/poracode-mcp-relay",
+      args: [],
       env: [{ name: "PORACODE_MCP_HTTP_RELAY_CONFIG", value: "relay-envelope" }],
     };
     const directEntry = {

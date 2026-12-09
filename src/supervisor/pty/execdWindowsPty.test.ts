@@ -25,6 +25,7 @@ import {
   EXECD_INPUT_FRAME_BYTES,
   EXECD_INPUT_MAX_BYTES,
   EXECD_SERVICE_PROTOCOL_VERSION,
+  EXECD_SERVICE_HELPER_VERSION,
   execdRequestSchema,
   type ExecdAuthority,
   type ExecdServiceReply,
@@ -54,12 +55,12 @@ const capabilities = ["windows-conpty-v2","executor-inventory-v2","epoch-barrier
 let highest = mode.highest || 0, owner = mode.owner || null, witness = mode.witness || 0;
 let offered, active, last, items=[], provision, root, instance, socket, server, incarnation=0;
 const executions=new Map();
-const base = () => ({v:4,rootId:root});
+const base = () => ({v:${EXECD_SERVICE_PROTOCOL_VERSION},rootId:root});
 const boot = () => ({pid:process.pid,creationTicks:"132741234567890001",bootId,
   highestAcceptedEpoch:highest,highestAdmittedOperationSeq:witness,capabilities:mode.capabilities || capabilities});
 const send = (value, done) => socket?.write(JSON.stringify({...base(),...value}) + "\n", done);
 const bootstrap = (value, done) => process.stdout.write(JSON.stringify({...base(),...value}) + "\n", done);
-const ready = () => bootstrap({type:"service-ready",executorVersion:mode.version || "0.4.0",protocolVersion:4,
+const ready = () => bootstrap({type:"service-ready",executorVersion:mode.version || "${EXECD_SERVICE_HELPER_VERSION}",protocolVersion:${EXECD_SERVICE_PROTOCOL_VERSION},
   platform:"win32",arch:process.arch,executorInstanceId:instance,executorStoreId:store,...boot(),
   ...(mode.foreignReady ? {rootId:crypto.randomUUID()} : {})});
 const identity = (f) => ({operationId:f.operationId,operationSeq:f.operationSeq,
@@ -89,7 +90,7 @@ function connection(client) {
     for (const row of items) if (row.state==="running") { row.state="orphaned"; row.remainingLeaseMs=30000; }
   });
   const challenge=JSON.stringify({type:"server-challenge",executorInstanceId:instance,executorStoreId:store,
-    executorVersion:mode.version || "0.4.0",pipeEndpoint:provision.pipeEndpoint,protocolVersion:4,
+    executorVersion:mode.version || "${EXECD_SERVICE_HELPER_VERSION}",pipeEndpoint:provision.pipeEndpoint,protocolVersion:${EXECD_SERVICE_PROTOCOL_VERSION},
     serverNonce:crypto.randomBytes(24).toString("hex"),...boot()});
   client.write(challenge+"\n");
   let authenticated=false;
@@ -100,7 +101,7 @@ function connection(client) {
         f.authorityInstanceId,String(f.incarnation),f.clientNonce].flatMap(x=>[Buffer.from(x),Buffer.from([0])]));
       const key=Buffer.from(provision.controlKey,"hex");
       const proof=crypto.createHmac("sha256",key).update(transcript).digest("hex");
-      if (f.type!=="connect" || f.protocolVersion!==4 || !/^[0-9a-f]{48}$/.test(f.clientNonce) ||
+      if (f.type!=="connect" || f.protocolVersion!==${EXECD_SERVICE_PROTOCOL_VERSION} || !/^[0-9a-f]{48}$/.test(f.clientNonce) ||
         f.clientProof!==proof || f.rootId!==root || f.executorInstanceId!==instance ||
         f.rootEpoch<highest || (f.rootEpoch===highest && owner && f.authorityInstanceId!==owner) || f.incarnation<=incarnation) {
         client.end(JSON.stringify({type:"connect-reject",reason:"authentication",detail:"Connection rejected"})+"\n"); return;
@@ -203,7 +204,7 @@ if (serve !== "--serve" || !stateDir) process.exit(4);
 readline.createInterface({input:process.stdin}).once("line", (line) => {
 provision=JSON.parse(line); root=provision.rootId; instance=provision.executorInstanceId;
 const storeMode=provision.storeMode;
-if (provision.protocolVersion!==4 || !["create","open"].includes(storeMode) ||
+if (provision.protocolVersion!==${EXECD_SERVICE_PROTOCOL_VERSION} || !["create","open"].includes(storeMode) ||
   provision.pipeEndpoint!=="\\\\.\\pipe\\poracode-execd-"+root+"-"+instance) process.exit(4);
 const storePath = path.join(stateDir,"custody.sqlite3");
 if (storeMode === "create") { fs.mkdirSync(stateDir,{recursive:true}); fs.writeFileSync(storePath,"fake-store",{flag:"wx"}); }
@@ -312,7 +313,7 @@ class FixtureExecutorService extends ExecdExecutorService {
         executorInstanceId: this.instanceId,
         pipeEndpoint: `\\\\.\\pipe\\poracode-execd-${selected.rootId}-${this.instanceId}`,
         controlKey: this.key,
-        protocolVersion: 4,
+        protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
         storeMode,
       },
       incarnation: 1,
@@ -427,7 +428,7 @@ async function waitForFrame(
 
 it("authenticates one service, then multiplexes independent executions and shuts down", async () => {
   const f = await opened();
-  expect(f.ready.executorVersion).toBe("0.4.0");
+  expect(f.ready.executorVersion).toBe(EXECD_SERVICE_HELPER_VERSION);
   expect(f.barrier.highestAdmittedOperationSeq).toBe(0);
   expect((await f.service.inventory(f.authority)).highestAcceptedEpoch).toBe(f.authority.rootEpoch);
   const first = launch(f, 1),
@@ -645,7 +646,7 @@ it("reconnects an orphan with a new incarnation and lease and continues input se
   expect(row).toMatchObject({ state: "orphaned", remainingLeaseMs: 30000 });
   await next.open(f.authority);
   const request: Extract<ExecdServiceRequest, { type: "readopt" }> = {
-    v: 4,
+    v: EXECD_SERVICE_PROTOCOL_VERSION,
     type: "readopt",
     ...f.authority,
     executorInstanceId: f.ready.executorInstanceId,
@@ -722,7 +723,7 @@ it("keeps other executions live when a re-adoption is rejected", async () => {
   await unrelated.ready;
   await expect(
     next.readopt({
-      v: 4,
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
       type: "readopt",
       ...f.authority,
       executorInstanceId: f.ready.executorInstanceId,

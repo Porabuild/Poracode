@@ -72,7 +72,7 @@ function setup() {
 }
 
 /**
- * Real Bash capture (node-pty `bash --noprofile --norc -i`, PS1 prompt
+ * Real Bash capture (PTY bridge `bash --noprofile --norc -i`, PS1 prompt
  * `native-fixture:fixture-repo audit-user$ `): the PTY started at 48 columns,
  * ran `printf '%s%s\n' native-e2e-pty- first`, was resized to 100, then ran
  * `printf '%s%s\n' native-e2e-pty- second`. The split lands where the

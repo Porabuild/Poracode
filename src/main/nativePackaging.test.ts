@@ -58,9 +58,6 @@ describe("native N-API packaging", () => {
     mkdirSync(sqlite, { recursive: true });
     for (const target of targets) {
       if (target !== missingTarget) writeFileSync(join(sqlite, `${target}.node`), target);
-      const pty = join(modules, "node-pty", "prebuilds", target);
-      mkdirSync(pty, { recursive: true });
-      writeFileSync(join(pty, target.startsWith("win32-") ? "conpty.node" : "pty.node"), target);
     }
     vi.stubEnv("PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER", "1");
     return sqlite;
@@ -76,16 +73,6 @@ describe("native N-API packaging", () => {
   it("rejects a missing target binary even when a foreign binary exists", async () => {
     prepare("win32", "win32-arm64");
     await expect(pack("win32", 3)).rejects.toThrow(/better-sqlite3 native binary missing/);
-  });
-
-  it.each(["win32-x64", "win32-arm64"])("requires the ConPTY binding for %s", async (target) => {
-    const sqlite = prepare("win32");
-    const pty = join(sqlite, "..", "..", "node-pty", "prebuilds", target);
-    rmSync(join(pty, "conpty.node"));
-    writeFileSync(join(pty, "pty.node"), "obsolete binding");
-    await expect(pack("win32", target.endsWith("arm64") ? 3 : 1)).rejects.toThrow(
-      /node-pty native binary missing/,
-    );
   });
 
   it.each(["Poracode", "Poracode Nightly"])(

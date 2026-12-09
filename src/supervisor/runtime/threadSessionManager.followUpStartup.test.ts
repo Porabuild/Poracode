@@ -10,7 +10,7 @@ import type {
 } from "../agents/base";
 import { ThreadSessionManager } from "./threadSessionManager";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {

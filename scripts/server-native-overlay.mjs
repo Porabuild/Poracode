@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /**
- * Apply the `prepare-server-native.mjs` overlay so node-pty loads without a C
- * toolchain (V6 D.2).
+ * Apply the `prepare-server-native.mjs` overlay (V6 D.2).
  *
  * This file is the single overlay implementation. It ships inside the server
  * tarball (`scripts/server-native-overlay.mjs`), the TypeScript reader
@@ -13,9 +11,6 @@ import { dirname, isAbsolute, join, normalize, sep } from "node:path";
  * tarball it verified. Do not create a second copy.
  *
  * Overlay format (.agents/docs/versioning.md):
- * - node-pty `node-pty/overlay.json` formatVersion 2 carries one staged target
- *   per machine shape; formatVersion 1 (single host-shaped target) still
- *   applies.
  * - better-sqlite3 `better-sqlite3/overlay.json` formatVersion 1 records the
  *   wrapper version and the staged binding for each target. Its binding is not
  *   copied (better-sqlite3 13 loads its own shipped prebuilds); the manifest
@@ -79,7 +74,7 @@ export function overlayTargets(overlay) {
       },
     ];
   }
-  throw new Error("node-pty overlay.json carries no staged targets.");
+  throw new Error("native overlay.json carries no staged targets.");
 }
 
 /**
@@ -91,29 +86,9 @@ export function selectOverlayTarget(targets, platform = runtimePlatformKey(), ar
   const match = targets.find((target) => target.platform === platform && target.arch === arch);
   if (match) return match;
   throw new Error(
-    `node-pty overlay has no staged prebuild for ${platform}-${arch} ` +
+    `native overlay has no staged prebuild for ${platform}-${arch} ` +
       `(available: ${targets.map((target) => target.dir).join(", ") || "none"}).`,
   );
-}
-
-/** Reject an overlay destination that would escape the install prefix. */
-function assertContainedRelativePath(path, what) {
-  if (typeof path !== "string" || path.length === 0 || isAbsolute(path)) {
-    throw new Error(`${what} must be a relative path inside the install prefix: ${String(path)}`);
-  }
-  const normalized = normalize(path);
-  if (normalized === ".." || normalized.startsWith(`..${sep}`)) {
-    throw new Error(`${what} escapes the install prefix: ${path}`);
-  }
-  return normalized;
-}
-
-export function readNodePtyOverlay(overlayRoot) {
-  const overlayPath = join(overlayRoot, "node-pty", "overlay.json");
-  if (!existsSync(overlayPath)) {
-    throw new Error(`node-pty overlay.json is missing at ${overlayPath}`);
-  }
-  return JSON.parse(readFileSync(overlayPath, "utf8"));
 }
 
 /**
@@ -149,18 +124,6 @@ export function validateOverlayWrapperVersions(options) {
   const dependencies = stagePackage.dependencies ?? {};
   const checked = [];
 
-  const nodePty = readNodePtyOverlay(overlayRoot);
-  if (typeof nodePty.version === "string" && nodePty.version.length > 0) {
-    const expected = dependencies["node-pty"];
-    if (typeof expected === "string" && expected !== nodePty.version) {
-      throw new Error(
-        `native overlay mismatch: staged node-pty ${nodePty.version} but package.json pins ` +
-          `${expected}. Rebuild the overlay with \`bun run prepare:server-native\`.`,
-      );
-    }
-    checked.push({ package: "node-pty", version: nodePty.version });
-  }
-
   const betterSqlite3 = readBetterSqlite3Overlay(overlayRoot);
   if (betterSqlite3 && typeof betterSqlite3.version === "string") {
     const expected = dependencies["better-sqlite3"];
@@ -177,16 +140,6 @@ export function validateOverlayWrapperVersions(options) {
   return { checked: true, packages: checked };
 }
 
-function copyVerifiedFile(source, destination, expectedSha256, what) {
-  const bytes = readFileSync(source);
-  const actual = createHash("sha256").update(bytes).digest("hex");
-  if (typeof expectedSha256 === "string" && actual !== expectedSha256) {
-    throw new Error(`native overlay hash mismatch for ${what} (${source})`);
-  }
-  mkdirSync(dirname(destination), { recursive: true });
-  copyFileSync(source, destination);
-}
-
 /**
  * The better-sqlite3 overlay is staged and version-validated, but its binding
  * is intentionally NOT copied into the install prefix. better-sqlite3 13 ships
@@ -199,18 +152,5 @@ function copyVerifiedFile(source, destination, expectedSha256, what) {
  */
 export function applyServerNativeOverlay(options) {
   validateOverlayWrapperVersions(options);
-  const overlay = readNodePtyOverlay(options.overlayRoot);
-  const target = selectOverlayTarget(overlayTargets(overlay));
-  const overlayTarget = assertContainedRelativePath(target.overlayTarget, "node-pty overlayTarget");
-  const stagedDir = join(options.overlayRoot, "node-pty", target.dir);
-  const dest = join(options.prefix, overlayTarget);
-  for (const [name, expected] of Object.entries(target.stagedSha256)) {
-    const safeName = assertContainedRelativePath(name, "node-pty staged file");
-    const source = join(stagedDir, safeName);
-    if (!existsSync(source)) {
-      throw new Error(`node-pty overlay file is missing: ${source}`);
-    }
-    copyVerifiedFile(source, join(dest, safeName), expected, name);
-  }
-  return { nodePtyTarget: dest, betterSqliteBinding: undefined };
+  return { betterSqliteBinding: undefined };
 }

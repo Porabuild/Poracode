@@ -381,7 +381,12 @@ describe("executor service v4 contracts", () => {
       execdManifestSchema.safeParse({ ...manifest, protocolVersion: 2, helperVersion: "0.2.0" })
         .success,
     ).toBe(false);
-    expect(execdManifestSchema.safeParse({ ...manifest, protocolVersion: 5 }).success).toBe(false);
+    expect(
+      execdManifestSchema.safeParse({
+        ...manifest,
+        protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION + 1,
+      }).success,
+    ).toBe(false);
   });
 
   it("refuses the pre-upgrade supervisor directive without provisioning before spawn", () => {

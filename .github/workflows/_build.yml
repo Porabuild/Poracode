@@ -185,11 +185,8 @@ jobs:
           # dist. The root postinstall's enforced Chromium download is therefore
           # dead weight here, and its flaky/partial extractions (which exit 0 yet
           # leave no usable binary) intermittently fail the build. Skip it; the
-          # other native deps (node-pty, better-sqlite3) are still verified.
+          # the other native dep (better-sqlite3) is still verified.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-
-      - name: Check native PTY lifecycle
-        run: node --test scripts/node-pty-lifecycle.test.mjs
 
       - name: Build app
         run: bun run build

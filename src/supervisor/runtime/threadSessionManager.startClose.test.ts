@@ -44,10 +44,10 @@ vi.mock("node:timers/promises", async (importActual) => {
 });
 
 import { ThreadSessionManager } from "./threadSessionManager";
-import { spawn as spawnPty } from "node-pty";
+import { spawnExecdPty as spawnPty } from "../pty/execdPtySpawn";
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<
     () => {
       pid: number;
       kill: () => void;

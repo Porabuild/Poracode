@@ -2537,7 +2537,10 @@ fn readoption_preserves_continuity_when_retention_covers_the_high_water() {
     // continuity is preserved, the replay starts exactly at the high-water,
     // and the stream generation survives untouched.
     let high_water = 2u64;
-    let preserved_stream = execution["streamGenerationId"].as_str().unwrap().to_string();
+    let preserved_stream = execution["streamGenerationId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let new_lease = Uuid::new_v4().to_string();
     let new_stream = Uuid::new_v4().to_string();
     let operation = Uuid::new_v4().to_string();
@@ -2589,11 +2592,7 @@ fn final_records_replay_through_collection_and_release_on_acknowledgement() {
     let mut service = Service::new(&dir, "create");
     service.open(1);
     let execution = execution(1);
-    service.start(
-        &execution,
-        "finals",
-        "echo FINALBYTES& exit /b 7",
-    );
+    service.start(&execution, "finals", "echo FINALBYTES& exit /b 7");
     // The harness never acknowledges output: the whole stream becomes a final
     // record when the process exits. Poll inventory until the store records
     // the retirement — intervening output/started frames are drained inline.

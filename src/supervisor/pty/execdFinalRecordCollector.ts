@@ -1,8 +1,8 @@
 import { StringDecoder } from "node:string_decoder";
-import type { IPty } from "node-pty";
 import {
   registerManagedPty,
   type ControlledPtyExecution,
+  type IPty,
   type ManagedPtyCustody,
 } from "./managedPty";
 import type { ExecdExecutorService } from "./execdExecutorService";

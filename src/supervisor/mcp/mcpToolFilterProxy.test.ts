@@ -12,7 +12,7 @@ import { Server } from "@modelcontextprotocol/server";
 import type { Tool, Transport } from "@modelcontextprotocol/server";
 import type { McpServer } from "@/shared/contracts";
 import { MCP_APP_EXTENSION, MCP_APP_MIME_TYPE, readMcpAppResource } from "@/shared/mcpAppResources";
-import { nativeMcpRelayBinaryPath, nativeRelaySupportsExtendedModes } from "./McpToolFilterService";
+import { nativeMcpRelayBinaryPath, nativeRelaySupportsAllTransports } from "./McpToolFilterService";
 import { MCP_FILTER_CONFIG_V1_ENV, MCP_FILTER_CONFIG_V2_ENV } from "./mcpToolFilterConfig";
 import {
   createUpstreamTransport,
@@ -26,7 +26,7 @@ function nativeRelayBin(): string | undefined {
     return process.env.PORACODE_MCP_RELAY_BIN;
   }
   const checkoutHelpers = fileURLToPath(new URL("../../../resources/wsl-helpers", import.meta.url));
-  if (!nativeRelaySupportsExtendedModes(checkoutHelpers)) return undefined;
+  if (!nativeRelaySupportsAllTransports(checkoutHelpers)) return undefined;
   const candidate = nativeMcpRelayBinaryPath(checkoutHelpers);
   return candidate && existsSync(candidate) ? candidate : undefined;
 }

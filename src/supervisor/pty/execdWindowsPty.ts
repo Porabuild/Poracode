@@ -1,6 +1,5 @@
 import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { IPty, IWindowsPtyForkOptions } from "node-pty";
 import { DEVICE_WORKSPACE_AGENT_KEY_ENV } from "@/shared/deviceWorkspaceAgentProof";
 import {
   EXECD_FRAME_MAX_BYTES,
@@ -17,6 +16,8 @@ import { sanitizeEnv, sanitizedProcessEnv } from "../runtime/threadSession/spawn
 import {
   registerManagedPty,
   type ControlledPtyExecution,
+  type IPty,
+  type IWindowsPtyForkOptions,
   type ManagedPtyCustody,
 } from "./managedPty";
 import type { ExecdExecutorService } from "./execdExecutorService";
@@ -89,7 +90,10 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       return {
         pid: this.processId,
         creationTicks: this.creationTicks,
-        jobName: `Local\\poracode-execd-${this.authority.rootId}-${this.execution.executionGenerationId}`,
+        jobName:
+          process.platform === "win32"
+            ? `Local\\poracode-execd-${this.authority.rootId}-${this.execution.executionGenerationId}`
+            : `pgid:${this.processId}`,
       };
     },
     retirementOutcome: () => {

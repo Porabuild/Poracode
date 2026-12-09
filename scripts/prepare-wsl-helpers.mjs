@@ -1,7 +1,7 @@
 /**
  * Stages every Node helper that we run *inside* a WSL distro into
  * `resources/wsl-helpers/` so electron-builder can bundle them as
- * extraResources. Nine artefacts ride this pipeline:
+ * extraResources. Six artefacts ride this pipeline:
  *
  *   1. `watcher.node` — @parcel/watcher Linux x64 native binding,
  *      downloaded via `npm pack`. Loaded by `bridge.mjs` for watch
@@ -10,13 +10,14 @@
  *      + /v1/watch/*). Copied from `src/supervisor/wsl/bridge/bridge.mjs`.
  *   3. `mcp-probe.mjs` — self-contained MCP client used to verify workspace
  *      servers in the same distro where providers run.
- *   4. `mcp-filter.mjs` — same-environment MCP proxy that removes disabled tools.
- *   5. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
+ *   4. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
  *      imports a Cursor SDK installed inside the target distro.
- *   6. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
- *   7. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
- *   8. `mcp-stdio.mjs` — protocol-transparent MCP cwd launcher.
- *   9. `mcp-relay.mjs` — SDK-free stdio relay to Poracode-served MCP endpoints.
+ *   5. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
+ *   6. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
+ *
+ * The MCP proxy/relay/filter/stdio launch helpers are the native
+ * `poracode-mcp-relay` binary staged separately by
+ * `scripts/prepare-mcp-relay.mjs`; there are no JavaScript workers.
  *
  * Idempotency: presence + non-zero size on `watcher.node` skips the
  * `npm pack` download. Other helpers are compared byte-for-byte before copy,
@@ -50,12 +51,9 @@ mkdirSync(destDir, { recursive: true });
 stageWatcherBinary();
 stageHookBridge();
 stageMcpProbe();
-stageMcpFilter();
 stageCursorSdkWorker();
 stageCommandCodeMcpMod();
 stagePiMcpExtension();
-stageMcpStdioWorker();
-stageMcpHttpRelayWorker();
 
 function stageWatcherBinary() {
   const dest = join(destDir, "watcher.node");
@@ -111,16 +109,6 @@ function stageMcpProbe() {
   copyIfChanged(src, dest, "mcpProbeWorker.mjs");
 }
 
-function stageMcpFilter() {
-  const src = join(repoRoot, "dist", "main", "mcpToolFilterWorker.mjs");
-  if (!existsSync(src)) {
-    throw new Error(`MCP filter worker missing; run build:electron first: ${src}`);
-  }
-  assertSelfContainedWorker(src);
-  const dest = join(destDir, "mcp-filter.mjs");
-  copyIfChanged(src, dest, "mcpToolFilterWorker.mjs");
-}
-
 function stageCursorSdkWorker() {
   const src = join(repoRoot, "dist", "main", "cursorSdkWorker.mjs");
   if (!existsSync(src)) {
@@ -160,16 +148,4 @@ function stagePiMcpExtension() {
   const src = join(repoRoot, "dist", "main", "piMcpExtension.mjs");
   assertSelfContainedWorker(src, "Pi MCP extension");
   copyIfChanged(src, join(destDir, "pi-mcp-extension.mjs"), "piMcpExtension.mjs");
-}
-
-function stageMcpStdioWorker() {
-  const src = join(repoRoot, "dist", "main", "mcpStdioWorker.mjs");
-  assertSelfContainedWorker(src, "MCP stdio worker");
-  copyIfChanged(src, join(destDir, "mcp-stdio.mjs"), "mcpStdioWorker.mjs");
-}
-
-function stageMcpHttpRelayWorker() {
-  const src = join(repoRoot, "dist", "main", "mcpHttpRelayWorker.mjs");
-  assertSelfContainedWorker(src, "MCP HTTP relay worker");
-  copyIfChanged(src, join(destDir, "mcp-relay.mjs"), "mcpHttpRelayWorker.mjs");
 }

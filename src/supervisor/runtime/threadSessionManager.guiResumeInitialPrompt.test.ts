@@ -2,7 +2,7 @@ import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCr
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node-pty";
+import { spawnExecdPty as spawn } from "../pty/execdPtySpawn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentKind, PromptSegment, SessionRef } from "@/shared/contracts";
 import type { AppThreadRequestsPayload } from "@/shared/contracts/appThreadRequests";
@@ -39,8 +39,8 @@ vi.mock("../agents/base", async (importActual) => {
   };
 });
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => unknown>(() => ({
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => unknown>(() => ({
     pid: 123,
     kill: vi.fn<() => void>(),
     onData: vi.fn<() => void>(),

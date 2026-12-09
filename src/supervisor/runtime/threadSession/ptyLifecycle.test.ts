@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { IPty } from "node-pty";
+import type { IPty } from "../../pty/managedPty";
 import type { SessionRuntime, ShellSessionRuntime } from "../sessionTypes";
 import { registerManagedPty } from "../../pty/managedPty";
 import { PtyLifecycle } from "./ptyLifecycle";
@@ -13,7 +13,7 @@ function runtimeWithResize(resize: IPty["resize"]): SessionRuntime {
 
 describe("PtyLifecycle.resize", () => {
   it.each(["Cannot resize a pty that has already exited", "ioctl(2) failed, ENOTTY"])(
-    "treats the node-pty exit race as an expected outcome: %s",
+    "treats the the PTY bridge exit race as an expected outcome: %s",
     (message) => {
       const lifecycle = new PtyLifecycle();
       const session = runtimeWithResize(() => {
@@ -95,7 +95,7 @@ describe("PtyLifecycle shutdown", () => {
     expect(nativeKill).not.toHaveBeenCalled();
   });
 
-  it("forwards the kill to node-pty while the OS reports the pid", () => {
+  it("forwards the kill to the PTY bridge while the OS reports the pid", () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const osKill = vi.spyOn(process, "kill").mockReturnValue(true);
     try {
@@ -117,7 +117,7 @@ describe("PtyLifecycle shutdown", () => {
     }
   });
 
-  it("skips node-pty kill when the OS reports the pid gone", () => {
+  it("skips the PTY bridge kill when the OS reports the pid gone", () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const osKill = vi.spyOn(process, "kill").mockImplementation(() => {
       throw new Error("ESRCH");
@@ -180,7 +180,7 @@ describe("PtyLifecycle shutdown", () => {
     }
   });
 
-  it("disposes Windows node-pty worker on resolveExit but defers disposal during resize exit race", () => {
+  it("settles exit tracking on resolveExit without touching bridge internals", () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
       const workerTerminate = vi.fn<() => Promise<number>>(async () => 0);
@@ -204,14 +204,16 @@ describe("PtyLifecycle shutdown", () => {
       const lifecycle = new PtyLifecycle();
       lifecycle.track(session);
 
-      // Resize race marks exit tracking settled without prematurely cutting off the 1s flush window
+      // Resize race marks exit tracking settled; the bridge owns its child
+      // process, so no platform worker disposal is needed on either path.
       lifecycle.resize(session, 100, 30);
       expect(session.ptyExited).toBe(true);
       expect(workerTerminate).not.toHaveBeenCalled();
 
-      // Real onExit callback invokes resolveExit and reclaims the worker isolate
+      // Real onExit callback invokes resolveExit and settles tracking.
       lifecycle.resolveExit(session);
-      expect(workerTerminate).toHaveBeenCalledOnce();
+      expect(session.ptyExited).toBe(true);
+      expect(workerTerminate).not.toHaveBeenCalled();
     } finally {
       platform.mockRestore();
     }

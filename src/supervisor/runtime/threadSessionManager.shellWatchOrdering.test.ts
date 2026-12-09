@@ -12,8 +12,8 @@ vi.mock("../agents/base", async (importOriginal) => ({
     async () => undefined,
   ),
 }));
-vi.mock("node-pty", () => ({
-  spawn: () => {
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: () => {
     const exitHandlers: Array<(event: { exitCode: number | null }) => void> = [];
     ptyExit.fire = () => {
       for (const handler of [...exitHandlers]) handler({ exitCode: 0 });

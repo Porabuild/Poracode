@@ -116,7 +116,7 @@ void test("installServerRelease extracts, applies the overlay, and skips npm whe
   );
 });
 
-void test("installServerRelease installs with --ignore-scripts before a surviving node-pty overlay", () => {
+void test("installServerRelease installs with --ignore-scripts before applying the native overlay", () => {
   // D4 keeps the overlay-first order with the shared array; the launcher/prefix
   // contract must not change that array, only add the explicit flag.
   assert.ok(!RUNTIME_NPM_INSTALL_ARGS.includes("--ignore-scripts"));
@@ -125,28 +125,28 @@ void test("installServerRelease installs with --ignore-scripts before a survivin
   const root = tempDir("poracode-release-overlay-");
   const hostTarget = `${runtimePlatformKey()}-${process.arch}`;
   const stage = join(root, "stage");
-  const stagedDir = join(stage, "native-overlay", "node-pty", hostTarget);
   mkdirSync(join(stage, "lib"), { recursive: true });
-  mkdirSync(stagedDir, { recursive: true });
-  writeFileSync(join(stage, "package.json"), '{"name":"poracode-server","version":"1.0.0"}\n');
-  writeFileSync(join(stage, "lib", "server.cjs"), "module.exports = {};\n");
-  const binding = Buffer.from("node-pty-prebuilt-binding");
-  writeFileSync(join(stagedDir, "pty.node"), binding);
+  mkdirSync(join(stage, "native-overlay", "better-sqlite3"), { recursive: true });
   writeFileSync(
-    join(stage, "native-overlay", "node-pty", "overlay.json"),
+    join(stage, "package.json"),
+    '{"name":"poracode-server","version":"1.0.0","dependencies":{"better-sqlite3":"13.0.3"}}\n',
+  );
+  writeFileSync(join(stage, "lib", "server.cjs"), "module.exports = {};\n");
+  writeFileSync(join(stage, "native-overlay", "better-sqlite3", `${hostTarget}.node`), "sqlite");
+  writeFileSync(
+    join(stage, "native-overlay", "better-sqlite3", "overlay.json"),
     `${JSON.stringify({
-      formatVersion: 2,
-      package: "node-pty",
-      version: "1.1.0",
+      formatVersion: 1,
+      package: "better-sqlite3",
+      version: "13.0.3",
+      hostTarget,
       targets: [
         {
           platform: runtimePlatformKey(),
           arch: process.arch,
           dir: hostTarget,
-          overlayTarget: `node_modules/node-pty/prebuilds/${hostTarget}`,
-          stagedSha256: {
-            "pty.node": createHash("sha256").update(binding).digest("hex"),
-          },
+          file: `better-sqlite3/${hostTarget}.node`,
+          sha256: createHash("sha256").update("sqlite").digest("hex"),
         },
       ],
     })}\n`,
@@ -155,7 +155,6 @@ void test("installServerRelease installs with --ignore-scripts before a survivin
   execFileSync("tar", ["-czf", tarball, "-C", stage, "."], { stdio: "pipe" });
 
   const releaseDir = join(root, "release");
-  const prebuildDir = join(releaseDir, "node_modules", "node-pty", "prebuilds", hostTarget);
   const npmCalls = [];
   const result = installServerRelease({
     tarball,
@@ -163,17 +162,11 @@ void test("installServerRelease installs with --ignore-scripts before a survivin
     run: (command, args, options) => {
       if (command !== "npm") return execFileSync(command, args, options);
       npmCalls.push([...args]);
-      // npm's reify replaces the package tree: any overlay planted before this
-      // point is gone. A correct installer re-applies the verified overlay
-      // after this call.
-      rmSync(join(releaseDir, "node_modules", "node-pty"), { recursive: true, force: true });
-      mkdirSync(prebuildDir, { recursive: true });
       return Buffer.from("");
     },
   });
   assert.equal(result.overlayApplied, true);
   assert.deepEqual(npmCalls, [[...RUNTIME_NPM_INSTALL_ARGS_IGNORE_SCRIPTS]]);
-  assert.deepEqual(readFileSync(join(prebuildDir, "pty.node")), binding);
 });
 
 void test("extractServerTarball drives the resolved Windows bsdtar for every tar call", () => {

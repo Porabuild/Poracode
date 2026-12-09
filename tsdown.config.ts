@@ -54,7 +54,6 @@ const deps = {
   onlyBundle: false as const,
   neverBundle: [
     "electron",
-    "node-pty",
     "better-sqlite3",
     "sharp",
     "@anthropic-ai/claude-agent-sdk",
@@ -228,12 +227,6 @@ export default defineConfig(
       target: "node24" as const,
     },
     {
-      // Separate build prevents shared chunks; this worker is deployed alone into WSL.
-      entry: { mcpToolFilterWorker: "src/supervisor/mcp/mcpToolFilterWorker.ts" },
-      ...standaloneMcpOptions,
-      target: "node24" as const,
-    },
-    {
       // Standalone mod loaded by the provider CLI, including inside WSL.
       entry: { commandCodeMcpMod: "src/supervisor/agents/commandcode/mcpMod.ts" },
       ...standaloneMcpOptions,
@@ -244,33 +237,6 @@ export default defineConfig(
       entry: { piMcpExtension: "src/supervisor/agents/pi/mcpExtension.ts" },
       ...standaloneMcpOptions,
       target: "node22" as const,
-    },
-    {
-      // One process per relayed server per agent session: keep the MCP SDK and
-      // zod out of this bundle so each relay stays small.
-      entry: { mcpHttpRelayWorker: "src/supervisor/mcp/mcpHttpRelayWorker.ts" },
-      clean: false,
-      outDir: "dist/main",
-      platform: "node" as const,
-      format: "esm" as const,
-      target: "node22" as const,
-      sourcemap,
-      dts: false,
-      minify: isProd,
-      define: buildDefines,
-      deps,
-    },
-    {
-      entry: { mcpStdioWorker: "src/supervisor/mcp/mcpStdioWorker.ts" },
-      deps: { alwaysBundle: [/^cross-spawn(?:\/|$)/] },
-      clean: false,
-      outDir: "dist/main",
-      platform: "node" as const,
-      format: "esm" as const,
-      target: "node22" as const,
-      sourcemap,
-      dts: false,
-      minify: false,
     },
   ].map((config) => ({
     ...config,

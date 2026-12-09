@@ -1,45 +1,30 @@
-import { spawn, type SpawnOptions } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { nativeMcpRelayBinaryPath, nativeRelaySupportsExtendedModes } from "./McpToolFilterService";
-
-type StdioBackend = "js" | "native";
+import { nativeMcpRelayBinaryPath, nativeRelaySupportsAllTransports } from "./McpToolFilterService";
 
 function nativeRelayBin(): string | undefined {
   if (process.env.PORACODE_MCP_RELAY_BIN && existsSync(process.env.PORACODE_MCP_RELAY_BIN)) {
     return process.env.PORACODE_MCP_RELAY_BIN;
   }
   const checkoutHelpers = fileURLToPath(new URL("../../../resources/wsl-helpers", import.meta.url));
-  if (!nativeRelaySupportsExtendedModes(checkoutHelpers)) return undefined;
+  if (!nativeRelaySupportsAllTransports(checkoutHelpers)) return undefined;
   const candidate = nativeMcpRelayBinaryPath(checkoutHelpers);
   return candidate && existsSync(candidate) ? candidate : undefined;
 }
 
-const backends: readonly StdioBackend[] = nativeRelayBin() ? ["js", "native"] : ["js"];
-
-function spawnLauncher(backend: StdioBackend, options: SpawnOptions) {
-  if (backend === "native") {
-    const bin = nativeRelayBin();
-    if (!bin) throw new Error("native relay binary unavailable");
-    return spawn(bin, [], options);
-  }
-  return spawn(
-    process.execPath,
-    [fileURLToPath(new URL("./mcpStdioWorker.ts", import.meta.url))],
-    options,
-  );
-}
+const relayBin = nativeRelayBin();
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-describe.each(backends)("MCP stdio cwd launcher (%s)", (backend) => {
+describe.skipIf(!relayBin)("MCP stdio cwd launcher (native poracode-mcp-relay)", () => {
   it("preserves raw protocol traffic, cwd and env without limiting server capabilities", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-stdio-test-"));
     roots.push(root);
@@ -53,7 +38,7 @@ describe.each(backends)("MCP stdio cwd launcher (%s)", (backend) => {
         env: { FIXTURE: "verified" },
       },
     };
-    const child = spawnLauncher(backend, {
+    const child = spawn(relayBin!, [], {
       env: {
         ...process.env,
         PORACODE_MCP_STDIO_CONFIG: Buffer.from(JSON.stringify({ version: 1, server })).toString(
@@ -98,7 +83,7 @@ describe.each(backends)("MCP stdio cwd launcher (%s)", (backend) => {
       const server = {
         transport: { type: "stdio", command: shim, args: [value], cwd: root, env: {} },
       };
-      const child = spawnLauncher(backend, {
+      const child = spawn(relayBin!, [], {
         env: {
           ...process.env,
           PORACODE_MCP_STDIO_CONFIG: Buffer.from(JSON.stringify({ version: 1, server })).toString(
@@ -120,7 +105,7 @@ describe.each(backends)("MCP stdio cwd launcher (%s)", (backend) => {
   );
 
   it("rejects an older launch envelope before executing its command", async () => {
-    const child = spawnLauncher(backend, {
+    const child = spawn(relayBin!, [], {
       env: {
         ...process.env,
         PORACODE_MCP_STDIO_CONFIG: Buffer.from(

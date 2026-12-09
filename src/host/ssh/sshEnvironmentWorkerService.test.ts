@@ -124,7 +124,7 @@ function createWorkerConfig(options: { heavy?: boolean } = {}): SshEnvironmentWo
             sha256: createHash("sha256").update(bytes).digest("hex"),
           },
         ],
-        dependencies: ["better-sqlite3", "node-pty", "ws", "yaml"],
+        dependencies: ["better-sqlite3", "ws", "yaml"],
       })}\n`,
       "utf8",
     );

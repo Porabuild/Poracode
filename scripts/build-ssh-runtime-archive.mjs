@@ -135,9 +135,7 @@ export function buildSshRuntimeArchive(options = {}) {
     execd: execdDir,
   });
   const sourceHash = readSourceHash(mainBundleDir);
-  const extra = ["node-pty", "better-sqlite3"].filter(
-    (name) => !closure.dependencies.includes(name),
-  );
+  const extra = ["better-sqlite3"].filter((name) => !closure.dependencies.includes(name));
   const dependencies = pinInstalledVersions([...closure.dependencies, ...extra], {
     rootPackage,
     nodeModulesDir,

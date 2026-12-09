@@ -34,12 +34,9 @@ mcps/
 resources/wsl-helpers/watcher.node
 resources/wsl-helpers/bridge.mjs
 resources/wsl-helpers/mcp-probe.mjs
-resources/wsl-helpers/mcp-filter.mjs
 resources/wsl-helpers/cursor-sdk-worker.mjs
 resources/wsl-helpers/commandcode-mcp-mod.mjs
 resources/wsl-helpers/pi-mcp-extension.mjs
-resources/wsl-helpers/mcp-stdio.mjs
-resources/wsl-helpers/mcp-relay.mjs
 resources/wsl-helpers/mcp-relay/
 resources/wsl-helpers/git-helper/*
 !resources/wsl-helpers/git-helper/libgit2-COPYING.txt

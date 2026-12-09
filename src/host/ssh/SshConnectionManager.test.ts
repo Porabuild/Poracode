@@ -63,7 +63,7 @@ function tunnelConnection(): SshConnectionConfig {
   };
 }
 
-const runtimeDependencies = ["better-sqlite3", "node-pty", "ws", "yaml"] as const;
+const runtimeDependencies = ["better-sqlite3", "ws", "yaml"] as const;
 
 function writeRuntimeManifest(
   mainBundleDir: string,
@@ -302,7 +302,6 @@ describe("SSH runtime bundle", () => {
     const packageJson = JSON.parse(packageEntry) as { dependencies: Record<string, string> };
     expect(packageJson.dependencies).toMatchObject({
       "better-sqlite3": expect.any(String),
-      "node-pty": expect.any(String),
       ws: expect.any(String),
       yaml: expect.any(String),
     });

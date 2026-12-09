@@ -1,13 +1,12 @@
 import { spawn as spawnChild } from "node:child_process";
-import { spawn as spawnPty, type IDisposable } from "node-pty";
 import { stripAnsi } from "@/shared/ansi";
 import type { ProjectLocation } from "@/shared/contracts";
 import { withCommandBaseSpawnEnv, type AgentAdapter } from "@/supervisor/agents/base";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { buildOneShotSpec } from "@/supervisor/oneShotSpawn";
-import { ensureNodePtySpawnHelperExecutable } from "@/supervisor/nodePty";
 import { processEnvRecord } from "@/supervisor/processEnv";
-import { disposeNodePtyAfterExit, terminateNodePty } from "@/supervisor/pty/nodePtyTeardown";
+import { spawnExecdPty } from "@/supervisor/pty/execdPtySpawn";
+import type { IDisposable } from "@/supervisor/pty/managedPty";
 import { OneShotStderrTail } from "./oneShotStderrTail";
 
 /**
@@ -63,7 +62,7 @@ interface SettleResult {
 
 /**
  * The minimal per-lane surface the shared driver needs. Each lane (child_process
- * vs node-pty) adapts its own spawn/stream/exit/kill primitives to this shape so
+ * vs execd bridge) adapts its own spawn/stream/exit/kill primitives to this shape so
  * the settle / lifetime / cancel / kill-grace state machine lives in one place.
  */
 interface ChildTransport {
@@ -265,10 +264,9 @@ function spawnProcessTransport(spec: SpawnSpec): ChildTransport {
   };
 }
 
-/** node-pty lane: single combined stream, settle from the exit code. */
+/** execd bridge lane: single combined stream, settle from the exit code. */
 function spawnPtyTransport(spec: SpawnSpec): ChildTransport {
-  ensureNodePtySpawnHelperExecutable();
-  const pty = spawnPty(spec.command, spec.args, {
+  const pty = spawnExecdPty(spec.command, spec.args, {
     cols: 120,
     rows: 30,
     ...(spec.cwd ? { cwd: spec.cwd } : {}),
@@ -289,7 +287,6 @@ function spawnPtyTransport(spec: SpawnSpec): ChildTransport {
       exitDisposable = pty.onExit(({ exitCode }) => {
         dataDisposable?.dispose();
         exitDisposable?.dispose();
-        disposeNodePtyAfterExit(pty);
         cb(
           exitCode === 0
             ? { status: "completed" }
@@ -299,14 +296,14 @@ function spawnPtyTransport(spec: SpawnSpec): ChildTransport {
     },
     kill() {
       try {
-        terminateNodePty(pty);
+        pty.kill("SIGTERM");
       } catch {
         // PTY may already be gone.
       }
     },
     killForce() {
       try {
-        terminateNodePty(pty, "SIGKILL");
+        pty.kill("SIGKILL");
       } catch {
         // Already reaped.
       }

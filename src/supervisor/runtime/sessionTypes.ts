@@ -1,4 +1,4 @@
-import type { IPty } from "node-pty";
+import type { IPty } from "../pty/managedPty";
 import type {
   AgentKind,
   AgentSlashCommand,

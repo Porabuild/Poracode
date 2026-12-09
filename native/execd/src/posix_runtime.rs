@@ -1,0 +1,2366 @@
+//! macOS/Linux custody daemon: one durable writer, Unix-socket control,
+//! and one POSIX PTY per admitted execution. The frame contract and store
+//! semantics mirror the Windows runtime; only the transport (UDS instead of
+//! named pipes) and the process custody (process group instead of a job
+//! object) differ.
+use crate::protocol::{
+    Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, Start, v3,
+};
+use crate::store::{Readoption, Store, StoreOpenError};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+const POLL: Duration = Duration::from_millis(5);
+const LEASE: Duration = Duration::from_secs(30);
+const DRAIN: Duration = Duration::from_secs(7);
+const KILL_ESCALATION: Duration = Duration::from_millis(400);
+const OUTPUT_CHUNK: usize = 16 * 1024;
+const REPLAY_CHUNK: usize = 48 * 1024;
+const MAX_RETAINED: usize = 4 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INPUT_CHUNKS: usize = 4096;
+const NOT_ADMITTED_DETAIL: &str = "terminal launch not admitted";
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// SHA-256 (FIPS 180-4), implemented locally: the binary deliberately has
+/// no crypto dependency beyond the platform providers, and the Windows
+/// runtime uses BCrypt for the same handshake.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for block in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(key);
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend(block.iter().map(|b| b ^ 0x36));
+    inner.extend_from_slice(data);
+    let inner_hash = sha256(&inner);
+    let mut outer = Vec::with_capacity(64 + 32);
+    outer.extend(block.iter().map(|b| b ^ 0x5c));
+    outer.extend_from_slice(&inner_hash);
+    sha256(&outer)
+}
+
+fn proof_matches(expected: &[u8; 32], actual: &[u8; 32]) -> bool {
+    expected
+        .iter()
+        .zip(actual)
+        .fold(0u8, |different, (a, b)| different | (a ^ b))
+        == 0
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn random_bytes(count: usize) -> Result<Vec<u8>, ()> {
+    let mut file = File::open("/dev/urandom").map_err(|_| ())?;
+    let mut bytes = vec![0u8; count];
+    file.read_exact(&mut bytes).map_err(|_| ())?;
+    Ok(bytes)
+}
+
+#[derive(Clone)]
+struct Evidence {
+    store_id: String,
+    boot_id: String,
+    creation_ticks: String,
+    highest_epoch: u64,
+    highest_incarnation: u64,
+    authority: Option<String>,
+    highest_seq: u64,
+}
+
+#[derive(Default)]
+struct Handshakes {
+    used_nonces: HashSet<String>,
+    highest: Option<(u64, u64)>,
+}
+
+impl Handshakes {
+    fn nonce(&mut self) -> Result<String, ()> {
+        let value = hex(&random_bytes(24)?);
+        if !self.used_nonces.insert(value.clone()) {
+            return Err(());
+        }
+        Ok(value)
+    }
+
+    fn authenticate(
+        &mut self,
+        provisioning: &v3::Provisioning,
+        connect: &v3::Connect,
+        challenge: &[u8],
+        accepted_epoch: u64,
+        accepted_authority: Option<&str>,
+        accepted_incarnation: u64,
+    ) -> Result<[u8; 32], &'static str> {
+        if connect.root_id != provisioning.root_id
+            || connect.executor_instance_id != provisioning.executor_instance_id
+        {
+            return Err("authentication");
+        }
+        if !self.used_nonces.insert(connect.client_nonce.clone()) {
+            return Err("authentication");
+        }
+        let mut transcript = connect.transcript(challenge, &provisioning.endpoint);
+        let expected = hmac_sha256(&provisioning.control_key, &transcript);
+        if !proof_matches(&expected, &connect.client_proof) {
+            return Err("authentication");
+        }
+        if connect.authority.epoch < accepted_epoch
+            || (connect.authority.epoch == accepted_epoch
+                && accepted_authority != Some(connect.authority.instance.as_str()))
+            || self
+                .highest
+                .is_some_and(|highest| connect.authority.epoch < highest.0)
+        {
+            return Err("stale-epoch");
+        }
+        let durable = (accepted_epoch, accepted_incarnation);
+        let candidate = (connect.authority.epoch, connect.incarnation);
+        if candidate <= durable || self.highest.is_some_and(|highest| candidate <= highest) {
+            return Err("stale-incarnation");
+        }
+        self.highest = Some(candidate);
+        transcript.push(1);
+        Ok(hmac_sha256(&provisioning.control_key, &transcript))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// POSIX PTY spawning (shared with the `--pty` bridge).
+// ---------------------------------------------------------------------------
+
+pub(crate) struct SpawnedPty {
+    pub pid: u32,
+    pub master: File,
+}
+
+fn make_winsize(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
+}
+
+pub(crate) fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> bool {
+    let ws = make_winsize(cols, rows);
+    unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) == 0 }
+}
+
+pub(crate) fn decode_status(status: i32) -> (u32, Option<i32>) {
+    if libc::WIFEXITED(status) {
+        (libc::WEXITSTATUS(status) as u32, None)
+    } else if libc::WIFSIGNALED(status) {
+        let signal = libc::WTERMSIG(status);
+        ((128 + signal) as u32, Some(signal))
+    } else {
+        (1, None)
+    }
+}
+
+pub(crate) fn wait_for_pid(pid: i32) -> (u32, Option<i32>) {
+    loop {
+        let mut status = 0i32;
+        let result = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if result == pid {
+            return decode_status(status);
+        }
+        if result == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return (127, None);
+        }
+    }
+}
+
+pub(crate) fn kill_pid(pid: u32, signal: i32) {
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(pid as i32, signal);
+    }
+}
+
+pub(crate) fn kill_group(pid: u32, signal: i32) {
+    if pid <= 1 {
+        return;
+    }
+    unsafe {
+        // The leader may not have completed setsid yet; signal it directly
+        // as well as its group.
+        libc::kill(pid as i32, signal);
+        libc::kill(-(pid as i32), signal);
+    }
+}
+
+fn group_empty(pid: u32) -> bool {
+    if pid <= 1 {
+        return true;
+    }
+    let result = unsafe { libc::kill(-(pid as i32), 0) };
+    if result == 0 {
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as i32, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Spawn `start` on a fresh PTY in its own session. The child calls
+/// `setsid`, adopts the slave as its controlling terminal, dups it onto
+/// stdio, chdirs, applies the environment, and execs. Returns the session
+/// leader pid (== pgid) and the parent-side master fd.
+pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
+    use std::ffi::CString;
+
+    let command = CString::new(start.command.as_str()).map_err(|_| ())?;
+    let cwd = CString::new(start.cwd.as_str()).map_err(|_| ())?;
+    let mut argv: Vec<CString> = Vec::with_capacity(start.args.len() + 1);
+    argv.push(command.clone());
+    for arg in &start.args {
+        argv.push(CString::new(arg.as_str()).map_err(|_| ())?);
+    }
+    let mut pointers: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+    pointers.push(std::ptr::null());
+    let mut env_pairs: Vec<(CString, CString)> = Vec::with_capacity(start.env.len());
+    for (name, value) in &start.env {
+        env_pairs.push((
+            CString::new(name.as_str()).map_err(|_| ())?,
+            CString::new(value.as_str()).map_err(|_| ())?,
+        ));
+    }
+    let ws = make_winsize(start.cols, start.rows);
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut ws.clone(),
+        )
+    };
+    if opened != 0 || master < 0 || slave < 0 {
+        if master >= 0 {
+            unsafe { libc::close(master) };
+        }
+        if slave >= 0 {
+            unsafe { libc::close(slave) };
+        }
+        return Err(());
+    }
+    // The openpty winsize already applies; set it explicitly so the
+    // initial size is guaranteed even where openpty ignores the argument.
+    unsafe {
+        libc::ioctl(slave, libc::TIOCSWINSZ, &ws);
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+        return Err(());
+    }
+    if pid == 0 {
+        // Child: never returns on success.
+        unsafe {
+            if libc::setsid() == -1 {
+                libc::_exit(127);
+            }
+            if libc::ioctl(slave, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+                libc::_exit(127);
+            }
+            if slave != 0 {
+                libc::dup2(slave, 0);
+            }
+            if slave != 1 {
+                libc::dup2(slave, 1);
+            }
+            if slave != 2 {
+                libc::dup2(slave, 2);
+            }
+            let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
+            let cap = if max_fd > 2 && max_fd < 65536 {
+                max_fd
+            } else {
+                65536
+            };
+            let mut fd: libc::c_int = 3;
+            while i64::from(fd) < cap {
+                libc::close(fd);
+                fd += 1;
+            }
+            if libc::chdir(cwd.as_ptr()) != 0 {
+                libc::_exit(127);
+            }
+            for (name, value) in &env_pairs {
+                libc::setenv(name.as_ptr(), value.as_ptr(), 1);
+            }
+            libc::execvp(command.as_ptr(), pointers.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    unsafe {
+        libc::close(slave);
+    }
+    Ok(SpawnedPty {
+        pid: pid as u32,
+        master: unsafe { File::from_raw_fd(master) },
+    })
+}
+
+fn posix_session_identity() -> Result<String, ()> {
+    #[cfg(target_os = "macos")]
+    let boot = {
+        #[repr(C)]
+        struct Timeval {
+            sec: i64,
+            usec: i64,
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        let mut value = Timeval { sec: 0, usec: 0 };
+        let mut size = std::mem::size_of::<Timeval>();
+        let result = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                (&mut value as *mut Timeval).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result != 0 || value.sec <= 0 {
+            return Err(());
+        }
+        value.sec
+    };
+    #[cfg(target_os = "linux")]
+    let boot = {
+        let stat = std::fs::read_to_string("/proc/stat").map_err(|_| ())?;
+        stat.lines()
+            .find_map(|line| line.strip_prefix("btime "))
+            .and_then(|text| text.trim().parse::<i64>().ok())
+            .filter(|value| *value > 0)
+            .ok_or(())?
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let boot = 0i64;
+    if boot <= 0 {
+        return Err(());
+    }
+    let uid = unsafe { libc::getuid() };
+    Ok(format!("posix:{boot}:{uid}"))
+}
+
+fn session_boot(session: &str) -> Option<&str> {
+    let mut parts = session.split(':');
+    if parts.next()? != "posix" {
+        return None;
+    }
+    parts.next()
+}
+
+// ---------------------------------------------------------------------------
+// Retained output (mirrors the Windows retention model).
+// ---------------------------------------------------------------------------
+
+struct Retained {
+    disconnect_byte: u64,
+    from: u64,
+    to: u64,
+    bytes: VecDeque<u8>,
+}
+
+impl Retained {
+    fn new() -> Self {
+        Self {
+            disconnect_byte: 0,
+            from: 0,
+            to: 0,
+            bytes: VecDeque::new(),
+        }
+    }
+    fn append(&mut self, from: u64, data: &[u8]) -> Result<(), ()> {
+        if from == self.to {
+            self.bytes.extend(data.iter().copied());
+            self.to += data.len() as u64;
+            Ok(())
+        } else if from < self.to {
+            let skip = (self.to - from) as usize;
+            if skip < data.len() {
+                let rest = &data[skip..];
+                self.bytes.extend(rest.iter().copied());
+                self.to += rest.len() as u64;
+            }
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+    fn acknowledge(&mut self, high_water: u64) {
+        if high_water <= self.from {
+            return;
+        }
+        let drain = (high_water.min(self.to) - self.from) as usize;
+        let drained = drain.min(self.bytes.len());
+        self.bytes.drain(..drained);
+        self.from += drained as u64;
+    }
+    fn copy_chunk(&self, from: u64, limit: usize) -> (u64, Vec<u8>) {
+        if from < self.from || from >= self.to {
+            return (from.max(self.from).min(self.to), Vec::new());
+        }
+        let offset = (from - self.from) as usize;
+        let end = (offset + limit).min(self.bytes.len());
+        (from, self.bytes.range(offset..end).copied().collect())
+    }
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Daemon state.
+// ---------------------------------------------------------------------------
+
+enum MainEvent {
+    Connected {
+        id: u64,
+        authority: Authority,
+        incarnation: u64,
+        writer: mpsc::Sender<Vec<u8>>,
+        written: Arc<AtomicU64>,
+        sent: Arc<AtomicU64>,
+        writer_done: Arc<AtomicBool>,
+    },
+    Request {
+        id: u64,
+        request: Box<Request>,
+    },
+    Disconnected {
+        id: u64,
+    },
+    Protocol {
+        id: u64,
+    },
+    Output {
+        generation: String,
+        from: u64,
+        data: Vec<u8>,
+    },
+    Eof {
+        generation: String,
+    },
+    Exited {
+        generation: String,
+        code: u32,
+    },
+    InputWritten {
+        generation: String,
+        bytes: usize,
+    },
+}
+
+struct Controller {
+    execution: Execution,
+    stream_ids: HashSet<String>,
+    pid: u32,
+    master: File,
+    input_tx: Option<mpsc::Sender<Vec<u8>>>,
+    reader_thread: Option<JoinHandle<()>>,
+    waiter_thread: Option<JoinHandle<()>>,
+    input_thread: Option<JoinHandle<()>>,
+    retained: Retained,
+    retained_len: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
+    reader_stop: Arc<AtomicBool>,
+    orphaned: bool,
+    owner_connection: u64,
+    lease_deadline: Instant,
+    next_input: u64,
+    input_outstanding_bytes: usize,
+    input_outstanding_chunks: usize,
+    cols: u16,
+    rows: u16,
+    exited: Option<u32>,
+    exited_sent: bool,
+    reader_eof: bool,
+    closing: bool,
+    closing_since: Option<Instant>,
+    sigkill_sent: bool,
+    skip_before: Option<u64>,
+}
+
+struct FinalRecord {
+    execution: Execution,
+    output: Retained,
+}
+
+struct Replay {
+    execution: Execution,
+    position: u64,
+    end: u64,
+}
+
+struct Connection {
+    id: u64,
+    writer: mpsc::Sender<Vec<u8>>,
+    written: Arc<AtomicU64>,
+    sent: Arc<AtomicU64>,
+    writer_done: Arc<AtomicBool>,
+}
+
+fn merge(mut base: Value, other: Value) -> Value {
+    if let (Some(a), Some(b)) = (base.as_object_mut(), other.as_object()) {
+        a.extend(b.clone());
+    }
+    base
+}
+
+fn same_execution(a: &Execution, b: &Execution) -> bool {
+    a.operation_seq == b.operation_seq
+        && a.operation_id.eq_ignore_ascii_case(&b.operation_id)
+        && a.generation_id.eq_ignore_ascii_case(&b.generation_id)
+        && a.lease_id.eq_ignore_ascii_case(&b.lease_id)
+}
+fn same_launch(a: &Execution, b: &Execution) -> bool {
+    a.operation_seq == b.operation_seq
+        && a.operation_id.eq_ignore_ascii_case(&b.operation_id)
+        && a.generation_id.eq_ignore_ascii_case(&b.generation_id)
+}
+fn same_live(a: &Execution, b: &Execution) -> bool {
+    same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
+}
+fn overlaps(a: &Execution, b: &Execution) -> bool {
+    a.operation_seq == b.operation_seq
+        || a.operation_id.eq_ignore_ascii_case(&b.operation_id)
+        || a.generation_id.eq_ignore_ascii_case(&b.generation_id)
+        || a.lease_id.eq_ignore_ascii_case(&b.lease_id)
+}
+
+fn process_identity_live(pid: u32) -> bool {
+    process_alive(pid) && unsafe { libc::getpgid(pid as i32) } == pid as i32
+}
+
+fn reconcile(record: &crate::store::Record, session: &str) -> Result<(), ()> {
+    if session_boot(&record.session).is_some()
+        && session_boot(session) != session_boot(&record.session)
+    {
+        return Ok(());
+    }
+    if record.session != session {
+        return Err(());
+    }
+    let pgid: u32 = match record.pid {
+        Some(pid) => pid,
+        None => record
+            .job
+            .strip_prefix("pgid:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|head| head.parse::<u32>().ok())
+            .filter(|pid| *pid > 1)
+            .ok_or(())?,
+    };
+    if pgid <= 1 {
+        return Err(());
+    }
+    if group_empty(pgid) {
+        return Ok(());
+    }
+    kill_group(pgid, libc::SIGKILL);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if group_empty(pgid) {
+            return Ok(());
+        }
+        thread::sleep(POLL);
+    }
+    Err(())
+}
+
+struct Daemon {
+    store: Store,
+    identity: Identity,
+    instance: String,
+    evidence: Arc<Mutex<Evidence>>,
+    events: mpsc::Receiver<MainEvent>,
+    controller_events: mpsc::Sender<MainEvent>,
+    controllers: HashMap<String, Controller>,
+    finals: HashMap<String, FinalRecord>,
+    replays: VecDeque<Replay>,
+    current: Option<Connection>,
+    offered: Option<Authority>,
+    offered_incarnation: u64,
+    active: Option<Authority>,
+    barrier_sent: bool,
+    ending: bool,
+    fatal: bool,
+    shutdown_reply: bool,
+    shutdown_sent: bool,
+    instance_closed: bool,
+    ending_deadline: Option<Instant>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Daemon {
+    fn refresh_evidence(&self) {
+        if let Ok(mut snapshot) = self.evidence.lock() {
+            snapshot.highest_epoch = self.store.highest_epoch;
+            snapshot.highest_incarnation = self.store.highest_incarnation;
+            snapshot.authority = self.store.authority.clone();
+            snapshot.highest_seq = self.store.highest_seq;
+        }
+    }
+
+    fn send_frame(&mut self, kind: &str, fields: Value) -> Result<(), ()> {
+        let mut bytes = self.identity.frame(kind, fields).to_string().into_bytes();
+        bytes.push(b'\n');
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(());
+        }
+        let Some(connection) = &self.current else {
+            return Err(());
+        };
+        connection.sent.fetch_add(1, Ordering::AcqRel);
+        connection.writer.send(bytes).map_err(|_| ())
+    }
+
+    fn deliverable(&self, controller: &Controller) -> bool {
+        !self.ending && self.active.is_some() && !controller.orphaned && self.current.is_some()
+    }
+
+    fn inventory(&self) -> Result<Value, ()> {
+        let mut inventory = self.store.inventory()?;
+        let items = inventory["items"].as_array_mut().ok_or(())?;
+        for item in items {
+            let Some(id) = item["executionGenerationId"].as_str().map(str::to_owned) else {
+                return Err(());
+            };
+            let key = id.to_ascii_lowercase();
+            if let Some(controller) = self.controllers.get(&key) {
+                let remaining = controller
+                    .lease_deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(u128::from(crate::protocol::MAX_SAFE_INTEGER))
+                    as u64;
+                item["remainingLeaseMs"] = json!(remaining);
+                if controller.orphaned && item["state"] == "running" {
+                    item["state"] = json!("orphaned");
+                }
+            }
+            if let Some(record) = self.finals.get(&key) {
+                item["finalFromByte"] = json!(record.output.from);
+                item["finalToByte"] = json!(record.output.to);
+            }
+        }
+        Ok(inventory)
+    }
+
+    fn classify(&mut self, session: &str) -> Result<(), ()> {
+        let live: HashSet<String> = self.controllers.keys().cloned().collect();
+        for record in self.store.records()? {
+            if matches!(record.state.as_str(), "retired" | "not-admitted")
+                || live.contains(&record.execution.generation_id.to_ascii_lowercase())
+            {
+                continue;
+            }
+            if reconcile(&record, session).is_ok() {
+                self.store.transition(
+                    &record.execution.generation_id,
+                    "retired",
+                    None,
+                    true,
+                    None,
+                )?;
+            } else {
+                self.store.transition(
+                    &record.execution.generation_id,
+                    "unresolved",
+                    None,
+                    false,
+                    Some("kernel identity unresolved"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn orphan_all(&mut self) {
+        self.replays.clear();
+        for controller in self.controllers.values_mut() {
+            if controller.exited.is_none() {
+                controller.paused.store(false, Ordering::Release);
+                controller.orphaned = true;
+                controller.retained.disconnect_byte = controller.retained.to;
+                controller.skip_before = None;
+            }
+        }
+    }
+
+    fn reject_control(&mut self, execution: &Execution, detail: &str) {
+        let _ = self.send_frame(
+            "error",
+            merge(
+                execution.fields(),
+                json!({"code":"control","detail":detail}),
+            ),
+        );
+    }
+
+    fn invalid_protocol(&mut self) {
+        if self.ending {
+            return;
+        }
+        let _ = self.send_frame(
+            "error",
+            json!({"code":"protocol","detail":"invalid request or executor state"}),
+        );
+        self.ending = true;
+        self.fatal = true;
+        self.active = None;
+        self.stopping.store(true, Ordering::Release);
+        self.ending_deadline = Some(Instant::now() + DRAIN);
+        let keys: Vec<String> = self.controllers.keys().cloned().collect();
+        for key in keys {
+            self.begin_close(&key);
+        }
+    }
+
+    fn begin_close(&mut self, key: &str) {
+        let Some(controller) = self.controllers.get_mut(key) else {
+            return;
+        };
+        if controller.closing {
+            return;
+        }
+        controller.closing = true;
+        controller.closing_since = Some(Instant::now());
+        controller.paused.store(false, Ordering::Release);
+        kill_group(controller.pid, libc::SIGTERM);
+        if self
+            .store
+            .transition(
+                &controller.execution.generation_id,
+                "retiring",
+                None,
+                false,
+                None,
+            )
+            .is_ok()
+        {
+            // Recorded; retirement proof follows once the group is empty.
+        }
+    }
+
+    fn finish_controller(&mut self, key: String) {
+        let Some(mut controller) = self.controllers.remove(&key) else {
+            return;
+        };
+        let generation = controller.execution.generation_id.clone();
+        let group_gone = group_empty(controller.pid);
+        let retired = group_gone && controller.exited.is_some();
+        if retired {
+            let _ = self
+                .store
+                .transition(&generation, "retired", None, true, None);
+        } else {
+            let _ = self.store.transition(
+                &generation,
+                "unresolved",
+                None,
+                false,
+                Some("retirement unconfirmed"),
+            );
+            if !self.ending && !controller.orphaned {
+                let fields = merge(
+                    controller.execution.fields(),
+                    json!({"code":"retirement","detail":"retirement unconfirmed"}),
+                );
+                let _ = self.send_frame("error", fields);
+            }
+            if !self.ending {
+                self.fatal = true;
+                self.ending = true;
+                self.stopping.store(true, Ordering::Release);
+                self.ending_deadline = Some(Instant::now() + DRAIN);
+            }
+        }
+        controller.reader_stop.store(true, Ordering::Release);
+        drop(controller.input_tx.take());
+        if controller
+            .reader_thread
+            .as_ref()
+            .is_some_and(|t| t.is_finished())
+            && let Some(thread) = controller.reader_thread.take()
+        {
+            let _ = thread.join();
+        }
+        let retained = std::mem::replace(&mut controller.retained, Retained::new());
+        if retained.len() > 0 && !self.ending {
+            self.finals.insert(
+                key.clone(),
+                FinalRecord {
+                    execution: controller.execution.clone(),
+                    output: retained,
+                },
+            );
+        }
+        if retired && !controller.orphaned && !self.ending && self.current.is_some() {
+            let _ = self.send_frame("retired", controller.execution.fields());
+        }
+        self.refresh_evidence();
+    }
+
+    fn handle_output(&mut self, generation: &str, from: u64, data: Vec<u8>) {
+        let base_deliverable = !self.ending && self.active.is_some() && self.current.is_some();
+        let appended_from: u64;
+        let gap: bool;
+        {
+            let Some(controller) = self.controllers.get_mut(generation) else {
+                return;
+            };
+            appended_from = controller.retained.to;
+            gap = controller.retained.append(from, &data).is_err();
+            if !gap {
+                controller
+                    .retained_len
+                    .store(controller.retained.len() as u64, Ordering::Release);
+            }
+        }
+        if gap {
+            // A gap means the reader and retention disagree: retire through
+            // the close path instead of delivering corrupt frames.
+            let key = generation.to_owned();
+            self.begin_close(&key);
+            return;
+        }
+        let Some(controller) = self.controllers.get_mut(generation) else {
+            return;
+        };
+        if !base_deliverable || controller.orphaned {
+            return;
+        }
+        let (mut frame_from, mut frame_data) = (appended_from, data);
+        let end = frame_from + frame_data.len() as u64;
+        if frame_from < from {
+            // Overlap trimmed by append: deliver only the newly added suffix.
+            let skip = (from - appended_from) as usize;
+            if skip >= frame_data.len() {
+                return;
+            }
+            frame_data.drain(..skip);
+            frame_from = appended_from;
+        }
+        if let Some(skip_before) = controller.skip_before {
+            if end <= skip_before {
+                return;
+            }
+            if frame_from < skip_before {
+                frame_data.drain(..(skip_before - frame_from) as usize);
+                frame_from = skip_before;
+            }
+            controller.skip_before = None;
+        }
+        if frame_data.is_empty() {
+            return;
+        }
+        let fields = merge(
+            controller.execution.fields(),
+            json!({"fromByte":frame_from,"toByte":frame_from + frame_data.len() as u64,"data":STANDARD.encode(&frame_data)}),
+        );
+        let _ = self.send_frame("output", fields);
+    }
+
+    fn flush_exited(&mut self, generation: &str) {
+        let base_deliverable = !self.ending && self.active.is_some() && self.current.is_some();
+        let Some(controller) = self.controllers.get_mut(generation) else {
+            return;
+        };
+        if controller.exited_sent || !base_deliverable || controller.orphaned {
+            return;
+        }
+        let Some(code) = controller.exited else {
+            return;
+        };
+        controller.exited_sent = true;
+        let fields = merge(controller.execution.fields(), json!({"exitCode":code}));
+        let _ = self.send_frame("exited", fields);
+    }
+
+    fn handle_exited(&mut self, generation: &str, code: u32) {
+        let Some(controller) = self.controllers.get_mut(generation) else {
+            return;
+        };
+        if controller.exited.is_some() {
+            return;
+        }
+        controller.exited = Some(code);
+        let _ = self.store.transition(
+            &controller.execution.generation_id,
+            "exited",
+            Some(code),
+            false,
+            None,
+        );
+        // Natural exit still owes group cleanup (descendants may linger).
+        if !controller.closing {
+            controller.closing = true;
+            controller.closing_since = Some(Instant::now());
+            kill_group(controller.pid, libc::SIGTERM);
+        }
+        if controller.reader_eof {
+            self.flush_exited(generation);
+        }
+    }
+
+    fn handle_request(&mut self, request: Request, _session: &str) {
+        match request {
+            Request::Open(authority) => {
+                if !self.barrier_sent
+                    || self.offered.as_ref() != Some(&authority)
+                    || self.current.is_none()
+                    || self
+                        .store
+                        .open_incarnation(&authority, self.offered_incarnation)
+                        .is_err()
+                {
+                    self.invalid_protocol();
+                    return;
+                }
+                self.active = Some(authority.clone());
+                self.refresh_evidence();
+                if self.send_frame("opened", authority.fields()).is_err() {
+                    self.invalid_protocol();
+                }
+            }
+            Request::Inventory(authority) => {
+                if self.active.as_ref() != Some(&authority)
+                    && !(self.barrier_sent && self.offered.as_ref() == Some(&authority))
+                {
+                    self.invalid_protocol();
+                    return;
+                }
+                match self.inventory() {
+                    Ok(inventory) => {
+                        if self
+                            .send_frame("inventory", merge(authority.fields(), inventory))
+                            .is_err()
+                        {
+                            self.invalid_protocol();
+                        }
+                    }
+                    Err(()) => self.invalid_protocol(),
+                }
+            }
+            Request::Shutdown(authority) => {
+                if self.current.is_none() {
+                    return;
+                }
+                if self.active.as_ref() != Some(&authority)
+                    && !(self.barrier_sent && self.offered.as_ref() == Some(&authority))
+                {
+                    self.invalid_protocol();
+                    return;
+                }
+                self.ending = true;
+                self.shutdown_reply = true;
+                self.active = None;
+                self.stopping.store(true, Ordering::Release);
+                self.ending_deadline = Some(Instant::now() + DRAIN);
+                let keys: Vec<String> = self.controllers.keys().cloned().collect();
+                for key in keys {
+                    self.begin_close(&key);
+                }
+            }
+            Request::Start {
+                authority,
+                execution,
+                scope,
+                start,
+            } => self.handle_start(authority, execution, scope, start),
+            Request::Readopt {
+                authority,
+                execution,
+                executor_instance_id,
+                executor_store_id,
+                pid,
+                creation_ticks,
+                incarnation,
+                new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
+            } => self.handle_readopt(
+                authority,
+                execution,
+                executor_instance_id,
+                executor_store_id,
+                pid,
+                creation_ticks,
+                incarnation,
+                new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
+            ),
+            Request::Renew(execution) => {
+                let key = execution.generation_id.to_ascii_lowercase();
+                let current_id = self.current.as_ref().map(|c| c.id).unwrap_or(0);
+                let ok = self.controllers.get_mut(&key).is_some_and(|controller| {
+                    same_launch(&controller.execution, &execution)
+                        && same_live(&controller.execution, &execution)
+                        && !controller.orphaned
+                        && controller.owner_connection == current_id
+                        && self.active.is_some()
+                        && Instant::now() < controller.lease_deadline
+                        && controller.exited.is_none()
+                });
+                if ok {
+                    if let Some(controller) = self.controllers.get_mut(&key) {
+                        controller.lease_deadline = Instant::now() + LEASE;
+                    }
+                    let _ = self.send_frame(
+                        "renewed",
+                        merge(
+                            execution.fields(),
+                            json!({"remainingLeaseMs":LEASE.as_millis() as u64}),
+                        ),
+                    );
+                } else {
+                    self.reject_control(&execution, "stale execution control");
+                }
+            }
+            Request::OutputAck {
+                execution,
+                committed_high_water_byte,
+            } => {
+                let key = execution.generation_id.to_ascii_lowercase();
+                if let Some(controller) = self.controllers.get_mut(&key) {
+                    if same_launch(&controller.execution, &execution) {
+                        controller.retained.acknowledge(committed_high_water_byte);
+                        controller
+                            .retained_len
+                            .store(controller.retained.len() as u64, Ordering::Release);
+                    }
+                } else if let Some(record) = self.finals.get_mut(&key)
+                    && same_launch(&record.execution, &execution)
+                {
+                    record.output.acknowledge(committed_high_water_byte);
+                    if record.output.from >= record.output.to {
+                        self.finals.remove(&key);
+                    }
+                }
+            }
+            Request::CollectFinal {
+                execution,
+                committed_high_water_byte,
+            } => {
+                let key = execution.generation_id.to_ascii_lowercase();
+                if let Some(record) = self.finals.get(&key)
+                    && same_launch(&record.execution, &execution)
+                {
+                    let position = committed_high_water_byte.max(record.output.from);
+                    if position < record.output.to {
+                        self.replays.push_back(Replay {
+                            execution: record.execution.clone(),
+                            position,
+                            end: record.output.to,
+                        });
+                    }
+                }
+            }
+            Request::Action { execution, action } => self.handle_action(execution, action),
+        }
+    }
+
+    fn handle_start(
+        &mut self,
+        authority: Authority,
+        execution: Execution,
+        scope: String,
+        start: Start,
+    ) {
+        if self.active.as_ref() != Some(&authority) || self.current.is_none() {
+            self.invalid_protocol();
+            return;
+        }
+        let owner = self.current.as_ref().map(|c| c.id).unwrap_or(0);
+        let records = match self.store.records() {
+            Ok(records) => records,
+            Err(()) => {
+                self.invalid_protocol();
+                return;
+            }
+        };
+        if let Some(record) = records.iter().find(|r| overlaps(&r.execution, &execution)) {
+            if record.state == "not-admitted"
+                && same_execution(&record.execution, &execution)
+                && record.scope == scope
+            {
+                let _ = self.send_frame(
+                    "error",
+                    merge(
+                        execution.fields(),
+                        json!({"code":"launch","detail":NOT_ADMITTED_DETAIL}),
+                    ),
+                );
+            } else {
+                self.invalid_protocol();
+            }
+            return;
+        }
+        if self.store.saturated || execution.operation_seq <= self.store.highest_seq {
+            if self.store.saturated {
+                let _ = self.send_frame(
+                    "error",
+                    merge(
+                        execution.fields(),
+                        json!({"code":"launch","detail":"terminal launch failed"}),
+                    ),
+                );
+                return;
+            }
+            self.invalid_protocol();
+            return;
+        }
+        if records
+            .iter()
+            .any(|r| r.scope == scope && !matches!(r.state.as_str(), "retired" | "not-admitted"))
+        {
+            self.invalid_protocol();
+            return;
+        }
+        match spawn_posix_pty(&start) {
+            Ok(spawned) => {
+                let pid = spawned.pid;
+                let creation = now_ms().max(1).to_string();
+                let job = format!("pgid:{pid}");
+                match self
+                    .store
+                    .admit(&authority, &execution, &scope, &job, start.cols, start.rows)
+                {
+                    Ok(true) => {
+                        if self
+                            .store
+                            .started(&execution.generation_id, pid, &creation)
+                            .is_err()
+                        {
+                            kill_group(pid, libc::SIGKILL);
+                            let _ = wait_for_pid(pid as i32);
+                            self.invalid_protocol();
+                            return;
+                        }
+                        self.refresh_evidence();
+                        let key = execution.generation_id.to_ascii_lowercase();
+                        let events = self.events_tx();
+                        match start_controller(
+                            execution.clone(),
+                            spawned,
+                            owner,
+                            start.cols,
+                            start.rows,
+                            &events,
+                        ) {
+                            Ok(controller) => {
+                                self.controllers.insert(key, controller);
+                                let fields = merge(
+                                    execution.fields(),
+                                    json!({"pid":pid,"creationTicks":creation,"cols":start.cols,"rows":start.rows,"outputByteCursor":0}),
+                                );
+                                let _ = self.send_frame("started", fields);
+                            }
+                            Err(()) => {
+                                kill_group(pid, libc::SIGKILL);
+                                let _ = wait_for_pid(pid as i32);
+                                let _ = self.send_frame(
+                                    "error",
+                                    merge(
+                                        execution.fields(),
+                                        json!({"code":"launch","detail":"terminal launch failed"}),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    Ok(false) => {
+                        kill_group(pid, libc::SIGKILL);
+                        let _ = wait_for_pid(pid as i32);
+                        let _ = self.send_frame(
+                            "error",
+                            merge(
+                                execution.fields(),
+                                json!({"code":"launch","detail":"terminal launch failed"}),
+                            ),
+                        );
+                    }
+                    Err(()) => {
+                        kill_group(pid, libc::SIGKILL);
+                        let _ = wait_for_pid(pid as i32);
+                        self.invalid_protocol();
+                    }
+                }
+            }
+            Err(()) => {
+                let job = format!("pgid:0:{}", execution.generation_id.to_ascii_lowercase());
+                match self
+                    .store
+                    .refuse(&authority, &execution, &scope, &job, start.cols, start.rows)
+                {
+                    Ok(_) => {
+                        self.refresh_evidence();
+                        let _ = self.send_frame(
+                            "error",
+                            merge(
+                                execution.fields(),
+                                json!({"code":"launch","detail":NOT_ADMITTED_DETAIL}),
+                            ),
+                        );
+                    }
+                    Err(()) => self.invalid_protocol(),
+                }
+            }
+        }
+    }
+
+    fn events_tx(&self) -> mpsc::Sender<MainEvent> {
+        // The listener and connection threads hold clones of the same
+        // sender; controllers need one too. The daemon keeps a dedicated
+        // clone in a thread-local-free field set at construction time via
+        // `controller_events` below.
+        self.controller_events.clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_readopt(
+        &mut self,
+        authority: Authority,
+        execution: Execution,
+        executor_instance_id: String,
+        executor_store_id: String,
+        pid: u32,
+        creation_ticks: String,
+        incarnation: u64,
+        new_lease_id: String,
+        committed_high_water_byte: u64,
+        preserved_stream_generation_id: String,
+    ) {
+        let key = execution.generation_id.to_ascii_lowercase();
+        let current_id = self.current.as_ref().map(|c| c.id).unwrap_or(0);
+        let refused = |daemon: &mut Self| {
+            daemon.reject_control(&execution, "stale execution control");
+        };
+        if self.active.as_ref() != Some(&authority)
+            || incarnation != self.offered_incarnation
+            || current_id == 0
+            || executor_instance_id != self.instance
+            || executor_store_id != self.store.store_id
+        {
+            refused(self);
+            return;
+        }
+        let record = self.store.records().ok().and_then(|records| {
+            records.into_iter().find(|r| {
+                r.execution
+                    .generation_id
+                    .eq_ignore_ascii_case(&execution.generation_id)
+            })
+        });
+        let Some(record) = record else {
+            refused(self);
+            return;
+        };
+        let Some(controller) = self.controllers.get_mut(&key) else {
+            refused(self);
+            return;
+        };
+        if !controller.orphaned
+            || Instant::now() >= controller.lease_deadline
+            || record.state != "running"
+            || record.pid != Some(pid)
+            || record.creation.as_deref() != Some(creation_ticks.as_str())
+            || !controller
+                .execution
+                .lease_id
+                .eq_ignore_ascii_case(&execution.lease_id)
+            || controller
+                .stream_ids
+                .contains(&execution.stream_id.to_ascii_lowercase())
+            || !process_identity_live(pid)
+        {
+            refused(self);
+            return;
+        }
+        let pid_for_closure = pid;
+        let recorded = self.store.record_readoption(
+            Readoption {
+                authority: &authority,
+                operation: &execution.operation_id,
+                sequence: execution.operation_seq,
+                generation: &execution.generation_id,
+                old_lease: &execution.lease_id,
+                new_lease: &new_lease_id,
+                stream: &execution.stream_id,
+            },
+            || process_identity_live(pid_for_closure),
+        );
+        if recorded.is_err() {
+            refused(self);
+            return;
+        }
+        self.refresh_evidence();
+        let Some(controller) = self.controllers.get_mut(&key) else {
+            refused(self);
+            return;
+        };
+        let preserved = controller.retained.from <= committed_high_water_byte
+            && controller
+                .execution
+                .stream_id
+                .eq_ignore_ascii_case(&preserved_stream_generation_id);
+        let retained_from = controller.retained.from;
+        let retained_to = controller.retained.to;
+        let disconnect_byte = controller.retained.disconnect_byte;
+        let replay_from = committed_high_water_byte.max(retained_from);
+        let mut reply = execution.clone();
+        reply.lease_id = new_lease_id.clone();
+        if preserved {
+            reply.stream_id = preserved_stream_generation_id.clone();
+        } else {
+            controller.execution.stream_id = execution.stream_id.clone();
+        }
+        controller.execution.lease_id = new_lease_id;
+        controller
+            .stream_ids
+            .insert(execution.stream_id.to_ascii_lowercase());
+        controller.orphaned = false;
+        controller.owner_connection = current_id;
+        controller.lease_deadline = Instant::now() + LEASE;
+        controller.skip_before = Some(retained_to);
+        let highest_input_seq = controller.next_input - 1;
+        let (cols, rows) = (controller.cols, controller.rows);
+        let frame = merge(
+            reply.fields(),
+            json!({"retainedFromByte":retained_from,"retainedToByte":retained_to,
+                "disconnectByte":disconnect_byte,"replayFromByte":replay_from,
+                "continuity":if preserved { "preserved" } else { "replaced" },
+                "highestInputSeq":highest_input_seq,"cols":cols,"rows":rows}),
+        );
+        if self.send_frame("readopted", frame).is_err() {
+            self.invalid_protocol();
+            return;
+        }
+        if replay_from < retained_to {
+            self.replays.push_back(Replay {
+                execution: reply,
+                position: replay_from,
+                end: retained_to,
+            });
+        }
+    }
+
+    fn handle_action(&mut self, execution: Execution, action: Action) {
+        let key = execution.generation_id.to_ascii_lowercase();
+        let current_id = self.current.as_ref().map(|c| c.id).unwrap_or(0);
+        if !self.controllers.contains_key(&key) {
+            // No live controller: a close against a terminal record is a
+            // no-op, a stale lease is a scoped rejection, anything else
+            // overlapping live evidence is protocol-invalid.
+            let records = self.store.records();
+            match records {
+                Ok(records) => {
+                    if records.iter().any(|r| {
+                        same_launch(&r.execution, &execution)
+                            && !r
+                                .execution
+                                .lease_id
+                                .eq_ignore_ascii_case(&execution.lease_id)
+                    }) {
+                        self.reject_control(&execution, "stale execution control");
+                        return;
+                    }
+                    if matches!(action, Action::Close)
+                        && records.iter().any(|r| {
+                            r.state == "retired" && same_execution(&r.execution, &execution)
+                        })
+                    {
+                        return;
+                    }
+                    let live_overlap = records.iter().any(|r| {
+                        overlaps(&r.execution, &execution)
+                            && !(same_execution(&r.execution, &execution)
+                                && matches!(r.state.as_str(), "retired" | "not-admitted"))
+                    });
+                    if live_overlap {
+                        self.invalid_protocol();
+                    }
+                }
+                Err(()) => self.invalid_protocol(),
+            }
+            return;
+        }
+        let launch_mismatch = self
+            .controllers
+            .get(&key)
+            .is_some_and(|controller| !same_launch(&controller.execution, &execution));
+        let stale = self.controllers.get(&key).is_some_and(|controller| {
+            !same_live(&controller.execution, &execution)
+                || self.active.is_none()
+                || controller.orphaned
+                || controller.owner_connection != current_id
+                || Instant::now() >= controller.lease_deadline
+        });
+        if launch_mismatch {
+            self.invalid_protocol();
+            return;
+        }
+        if stale {
+            self.reject_control(&execution, "stale execution control");
+            return;
+        }
+        let Some(controller) = self.controllers.get_mut(&key) else {
+            return;
+        };
+        match action {
+            Action::Input { seq, bytes } => {
+                if controller.exited.is_some() || controller.closing {
+                    return;
+                }
+                if seq != controller.next_input {
+                    self.reject_control(&execution, "stale execution control");
+                    return;
+                }
+                controller.next_input += 1;
+                if controller.input_outstanding_bytes + bytes.len() > MAX_INPUT_BYTES
+                    || controller.input_outstanding_chunks >= MAX_INPUT_CHUNKS
+                {
+                    self.reject_control(&execution, "terminal input budget exhausted");
+                    self.begin_close(&key);
+                    return;
+                }
+                controller.input_outstanding_bytes += bytes.len();
+                controller.input_outstanding_chunks += 1;
+                if let Some(tx) = &controller.input_tx
+                    && tx.send(bytes).is_err()
+                {
+                    self.begin_close(&key);
+                }
+            }
+            Action::Resize { cols, rows } => {
+                if controller.exited.is_none() && !controller.closing {
+                    set_winsize(controller.master.as_raw_fd(), cols, rows);
+                    controller.cols = cols;
+                    controller.rows = rows;
+                }
+            }
+            Action::Pause => {
+                if controller.exited.is_none() && !controller.closing {
+                    controller.paused.store(true, Ordering::Release);
+                }
+            }
+            Action::Resume => {
+                controller.paused.store(false, Ordering::Release);
+            }
+            Action::Clear => {}
+            Action::Close => {
+                self.begin_close(&key);
+            }
+        }
+    }
+
+    fn process_replays(&mut self) {
+        if self.current.is_none() {
+            return;
+        }
+        for _ in 0..16 {
+            let Some(mut replay) = self.replays.pop_front() else {
+                return;
+            };
+            if replay.position >= replay.end {
+                continue;
+            }
+            let key = replay.execution.generation_id.to_ascii_lowercase();
+            let chunk = if let Some(controller) = self.controllers.get(&key) {
+                controller
+                    .retained
+                    .copy_chunk(replay.position, REPLAY_CHUNK)
+            } else if let Some(record) = self.finals.get(&key) {
+                record.output.copy_chunk(replay.position, REPLAY_CHUNK)
+            } else {
+                (replay.position, Vec::new())
+            };
+            let (from, data) = chunk;
+            if data.is_empty() {
+                continue;
+            }
+            replay.position = from + data.len() as u64;
+            let fields = merge(
+                replay.execution.fields(),
+                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(&data)}),
+            );
+            if self.send_frame("output", fields).is_err() {
+                self.invalid_protocol();
+                return;
+            }
+            if replay.position < replay.end {
+                self.replays.push_front(replay);
+            }
+        }
+    }
+
+    fn tick(&mut self, session: &str) {
+        // Lease expiry retires the execution through the close path.
+        let expired: Vec<String> = self
+            .controllers
+            .iter()
+            .filter(|(_, c)| !c.closing && c.exited.is_none() && Instant::now() >= c.lease_deadline)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired {
+            self.begin_close(&key);
+        }
+        // Escalate SIGTERM to SIGKILL and enforce the closing deadline.
+        let mut timed_out: Vec<String> = Vec::new();
+        for (key, controller) in self.controllers.iter_mut() {
+            if controller.closing
+                && let Some(since) = controller.closing_since
+            {
+                if !controller.sigkill_sent && since.elapsed() >= KILL_ESCALATION {
+                    kill_group(controller.pid, libc::SIGKILL);
+                    controller.sigkill_sent = true;
+                }
+                if since.elapsed() >= DRAIN {
+                    timed_out.push(key.clone());
+                }
+            }
+        }
+        for key in timed_out {
+            if let Some(mut controller) = self.controllers.remove(&key) {
+                let generation = controller.execution.generation_id.clone();
+                let _ = self.store.transition(
+                    &generation,
+                    "unresolved",
+                    None,
+                    false,
+                    Some("retirement deadline exceeded"),
+                );
+                let fields = merge(
+                    controller.execution.fields(),
+                    json!({"code":"retirement","detail":"retirement deadline exceeded"}),
+                );
+                let _ = self.send_frame("error", fields);
+                controller.reader_stop.store(true, Ordering::Release);
+                let retained = std::mem::replace(&mut controller.retained, Retained::new());
+                if retained.len() > 0 {
+                    self.finals.insert(
+                        key.clone(),
+                        FinalRecord {
+                            execution: controller.execution.clone(),
+                            output: retained,
+                        },
+                    );
+                }
+            }
+            if !self.ending {
+                self.fatal = true;
+                self.ending = true;
+                self.stopping.store(true, Ordering::Release);
+                self.ending_deadline = Some(Instant::now() + DRAIN);
+            }
+        }
+        // Finish controllers whose process and output stream are done and
+        // whose process group is empty.
+        let done: Vec<String> = self
+            .controllers
+            .iter()
+            .filter(|(_, c)| c.exited.is_some() && c.reader_eof)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in done {
+            let empty = self
+                .controllers
+                .get(&key)
+                .is_some_and(|c| group_empty(c.pid));
+            if empty {
+                self.finish_controller(key);
+            } else if let Some(controller) = self.controllers.get_mut(&key)
+                && !controller.sigkill_sent
+            {
+                kill_group(controller.pid, libc::SIGKILL);
+                controller.sigkill_sent = true;
+            }
+        }
+        self.process_replays();
+        // Barrier: classify prior-boot evidence, then publish inventory.
+        if !self.barrier_sent
+            && self.current.is_some()
+            && let Some(authority) = self.offered.clone()
+        {
+            if self.classify(session).is_err() {
+                self.fatal = true;
+                self.ending = true;
+                self.stopping.store(true, Ordering::Release);
+                self.ending_deadline = Some(Instant::now() + DRAIN);
+                return;
+            }
+            match self.inventory() {
+                Ok(inventory) => {
+                    if self
+                        .send_frame("barrier", merge(authority.fields(), inventory))
+                        .is_err()
+                    {
+                        self.invalid_protocol();
+                        return;
+                    }
+                    self.barrier_sent = true;
+                }
+                Err(()) => {
+                    self.invalid_protocol();
+                }
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        if !self.ending || !self.controllers.is_empty() {
+            return false;
+        }
+        match &self.current {
+            None => true,
+            Some(connection) => {
+                connection.writer_done.load(Ordering::Acquire)
+                    || connection.written.load(Ordering::Acquire)
+                        >= connection.sent.load(Ordering::Acquire)
+            }
+        }
+    }
+
+    fn run(&mut self, session: &str) -> bool {
+        loop {
+            self.refresh_evidence();
+            match self.events.recv_timeout(POLL) {
+                Ok(event) => self.handle_event(event, session),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.fatal = true;
+                    break;
+                }
+            }
+            if self.fatal && !self.ending {
+                self.ending = true;
+                self.stopping.store(true, Ordering::Release);
+                self.ending_deadline = Some(Instant::now() + DRAIN);
+            }
+            self.tick(session);
+            if self.ending && self.controllers.is_empty() && !self.instance_closed {
+                self.instance_closed = true;
+                let _ = self.store.close_instance(&self.instance);
+                self.refresh_evidence();
+            }
+            if self.ending
+                && self.controllers.is_empty()
+                && self.shutdown_reply
+                && !self.shutdown_sent
+            {
+                let _ = self.send_frame("shutdown-complete", json!({}));
+                self.shutdown_sent = true;
+            }
+            if self.finished() {
+                return !self.fatal;
+            }
+            if self.ending
+                && self
+                    .ending_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                for controller in self.controllers.values() {
+                    let _ = self.store.transition(
+                        &controller.execution.generation_id,
+                        "unresolved",
+                        None,
+                        false,
+                        Some("retirement deadline exceeded"),
+                    );
+                }
+                return false;
+            }
+        }
+        false
+    }
+
+    fn handle_event(&mut self, event: MainEvent, session: &str) {
+        match event {
+            MainEvent::Connected {
+                id,
+                authority,
+                incarnation,
+                writer,
+                written,
+                sent,
+                writer_done,
+            } => {
+                self.orphan_all();
+                self.current = Some(Connection {
+                    id,
+                    writer,
+                    written,
+                    sent,
+                    writer_done,
+                });
+                self.offered = Some(authority);
+                self.offered_incarnation = incarnation;
+                self.active = None;
+                self.barrier_sent = false;
+            }
+            MainEvent::Request { id, request } => {
+                if self.current.as_ref().is_some_and(|c| c.id == id) {
+                    self.handle_request(*request, session);
+                }
+            }
+            MainEvent::Disconnected { id } => {
+                if self.current.as_ref().is_some_and(|c| c.id == id) {
+                    self.orphan_all();
+                    self.current = None;
+                    self.active = None;
+                    self.offered = None;
+                    self.barrier_sent = false;
+                }
+            }
+            MainEvent::Protocol { id } => {
+                if self.current.as_ref().is_some_and(|c| c.id == id) {
+                    self.invalid_protocol();
+                }
+            }
+            MainEvent::Output {
+                generation,
+                from,
+                data,
+            } => self.handle_output(&generation, from, data),
+            MainEvent::Eof { generation } => {
+                if let Some(controller) = self.controllers.get_mut(&generation) {
+                    controller.reader_eof = true;
+                }
+                self.flush_exited(&generation);
+            }
+            MainEvent::Exited { generation, code } => self.handle_exited(&generation, code),
+            MainEvent::InputWritten { generation, bytes } => {
+                if let Some(controller) = self.controllers.get_mut(&generation) {
+                    controller.input_outstanding_bytes =
+                        controller.input_outstanding_bytes.saturating_sub(bytes);
+                    controller.input_outstanding_chunks =
+                        controller.input_outstanding_chunks.saturating_sub(1);
+                }
+            }
+        }
+    }
+}
+
+fn start_controller(
+    execution: Execution,
+    spawned: SpawnedPty,
+    owner_connection: u64,
+    cols: u16,
+    rows: u16,
+    events: &mpsc::Sender<MainEvent>,
+) -> Result<Controller, ()> {
+    let generation = execution.generation_id.to_ascii_lowercase();
+    let pid = spawned.pid;
+    let reader_master = spawned.master.try_clone().map_err(|_| ())?;
+    let write_master = spawned.master.try_clone().map_err(|_| ())?;
+    let paused = Arc::new(AtomicBool::new(false));
+    let reader_stop = Arc::new(AtomicBool::new(false));
+    let retained_len = Arc::new(AtomicU64::new(0));
+
+    let reader_events = events.clone();
+    let reader_generation = generation.clone();
+    let reader_paused = paused.clone();
+    let reader_stop_thread = reader_stop.clone();
+    let reader_retained_len = retained_len.clone();
+    let reader_thread = thread::spawn(move || {
+        let mut input = reader_master;
+        let mut buffer = vec![0u8; OUTPUT_CHUNK];
+        let mut cursor: u64 = 0;
+        loop {
+            while (reader_paused.load(Ordering::Acquire)
+                || reader_retained_len.load(Ordering::Acquire) >= MAX_RETAINED as u64)
+                && !reader_stop_thread.load(Ordering::Acquire)
+            {
+                thread::sleep(POLL);
+            }
+            if reader_stop_thread.load(Ordering::Acquire) {
+                break;
+            }
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let from = cursor;
+                    cursor += n as u64;
+                    if reader_events
+                        .send(MainEvent::Output {
+                            generation: reader_generation.clone(),
+                            from,
+                            data: buffer[..n].to_vec(),
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = reader_events.send(MainEvent::Eof {
+            generation: reader_generation,
+        });
+    });
+
+    let waiter_events = events.clone();
+    let waiter_generation = generation.clone();
+    let waiter_thread = thread::spawn(move || {
+        let (code, _) = wait_for_pid(pid as i32);
+        let _ = waiter_events.send(MainEvent::Exited {
+            generation: waiter_generation,
+            code,
+        });
+    });
+
+    let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+    let input_events = events.clone();
+    let input_generation = generation.clone();
+    let input_thread = thread::spawn(move || {
+        let mut output = write_master;
+        while let Ok(bytes) = input_rx.recv() {
+            let len = bytes.len();
+            if output.write_all(&bytes).is_err() {
+                break;
+            }
+            let _ = input_events.send(MainEvent::InputWritten {
+                generation: input_generation.clone(),
+                bytes: len,
+            });
+        }
+    });
+
+    Ok(Controller {
+        stream_ids: HashSet::from([execution.stream_id.to_ascii_lowercase()]),
+        execution,
+        pid,
+        master: spawned.master,
+        input_tx: Some(input_tx),
+        reader_thread: Some(reader_thread),
+        waiter_thread: Some(waiter_thread),
+        input_thread: Some(input_thread),
+        retained: Retained::new(),
+        retained_len,
+        paused,
+        reader_stop,
+        orphaned: false,
+        owner_connection,
+        lease_deadline: Instant::now() + LEASE,
+        next_input: 1,
+        input_outstanding_bytes: 0,
+        input_outstanding_chunks: 0,
+        cols,
+        rows,
+        exited: None,
+        exited_sent: false,
+        reader_eof: false,
+        closing: false,
+        closing_since: None,
+        sigkill_sent: false,
+        skip_before: None,
+    })
+}
+
+fn reject(output: &mut UnixStream, reason: &str) {
+    let frame = json!({"type":"connect-reject", "reason":reason, "detail":"Connection rejected"});
+    let _ = writeln!(output, "{frame}");
+    let _ = output.flush();
+}
+
+fn connection_thread(
+    stream: UnixStream,
+    id: u64,
+    provisioning: Arc<v3::Provisioning>,
+    evidence: Arc<Mutex<Evidence>>,
+    handshakes: Arc<Mutex<Handshakes>>,
+    stopping: Arc<AtomicBool>,
+    events: mpsc::Sender<MainEvent>,
+) {
+    let Ok(mut write_half) = stream.try_clone() else {
+        return;
+    };
+    let mut input = BufReader::new(stream);
+    let snapshot = evidence
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_else(|_| Evidence {
+            store_id: String::new(),
+            boot_id: String::new(),
+            creation_ticks: "1".into(),
+            highest_epoch: 0,
+            highest_incarnation: 0,
+            authority: None,
+            highest_seq: 0,
+        });
+    let nonce = {
+        let mut state = handshakes.lock().unwrap_or_else(|error| error.into_inner());
+        match state.nonce() {
+            Ok(value) => value,
+            Err(()) => {
+                reject(&mut write_half, "authentication");
+                return;
+            }
+        }
+    };
+    let challenge = json!({"type":"server-challenge", "executorInstanceId":provisioning.executor_instance_id,
+        "executorStoreId":snapshot.store_id, "executorVersion":env!("CARGO_PKG_VERSION"),
+        "pipeEndpoint":provisioning.endpoint, "protocolVersion":v3::VERSION, "serverNonce":nonce,
+        "pid":std::process::id(), "creationTicks":snapshot.creation_ticks, "bootId":snapshot.boot_id, "highestAcceptedEpoch":snapshot.highest_epoch,
+        "highestAdmittedOperationSeq":snapshot.highest_seq, "capabilities":v3::CAPABILITIES}).to_string();
+    if writeln!(write_half, "{challenge}")
+        .and_then(|()| write_half.flush())
+        .is_err()
+    {
+        return;
+    }
+    let connect = match crate::protocol::read_frame(&mut input) {
+        Ok(Some(bytes)) => match v3::Connect::parse(&bytes) {
+            Ok(value) => value,
+            Err(()) => {
+                reject(&mut write_half, "protocol");
+                return;
+            }
+        },
+        _ => {
+            reject(&mut write_half, "protocol");
+            return;
+        }
+    };
+    let proof = {
+        if stopping.load(Ordering::Acquire) {
+            reject(&mut write_half, "authentication");
+            return;
+        }
+        let current = evidence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let mut state = handshakes.lock().unwrap_or_else(|error| error.into_inner());
+        match state.authenticate(
+            &provisioning,
+            &connect,
+            challenge.as_bytes(),
+            current.highest_epoch,
+            current.authority.as_deref(),
+            current.highest_incarnation,
+        ) {
+            Ok(proof) => proof,
+            Err(reason) => {
+                reject(&mut write_half, reason);
+                return;
+            }
+        }
+    };
+    if writeln!(
+        write_half,
+        "{}",
+        json!({"type":"connect-accept","serverProof":hex(&proof)})
+    )
+    .and_then(|()| write_half.flush())
+    .is_err()
+    {
+        let _ = events.send(MainEvent::Disconnected { id });
+        return;
+    }
+    let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
+    let written = Arc::new(AtomicU64::new(0));
+    let sent = Arc::new(AtomicU64::new(0));
+    let writer_done = Arc::new(AtomicBool::new(false));
+    {
+        let writer_written = written.clone();
+        let writer_flag = writer_done.clone();
+        thread::spawn(move || {
+            let mut output = write_half;
+            for frame in writer_rx {
+                if output
+                    .write_all(&frame)
+                    .and_then(|()| output.flush())
+                    .is_err()
+                {
+                    break;
+                }
+                writer_written.fetch_add(1, Ordering::AcqRel);
+            }
+            writer_flag.store(true, Ordering::Release);
+        });
+    }
+    if events
+        .send(MainEvent::Connected {
+            id,
+            authority: connect.authority,
+            incarnation: connect.incarnation,
+            writer: writer_tx,
+            written,
+            sent,
+            writer_done,
+        })
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        let event = match crate::protocol::read_frame(&mut input) {
+            Ok(Some(bytes)) => match v3::parse(&bytes, &provisioning.root_id) {
+                Ok(request) => MainEvent::Request {
+                    id,
+                    request: Box::new(request.into()),
+                },
+                Err(()) => MainEvent::Protocol { id },
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                MainEvent::Protocol { id }
+            }
+            _ => MainEvent::Disconnected { id },
+        };
+        let terminal = !matches!(event, MainEvent::Request { .. });
+        if events.send(event).is_err() || terminal {
+            return;
+        }
+    }
+}
+
+fn listener_thread(
+    listener: UnixListener,
+    provisioning: Arc<v3::Provisioning>,
+    evidence: Arc<Mutex<Evidence>>,
+    handshakes: Arc<Mutex<Handshakes>>,
+    stopping: Arc<AtomicBool>,
+    events: mpsc::Sender<MainEvent>,
+) {
+    let _ = listener.set_nonblocking(true);
+    let mut next_id: u64 = 1;
+    while !stopping.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let id = next_id;
+                next_id = next_id.wrapping_add(1).max(1);
+                let thread_provisioning = provisioning.clone();
+                let thread_evidence = evidence.clone();
+                let thread_handshakes = handshakes.clone();
+                let thread_stopping = stopping.clone();
+                let thread_events = events.clone();
+                thread::spawn(move || {
+                    connection_thread(
+                        stream,
+                        id,
+                        thread_provisioning,
+                        thread_evidence,
+                        thread_handshakes,
+                        thread_stopping,
+                        thread_events,
+                    );
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(POLL);
+            }
+            Err(_) => thread::sleep(POLL),
+        }
+    }
+}
+
+pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
+    let instance = provisioning.executor_instance_id.clone();
+    let Ok(identity) = Identity::new(provisioning.root_id.clone()) else {
+        return false;
+    };
+    let boot = Uuid::new_v4().to_string();
+    let creation = now_ms().max(1).to_string();
+    let session = match posix_session_identity() {
+        Ok(session) => session,
+        Err(()) => return false,
+    };
+    let initialize = || -> Result<Store, StoreOpenError> {
+        let store = Store::open(
+            &path,
+            &identity.root_id,
+            provisioning.create,
+            &instance,
+            &boot,
+            (std::process::id(), &creation),
+            &session,
+        )?;
+        for (prior, pid, _ticks, _prior_session) in store.unclosed_instances(&instance)? {
+            if process_alive(pid) {
+                return Err(StoreOpenError::Invalid);
+            }
+            store.close_instance(&prior)?;
+        }
+        Ok(store)
+    };
+    let mut store = match initialize() {
+        Ok(store) => store,
+        Err(error) => {
+            let detail = match error {
+                StoreOpenError::Busy => "executor store busy",
+                StoreOpenError::Invalid => "executor store unavailable",
+            };
+            let frame = identity.frame("error", json!({"code":"control","detail":detail}));
+            let _ = writeln!(std::io::stdout().lock(), "{frame}");
+            return false;
+        }
+    };
+    if store.enable_readoption().is_err() || store.bind_incarnation_instance(&instance).is_err() {
+        return false;
+    }
+    let evidence = Arc::new(Mutex::new(Evidence {
+        store_id: store.store_id.clone(),
+        boot_id: boot.clone(),
+        creation_ticks: creation.clone(),
+        highest_epoch: store.highest_epoch,
+        highest_incarnation: store.highest_incarnation,
+        authority: store.authority.clone(),
+        highest_seq: store.highest_seq,
+    }));
+    let endpoint = PathBuf::from(&provisioning.endpoint);
+    if let Some(parent) = endpoint.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&endpoint);
+    let listener = match UnixListener::bind(&endpoint) {
+        Ok(listener) => listener,
+        Err(_) => return false,
+    };
+    let _ = std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600));
+    let (events_tx, events_rx) = mpsc::channel::<MainEvent>();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let handshakes = Arc::new(Mutex::new(Handshakes::default()));
+    let provisioning_arc = Arc::new(provisioning);
+    {
+        let listener_provisioning = provisioning_arc.clone();
+        let listener_evidence = evidence.clone();
+        let listener_handshakes = handshakes.clone();
+        let listener_stopping = stopping.clone();
+        let listener_events = events_tx.clone();
+        thread::spawn(move || {
+            listener_thread(
+                listener,
+                listener_provisioning,
+                listener_evidence,
+                listener_handshakes,
+                listener_stopping,
+                listener_events,
+            );
+        });
+    }
+    let ready = identity.frame(
+        "service-ready",
+        json!({"executorVersion":env!("CARGO_PKG_VERSION"),
+            "protocolVersion":crate::protocol::PROTOCOL_VERSION,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
+            "bootId":boot,"executorInstanceId":instance,"executorStoreId":store.store_id,
+            "highestAcceptedEpoch":store.highest_epoch,"highestAdmittedOperationSeq":store.highest_seq,
+            "capabilities":v3::CAPABILITIES}),
+    );
+    if writeln!(std::io::stdout().lock(), "{ready}").is_err() {
+        stopping.store(true, Ordering::Release);
+        let _ = std::fs::remove_file(&endpoint);
+        return false;
+    }
+    let mut daemon = Daemon {
+        store,
+        identity,
+        instance: instance.clone(),
+        evidence,
+        events: events_rx,
+        controller_events: events_tx,
+        controllers: HashMap::new(),
+        finals: HashMap::new(),
+        replays: VecDeque::new(),
+        current: None,
+        offered: None,
+        offered_incarnation: 0,
+        active: None,
+        barrier_sent: false,
+        ending: false,
+        fatal: false,
+        shutdown_reply: false,
+        shutdown_sent: false,
+        instance_closed: false,
+        ending_deadline: None,
+        stopping: stopping.clone(),
+    };
+    let ok = daemon.run(&session);
+    stopping.store(true, Ordering::Release);
+    let _ = std::fs::remove_file(&endpoint);
+    ok
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hmac_matches_an_independent_sha256_vector() {
+        let result = hmac_sha256(&[0x0b; 32], b"Hi There");
+        assert_eq!(
+            hex(&result),
+            "198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(&[0; 32], b"")),
+            "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+        );
+    }
+
+    #[test]
+    fn spawn_echoes_on_a_pty_and_resizes() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'cols-test'; read line; printf \"got:%s\" \"$line\"".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let spawned = spawn_posix_pty(&start).unwrap();
+        assert!(spawned.pid > 0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::getpgid(spawned.pid as i32) } != spawned.pid as i32 {
+            assert!(Instant::now() < deadline, "child never became group leader");
+            thread::sleep(Duration::from_millis(5));
+        }
+        set_winsize(spawned.master.as_raw_fd(), 100, 40);
+        let mut master = spawned.master;
+        master.write_all(b"hello\n").unwrap();
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    output.extend_from_slice(&buffer[..n]);
+                    if output.windows(9).any(|w| w == b"got:hello") {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(String::from_utf8_lossy(&output).contains("got:hello"));
+        let (code, _) = wait_for_pid(spawned.pid as i32);
+        assert_eq!(code, 0);
+    }
+}

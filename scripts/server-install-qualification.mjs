@@ -159,7 +159,7 @@ function assertArtifactIntegrity({ tarball, artifactPath, prefix }) {
       throw new Error(`artifact integrity failed: release is missing ${shippedPath}`);
     }
   }
-  for (const moduleName of ["node-pty", "better-sqlite3"]) {
+  for (const moduleName of ["better-sqlite3"]) {
     const overlayPath = join(current, "native-overlay", moduleName, "overlay.json");
     if (!existsSync(overlayPath)) continue;
     const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
