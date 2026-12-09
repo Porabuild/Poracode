@@ -2523,6 +2523,11 @@ export class ThreadSessionManager {
     // locally first — the close-out the Stop watchdog and a provider switch
     // apply — while its events are still admitted.
     existing.structuredSession?.forceCompleteTurn?.();
+    // Cancel delegated Crossagents runs while the session is still registered:
+    // their settle rows go through appendSubagentRuntimeEvent, which drops
+    // events for a thread without a session, so cancelling after the delete
+    // left every run (e.g. one abandoned by a lead handoff) running forever.
+    this.options.crossagentMcp?.cancelAll(payload.threadId);
     this.runtimeEventRouter.flush();
     fenceSessionForRetirement(existing, this.outputPipeline);
     this.rememberRemovedThread(payload.threadId);
@@ -2540,7 +2545,6 @@ export class ThreadSessionManager {
       this.sessionsBySessionId.delete(existing.sessionRef.providerSessionId);
     }
     this.runtimeEventRouter.clearAllForThread(payload.threadId);
-    this.options.crossagentMcp?.cancelAll(payload.threadId);
     this.options.crossagentMcp?.unregister(payload.threadId);
     if (this.options.mcpApps) await this.options.mcpApps.releaseThread(payload.threadId);
     const outcome = await this.sessionRetirement.retireAgentSession(existing);
