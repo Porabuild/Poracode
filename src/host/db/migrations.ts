@@ -1524,12 +1524,10 @@ export const LATEST_SCHEMA_VERSION = DATABASE_MIGRATIONS[DATABASE_MIGRATIONS.len
  * (`rollback-compatible` when a pre-floor migration omits it), and the text
  * ends with one LF. The digest is the lowercase SHA-256 of the UTF-8 bytes.
  *
- * `BASE_SCHEMA_DDL_SHA256` is the SHA-256 of the schema-1 DDL text from
- * `connection.ts:134-326` after CRLF normalization and outer whitespace
- * trimming. The schema-1 DDL is not in `DATABASE_MIGRATIONS`; hashing it makes
- * that gap visible and pinned. `migrations.test.ts` re-extracts the source text
- * and verifies this constant, so a base-DDL edit cannot silently leave the
- * digest stale.
+ * `BASE_SCHEMA_DDL_SHA256` is the SHA-256 of `BASE_SCHEMA_DDL` in
+ * `baseSchema.ts` after CRLF normalization and outer whitespace trimming.
+ * `migrations.test.ts` hashes `BASE_SCHEMA_DDL` directly and verifies this
+ * constant, so a base-DDL edit cannot silently leave the digest stale.
  */
 export const DATABASE_REGISTRY_DIGEST_FORMAT_VERSION = 1 as const;
 export const DATABASE_REGISTRY_DIGEST_MAGIC = "poracode-database-registry/v1";

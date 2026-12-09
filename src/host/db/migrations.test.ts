@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { BASE_SCHEMA_DDL } from "./baseSchema";
 import {
   assertMigrationRollbackClassifications,
   BASE_SCHEMA_DDL_SHA256,
@@ -188,16 +187,8 @@ describe("database migration registry", () => {
     );
   });
 
-  it("re-extracts the schema-1 DDL and proves the base-DDL hash is current", () => {
-    const source = readFileSync(join(import.meta.dirname, "connection.ts"), "utf8");
-    const start = source.indexOf("sqlite.exec(`");
-    expect(start).toBeGreaterThan(0);
-    const end = source.indexOf("`);", start);
-    expect(end).toBeGreaterThan(start);
-    const ddl = source
-      .slice(start + "sqlite.exec(`".length, end)
-      .replace(/\r\n/gu, "\n")
-      .trim();
+  it("verifies BASE_SCHEMA_DDL matches BASE_SCHEMA_DDL_SHA256", () => {
+    const ddl = BASE_SCHEMA_DDL.replace(/\r\n/gu, "\n").trim();
     expect(createHash("sha256").update(ddl, "utf8").digest("hex")).toBe(BASE_SCHEMA_DDL_SHA256);
   });
 

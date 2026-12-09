@@ -45,9 +45,11 @@ matrix pass in both shutdown and force-close paths.
 
 ### Phase 3 — MCP coverage: DONE with documented caveats
 
-`isolateConnectionFailures` parity ported with mutation-tested evidence,
-https/sse upstreams, per-arch WSL binary selection (`76c1d873e`). Provider
-adapters remain in TypeScript per the contract; qualified fallbacks retained.
+`isolateConnectionFailures` parity ported with mutation-tested evidence and
+per-arch WSL binary selection (`76c1d873e`). `https:` and legacy `sse`
+upstreams deliberately remain qualified JavaScript fallbacks with fail-closed
+native rejection pinned by tests. Provider adapters remain in TypeScript per
+the contract; qualified fallbacks retained.
 
 ### Phase 4 — storage shadowing: DONE as evidence infrastructure
 
@@ -59,6 +61,14 @@ an uncheckpointed WAL yields committed-only rows. Arch-independence of the
 canonical format proven three-way (aarch64-musl / x64-darwin / TS oracle)
 over five fixtures. Caveats recorded in the plane doc: no production caller
 drives comparisons continuously; expansion beyond the ledger deferred.
+
+### Credential and client-local state migration (Phase 1 requirement): DESIGN ONLY
+
+`rust-migration.md` requires migrating Electron-sealed credential custody into
+OS-native custody while a signed Electron build is still available, rather than
+deferring it to a hypothetical Rust client. `.agents/docs/credential-migration.md`
+binds the threat model and design, but none of the proposed formats, gates, or
+native keyring adapters exist yet. This remains open independent of Gate 1.
 
 ### Target qualification ledger (cross-cutting gate)
 
@@ -148,54 +158,68 @@ only by an explicit decision that a Rust host exists or is funded.
 
 ## Part 3 — The remaining path
 
-### Slice 5a — migration-engine replication spike (finite, ready to start)
+### Slice 5a — migration-engine replication spike: BASELINE & CLASSIFICATION DONE
 
-A Rust migrator reproducing all 80 migrations plus base schema 1 (first moved
-into the registry), proven byte-identical on the fixture corpus: the released
-schema-42 artifact, the pre-83 chain, drifted-schema fixtures, empty and
-populated profiles. "Byte-identical" means the canonical shadow projection of
-the migrated database matches the TS-migrated twin exactly — the comparator
-already exists. Timeboxed as a spike because its output is a feasibility
-verdict either way; a divergence is a finding, not a failure. Cost estimate:
-small — the inputs are closed and pinned, the harness exists.
+Base schema 1 has been extracted out of `src/host/db/connection.ts` into
+`src/host/db/baseSchema.ts` (`BASE_SCHEMA_DDL`), keeping `BASE_SCHEMA_DDL_SHA256`
+(`978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe`) and
+`computeDatabaseRegistryDigest()`
+(`88754d9ede1aa6ae08b8deb7b4656782e7103cc2f209b521e3a022b063c26c8d`) byte-for-byte
+identical with `poracode-hostdb-writer-probe`. All 80 migrations in
+`DATABASE_MIGRATIONS` (versions 2..83) are classified in
+[migration-engine-spike.md](migration-engine-spike.md): **70** pure SQL DDL/DML
+migrations (87.5%) and **10** TypeScript data-transform / JSON-rewrite
+migrations (v7, v39, v49, v50, v52, v59, v72, v75, v79, v81), with **20**
+marked `forward-only`. Reproducing those 80 migrations in Rust and running
+`runDualWriteParity` + `compareShadowSnapshot` across the fixture corpus
+(schema-42 released artifact, pre-83 chain, drifted fixtures) is the entry step
+for slices 5c-5e.
 
-### Slice 5b — write-surface measurement and parity-harness design (finite)
+### Slice 5b — write-surface measurement and parity-harness design: DONE
 
-Measure the real write surface (statement inventory across the 58 files,
-transaction coupling graph) and design the dual-run write-parity harness:
-identical operation sequences against TS-owner and Rust-candidate, canonical
-projection comparison of post-write state. The harness design extends the
-shadow comparator; the measurement determines what replication would actually
-cost. Output is the evidence Gate 1 needs.
+Measured static inventory recorded in
+[inventory-write-surface.md](inventory-write-surface.md): out of **56**
+production files referencing `getSqlite()`, **25** are authoritative SQLite
+writer modules (24 in `src/host/db/`, 1 in `src/host/profile/usageLedger.ts`)
+grouped into 6 domain clusters, and **31** are read-only callers. The dual-run
+write-parity harness is implemented and unit-tested in
+`src/host/db/shadow/writeParityHarness.ts` (comparing cloned twin databases
+across schema version, table sets, canonical row sets, seed immutability, and
+sidecar cleanliness).
 
-### Gate 1 — the product decision (binding format)
+### Gate 1 — long-term Rust support direction
 
-With 5a and 5b evidence in hand, the owner answers: **is a Rust host
-commissioned?** Three legitimate answers, all honorable:
+With Slice 5a's classification and Slice 5b's measurement + harness in hand,
+the recommended long-term Rust architecture is the **child-process Rust writer
+owning `state.sqlite` + migration semantics** (Q2 + Q4, no engine shim, no
+partial-table authority split). This keeps the single-writer fence clean,
+reuses the proven process-ownership model from phases 1-2, and lets slices
+5c-5e land incrementally behind the fence in follow-up PRs.
 
-1. **Yes** — fund slices 5c-5e below. Expected scale: the largest single
-   program in the migration, comparable to phases 1-4 combined.
-2. **No, the split is the architecture** — declare the migration complete:
-   TypeScript host plus Rust executors as the permanent shape, the boundary
-   documented as deliberate architecture rather than unfinished business.
-   The rehearsal infrastructure remains as the fence any future reconsideration
-   starts from. This is a complete, successful outcome of the program.
-3. **Not yet** — park with the evidence fresh; the gate can be re-opened
-   cheaply because 5a/5b artifacts are durable.
+### Slices 5c-5e — follow-up PRs (out of this PR)
 
-### Slices 5c-5e — conditional on Gate 1 answering yes
-
-- **5c**: data-access replication in transaction-coupled slices, each
-  dual-run byte-parity-proven before the next begins. No slice ships partial
-  authority; they land as dead code behind the fence until the surface closes.
+- **5c**: Rust migration engine (70 SQL + 10 transform migrations) and
+  data-access replication in transaction-coupled slices, each proven with
+  `runDualWriteParity` + `compareShadowSnapshot`. No slice ships partial
+  authority; they land behind the fence until the surface closes.
 - **5d**: packaging/staging/signing/version-negotiation for the Rust host
-  component across the target matrix (including the macOS qualification that
-  becomes a gate here).
+  component across the target matrix (including macOS qualification).
 - **5e**: the quiesced handoff itself, executed by the rehearsal machinery
   plus the Part-2 backup/restore additions, crash-tested at every journal
   phase in both directions, on cloned production-shaped profiles before any
   real one. Rollback rehearsal mandatory: hand back to TS, prove exactly one
   owner again.
+- **Credential custody migration** ([credential-migration.md](credential-migration.md)):
+  dedicated follow-up PR requiring packaged/signed multi-OS qualification across
+  Windows DPAPI, macOS Keychain, and Linux Secret Service plus a new
+  `host-root.json` layout version old-reader fence.
+
+### Phase 6 — Rust UI (GPUI): EXPLICITLY EXCLUDED FROM THIS PR
+
+Phase 6 (Rust UI / GPUI) is **not part of this PR at all** (explicit product
+decision). Renderer UI remains TypeScript/React across Electron, web/PWA, and
+mobile clients; any future Phase 6 work is a separate, separately commissioned
+program.
 
 ### Explicit non-goals for everything above
 
@@ -208,11 +232,14 @@ it is not re-proposed. No partial-store transfers, ever — the inventory
 rejected them as structurally unsafe and this plan ratifies that. No write
 to any production profile before 5e's full evidence chain exists.
 
-## Part 4 — What "done" means for the program
+## Part 4 — What "done" means for this PR and the program
 
-The migration is complete when either Gate-1 answer 2 is taken (the split
-ratified) or slice 5e closes with the rollback rehearsal green. Until then
-the program state is: **phases 0-4 delivered and qualified; phase 5 prepared
-through rehearsal infrastructure, with two finite evidence slices (5a, 5b)
-ready to execute on demand**; phase 6 (Rust UI) uncommissioned and out of
-scope as the contract specifies.
+- **For this PR (`poracode/bold-willow-f69c3b1a`):** Phases 0-4 delivered and
+  qualified; Phase 5 rehearsal infrastructure (`quiesceWrites()`,
+  `writer-handoff.json` v1, registry digest, `poracode-hostdb-writer-probe`),
+  Slice 5a baseline (`baseSchema.ts` + `migration-engine-spike.md`), and Slice
+  5b (`inventory-write-surface.md` + `writeParityHarness.ts`) are complete and
+  verified. **Phase 6 (Rust UI) is excluded from this PR.**
+- **For the overall program:** Complete when either slices 5c-5e + credential
+  custody migration close with rollback rehearsals green, or the split
+  (TypeScript host + Rust executors) is ratified as permanent.
