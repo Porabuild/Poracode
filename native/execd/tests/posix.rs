@@ -130,12 +130,15 @@ fn next_frame(rx: &mpsc::Receiver<String>) -> Value {
 }
 
 fn unique_dir() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "poracode-execd-posix-test-{}-{nanos}",
+        "poracode-execd-posix-test-{}-{nanos}-{seq}",
         std::process::id()
     ))
 }
@@ -485,4 +488,271 @@ fn pty_bridge_spawns_streams_resizes_kills_and_reports_exit() {
     assert_ne!(exit["exitCode"], 0);
     let status = child.wait().expect("wait bridge2");
     assert!(status.success(), "bridge2 exited {status}");
+}
+
+fn send_frame(socket: &mut UnixStream, frame: Value) {
+    writeln!(socket, "{frame}").expect("write frame");
+    socket.flush().expect("flush frame");
+}
+
+fn connect_serve_client(
+    endpoint: &str,
+    root_epoch: u64,
+    incarnation: u64,
+    client_nonce: &str,
+) -> (UnixStream, mpsc::Receiver<String>, Value) {
+    let socket = UnixStream::connect(endpoint).expect("connect uds");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .expect("read timeout");
+    let read_half = socket.try_clone().expect("clone socket");
+    let frames = line_reader(read_half);
+    let challenge_line = frames
+        .recv_timeout(Duration::from_secs(15))
+        .expect("challenge");
+    let challenge: Value = serde_json::from_str(&challenge_line).expect("challenge JSON");
+    assert_eq!(challenge["type"], "server-challenge");
+    assert_eq!(challenge["pipeEndpoint"], endpoint);
+    let key = [0xabu8; 32];
+    let mut transcript = Vec::new();
+    for field in [
+        b"execd-v3".as_slice(),
+        challenge_line.as_bytes(),
+        endpoint.as_bytes(),
+        ROOT.as_bytes(),
+        root_epoch.to_string().as_bytes(),
+        AUTHORITY.as_bytes(),
+        incarnation.to_string().as_bytes(),
+        client_nonce.as_bytes(),
+    ] {
+        transcript.extend_from_slice(field);
+        transcript.push(0);
+    }
+    let client_proof = hmac(&key, &transcript);
+    let mut socket = socket;
+    send_frame(
+        &mut socket,
+        json!({"type":"connect","rootId":ROOT,"executorInstanceId":INSTANCE,
+            "protocolVersion":5,"clientNonce":client_nonce,"rootEpoch":root_epoch,
+            "authorityInstanceId":AUTHORITY,"incarnation":incarnation,"clientProof":client_proof}),
+    );
+    let accepted = next_frame(&frames);
+    assert_eq!(accepted["type"], "connect-accept", "{accepted}");
+    let mut server_transcript = transcript;
+    server_transcript.push(1);
+    assert_eq!(accepted["serverProof"], hmac(&key, &server_transcript));
+    let barrier = next_frame(&frames);
+    assert_eq!(barrier["type"], "barrier", "{barrier}");
+    (socket, frames, barrier)
+}
+
+fn read_output_until(
+    frames: &mpsc::Receiver<String>,
+    needle: &str,
+    deadline: Instant,
+) -> (String, u64) {
+    let mut received = String::new();
+    let mut high_water: u64 = 0;
+    while !received.contains(needle) {
+        assert!(Instant::now() < deadline, "output so far: {received}");
+        let frame = next_frame(frames);
+        if frame["type"] == "output" {
+            let bytes = STANDARD
+                .decode(frame["data"].as_str().expect("output data"))
+                .expect("decode output");
+            received.push_str(&String::from_utf8_lossy(&bytes));
+            high_water = frame["toByte"].as_u64().expect("toByte");
+        }
+    }
+    (received, high_water)
+}
+
+fn with_identity(identity: &Value, fields: Value) -> Value {
+    let mut frame = identity.clone();
+    frame
+        .as_object_mut()
+        .expect("identity object")
+        .extend(fields.as_object().expect("fields object").clone());
+    frame
+}
+
+// POSIX host-restart recovery: the custody daemon outlives its client
+// socket, and a reconnected controller (higher incarnation) readopts the
+// still-running PTY instead of losing it.
+#[test]
+fn serve_survives_client_disconnect_and_readopts_on_reconnect() {
+    let dir = unique_dir();
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let endpoint = format!(
+        "/tmp/pxd-{}-{}.sock",
+        std::process::id(),
+        uuid_like(0x43).replace('-', "")
+    );
+    let _ = std::fs::remove_file(&endpoint);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .args(["--serve", dir.to_string_lossy().as_ref()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let mut stdin = child.stdin.take().expect("serve stdin");
+    writeln!(
+        stdin,
+        "{}",
+        json!({"rootId":ROOT,"executorInstanceId":INSTANCE,"pipeEndpoint":endpoint,
+            "controlKey":"ab".repeat(32),"protocolVersion":5,"storeMode":"create"})
+    )
+    .expect("provision");
+    drop(stdin);
+    let stdout = child.stdout.take().expect("serve stdout");
+    let ready_rx = line_reader(stdout);
+    let ready = next_frame(&ready_rx);
+    assert_eq!(ready["type"], "service-ready");
+    let executor_store_id = ready["executorStoreId"]
+        .as_str()
+        .expect("executor store id")
+        .to_owned();
+
+    // Client 1 (epoch 1, incarnation 1): open and start a long-running PTY.
+    let (mut socket1, frames1, barrier1) = connect_serve_client(&endpoint, 1, 1, &"cd".repeat(24));
+    assert_eq!(barrier1["items"], json!([]));
+    send_frame(
+        &mut socket1,
+        json!({"v":5,"rootId":ROOT,"type":"open","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    assert_eq!(next_frame(&frames1)["type"], "opened");
+
+    let generation = uuid_like(0x41);
+    let identity = exec_fields(&generation, 1);
+    let old_lease = identity["leaseId"].as_str().expect("lease").to_owned();
+    let old_stream = identity["streamGenerationId"]
+        .as_str()
+        .expect("stream")
+        .to_owned();
+    let start = with_identity(
+        &identity,
+        json!({"v":5,"rootId":ROOT,"rootEpoch":1,"authorityInstanceId":AUTHORITY,
+            "type":"start","scopeKey":"posix-readopt","command":"/bin/cat",
+            "args":[],"cwd":"/","env":{},"cols":80,"rows":24}),
+    );
+    send_frame(&mut socket1, start);
+    let started = next_frame(&frames1);
+    assert_eq!(started["type"], "started", "{started}");
+    let pid = started["pid"].as_u64().expect("pid");
+    let creation_ticks = started["creationTicks"]
+        .as_str()
+        .expect("creation ticks")
+        .to_owned();
+    assert!(pid > 0);
+
+    let renew = with_identity(&identity, json!({"v":5,"rootId":ROOT,"type":"renew"}));
+    send_frame(&mut socket1, renew);
+    assert_eq!(next_frame(&frames1)["type"], "renewed");
+
+    let input1 = with_identity(
+        &identity,
+        json!({"v":5,"rootId":ROOT,"type":"input","inputSeq":1,
+            "data":STANDARD.encode(b"hello-one\n")}),
+    );
+    send_frame(&mut socket1, input1);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (_echoed, high_water) = read_output_until(&frames1, "hello-one", deadline);
+
+    let ack = with_identity(
+        &identity,
+        json!({"v":5,"rootId":ROOT,"type":"output-ack",
+            "committedHighWaterByte":high_water}),
+    );
+    send_frame(&mut socket1, ack);
+
+    // The client vanishes (host/supervisor restart). The daemon and its PTY
+    // child must survive.
+    drop(socket1);
+    drop(frames1);
+    std::thread::sleep(Duration::from_millis(250));
+
+    // Client 2 (same epoch, higher incarnation) reconnects: the barrier and
+    // inventory must report the PTY as orphaned, still owned by `pgid:<pid>`.
+    let (mut socket2, frames2, barrier2) = connect_serve_client(&endpoint, 1, 2, &"ef".repeat(24));
+    let barrier_items = barrier2["items"].as_array().expect("barrier items");
+    assert_eq!(barrier_items.len(), 1, "{barrier2}");
+    assert_eq!(barrier_items[0]["state"], "orphaned");
+    assert_eq!(barrier_items[0]["pid"], pid);
+    assert_eq!(barrier_items[0]["jobName"], format!("pgid:{pid}"));
+
+    send_frame(
+        &mut socket2,
+        json!({"v":5,"rootId":ROOT,"type":"open","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    assert_eq!(next_frame(&frames2)["type"], "opened");
+
+    send_frame(
+        &mut socket2,
+        json!({"v":5,"rootId":ROOT,"type":"inventory","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    let inventory = next_frame(&frames2);
+    assert_eq!(inventory["type"], "inventory", "{inventory}");
+    let items = inventory["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["state"], "orphaned");
+    assert_eq!(items[0]["jobName"], format!("pgid:{pid}"));
+    assert_eq!(items[0]["pid"], pid);
+
+    // Readopt with a rotated lease and a fresh stream generation, preserving
+    // the previous stream at the acknowledged high-water mark.
+    let new_lease = uuid_like(0x52);
+    let readopt_identity = json!({"operationId":uuid_like(0x51),"operationSeq":2,
+        "executionGenerationId":generation,"leaseId":old_lease,
+        "streamGenerationId":uuid_like(0x53)});
+    let readopt = with_identity(
+        &readopt_identity,
+        json!({"v":5,"rootId":ROOT,"rootEpoch":1,"authorityInstanceId":AUTHORITY,
+            "type":"readopt","executorInstanceId":INSTANCE,
+            "executorStoreId":executor_store_id,"pid":pid,
+            "creationTicks":creation_ticks,"incarnation":2,
+            "newLeaseId":new_lease,"committedHighWaterByte":high_water,
+            "preservedStreamGenerationId":old_stream}),
+    );
+    send_frame(&mut socket2, readopt);
+    let readopted = next_frame(&frames2);
+    assert_eq!(readopted["type"], "readopted", "{readopted}");
+    assert_eq!(readopted["leaseId"], new_lease);
+
+    // The live execution keeps its original launch operation identity; only
+    // the lease rotates (and the stream follows the readopted reply).
+    let live_identity = json!({"operationId":generation,"operationSeq":1,
+        "executionGenerationId":generation,"leaseId":new_lease,
+        "streamGenerationId":readopted["streamGenerationId"]});
+    let input2 = with_identity(
+        &live_identity,
+        json!({"v":5,"rootId":ROOT,"type":"input","inputSeq":2,
+            "data":STANDARD.encode(b"hello-two\n")}),
+    );
+    send_frame(&mut socket2, input2);
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    let (echoed2, _high_water2) = read_output_until(&frames2, "hello-two", deadline2);
+    assert!(echoed2.contains("hello-two"), "{echoed2}");
+
+    let close = with_identity(&live_identity, json!({"v":5,"rootId":ROOT,"type":"close"}));
+    send_frame(&mut socket2, close);
+    let mut retired = false;
+    let deadline3 = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline3 {
+        if next_frame(&frames2)["type"] == "retired" {
+            retired = true;
+            break;
+        }
+    }
+    assert!(retired, "execution never retired after close");
+
+    send_frame(
+        &mut socket2,
+        json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    assert_eq!(next_frame(&frames2)["type"], "shutdown-complete");
+    let status = child.wait().expect("wait serve");
+    assert!(status.success(), "serve exited {status}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&endpoint);
 }

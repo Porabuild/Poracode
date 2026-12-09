@@ -12,13 +12,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostOwnerLease } from "./hostOwnerLease";
-import { HOST_ROOT_MANIFEST_FILE, resolveHostRootPaths } from "./hostRootPaths";
+import {
+  HOST_ROOT_LAYOUT_VERSION,
+  HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE,
+  HOST_ROOT_MANIFEST_FILE,
+  resolveHostRootPaths,
+} from "./hostRootPaths";
 import {
   createHostRootManifest,
   HostActivationRequiredError,
   HostImportRequiredError,
   prepareOwnedHostRoot,
   readHostRootManifest,
+  setHostRootLayoutVersion,
   writeHostRootManifest,
   type HostRootManifest,
 } from "./hostRootManifest";
@@ -139,7 +145,7 @@ describe("owned host-root activation boundary", () => {
     expect(readHostRootManifest(lease.paths)).toEqual(manifest);
   });
 
-  it.each([0, 2, "1", undefined])(
+  it.each([0, 3, "1", undefined])(
     "refuses an unknown layout without rewriting it (%s)",
     (version) => {
       const lease = owner();
@@ -166,6 +172,53 @@ describe("owned host-root activation boundary", () => {
     writeFileSync(path, serialized);
     expect(() => prepareOwnedHostRoot(lease)).toThrow(/manifest|activation/u);
     expect(readFileSync(path, "utf8")).toBe(serialized);
+  });
+
+  it("defaults new roots to layout 1 and fences layout 2 through the lease-checked switch", () => {
+    const lease = owner();
+    const manifest = prepareOwnedHostRoot(lease);
+    expect(manifest.layoutVersion).toBe(HOST_ROOT_LAYOUT_VERSION);
+    expect(HOST_ROOT_LAYOUT_VERSION).toBe(1);
+    expect(HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE).toBe(2);
+    const fenced = setHostRootLayoutVersion(lease.paths, lease, 2);
+    expect(fenced).toEqual({ ...manifest, layoutVersion: 2 });
+    expect(readHostRootManifest(lease.paths)?.layoutVersion).toBe(2);
+    const reopened = setHostRootLayoutVersion(lease.paths, lease, 1);
+    expect(reopened.layoutVersion).toBe(1);
+    expect(readHostRootManifest(lease.paths)).toEqual(manifest);
+  });
+
+  it("pre-upgrade: a v1-only reader rejects layout 2 while the current reader accepts both", () => {
+    // Mirrors the pre-fence reader rule `layoutVersion !== 1` that older
+    // binaries carry: they fail loudly on a fenced root instead of
+    // treating it as a readable v1 root and minting a fresh key.
+    const lease = owner();
+    prepareOwnedHostRoot(lease);
+    const path = join(lease.paths.dataRoot, HOST_ROOT_MANIFEST_FILE);
+    const v1 = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    const v2Text = JSON.stringify({ ...v1, layoutVersion: 2 });
+    const legacyV1ReaderAccepts = (serialized: string): boolean => {
+      const candidate = JSON.parse(serialized) as Record<string, unknown>;
+      return candidate.layoutVersion === 1;
+    };
+    expect(legacyV1ReaderAccepts(JSON.stringify(v1))).toBe(true);
+    expect(legacyV1ReaderAccepts(v2Text)).toBe(false);
+    writeFileSync(path, v2Text);
+    // The updated reader accepts the fence (and still refuses 3, above).
+    expect(readHostRootManifest(lease.paths)?.layoutVersion).toBe(2);
+    writeFileSync(path, JSON.stringify(v1));
+    expect(readHostRootManifest(lease.paths)?.layoutVersion).toBe(1);
+  });
+
+  it("refuses a layout switch after its owner generation is released", () => {
+    const lease = owner();
+    const manifest = prepareOwnedHostRoot(lease);
+    const path = join(lease.paths.dataRoot, HOST_ROOT_MANIFEST_FILE);
+    const original = readFileSync(path);
+    lease.release();
+    expect(() => setHostRootLayoutVersion(lease.paths, lease, 2)).toThrow(/no longer active/u);
+    expect(readFileSync(path)).toEqual(original);
+    expect(manifest.layoutVersion).toBe(1);
   });
 
   it("cannot initialize state after its owner generation is released", () => {

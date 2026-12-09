@@ -250,6 +250,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       dropOpen?: boolean;
       stopAfterBarrier?: boolean;
       offset?: number;
+      platform?: string;
+      capabilities?: string[];
     } = {},
   ) {
     const offset = options.offset ?? 0;
@@ -273,7 +275,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       type: "service-ready",
       executorVersion: "0.5.0",
       protocolVersion: 5,
-      platform: "win32",
+      platform: options.platform ?? "win32",
       arch: process.arch,
       pid: expected?.pid ?? process.pid,
       creationTicks: expected?.creationTicks ?? "132741234567890001",
@@ -282,7 +284,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       executorStoreId,
       highestAcceptedEpoch: options.highest ?? 0,
       highestAdmittedOperationSeq: options.witness ?? 0,
-      capabilities: [
+      capabilities: options.capabilities ?? [
         "windows-conpty-v2",
         "executor-inventory-v2",
         "epoch-barrier-v1",
@@ -437,6 +439,172 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       second.client as unknown as { executorHandshake: { promise: Promise<unknown> } }
     ).executorHandshake;
     await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
+  });
+
+  it("journals a POSIX controlled launch, records its pgid identity, and readopts it after restart", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
+    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "1");
+    vi.stubEnv("PORACODE_EXECD_BIN", "/fake/poracode-execd");
+    const posixCapabilities = [
+      "posix-pty-v1",
+      "executor-inventory-v2",
+      "epoch-barrier-v1",
+      "process-group-custody-v1",
+      "unix-socket-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
+      "stream-writeback-v1",
+    ];
+    const posixLaunch = {
+      ...launch,
+      projectLocation: { kind: "posix" as const, path: "/repo" },
+    };
+    const first = fixture();
+    const operationId = randomUUID();
+    const starting = first.client.call("controlThreadExecution", {
+      version: 2,
+      action: "start",
+      operationId,
+      launch: posixLaunch,
+    });
+    const peer = await negotiate(first, {
+      platform: "darwin",
+      capabilities: posixCapabilities,
+    });
+    await vi.waitFor(() => expect(first.requests).toHaveLength(4));
+    first.reply(first.requests[3]!, {
+      version: 2,
+      operationId,
+      threadId: launch.threadId,
+      state: "started",
+      executorEvidence: {
+        pid: 321,
+        creationTicks: "132741234567890123",
+        jobName: "pgid:321",
+      },
+    });
+    await starting;
+    const claim = journal.getClaim(operationId)!;
+    expect(claim).toMatchObject({ pid: 321, jobName: "pgid:321", state: "running" });
+
+    first.child.connected = false;
+    first.child.emit("close", 0);
+    const second = fixture({
+      recoverExecutorSession: () => ({
+        threadId: launch.threadId,
+        agentKind: launch.agentKind,
+        projectLocation: posixLaunch.projectLocation,
+        config: launch.config,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: false,
+        scrollback: "previous output",
+        outputLength: 15,
+      }),
+    });
+    await negotiate(second, {
+      platform: "darwin",
+      capabilities: posixCapabilities,
+      storeId: peer.executorStoreId,
+      highest: peer.offered.rootEpoch,
+      witness: 1,
+      items: [
+        {
+          operationId,
+          executionGenerationId: operationId,
+          operationSeq: 1,
+          leaseId: claim.leaseId!,
+          scopeKey: launch.threadId,
+          state: "orphaned",
+          pid: 321,
+          creationTicks: "132741234567890123",
+          jobName: "pgid:321",
+          remainingLeaseMs: 29_000,
+          exitCode: null,
+          finalFromByte: null,
+          finalToByte: null,
+          proof: null,
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(4));
+    const readopt = second.requests[3]!.payload.request as Extract<
+      import("@/shared/contracts/execd").ExecdServiceRequest,
+      { type: "readopt" }
+    >;
+    expect(readopt.leaseId).toBe(claim.leaseId);
+    expect(readopt.newLeaseId).not.toBe(claim.leaseId);
+    second.reply(second.requests[3]!, {
+      version: 2,
+      readopted: {
+        v: 5,
+        rootId: journal.authority.rootId,
+        type: "readopted",
+        operationId: readopt.operationId,
+        operationSeq: readopt.operationSeq,
+        executionGenerationId: operationId,
+        leaseId: readopt.newLeaseId,
+        streamGenerationId: readopt.streamGenerationId,
+        retainedFromByte: 5,
+        retainedToByte: 7,
+        disconnectByte: 5,
+        replayFromByte: 5,
+        continuity: "replaced" as const,
+        highestInputSeq: 3,
+        cols: 80,
+        rows: 24,
+      },
+    });
+    await vi.waitFor(() => expect(second.requests).toHaveLength(5));
+    expect(journal.getClaim(operationId)).toMatchObject({
+      state: "running",
+      leaseId: readopt.newLeaseId,
+      jobName: "pgid:321",
+    });
+    expect(second.requests[4]!.payload).toMatchObject({
+      action: "attach",
+      executionGenerationId: operationId,
+      session: { threadId: launch.threadId, scrollback: "previous output" },
+    });
+    second.reply(second.requests[4]!, { version: 2, attached: true });
+    const handshake = (
+      second.client as unknown as { executorHandshake: { promise: Promise<unknown> } }
+    ).executorHandshake;
+    await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
+  });
+
+  it("does not journal a POSIX controlled launch when only the POSIX flag is set", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
+    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "1");
+    vi.stubEnv("PORACODE_EXECD_BIN", "");
+    const posixLaunch = {
+      ...launch,
+      projectLocation: { kind: "posix" as const, path: "/repo" },
+    };
+    const f = fixture();
+    const operationId = randomUUID();
+    const starting = f.client.call("controlThreadExecution", {
+      version: 2,
+      action: "start",
+      operationId,
+      launch: posixLaunch,
+    });
+    // No executor negotiation is attempted and no custody claim is journaled:
+    // the launch is dispatched without an executor identity, matching the
+    // supervisor's unmanaged POSIX route when no executor binary is configured.
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    expect(f.requests[0]!.type).toBe("controlThreadExecution");
+    f.reply(f.requests[0]!, {
+      version: 2,
+      operationId,
+      threadId: launch.threadId,
+      state: "started",
+    });
+    await starting;
+    expect(journal.getClaim(operationId)).toBeUndefined();
   });
 
   function finalRecordItem(input: {

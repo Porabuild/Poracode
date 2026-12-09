@@ -33,6 +33,17 @@ function executableName(): string {
   return process.platform === "win32" ? "poracode-hostdb-writer.exe" : "poracode-hostdb-writer";
 }
 
+function stagedTargetIds(): string[] {
+  if (process.platform === "darwin") {
+    // macOS helpers are staged as one universal binary; also accept the
+    // per-arch ids so a hand-staged darwin-<arch> artifact resolves.
+    return ["darwin-universal", `darwin-${process.arch}`];
+  }
+  if (process.platform === "win32") return [`win32-${process.arch}`];
+  if (process.platform === "linux") return [`linux-${process.arch}`];
+  return [`${process.platform}-${process.arch}`];
+}
+
 function candidateBinaryPaths(): string[] {
   const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
   const target = targetDirectory
@@ -40,7 +51,15 @@ function candidateBinaryPaths(): string[] {
       ? targetDirectory
       : resolve(nativeDirectory(), targetDirectory)
     : join(nativeDirectory(), "target");
-  return [join(target, "debug", executableName())];
+  // Dev cargo build first (freshest while iterating), then the staged
+  // release artifact under resources/hostdb-writer/<target>/ staged by
+  // `bun run prepare:hostdb-writer`. The PORACODE_HOSTDB_WRITER_BIN
+  // override in resolveHostDbWriterBinary() still wins over both.
+  const debugBinary = join(target, "debug", executableName());
+  const stagedBinaries = stagedTargetIds().map((id) =>
+    resolve("resources", "hostdb-writer", id, executableName()),
+  );
+  return [debugBinary, ...stagedBinaries];
 }
 
 function buildWriterBinary(): string {
@@ -70,7 +89,8 @@ function buildWriterBinary(): string {
 let resolvedBinary: string | undefined;
 
 /** Resolve (building once if needed) the native writer executable. */
-export function resolveHostDbWriterBinary(): string {
+export function resolveHostDbWriterBinary(options?: { readonly resetCache?: boolean }): string {
+  if (options?.resetCache) resolvedBinary = undefined;
   if (resolvedBinary) return resolvedBinary;
   const override = process.env.PORACODE_HOSTDB_WRITER_BIN?.trim();
   if (override) {
@@ -91,7 +111,18 @@ export function resolveHostDbWriterBinary(): string {
   return resolvedBinary;
 }
 
-/** Read the binary's `--hello` handshake document. */
+/** Read one binary's `--hello` handshake document. */
+export function readHostDbWriterHelloFromBinary(binary: string): RustWriterHello {
+  const result = spawnSync(binary, ["--hello"], { maxBuffer: MAX_CAPTURE_BYTES });
+  if (result.error) throw new Error(`Failed to run ${binary}: ${result.error.message}`);
+  if (result.status !== 0)
+    throw new Error(
+      `poracode-hostdb-writer --hello exited ${String(result.status)}: ${result.stderr?.toString("utf8") ?? ""}`,
+    );
+  return JSON.parse(result.stdout.toString("utf8")) as RustWriterHello;
+}
+
+/** Read the resolved binary's `--hello` handshake document. */
 export function readHostDbWriterHello(): RustWriterHello {
   const binary = resolveHostDbWriterBinary();
   const result = spawnSync(binary, ["--hello"], { maxBuffer: MAX_CAPTURE_BYTES });
@@ -197,8 +228,8 @@ export class RustHostDbWriterClient {
   #stderr = "";
   #shuttingDown = false;
 
-  constructor(dbPath: string, dataDir?: string) {
-    const binary = resolveHostDbWriterBinary();
+  constructor(dbPath: string, dataDir?: string, options?: { readonly binaryPath?: string }) {
+    const binary = options?.binaryPath ?? resolveHostDbWriterBinary();
     const args = ["--serve", "--database", dbPath];
     if (dataDir !== undefined) args.push("--data-dir", dataDir);
     this.#child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });

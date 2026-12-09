@@ -661,13 +661,16 @@ export class SupervisorClient {
       env,
     });
 
-    if (
-      Object.entries(env).some(
-        ([key, value]) =>
-          key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
-      )
-    )
-      this.executorEnabledChildren.add(child);
+    const windowsExecutorEnabled = Object.entries(env).some(
+      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
+    );
+    // POSIX custody is enabled only by an explicit executor binary, matching
+    // the supervisor's ptyFactory gate. PORACODE_CONTROLLED_POSIX_EXECD=1 alone
+    // must not journal a controlled launch the supervisor would run unmanaged.
+    const posixExecutorEnabled =
+      process.platform !== "win32" &&
+      (Boolean(process.env.PORACODE_EXECD_BIN) || Boolean(env.PORACODE_EXECD_BIN));
+    if (windowsExecutorEnabled || posixExecutorEnabled) this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
 
@@ -2146,18 +2149,29 @@ export class SupervisorClient {
       controlledPreparedLaunch !== undefined &&
       (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
         controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
+    // POSIX controlled execd is enabled per-child at fork time (see launch):
+    // a non-Windows host with PORACODE_EXECD_BIN set (the ptyFactory gate).
+    // Only then does the supervisor run the custody daemon, so only then is
+    // the launch journaled; the POSIX flag alone never admits custody.
+    const posixControlledLaunch =
+      controlledPreparedLaunch !== undefined &&
+      process.platform !== "win32" &&
+      controlledPreparedLaunch.projectLocation.kind === "posix" &&
+      controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl" &&
+      this.executorEnabledChildren.has(child);
     const journalControlledLaunch =
       controlledPreparedLaunch !== undefined &&
-      process.platform === "win32" &&
-      (journalControlledLaunchInWsl
-        ? // The staged helper is the host-visible wslexec capability witness.
-          // v2 continuity is negotiated supervisor-side (the launcher/daemon
-          // split and attach handshake are invisible to the host), so a v1
-          // handshake still journals the launch and stays honest through the
-          // supervisor's protocol refusal rather than silently unjournaled.
-          this.wslExecutionContinuityAvailable()
-        : controlledPreparedLaunch.projectLocation.kind === "windows" &&
-          controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl") &&
+      ((process.platform === "win32" &&
+        (journalControlledLaunchInWsl
+          ? // The staged helper is the host-visible wslexec capability witness.
+            // v2 continuity is negotiated supervisor-side (the launcher/daemon
+            // split and attach handshake are invisible to the host), so a v1
+            // handshake still journals the launch and stays honest through the
+            // supervisor's protocol refusal rather than silently unjournaled.
+            this.wslExecutionContinuityAvailable()
+          : controlledPreparedLaunch.projectLocation.kind === "windows" &&
+            controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl")) ||
+        posixControlledLaunch) &&
       controlledPreparedLaunch.presentationMode === "terminal";
     if (
       controlledStart &&

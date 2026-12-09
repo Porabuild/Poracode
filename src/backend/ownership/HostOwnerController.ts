@@ -63,6 +63,7 @@ export class HostOwnerController {
                 seal: (request) => this.transformNative(() => options.codec.seal(request)),
                 unseal: (request) => this.transformNative(() => options.codec.unseal(request)),
               },
+              ...(options.credStore ? { credStore: options.credStore } : {}),
             }
           : options;
       const secretStorageKey = await getOwnedSecretStorageKey(this.lease, guardedOptions);

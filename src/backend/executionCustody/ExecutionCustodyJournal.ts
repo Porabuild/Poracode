@@ -333,6 +333,42 @@ function expectedJobName(rootId: string, executionGenerationId: string): string 
   return `Local\\poracode-execd-${rootId}-${executionGenerationId}`;
 }
 
+/**
+ * POSIX custody names the session-leader process group that owns the PTY
+ * child: `pgid:<pid>` once the pid is bound, and `pgid:0:<generation>` for a
+ * launch refused before any pid existed (see native/execd store). Windows
+ * keeps the named-job form above. Both forms are accepted interchangeably so
+ * a POSIX executor inventory reconciles cleanly alongside Windows evidence;
+ * when a pid is known the pgid form must name exactly that process.
+ */
+function jobNameMatchesExpected(
+  rootId: string,
+  executionGenerationId: string,
+  jobName: string | null,
+  pid?: number | null,
+): boolean {
+  if (jobName === null) return false;
+  if (jobName === expectedJobName(rootId, executionGenerationId)) return true;
+  if (jobName === `pgid:0:${executionGenerationId.toLowerCase()}`) return true;
+  if (!/^pgid:[1-9][0-9]*$/u.test(jobName)) return false;
+  return pid === null || pid === undefined || jobName === `pgid:${pid}`;
+}
+
+/**
+ * Executor provisioning endpoints: the Windows named pipe, or the bounded
+ * POSIX Unix-socket path the supervisor generates beside the custody store
+ * (mirrors the `execdProvisioningSchema` endpoint refine).
+ */
+function validExecutorEndpoint(endpoint: string, expectedWindowsEndpoint: string): boolean {
+  if (endpoint === expectedWindowsEndpoint) return true;
+  return (
+    endpoint.startsWith("/") &&
+    endpoint.endsWith(".sock") &&
+    Buffer.byteLength(endpoint, "utf8") <= 100 &&
+    !endpoint.includes("\0")
+  );
+}
+
 function hasRetirementProof(proof: RetirementProof | null): boolean {
   return (
     proof?.executorConfirmed === true &&
@@ -790,7 +826,12 @@ export class ExecutionCustodyJournal {
             claim.creationTicks === item.creationTicks) &&
           (claim.jobName === null || item.jobName === null || claim.jobName === item.jobName) &&
           (item.jobName === null ||
-            item.jobName === expectedJobName(claim.rootId, claim.executionGenerationId));
+            jobNameMatchesExpected(
+              claim.rootId,
+              claim.executionGenerationId,
+              item.jobName,
+              item.pid,
+            ));
         if (!matches) {
           insert.run(item.scopeKey, item.executionGenerationId, snapshot.id, Date.now());
           insert.run(claim.scopeKey, item.executionGenerationId, snapshot.id, Date.now());
@@ -1025,7 +1066,10 @@ export class ExecutionCustodyJournal {
   }): void {
     const executorInstanceId = uuid(input.executorInstanceId);
     const expectedEndpoint = `\\\\.\\pipe\\poracode-execd-${this.authority.rootId}-${executorInstanceId}`;
-    if (input.pipeEndpoint !== expectedEndpoint || !/^[0-9a-f]{64}$/u.test(input.controlKey))
+    if (
+      !validExecutorEndpoint(input.pipeEndpoint, expectedEndpoint) ||
+      !/^[0-9a-f]{64}$/u.test(input.controlKey)
+    )
       throw new Error("Invalid executor provisioning");
     this.commit("executor-binding", () => {
       const instance = this.db
@@ -1429,7 +1473,7 @@ export class ExecutionCustodyJournal {
         executorInstanceId !== this.currentExecutorInstanceId ||
         claim.executorInstanceId !== executorInstanceId ||
         claim.leaseId !== leaseId ||
-        input.jobName !== expectedJobName(claim.rootId, claim.executionGenerationId)
+        !jobNameMatchesExpected(claim.rootId, claim.executionGenerationId, input.jobName, input.pid)
       )
         throw new Error("Execution identity does not match the dispatched claim");
       if (
@@ -1659,7 +1703,7 @@ export class ExecutionCustodyJournal {
           item.operationSeq === launch.operationSeq &&
           item.scopeKey === claim.scopeKey &&
           item.leaseId === claim.leaseId &&
-          item.jobName === expectedJobName(rootId, claim.executionGenerationId);
+          jobNameMatchesExpected(rootId, claim.executionGenerationId, item.jobName, item.pid);
         const scopes = new Map<string, { scopeKey: string; executionGenerationId: string }>();
         const reasons: string[] = [];
         let global = false;
@@ -1706,7 +1750,7 @@ export class ExecutionCustodyJournal {
               item.creationTicks !== null ||
               item.proof !== null ||
               item.operationId !== item.executionGenerationId ||
-              item.jobName !== expectedJobName(rootId, item.executionGenerationId))
+              !jobNameMatchesExpected(rootId, item.executionGenerationId, item.jobName, item.pid))
           )
             conflict("Executor inventory contradicts non-admission identity", [item]);
           const duplicates = [
@@ -1850,7 +1894,12 @@ export class ExecutionCustodyJournal {
               (claim.jobName !== null && item.jobName !== null && item.jobName !== claim.jobName) ||
               (claim.executorInstanceId !== null &&
                 item.jobName !== null &&
-                item.jobName !== expectedJobName(rootId, claim.executionGenerationId))
+                !jobNameMatchesExpected(
+                  rootId,
+                  claim.executionGenerationId,
+                  item.jobName,
+                  item.pid,
+                ))
             ) {
               conflict("Executor inventory contradicts immutable launch identity", [item]);
             } else if (
@@ -1963,7 +2012,7 @@ export class ExecutionCustodyJournal {
             (item) =>
               !knownGenerations.has(item.executionGenerationId) &&
               item.executionGenerationId === item.operationId &&
-              item.jobName === expectedJobName(rootId, item.executionGenerationId) &&
+              jobNameMatchesExpected(rootId, item.executionGenerationId, item.jobName, item.pid) &&
               (item.pid === null) === (item.creationTicks === null) &&
               item.state === "retired" &&
               hasRetirementProof(item.proof) &&
@@ -2062,7 +2111,12 @@ export class ExecutionCustodyJournal {
               ((item.pid === null && item.creationTicks === null) ||
                 (item.pid !== null && item.creationTicks !== null)) &&
               item.jobName !== null &&
-              item.jobName === expectedJobName(old.rootId, old.executionGenerationId) &&
+              jobNameMatchesExpected(
+                old.rootId,
+                old.executionGenerationId,
+                item.jobName,
+                item.pid,
+              ) &&
               item.state === "retired" &&
               hasRetirementProof(item.proof)
             );
@@ -2222,7 +2276,12 @@ export class ExecutionCustodyJournal {
             ((item.pid === null && item.creationTicks === null) ||
               (item.pid !== null && item.creationTicks !== null)) &&
             item.jobName !== null &&
-            item.jobName === expectedJobName(claim.rootId, claim.executionGenerationId) &&
+            jobNameMatchesExpected(
+              claim.rootId,
+              claim.executionGenerationId,
+              item.jobName,
+              item.pid,
+            ) &&
             (claim.pid === null || item.pid === claim.pid) &&
             (claim.creationTicks === null || item.creationTicks === claim.creationTicks) &&
             (claim.jobName === null || item.jobName === claim.jobName) &&

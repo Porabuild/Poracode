@@ -1,4 +1,6 @@
 import Database from "better-sqlite3";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { BASE_SCHEMA_DDL } from "./baseSchema";
 import { resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
 import { releaseAsyncDatabaseReads } from "./asyncReads";
@@ -16,6 +18,10 @@ import {
 } from "./conversationSearchSchema";
 import { reclaimOrphanInlineImageBlobs } from "./runtimeInlineImages";
 import { recoverInterruptedSessionImports } from "./sessionImportJournal";
+import {
+  WRITER_HANDOFF_JOURNAL_FILE,
+  assertWriterHandoffAllowsSourceOpen,
+} from "./writerHandoffJournal";
 
 let _sqlite: InstanceType<typeof Database> | undefined;
 
@@ -44,6 +50,43 @@ const REMOTE_COMMAND_RECEIPTS_RETENTION_DAYS = 30;
 function openDatabase(dbPath: string): InstanceType<typeof Database> {
   const options = resolveBetterSqliteNativeBindingOptions();
   return new Database(dbPath, options);
+}
+
+/**
+ * Slice 5e writer-handoff fence: once the journal records that the Rust
+ * target owns the writer (`completed`, or ambiguous `validated`), the
+ * TypeScript source must not open the database again — two live writers
+ * would corrupt it. `initReadOnlyDatabase` intentionally skips this check:
+ * read-only workers may keep reading while Rust owns writes.
+ *
+ * Fast no-op when no `writer-handoff.json` sits beside the database (the
+ * common case for every existing SQLite caller): one `existsSync` stat and
+ * return, matching `assertWriterHandoffAllowsSourceOpen`'s own ENOENT path.
+ * When a journal does exist, its stored `profileNamespace` is read from the
+ * file so the strict journal reader's namespace check matches the owner
+ * that wrote it; a foreign `dataRoot` still fails closed in that reader.
+ * Production journals store the canonical profile namespace, which is also
+ * `dirname(dbPath)` minus the `.host-v1` suffix — the fallback below.
+ */
+function assertWriterHandoffFence(dbPath: string): void {
+  if (dbPath === ":memory:") return;
+  const dataRoot = dirname(dbPath);
+  const journalPath = join(dataRoot, WRITER_HANDOFF_JOURNAL_FILE);
+  if (!existsSync(journalPath)) return;
+  let profileNamespace = dataRoot.endsWith(".host-v1")
+    ? dataRoot.slice(0, -".host-v1".length)
+    : dataRoot;
+  try {
+    const parsed = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      profileNamespace?: unknown;
+    };
+    if (typeof parsed.profileNamespace === "string" && parsed.profileNamespace.length > 0) {
+      profileNamespace = parsed.profileNamespace;
+    }
+  } catch {
+    // Malformed journal: let the validating reader below refuse loudly.
+  }
+  assertWriterHandoffAllowsSourceOpen({ dataRoot, profileNamespace });
 }
 
 function readStoredSchemaVersion(sqlite: InstanceType<typeof Database>): number {
@@ -84,6 +127,7 @@ export function initDatabase(
   options: { schemaMode?: "migrate" | "validate" } = {},
 ) {
   console.log(`[db] opening ${dbPath}`);
+  assertWriterHandoffFence(dbPath);
   const sqlite = openDatabase(dbPath);
   if (
     options.schemaMode !== "validate" &&

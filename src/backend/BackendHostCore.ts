@@ -372,7 +372,11 @@ export class BackendHostCore {
           const project = thread && dbGetProject(thread.projectId);
           if (!thread || !project?.location || thread.presentationMode === "gui") return undefined;
           const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-          if (projectLocation.kind !== "windows" && projectLocation.kind !== "wsl")
+          if (
+            projectLocation.kind !== "windows" &&
+            projectLocation.kind !== "wsl" &&
+            projectLocation.kind !== "posix"
+          )
             return undefined;
           // A Windows project pinned to a WSL execution environment is not a
           // controlled WSL pty today (the pty factory requires a WSL location),

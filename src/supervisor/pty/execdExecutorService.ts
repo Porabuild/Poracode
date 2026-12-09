@@ -207,8 +207,10 @@ export class ExecdExecutorService {
     const child = spawn(executable, ["--serve", stateDir], {
       env: ptyBootstrapEnvironment(process.env),
       stdio: ["pipe", "pipe", "pipe"],
-      // Avoid libuv's kill-on-close job so the executor survives supervisor death.
-      ...(process.platform === "win32" ? { detached: true } : {}),
+      // Avoid libuv's kill-on-close (Windows job object / POSIX process
+      // group) so the custody daemon survives supervisor death and can be
+      // readopted after a host restart.
+      detached: true,
       windowsHide: true,
     });
     this.child = child;
