@@ -90,6 +90,10 @@ export type HostAdministrationServer = Pick<
 export function createHostAdministration(options: {
   statusCachePath: string;
   call: AdminSupervisorCall;
+  executionRetirementStatus?(
+    threadId: string,
+    operationId: string,
+  ): "untracked" | "confirmed" | "unresolved";
   server: HostAdministrationServer;
   settings: Pick<HeadlessSettingsComposition, "editSettingsField" | "editSettingsFields">;
   readSettings(): SharedSettings;
@@ -118,6 +122,9 @@ export function createHostAdministration(options: {
   const exports = new HostSessionExports(options.sessionExportWorker);
   const runs = new HostRuns({
     call: options.call,
+    ...(options.executionRetirementStatus
+      ? { executionRetirementStatus: options.executionRetirementStatus }
+      : {}),
     readSettings: options.readSettings,
     ...(options.resolveMcpLaunchSnapshot
       ? { resolveMcpLaunchSnapshot: options.resolveMcpLaunchSnapshot }

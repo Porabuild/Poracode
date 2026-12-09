@@ -153,7 +153,7 @@ sealed interface RouteenvironmentU2DLegacyResponseU2DToolPresentation_b5b89821db
 }
 
 @Serializable
-data class RouteenvironmentU2DLegacyResponse_d1f7ed9729(
+data class RouteenvironmentU2DLegacyResponse_049eef383e(
     @SerialName("appVersion") val appVersion: String,
     @SerialName("auth") val auth: RouteenvironmentU2DLegacyResponseU2DAuth_2a8bc62fab,
     @SerialName("capabilities") val capabilities: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilities_660dc7b3f5> = RemoteField.Missing,
@@ -162,7 +162,7 @@ data class RouteenvironmentU2DLegacyResponse_d1f7ed9729(
     @SerialName("hostMode") val hostMode: RemoteField<RouteenvironmentU2DLegacyResponseU2DHostMode_d1d1696e7d> = RemoteField.Missing,
     @SerialName("label") val label: String,
     @SerialName("platform") val platform: RemoteField<ProcedurelistPluginsResultU2DPluginsU2DItemU2DPoracodeU2DPlatformsU2DItem_7583b8d37f> = RemoteField.Missing,
-    @SerialName("protocolVersion") val protocolVersion: RouteenvironmentU2DLegacyResponseU2DProtocolVersion_8c3cf8c33d,
+    @SerialName("protocolVersion") val protocolVersion: RouteenvironmentU2DLegacyResponseU2DProtocolVersion_39a1867828,
     @SerialName("toolPresentation") val toolPresentation: RemoteField<RouteenvironmentU2DLegacyResponseU2DToolPresentation_b5b89821db> = RemoteField.Missing,
 ) {
     companion object {
@@ -175,7 +175,7 @@ data class RouteenvironmentU2DLegacyResponse_d1f7ed9729(
             RemoteFieldDescriptor("hostMode", "RouteenvironmentU2DLegacyResponseU2DHostMode_d1d1696e7d", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("label", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("platform", "ProcedurelistPluginsResultU2DPluginsU2DItemU2DPoracodeU2DPlatformsU2DItem_7583b8d37f", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("protocolVersion", "RouteenvironmentU2DLegacyResponseU2DProtocolVersion_8c3cf8c33d", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("protocolVersion", "RouteenvironmentU2DLegacyResponseU2DProtocolVersion_39a1867828", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("toolPresentation", "RouteenvironmentU2DLegacyResponseU2DToolPresentation_b5b89821db", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }

@@ -5,18 +5,21 @@
 // control flow. Each script supplies a spec; the machinery stays identical.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const NATIVE_HELPER_TARGETS = {
@@ -101,15 +104,114 @@ export function commandExists(command) {
   return !result.error && result.status === 0;
 }
 
-export function newestSourceMtime(path) {
-  let newest = 0;
-  for (const entry of readdirSync(path, { withFileTypes: true })) {
-    if (entry.name === "target") continue;
-    const entryPath = join(path, entry.name);
-    if (entry.isDirectory()) newest = Math.max(newest, newestSourceMtime(entryPath));
-    else if (entry.isFile()) newest = Math.max(newest, statSync(entryPath).mtimeMs);
+export function nativeSourceFingerprint(
+  workspaceRoot,
+  additionalFiles = [],
+  targetDirectory = join(workspaceRoot, "target"),
+) {
+  const digest = createHash("sha256");
+  const targetPath = existsSync(targetDirectory)
+    ? realpathSync.native(targetDirectory)
+    : resolve(targetDirectory);
+  const addFile = (name, path) => {
+    const contentHash = createHash("sha256").update(readFileSync(path)).digest("hex");
+    digest.update(`${JSON.stringify([name, contentHash])}\n`);
+  };
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )) {
+      const path = join(directory, entry.name);
+      if (
+        (entry.isDirectory() || entry.isSymbolicLink()) &&
+        (realpathSync.native(path) === targetPath ||
+          (entry.name === "target" && existsSync(join(directory, "Cargo.toml"))))
+      )
+        continue;
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) {
+        const name = relative(workspaceRoot, path).split(sep).join("/");
+        addFile(name, path);
+      } else {
+        throw new Error(`Unexpected non-file native workspace input: ${path}`);
+      }
+    }
+  };
+  visit(workspaceRoot);
+  for (const path of additionalFiles) {
+    addFile(relative(workspaceRoot, path).split(sep).join("/"), path);
   }
-  return newest;
+  return digest.digest("hex");
+}
+
+function helperSourceFingerprint(ctx, targetDirectory) {
+  return nativeSourceFingerprint(
+    join(ctx.repoRoot, "native"),
+    [fileURLToPath(import.meta.url), join(ctx.repoRoot, "scripts", `${ctx.scriptName}.mjs`)],
+    targetDirectory,
+  );
+}
+
+export function withTemporaryCargoTarget(repoRoot, prefix, build) {
+  const scratch = join(repoRoot, "tmp");
+  mkdirSync(scratch, { recursive: true });
+  const targetDirectory = mkdtempSync(join(scratch, prefix));
+  let failed = false;
+  let failure;
+  let result;
+  try {
+    result = build(targetDirectory);
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+  try {
+    rmSync(targetDirectory, { recursive: true, force: true });
+  } catch (error) {
+    if (!failed) throw error;
+    console.warn(`Could not remove temporary Cargo target ${targetDirectory}: ${error.message}`);
+  }
+  if (failed) throw failure;
+  return result;
+}
+
+function cleanPackage(ctx, triple) {
+  // Cargo uses mtimes for path dependencies too. Clean the selected package
+  // and its local dependency closure while retaining registry build outputs.
+  const metadata = JSON.parse(
+    run(
+      ctx.crateRoot,
+      "cargo",
+      ["metadata", "--locked", "--format-version", "1", "--filter-platform", triple],
+      { capture: true },
+    ),
+  );
+  const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+  const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
+  const root = metadata.packages.find((pkg) => pkg.name === ctx.binaryName && pkg.source === null);
+  if (!root) throw new Error(`Cargo metadata did not report package ${ctx.binaryName}`);
+  const pending = [root.id];
+  const visited = new Set();
+  const local = [];
+  while (pending.length > 0) {
+    const id = pending.pop();
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const pkg = packages.get(id);
+    const node = nodes.get(id);
+    if (!pkg || !node) throw new Error(`Cargo metadata is missing dependency ${id}`);
+    if (pkg.source === null && !local.includes(pkg.name)) local.push(pkg.name);
+    pending.push(...node.dependencies);
+  }
+  run(ctx.crateRoot, "cargo", [
+    "clean",
+    ...local.flatMap((id) => ["--package", id]),
+    "--target",
+    triple,
+  ]);
+  // Build scripts and build dependencies are compiled for the host, even for
+  // an explicit cross target, and have a separate set of Cargo outputs.
+  run(ctx.crateRoot, "cargo", ["clean", ...local.flatMap((id) => ["--package", id])]);
 }
 
 export function stagedBinary(resourcesRoot, binaryName, id) {
@@ -141,10 +243,40 @@ export function builtBinary(targetDirectory, triple, profile, binaryName, extens
   );
 }
 
-export function isCurrent(path, sourceMtime) {
+function freshnessPath(targetDirectory, destination) {
+  const key = createHash("sha256").update(resolve(destination)).digest("hex");
+  return join(targetDirectory, ".poracode-helper-freshness", `${key}.json`);
+}
+
+export function isCurrent(path, fingerprint, targetDirectory, profile) {
   if (!existsSync(path)) return false;
   const stat = statSync(path);
-  return stat.isFile() && stat.size > 0 && stat.mtimeMs >= sourceMtime;
+  if (!stat.isFile() || stat.size === 0) return false;
+  try {
+    const record = JSON.parse(readFileSync(freshnessPath(targetDirectory, path), "utf8"));
+    return (
+      record.formatVersion === 1 &&
+      record.fingerprint === fingerprint &&
+      record.profile === profile &&
+      record.binarySha256 === createHash("sha256").update(readFileSync(path)).digest("hex")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function recordFreshness(destination, fingerprint, targetDirectory, profile) {
+  const path = freshnessPath(targetDirectory, destination);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    JSON.stringify({
+      formatVersion: 1,
+      fingerprint,
+      profile,
+      binarySha256: createHash("sha256").update(readFileSync(destination)).digest("hex"),
+    }),
+  );
 }
 
 export function copyBuiltBinary(source, destination) {
@@ -174,15 +306,16 @@ export function cargoBuildEnv(
   return { ...env, [ccKey]: "musl-gcc" };
 }
 
-export function prepareWindowsOrLinux(ctx, platform, targets, sourceMtime, force, targetDirectory) {
+export function prepareWindowsOrLinux(ctx, platform, targets, fingerprint, force, targetDirectory) {
   let built = false;
   for (const target of targets) {
     const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
-    if (!force && isCurrent(destination, sourceMtime)) {
+    if (!force && isCurrent(destination, fingerprint, targetDirectory, ctx.profile)) {
       console.log(`[${ctx.scriptName}] ${target.id} is current, skipping`);
       continue;
     }
     run(ctx.crateRoot, "rustup", ["target", "add", target.triple]);
+    cleanPackage(ctx, target.triple);
     run(
       ctx.crateRoot,
       "cargo",
@@ -199,16 +332,21 @@ export function prepareWindowsOrLinux(ctx, platform, targets, sourceMtime, force
       ),
       destination,
     );
+    if (helperSourceFingerprint(ctx, targetDirectory) !== fingerprint)
+      throw new Error(
+        "Native workspace inputs changed during the helper build; rerun preparation.",
+      );
+    recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
     console.log(`[${ctx.scriptName}] staged ${target.id} -> ${destination}`);
     built = true;
   }
   return built;
 }
 
-export function prepareMac(ctx, sourceMtime, force, targetDirectory) {
+export function prepareMac(ctx, fingerprint, force, targetDirectory) {
   const id = "darwin-universal";
   const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, id);
-  if (!force && isCurrent(destination, sourceMtime)) {
+  if (!force && isCurrent(destination, fingerprint, targetDirectory, ctx.profile)) {
     console.log(`[${ctx.scriptName}] ${id} is current, skipping`);
     return false;
   }
@@ -216,6 +354,7 @@ export function prepareMac(ctx, sourceMtime, force, targetDirectory) {
   const triples = ["x86_64-apple-darwin", "aarch64-apple-darwin"];
   for (const triple of triples) {
     run(ctx.crateRoot, "rustup", ["target", "add", triple]);
+    cleanPackage(ctx, triple);
     run(ctx.crateRoot, "cargo", [
       "build",
       "--profile",
@@ -234,6 +373,9 @@ export function prepareMac(ctx, sourceMtime, force, targetDirectory) {
     destination,
   ]);
   chmodSync(destination, 0o755);
+  if (helperSourceFingerprint(ctx, targetDirectory) !== fingerprint)
+    throw new Error("Native workspace inputs changed during the helper build; rerun preparation.");
+  recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
   console.log(`[${ctx.scriptName}] staged ${id} -> ${destination}`);
   return true;
 }
@@ -429,12 +571,12 @@ export function runNativeHelperPrepare(spec, io = {}) {
     return;
   }
 
-  const sourceMtime = newestSourceMtime(spec.crateRoot);
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);
+  const fingerprint = helperSourceFingerprint(ctx, targetDirectory);
   const built =
     platform === "mac"
-      ? prepareMac(ctx, sourceMtime, options.force, targetDirectory)
-      : prepareWindowsOrLinux(ctx, platform, targets, sourceMtime, options.force, targetDirectory);
+      ? prepareMac(ctx, fingerprint, options.force, targetDirectory)
+      : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory);
   const executable = runnableBinary(ctx, platform);
   if (!executable || !existsSync(executable)) {
     throw new Error(

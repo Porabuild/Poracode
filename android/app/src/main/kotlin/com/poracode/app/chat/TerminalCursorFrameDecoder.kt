@@ -3,6 +3,7 @@ package com.poracode.app.chat
 import com.poracode.remote.v3.generated.TerminalCursorColumnChange
 import com.poracode.remote.v3.generated.TerminalCursorFrame
 import com.poracode.remote.v3.generated.TerminalCursorFrameKind
+import com.poracode.remote.v3.generated.TerminalCursorGenerationBoundary
 import com.poracode.remote.v3.generated.TerminalCursorReconciler
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -55,10 +56,24 @@ object TerminalCursorFrameDecoder {
                 } else {
                     emptyList()
                 },
-                    repliesFromCursor = repliesFromCursor,
+                generationBoundaries = decodeGenerationBoundaries(result["generationBoundaries"]),
+                repliesFromCursor = repliesFromCursor,
                 ).takeIf(TerminalCursorReconciler::isValid)
             }
             else -> null
+        }
+    }
+
+    fun decodeGenerationBoundaries(value: JsonElement?): List<TerminalCursorGenerationBoundary> {
+        val entries = value?.arrayOrNull() ?: return emptyList()
+        if (entries.size > 256) return emptyList()
+        return entries.map { entry ->
+            val item = entry.objectOrNull() ?: return emptyList()
+            val from = item["fromCursor"]?.longOrStrictNull() ?: return emptyList()
+            val generation = item.requiredString("generation", allowEmpty = false) ?: return emptyList()
+            val count = item["count"]?.longOrStrictNull() ?: 1L
+            if (from < 0 || count !in 1..256) return emptyList()
+            TerminalCursorGenerationBoundary(from, generation, count.toInt())
         }
     }
 

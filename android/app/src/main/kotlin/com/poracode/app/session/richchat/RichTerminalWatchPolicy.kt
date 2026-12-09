@@ -37,6 +37,7 @@ internal object RichTerminalWatchPolicy {
             toCursor = durable.toCursor,
             transcript = durable.transcript,
             columnChanges = durable.columnChanges,
+            generationBoundaries = durable.generationBoundaries,
         )
     }
 
@@ -55,6 +56,7 @@ internal object RichTerminalWatchPolicy {
             toCursor = durable.toCursor,
             transcript = durable.transcript,
             columnChanges = durable.columnChanges,
+            generationBoundaries = durable.generationBoundaries,
         )
     }
 

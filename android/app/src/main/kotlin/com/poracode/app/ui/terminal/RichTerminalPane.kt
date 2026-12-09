@@ -99,12 +99,14 @@ fun RichTerminalPane(
     // width markers stay valid after the transcript is front-trimmed.
     val transcriptFromCursor = ((cursor?.toCursor ?: 0L) - transcript.length).coerceAtLeast(0L)
     val columnChanges = cursor?.columnChanges.orEmpty()
-    val buffer = remember(state.lease?.terminalId) { TerminalTextBuffer() }
+    val generationBoundaries = cursor?.generationBoundaries.orEmpty()
+    val generationBanner = stringResource(R.string.terminal_resync_banner)
+    val buffer = remember(state.lease?.terminalId) { TerminalGenerationTextBuffer() }
     var document by remember(buffer) {
         mutableStateOf(TerminalRenderedDocument(emptyList(), emptyList(), 0L))
     }
-    LaunchedEffect(transcript, transcriptFromCursor, columnChanges, buffer) {
-        document = buffer.update(transcript, transcriptFromCursor, columnChanges)
+    LaunchedEffect(transcript, transcriptFromCursor, columnChanges, generationBoundaries, generationBanner, buffer) {
+        document = buffer.update(transcript, transcriptFromCursor, columnChanges, generationBoundaries, generationBanner)
     }
     // Write device-attribute/status replies the controller derives from live
     // PTY output back to the shell so queries do not stall on their fallback.
@@ -130,6 +132,8 @@ fun RichTerminalPane(
     }
     val outputDescription = stringResource(R.string.terminal_output_description)
     var input by remember(state.lease?.terminalId) { mutableStateOf("") }
+    LaunchedEffect(cursor?.generation) { input = "" }
+    LaunchedEffect(state.streamBoundaryRevision) { input = "" }
     var measuredSize by remember { mutableStateOf(0 to 0) }
     var autoStartRequested by remember(projectLocation, autoStartKey) { mutableStateOf(false) }
     var ctrlModifierActive by remember(state.lease?.terminalId) { mutableStateOf(false) }

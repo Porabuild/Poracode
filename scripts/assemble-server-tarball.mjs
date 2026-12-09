@@ -29,10 +29,12 @@ import { fileURLToPath } from "node:url";
 import { readServiceLauncherArtifact } from "../src/shared/serverServiceLauncherArtifact.ts";
 import { serviceLauncherManifestSchema } from "../src/shared/contracts/serverServiceLauncher.ts";
 import {
+  execdResource,
   ptyJobOwnerResource,
   verifyRuntimeResources,
 } from "../src/shared/runtimeResourceInventory.ts";
 import { readPtyJobOwnerArtifact } from "../src/shared/ptyJobOwnerArtifact.ts";
+import { readExecdArtifact } from "../src/shared/execdArtifact.ts";
 import {
   generateNpmShrinkwrap,
   pinInstalledVersions,
@@ -151,13 +153,19 @@ function copyResourceDir(resourceRoot, stageResources, name, required) {
   cpSync(source, join(stageResources, name), { recursive: true });
 }
 
-export function stageServiceLaunchers(resourceRoot, stageResources, targets) {
+function readServiceLaunchers(resourceRoot, targets) {
   const windows = [...new Set(targets.filter((target) => target.startsWith("win32-")))];
   if (windows.length === 0) return [];
   const source = join(realpathSync.native(resourceRoot), "service-launcher");
   const records = windows.map((target) => readServiceLauncherArtifact(source, target));
   if (new Set(records.map((record) => record.manifest.sourceSha256)).size !== 1)
     throw new Error("Service launcher source identity changed during staging.");
+  return records;
+}
+
+export function stageServiceLaunchers(resourceRoot, stageResources, targets) {
+  const records = readServiceLaunchers(resourceRoot, targets);
+  if (records.length === 0) return [];
   const manifest = serviceLauncherManifestSchema.parse({
     ...records[0].manifest,
     targets: Object.fromEntries(records.map((record) => [record.target, record.artifact])),
@@ -194,16 +202,22 @@ export function stageTuiManifest(resourceRoot, stageResources) {
   return ["resources/tui/manifest.json"];
 }
 
-export function stagePtyJobOwners(resourceRoot, stageResources, targets) {
+function verifyPtyJobOwnerTargets(resourceRoot, targets) {
   const source = join(realpathSync.native(resourceRoot), "pty-job-owner");
   if (!existsSync(source)) {
     if (targets.some((target) => target.startsWith("win32-")))
       throw new Error("Windows artifacts require the prepared pty-job-owner resource.");
-    return [];
+    return undefined;
   }
   const inventory = ptyJobOwnerResource(source);
   for (const target of targets.filter((value) => value.startsWith("win32-")))
     readPtyJobOwnerArtifact(source, target);
+  return inventory;
+}
+
+export function stagePtyJobOwners(resourceRoot, stageResources, targets) {
+  const inventory = verifyPtyJobOwnerTargets(resourceRoot, targets);
+  if (!inventory) return [];
   for (const file of inventory.files) {
     const destination = join(stageResources, "pty-job-owner", file.path);
     mkdirSync(dirname(destination), { recursive: true });
@@ -211,6 +225,25 @@ export function stagePtyJobOwners(resourceRoot, stageResources, targets) {
   }
   ptyJobOwnerResource(join(stageResources, "pty-job-owner"));
   return inventory.files.map((file) => `resources/pty-job-owner/${file.path}`);
+}
+
+function verifyExecdTargets(resourceRoot, targets) {
+  const source = join(realpathSync.native(resourceRoot), "execd");
+  const inventory = execdResource(source);
+  for (const target of targets.filter((value) => value.startsWith("win32-")))
+    readExecdArtifact(source, target);
+  return inventory;
+}
+
+export function stageExecdResources(resourceRoot, stageResources, targets) {
+  const inventory = verifyExecdTargets(resourceRoot, targets);
+  for (const file of inventory.files) {
+    const destination = join(stageResources, "execd", file.path);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileSync(destination, readFileSync(file.source), { flag: "wx" });
+  }
+  execdResource(join(stageResources, "execd"));
+  return inventory.files.map((file) => `resources/execd/${file.path}`);
 }
 
 function listFilesRecursive(root) {
@@ -317,6 +350,21 @@ export function assembleServerTarball(options = {}) {
   }
   const coverage = assertTargetCoverage(overlaySource, targets);
   const closure = readRuntimeClosure(mainBundleDir);
+  const includePtyOwner = closure.resources.some((resource) => resource.kind === "pty-job-owner");
+  const includeExecd = closure.resources.some((resource) => resource.kind === "execd");
+  if (targets.some((target) => target.startsWith("win32-")) && !includePtyOwner)
+    throw new Error("Windows artifacts require a runtime built with the prepared PTY job owner.");
+  if (targets.some((target) => target.startsWith("win32-")) && !includeExecd)
+    throw new Error("Windows artifacts require a runtime built with the prepared execd resource.");
+  readServiceLaunchers(resourceRoot, targets);
+  if (includePtyOwner) verifyPtyJobOwnerTargets(resourceRoot, targets);
+  if (includeExecd) verifyExecdTargets(resourceRoot, targets);
+  verifyRuntimeResources(closure.resources, {
+    agentPlugins: { path: join(resourceRoot, "agent-plugins"), layout: "staged" },
+    bundledPlugins: join(resourceRoot, "plugins"),
+    ptyJobOwner: join(resourceRoot, "pty-job-owner"),
+    execd: join(resourceRoot, "execd"),
+  });
   const rootPackage = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
   const stage = join(outDir, "poracode-server-stage");
   rmSync(stage, { recursive: true, force: true });
@@ -350,11 +398,17 @@ export function assembleServerTarball(options = {}) {
     join(stage, "resources"),
     targets,
   );
-  const ptyOwnerFiles = stagePtyJobOwners(resourceRoot, join(stage, "resources"), targets);
+  const ptyOwnerFiles = includePtyOwner
+    ? stagePtyJobOwners(resourceRoot, join(stage, "resources"), targets)
+    : [];
+  const execdFiles = includeExecd
+    ? stageExecdResources(resourceRoot, join(stage, "resources"), targets)
+    : [];
   verifyRuntimeResources(closure.resources, {
     agentPlugins: { path: join(stage, "resources/agent-plugins"), layout: "staged" },
     bundledPlugins: join(stage, "resources/plugins"),
     ptyJobOwner: join(stage, "resources/pty-job-owner"),
+    execd: join(stage, "resources/execd"),
   });
   copyResourceDir(resourceRoot, join(stage, "resources"), "device-hub", false);
 
@@ -427,6 +481,7 @@ export function assembleServerTarball(options = {}) {
   const trackedFiles = [
     ...serviceLauncherFiles,
     ...ptyOwnerFiles,
+    ...execdFiles,
     ...tuiFiles,
     "package.json",
     "npm-shrinkwrap.json",

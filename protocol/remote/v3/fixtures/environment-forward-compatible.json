@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 16,
+  "protocolVersion": 17,
   "hostMode": "helper",
   "desktopId": "desktop-fixture-forward",
   "label": "Future Fixture Host",

@@ -33811,6 +33811,31 @@
           ],
           "type": "object",
           "x-poracode-unknownFields": "strip"
+        },
+        "__schema2": {
+          "additionalProperties": true,
+          "properties": {
+            "count": {
+              "exclusiveMinimum": 0,
+              "maximum": 256,
+              "type": "integer"
+            },
+            "fromCursor": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "generation": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "fromCursor",
+            "generation"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -33842,6 +33867,13 @@
                   "type": "null"
                 }
               ]
+            },
+            "generationBoundaries": {
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              },
+              "maxItems": 256,
+              "type": "array"
             },
             "processState": {
               "enum": [
@@ -52498,7 +52530,7 @@
           "type": "string"
         },
         "protocolVersion": {
-          "const": 16,
+          "const": 17,
           "type": "number"
         },
         "toolPresentation": {
@@ -55127,7 +55159,7 @@
           "type": "string"
         },
         "protocolVersion": {
-          "const": 16,
+          "const": 17,
           "type": "number"
         },
         "toolPresentation": {
@@ -95236,19 +95268,19 @@
   "$id": "poracode.remote.v3.binding",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "bindingFormatVersion": 2,
-  "generatorVersion": 8,
+  "generatorVersion": 9,
   "inventory": {
     "blockedProcedureResults": [],
     "jsonProcedureResults": 128,
     "procedures": 195,
-    "replayableEventTypes": 17,
+    "replayableEventTypes": 19,
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
     "webSocketClientMessages": 12,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
-  "protocolVersion": 16,
-  "sourceHash": "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c"
+  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+  "protocolVersion": 17,
+  "sourceHash": "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2"
 }

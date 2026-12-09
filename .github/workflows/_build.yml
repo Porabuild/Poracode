@@ -139,21 +139,8 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: native/computer-use-helper
-
-      - name: Cache MCP relay Rust build
-        # A distinct prefix keeps restore-keys from ever matching the
-        # computer-use helper's cache entries.
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/mcp-relay
-          prefix-key: mcp-relay-rust
-
-      - name: Cache Git helper Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/git-helper
-          prefix-key: git-helper-rust
+          workspaces: native
+          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
       # Windows installs from the registry: unpacking the 1.4 GB Bun cache
       # archive there took 3 minutes, against 80 to 100 seconds for a cold
@@ -227,12 +214,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/computer-use-helper
-          key: computer-use-helper-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/computer-use-helper/src/**', 'native/computer-use-helper/Cargo.toml', 'native/computer-use-helper/Cargo.lock', 'native/computer-use-helper/.cargo/config.toml', 'native/computer-use-helper/rust-toolchain.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
-
-      - name: Mark restored helper current
-        if: steps.helper-artifact.outputs.cache-hit == 'true'
-        run: touch resources/computer-use-helper/*/poracode-computer-use*
-        shell: bash
+          key: computer-use-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
 
       - name: Prepare computer-use helper
         env:
@@ -248,12 +230,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/mcp-relay
-          key: mcp-relay-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/mcp-relay/src/**', 'native/mcp-relay/Cargo.toml', 'native/mcp-relay/Cargo.lock', 'native/mcp-relay/.cargo/config.toml', 'native/mcp-relay/rust-toolchain.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
-
-      - name: Mark restored MCP relay current
-        if: steps.mcp-relay-artifact.outputs.cache-hit == 'true'
-        run: touch resources/wsl-helpers/mcp-relay/*/poracode-mcp-relay*
-        shell: bash
+          key: mcp-relay-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Prepare MCP relay
         env:
@@ -274,11 +251,22 @@ jobs:
           overwrite: true
           retention-days: 1
 
+      - name: Upload Linux arm64 MCP relay for Windows WSL
+        if: matrix.platform == 'linux' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-relay-linux-arm64
+          path: resources/wsl-helpers/mcp-relay/linux-arm64/poracode-mcp-relay
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
       - name: Stage Linux MCP relay for WSL
         if: matrix.platform == 'win'
         run: |
-          rm -rf resources/wsl-helpers/mcp-relay/linux-x64
+          rm -rf resources/wsl-helpers/mcp-relay/linux-x64 resources/wsl-helpers/mcp-relay/linux-arm64
           node scripts/wait-for-run-artifact.mjs mcp-relay-linux-x64 resources/wsl-helpers/mcp-relay/linux-x64 "build / build (dist-linux)"
+          node scripts/wait-for-run-artifact.mjs mcp-relay-linux-arm64 resources/wsl-helpers/mcp-relay/linux-arm64 "build / build (dist-linux-arm64)"
           node scripts/prepare-mcp-relay.mjs --platform win --require
         shell: bash
         env:
@@ -289,12 +277,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/git-helper
-          key: git-helper-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/git-helper/src/**', 'native/git-helper/vendor/**', 'native/git-helper/Cargo.toml', 'native/git-helper/Cargo.lock', 'native/git-helper/.cargo/config.toml', 'native/git-helper/rust-toolchain.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/git/gitNativeHelperProtocol.ts') }}
-
-      - name: Mark restored Git helper current
-        if: steps.git-helper-artifact.outputs.cache-hit == 'true'
-        run: touch resources/wsl-helpers/git-helper/*/poracode-git-helper*
-        shell: bash
+          key: git-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/git/gitNativeHelperProtocol.ts') }}
 
       - name: Prepare Git helper
         env:

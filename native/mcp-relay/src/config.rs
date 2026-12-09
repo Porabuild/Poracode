@@ -6,10 +6,9 @@
 //! - `PORACODE_MCP_STDIO_CONFIG`: execution-only stdio `cwd`/`env` wrapper
 //! - `PORACODE_MCP_FILTER_CONFIG_V3` / `V2` / `V1` / `PORACODE_MCP_FILTER_CONFIG`:
 //!   protocol-preserving schema proxy (`schemaOnly: true`), schema depth
-//!   limiting (`maxSchemaDepth`), and tool-filtering proxy
-//!   (`isolateConnectionFailures: false`, `stdio` or plain-`http:` upstream).
-//!   `https:`, `sse`, and `isolateConnectionFailures: true` stay on the
-//!   JavaScript fallback and fail closed here.
+//!   limiting (`maxSchemaDepth`), and tool-filtering proxy (`stdio` or
+//!   plain-`http:` upstream), including `isolateConnectionFailures: true`.
+//!   `https:` and `sse` stay on the JavaScript fallback and fail closed here.
 
 use base64::Engine;
 use serde_json::Value;
@@ -21,6 +20,10 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// Matches `DEFAULT_REQUEST_TIMEOUT_MSEC` in `@modelcontextprotocol/client`.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(60_000);
+
+/// Matches `MCP_STDIO_CONFIG_VERSION` in `mcpToolFilterConfig.ts`; staging
+/// verifies `--hello` and the binary refuses every other version before exec.
+pub const STDIO_CONFIG_VERSION: u64 = 1;
 
 /// Envelope keys of every Poracode MCP launch helper, matching
 /// `MCP_HELPER_CONFIG_ENVS` in `mcpToolFilterConfig.ts`.
@@ -108,6 +111,7 @@ pub struct FilterConfig {
     pub omit_invalid_schema_patterns: bool,
     pub max_schema_depth: Option<usize>,
     pub schema_only: bool,
+    pub isolate_connection_failures: bool,
 }
 
 fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
@@ -280,7 +284,7 @@ pub fn parse_stdio_config(encoded: Option<&str>) -> Result<StdioLauncherConfig, 
         return Err(ConfigError::MissingStdio);
     };
     let object = decode_json_object(encoded).ok_or(ConfigError::UnsupportedStdio)?;
-    if object.get("version").and_then(Value::as_f64) != Some(1.0) {
+    if object.get("version").and_then(Value::as_f64) != Some(STDIO_CONFIG_VERSION as f64) {
         return Err(ConfigError::UnsupportedStdio);
     }
     let transport = object
@@ -373,9 +377,6 @@ pub fn parse_filter_config(
     {
         return Err(ConfigError::InvalidSchemaOnly);
     }
-    if isolate_connection_failures {
-        return Err(ConfigError::UnsupportedFilter);
-    }
 
     // Matches `mcpToolFilterWorker.ts`: schema-only defaults `omitInvalidSchemaPatterns`
     // to `config.maxSchemaDepth === undefined`, while filter mode defaults to `false`.
@@ -408,6 +409,7 @@ pub fn parse_filter_config(
         omit_invalid_schema_patterns,
         max_schema_depth,
         schema_only,
+        isolate_connection_failures,
     })
 }
 
@@ -587,13 +589,19 @@ mod tests {
             Err(ConfigError::InvalidSchemaOnly)
         );
 
-        // isolateConnectionFailures stays on JS fallback and fails closed here.
+        // Failure isolation is a native filter mode; schema-only still refuses it.
         let isolated = encode(
             r#"{"version":1,"isolateConnectionFailures":true,"disabledTools":[],"server":{"name":"s","timeoutMs":1000,"transport":{"type":"stdio","command":"node","args":[],"env":{}}}}"#,
         );
+        let parsed_isolated = parse_filter_config(None, None, Some(&isolated), None).unwrap();
+        assert!(parsed_isolated.isolate_connection_failures);
+        assert!(!parsed_isolated.schema_only);
+        let schema_isolated = encode(
+            r#"{"version":2,"schemaOnly":true,"isolateConnectionFailures":true,"disabledTools":[],"server":{"name":"s","timeoutMs":1000,"transport":{"type":"stdio","command":"node","args":[],"env":{}}}}"#,
+        );
         assert_eq!(
-            parse_filter_config(None, None, Some(&isolated), None),
-            Err(ConfigError::UnsupportedFilter)
+            parse_filter_config(None, Some(&schema_isolated), None, None),
+            Err(ConfigError::InvalidSchemaOnly)
         );
 
         // https upstream fails closed natively.

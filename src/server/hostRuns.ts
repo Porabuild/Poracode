@@ -36,6 +36,7 @@ import {
 } from "@/shared/contracts/hostRun";
 import {
   controlThreadExecutionResultSchema,
+  threadExecutionReservationResultSchema,
   controlledThreadLaunchSchema,
   THREAD_EXECUTION_CONTROL_VERSION,
   THREAD_EXECUTION_RESERVATION_VERSION,
@@ -92,8 +93,8 @@ interface Run {
   reason?: { state: HostRunFinished["state"]; error?: string };
   operationId?: string;
   start?: Promise<unknown>;
-  retiring?: Promise<void>;
-  cleanup?: Promise<void>;
+  retiring?: Promise<boolean>;
+  cleanup?: Promise<boolean>;
   checking?: Promise<void>;
   result?: HostRunFinished;
   interactive?: boolean;
@@ -196,14 +197,27 @@ function toolResultSummary(value: unknown) {
 /** Active runs belong to a held local request; idle leases cover only unused/results metadata. */
 export class HostRuns {
   private readonly jobs = new Map<string, Run>();
-  private readonly retired = new Map<string, ReturnType<HostRuns["metadata"]>>();
+  private readonly retired = new Map<
+    string,
+    { metadata: ReturnType<HostRuns["metadata"]>; operationId?: string }
+  >();
   private preparations = 0;
   private closed = false;
-  private readonly timer = setInterval(() => this.prune(), 30_000);
+  private readonly timer = setInterval(() => {
+    try {
+      this.prune();
+    } catch (error) {
+      console.error("[server] CLI run pruning failed:", error);
+    }
+  }, 30_000);
 
   constructor(
     private readonly options: {
       call: AdminSupervisorCall;
+      executionRetirementStatus?(
+        threadId: string,
+        operationId: string,
+      ): "untracked" | "confirmed" | "unresolved";
       readSettings(): SharedSettings;
       resolveMcpLaunchSnapshot?(projectId: string): McpLaunchSnapshot;
       publishCatalogChanged(): void;
@@ -334,7 +348,16 @@ export class HostRuns {
     const job = this.jobs.get(command.runId);
     if (!job) {
       const retired = this.retired.get(command.runId);
-      if (command.action === "run-cancel" && retired) return { ...retired, retired: true };
+      if (command.action === "run-cancel" && retired) {
+        if (
+          !this.hasRetirementEvidence({
+            threadId: retired.metadata.threadId,
+            ...(retired.operationId ? { operationId: retired.operationId } : {}),
+          })
+        )
+          throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
+        return { ...retired.metadata, retired: true };
+      }
       throw new Error("Unknown or expired CLI run. No other session was changed.");
     }
     job.lastRead = Date.now();
@@ -362,8 +385,11 @@ export class HostRuns {
     }
     if (command.action === "run-cancel") {
       this.stop(job, "cancelled", "The CLI caller cancelled this run.");
-      await this.retire(job);
+      if (!(await this.retire(job)))
+        throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
       await job.start?.catch(() => undefined);
+      if (!this.hasRetirementEvidence(job))
+        throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
       if (job.started && !job.result) {
         job.result = {
           type: "run.finished",
@@ -379,8 +405,19 @@ export class HostRuns {
       }
       if (!job.started || (job.result && job.queue.length === 0)) {
         this.jobs.delete(job.id);
-        this.retired.set(job.id, this.metadata(job));
-        if (this.retired.size > 64) this.retired.delete(this.retired.keys().next().value!);
+        this.retired.set(job.id, {
+          metadata: this.metadata(job),
+          ...(job.operationId ? { operationId: job.operationId } : {}),
+        });
+        if (this.retired.size > 64) {
+          const removable = [...this.retired].find(([, entry]) =>
+            this.hasRetirementEvidence({
+              threadId: entry.metadata.threadId,
+              ...(entry.operationId ? { operationId: entry.operationId } : {}),
+            }),
+          );
+          if (removable) this.retired.delete(removable[0]);
+        }
       }
       return { ...this.metadata(job), retired: true };
     }
@@ -560,13 +597,27 @@ export class HostRuns {
   async dispose(): Promise<void> {
     this.closed = true;
     clearInterval(this.timer);
-    const results = await Promise.allSettled(
-      [...this.jobs.values()].map(async (job) => {
+    const results = await Promise.allSettled([
+      ...[...this.jobs.values()].map(async (job) => {
         if (!job.result) this.stop(job, "cancelled", "The server is shutting down.");
-        await this.retire(job);
+        if (!(await this.retire(job)))
+          throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
         await job.start?.catch(() => undefined);
+        if (!this.hasRetirementEvidence(job))
+          throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
       }),
-    );
+      ...[...this.retired.values()].map((entry) =>
+        Promise.resolve().then(() => {
+          if (
+            !this.hasRetirementEvidence({
+              threadId: entry.metadata.threadId,
+              ...(entry.operationId ? { operationId: entry.operationId } : {}),
+            })
+          )
+            throw new Error("CLI runtime retirement is unconfirmed; execution custody is blocked.");
+        }),
+      ),
+    ]);
     const failures = results.filter((result) => result.status === "rejected");
     if (failures.length)
       throw new AggregateError(
@@ -585,9 +636,23 @@ export class HostRuns {
   }
 
   private prune(): void {
-    for (const [id, job] of this.jobs)
-      if ((!job.started || job.result) && Date.now() - job.lastRead >= 120_000)
-        this.jobs.delete(id);
+    for (const [id, job] of this.jobs) {
+      if (Date.now() - job.lastRead < 120_000) continue;
+      try {
+        if (
+          !job.started ||
+          (job.result &&
+            (job.result.retirementConfirmed
+              ? this.hasRetirementEvidence(job)
+              : !!job.operationId &&
+                this.options.executionRetirementStatus?.(job.threadId, job.operationId) ===
+                  "confirmed"))
+        )
+          this.jobs.delete(id);
+      } catch {
+        // Keep the run until its retirement evidence can be read.
+      }
+    }
   }
 
   private running(threadId: string) {
@@ -786,30 +851,48 @@ export class HostRuns {
     void job.cleanup.catch(() => undefined);
   }
 
-  private retire(job: Run): Promise<void> {
-    if (!job.started) return Promise.resolve();
-    if (job.retiring) return job.retiring;
+  private hasRetirementEvidence(job: Pick<Run, "threadId" | "operationId">): boolean {
+    return (
+      !job.operationId ||
+      this.options.executionRetirementStatus?.(job.threadId, job.operationId) !== "unresolved"
+    );
+  }
+
+  private retire(job: Run): Promise<boolean> {
+    if (!job.started) return Promise.resolve(true);
+    if (job.retiring)
+      return job.retiring.then((confirmed) => confirmed && this.hasRetirementEvidence(job));
     const pending = (async () => {
       await job.published.promise;
-      if (job.ownerGone || !job.reservationRequested) return;
+      if (job.ownerGone || !job.reservationRequested) return this.hasRetirementEvidence(job);
       if (!job.operationId)
         throw new Error(
           "Supervisor reservation custody is uncertain. Run doctor; no runtime retirement was claimed.",
         );
-      const result = controlThreadExecutionResultSchema.parse(
-        await (job.selection.resume
-          ? this.options.call("reserveThreadExecution", {
-              version: THREAD_EXECUTION_RESERVATION_VERSION,
-              action: "cancel",
-              operationId: job.operationId,
-              threadId: job.threadId,
-            })
-          : this.options.call("controlThreadExecution", {
-              version: THREAD_EXECUTION_CONTROL_VERSION,
-              action: "cancel",
-              operationId: job.operationId,
-            })),
-      );
+      let result;
+      try {
+        result = (
+          job.selection.resume
+            ? threadExecutionReservationResultSchema
+            : controlThreadExecutionResultSchema
+        ).parse(
+          await (job.selection.resume
+            ? this.options.call("reserveThreadExecution", {
+                version: THREAD_EXECUTION_RESERVATION_VERSION,
+                action: "cancel",
+                operationId: job.operationId,
+                threadId: job.threadId,
+              })
+            : this.options.call("controlThreadExecution", {
+                version: THREAD_EXECUTION_CONTROL_VERSION,
+                action: "cancel",
+                operationId: job.operationId,
+              })),
+        );
+      } catch (error) {
+        if (job.ownerGone && !this.hasRetirementEvidence(job)) return false;
+        throw error;
+      }
       if (
         result.operationId !== job.operationId ||
         result.threadId !== job.threadId ||
@@ -819,11 +902,17 @@ export class HostRuns {
         throw new Error(
           "CLI runtime retirement was not confirmed. Its owner and history were retained.",
         );
+      return this.hasRetirementEvidence(job);
     })();
     job.retiring = pending;
-    void pending.catch(() => {
-      if (job.retiring === pending) delete job.retiring;
-    });
+    void pending.then(
+      (confirmed) => {
+        if (!confirmed && job.retiring === pending) delete job.retiring;
+      },
+      () => {
+        if (job.retiring === pending) delete job.retiring;
+      },
+    );
     return pending;
   }
 
@@ -842,7 +931,11 @@ export class HostRuns {
         admit();
         if (job.selection.resume) job.operationId = randomUUID();
         job.reservationRequested = true;
-        const reserved = controlThreadExecutionResultSchema.parse(
+        const reserved = (
+          job.selection.resume
+            ? threadExecutionReservationResultSchema
+            : controlThreadExecutionResultSchema
+        ).parse(
           await (job.selection.resume
             ? this.options.call("reserveThreadExecution", {
                 version: THREAD_EXECUTION_RESERVATION_VERSION,
@@ -997,7 +1090,7 @@ export class HostRuns {
     // Keep the abort listener through retirement and persistence, so a late
     // cancellation cannot become an authenticated completion acknowledgement.
     try {
-      await (job.cleanup ?? this.retire(job));
+      const retirementConfirmed = await (job.cleanup ?? this.retire(job));
       await job.checking;
       let historyCommitted = false;
       if (dbGetThread(job.threadId)) {
@@ -1010,15 +1103,26 @@ export class HostRuns {
           releaseRuntimeFence(fence);
         }
       }
-      const reason = job.reason ?? {
-        state: "failed" as const,
-        error: "CLI run ended without a completion event.",
-      };
+      const confirmed =
+        this.hasRetirementEvidence(job) &&
+        (retirementConfirmed ||
+          (job.operationId !== undefined &&
+            this.options.executionRetirementStatus?.(job.threadId, job.operationId) ===
+              "confirmed"));
+      const reason = confirmed
+        ? (job.reason ?? {
+            state: "failed" as const,
+            error: "CLI run ended without a completion event.",
+          })
+        : {
+            state: "blocked" as const,
+            error: "Execution custody is unresolved; runtime retirement was not confirmed.",
+          };
       job.result = {
         type: "run.finished",
         ...reason,
         historyCommitted,
-        retirementConfirmed: true,
+        retirementConfirmed: confirmed,
       };
       if (job.result.state === "completed" && !historyCommitted)
         job.result = {

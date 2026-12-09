@@ -4,8 +4,20 @@ import { join } from "node:path";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { HostOwnerLease, HostRootInUseError } from "./hostOwnerLease";
 import { HOST_ROOT_MANIFEST_FILE, resolveHostRootPaths, type HostRootPaths } from "./hostRootPaths";
-import { readHostImportReceiptFromPaths, type HostImportReceipt } from "./stageHostImport";
-import { hashImportFile, inventoryImportFiles } from "./hostImportFiles";
+import {
+  HOST_IMPORT_CUSTODY_RECEIPT_VERSION,
+  readHostImportReceiptFromPaths,
+  type HostImportReceipt,
+} from "./stageHostImport";
+import {
+  EXECUTION_CUSTODY_DATABASE_FILE,
+  hashImportFile,
+  inventoryImportFiles,
+} from "./hostImportFiles";
+import {
+  assertNoExecutionCustodyJournals,
+  executionCustodyFilePresent,
+} from "./hostImportDatabase";
 import {
   HOST_ACTIVATION_MANIFEST_VERSION,
   HOST_IMPORT_RECEIPT_FILE,
@@ -213,7 +225,11 @@ export async function activateStagedHostRoot(
     if (
       authoritative.createdAt !== receipt.createdAt ||
       authoritative.databaseSha256 !== receipt.databaseSha256 ||
-      authoritative.fileInventorySha256 !== receipt.fileInventorySha256
+      authoritative.fileInventorySha256 !== receipt.fileInventorySha256 ||
+      authoritative.formatVersion !== receipt.formatVersion ||
+      (authoritative.formatVersion === HOST_IMPORT_CUSTODY_RECEIPT_VERSION &&
+        (receipt.formatVersion !== HOST_IMPORT_CUSTODY_RECEIPT_VERSION ||
+          authoritative.executionCustodySha256 !== receipt.executionCustodySha256))
     ) {
       throw new Error(
         "The staged import changed during activation; nothing was changed. Re-stage the backup.",
@@ -457,6 +473,7 @@ async function completeInterruptedActivation(
         "the staged database no longer matches its verified hash.",
       );
     }
+    await revalidateStagedExecutionCustody(lease.paths, receipt);
     const key = readActivatedHeadlessKey(lease.paths);
     if (secretKeyFingerprint(key) !== interrupted.plan.keyFingerprint) {
       throw new HostActivationInterruptedError(
@@ -624,6 +641,7 @@ export async function revalidateStagedEvidence(
   paths: HostRootPaths,
   receipt: HostImportReceipt,
 ): Promise<void> {
+  await revalidateStagedExecutionCustody(paths, receipt);
   const inventory = await inventoryImportFiles(paths.dataRoot);
   const stagedEntries = inventory.entries.filter(
     (entry) =>
@@ -659,6 +677,25 @@ export async function revalidateStagedEvidence(
     throw new Error(
       "The staged root contains unexpected credential key files; activation was refused. " +
         "Re-stage the offline backup.",
+    );
+  }
+}
+
+export async function revalidateStagedExecutionCustody(
+  paths: HostRootPaths,
+  receipt: HostImportReceipt,
+): Promise<void> {
+  assertNoExecutionCustodyJournals(paths.dataRoot);
+  const present = executionCustodyFilePresent(paths.dataRoot);
+  if (
+    receipt.formatVersion === HOST_IMPORT_CUSTODY_RECEIPT_VERSION
+      ? !present ||
+        (await hashImportFile(join(paths.dataRoot, EXECUTION_CUSTODY_DATABASE_FILE))) !==
+          receipt.executionCustodySha256
+      : present
+  ) {
+    throw new Error(
+      "The staged execution custody database does not match its receipt; activation was refused.",
     );
   }
 }

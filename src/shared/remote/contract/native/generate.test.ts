@@ -130,7 +130,7 @@ describe("remote v3 native binding generator", () => {
         formatVersion: 5,
         protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
         bindingFormatVersion: 2,
-        generatorVersion: 8,
+        generatorVersion: 9,
         outputHash,
         // Optional readonly workspace-grant fields change generated bindings
         // without advertising mutation support or changing wire versions.
@@ -209,6 +209,8 @@ describe("remote v3 native binding generator", () => {
         // Optional terminal-width metadata (ready columnChanges, cursorSync
         // terminalColumns, baseline-chunk terminalColumns) keeps wire
         // versions and moves the source hash while re-chunking both shards.
+        // Terminal generation boundary metadata on cursor-sync types adds one
+        // structural type and moves both authority hashes without re-chunking.
         // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
         // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
         // add one read procedure, two roots, five structural types, and one Kotlin shard.
@@ -221,14 +223,10 @@ describe("remote v3 native binding generator", () => {
         // Protocol 16 raises the crew maxima (roles 6->64, role parallel 4->32, saved crews
         // 24->500), which the generated validators compile in; both hashes move and the
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
-        // Chunked attachment uploads add three routes and an optional capability.
-        // The conversation read is additive and capability-negotiated on protocol 16.
-        // Optional foreign-read eligibility on snapshots and resume events is ignored by older peers.
-        // Optional repliesFromCursor on ready results and baseline chunks moves
-        // the source hash and re-chunks Swift into one more shard.
-        // Protocol stays 16; both hashes move and the schema inventory grows.
-        sourceHash: "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c",
-        manifestHash: "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
+        // Chunked attachment uploads, foreign-read eligibility, optional repliesFromCursor,
+        // and Protocol 17 terminal generation boundaries combine in the merged contract.
+        sourceHash: "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
+        manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,
           procedures: 195,
@@ -238,7 +236,7 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
           schemaRoots: 645,
-          structuralTypes: 1682,
+          structuralTypes: 1683,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.

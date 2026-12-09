@@ -1,0 +1,523 @@
+import { z } from "zod";
+
+// A new private, non-persistent protocol. There are no earlier execd peers;
+// future versions must be refused before an execution is started.
+export const EXECD_PROTOCOL_VERSION = 1;
+/** v3 requires a fresh named-pipe service; v2 stdio services cannot be re-adopted. */
+/** v4 adds stream write-back continuity: output acknowledgements, high-water re-adoption, final records. */
+export const EXECD_SERVICE_PROTOCOL_VERSION = 4;
+export const EXECD_HELPER_VERSION = "0.1.0";
+export const EXECD_SERVICE_HELPER_VERSION = "0.4.0";
+export const EXECD_FRAME_MAX_BYTES = 1024 * 1024;
+export const EXECD_INPUT_MAX_BYTES = 4 * 1024 * 1024;
+export const EXECD_INPUT_MAX_CHUNKS = 4096;
+export const EXECD_INPUT_FRAME_BYTES = 48 * 1024;
+const EXECD_INPUT_FRAME_MAX_BYTES = 64 * 1024;
+
+const dimension = z.int().min(1).max(32_767);
+const cursor = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
+const text = z
+  .string()
+  .max(32_767)
+  .refine((value) => !value.includes("\0"));
+const nonemptyText = text.refine((value) => value.length > 0);
+const envKey = nonemptyText.refine((value) => !value.includes("="));
+const scopeKey = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((value) => !value.includes("\0"));
+const base64 = z
+  .string()
+  .max(EXECD_FRAME_MAX_BYTES)
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u);
+const inputBase64 = base64.max(Math.ceil(EXECD_INPUT_FRAME_MAX_BYTES / 3) * 4).refine((value) => {
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  // Rust rejects nonzero unused bits in a padded final character.
+  const validPadding =
+    padding === 0 ||
+    (padding === 2 ? "AQgw" : "AEIMQUYcgkosw048").includes(
+      value.charAt(value.length - padding - 1),
+    );
+  return validPadding && (value.length / 4) * 3 - padding <= EXECD_INPUT_FRAME_MAX_BYTES;
+});
+/** Host-created identity carried beside, never inside, the controlled launch. */
+export const execdAdmissionIdentitySchema = z.strictObject({
+  operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+  executionGenerationId: z.uuid(),
+  leaseId: z.uuid(),
+  scopeKey,
+});
+export const execdExecutionIdentitySchema = execdAdmissionIdentitySchema.extend({
+  operationId: z.uuid(),
+});
+const common = {
+  v: z.literal(EXECD_PROTOCOL_VERSION),
+  nonce: z.string().regex(/^[0-9a-f]{48}$/u),
+  leaseId: z.uuid(),
+  controlEpoch: z.uuid(),
+  executionGeneration: z.literal(1),
+  streamGeneration: z.literal(1),
+};
+
+export const execdRequestSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...common,
+    type: z.literal("start"),
+    command: nonemptyText,
+    args: z.array(text).max(4096),
+    cwd: nonemptyText,
+    env: z.record(envKey, text),
+    cols: dimension,
+    rows: dimension,
+  }),
+  z.strictObject({
+    ...common,
+    type: z.literal("input"),
+    inputSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+    data: inputBase64,
+  }),
+  z.strictObject({ ...common, type: z.literal("resize"), cols: dimension, rows: dimension }),
+  z.strictObject({ ...common, type: z.literal("pause") }),
+  z.strictObject({ ...common, type: z.literal("resume") }),
+  z.strictObject({ ...common, type: z.literal("clear") }),
+  z.strictObject({ ...common, type: z.literal("close") }),
+]);
+export type ExecdRequest = z.infer<typeof execdRequestSchema>;
+
+export const execdReplySchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...common,
+    type: z.literal("ready"),
+    executorVersion: z.literal(EXECD_HELPER_VERSION),
+    protocolVersion: z.literal(EXECD_PROTOCOL_VERSION),
+    platform: z.literal("win32"),
+    arch: z.enum(["x64", "arm64"]),
+    pid: z.int().positive(),
+    bootId: z.uuid(),
+    capabilities: z
+      .array(z.string().max(128))
+      .max(32)
+      .refine((value) => value.includes("windows-conpty-v1")),
+  }),
+  z.strictObject({
+    ...common,
+    type: z.literal("started"),
+    pid: z.int().positive(),
+    creationTicks: z
+      .string()
+      .regex(/^[1-9][0-9]{0,19}$/u)
+      .optional(),
+    cols: dimension,
+    rows: dimension,
+    outputByteCursor: z.literal(0),
+  }),
+  z.strictObject({
+    ...common,
+    type: z.literal("output"),
+    fromByte: cursor,
+    toByte: cursor,
+    data: base64,
+  }),
+  z.strictObject({ ...common, type: z.literal("exited"), exitCode: z.int() }),
+  z.strictObject({ ...common, type: z.literal("retired") }),
+  z.strictObject({
+    ...common,
+    type: z.literal("error"),
+    code: z.enum(["protocol", "unsupported", "launch", "control", "transport", "retirement"]),
+    detail: z.string().max(1024),
+  }),
+]);
+export type ExecdReply = z.infer<typeof execdReplySchema>;
+
+const serviceCommon = {
+  v: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+  rootId: z.uuid(),
+};
+const authority = {
+  rootEpoch: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+  authorityInstanceId: z.uuid(),
+};
+const execution = {
+  operationId: z.uuid(),
+  operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+  executionGenerationId: z.uuid(),
+  leaseId: z.uuid(),
+  streamGenerationId: z.uuid(),
+};
+const creationTicks = z.string().regex(/^[1-9][0-9]{0,19}$/u);
+const executorPid = z.int().positive().max(0xffff_ffff);
+const nonce = z.string().regex(/^[0-9a-f]{48}$/u);
+const proof = z.string().regex(/^[0-9a-f]{64}$/u);
+const pipeEndpoint = nonemptyText.max(256);
+const capabilities = z
+  .array(z.string().max(128))
+  .max(32)
+  .refine((value) =>
+    [
+      "windows-conpty-v2",
+      "executor-inventory-v2",
+      "epoch-barrier-v1",
+      "named-job-custody-v1",
+      "named-pipe-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
+      "stream-writeback-v1",
+    ].every((capability) => value.includes(capability)),
+  );
+const bootEvidence = {
+  pid: executorPid,
+  creationTicks,
+  bootId: z.uuid(),
+  highestAcceptedEpoch: cursor,
+  highestAdmittedOperationSeq: cursor,
+  capabilities,
+};
+
+/** The only stdio input; all subsequent control frames use the named pipe. */
+export const execdProvisioningSchema = z
+  .strictObject({
+    rootId: z.uuid(),
+    executorInstanceId: z.uuid(),
+    pipeEndpoint,
+    controlKey: proof,
+    protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+    storeMode: z.enum(["create", "open"]),
+  })
+  .refine(
+    (frame) =>
+      frame.pipeEndpoint ===
+      `\\\\.\\pipe\\poracode-execd-${frame.rootId}-${frame.executorInstanceId}`,
+    "Executor pipe endpoint must match its root and instance.",
+  );
+export type ExecdProvisioning = z.infer<typeof execdProvisioningSchema>;
+
+// Handshake transcript bytes (never reserialize the challenge JSON):
+// UTF8("execd-v3") || 0x00 || exact received server-challenge line without
+// its newline || 0x00 || UTF8(endpointName) || 0x00 || UTF8(rootId) || 0x00 ||
+// ASCII(rootEpoch decimal) || 0x00 || UTF8(authorityInstanceId) || 0x00 ||
+// ASCII(incarnation decimal) || 0x00 || ASCII(clientNonce hex) || 0x00.
+// clientProof is HMAC-SHA256(controlKey, transcript); serverProof is
+// HMAC-SHA256(controlKey, transcript || 0x01).
+const serverChallenge = z.strictObject({
+  type: z.literal("server-challenge"),
+  executorInstanceId: z.uuid(),
+  executorStoreId: z.uuid(),
+  executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
+  pipeEndpoint,
+  protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+  serverNonce: nonce,
+  ...bootEvidence,
+});
+const connect = z.strictObject({
+  type: z.literal("connect"),
+  rootId: z.uuid(),
+  executorInstanceId: z.uuid(),
+  protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+  clientNonce: nonce,
+  ...authority,
+  incarnation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+  clientProof: proof,
+});
+const inventoryItem = z
+  .strictObject({
+    operationId: z.uuid(),
+    operationSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+    executionGenerationId: z.uuid(),
+    leaseId: z.uuid(),
+    scopeKey,
+    state: z.enum([
+      "starting",
+      "running",
+      "orphaned",
+      "exited",
+      "retiring",
+      "retired",
+      "unresolved",
+      "not-admitted",
+    ]),
+    pid: executorPid.nullable(),
+    creationTicks: creationTicks.nullable(),
+    jobName: nonemptyText.max(512).nullable(),
+    remainingLeaseMs: cursor.nullable(),
+    exitCode: z.int().nullable(),
+    finalFromByte: cursor.nullable(),
+    finalToByte: cursor.nullable(),
+    proof: z
+      .strictObject({
+        executorConfirmed: z.literal(true),
+        kernelEmpty: z.literal(true),
+        resourcesJoined: z.literal(true),
+        launchEffectsFenced: z.literal(true),
+      })
+      .nullable(),
+  })
+  .refine(
+    (item) =>
+      item.state !== "orphaned" ||
+      (item.pid !== null && item.creationTicks !== null && item.remainingLeaseMs !== null),
+    "Orphaned executions require process identity and remaining lease evidence.",
+  )
+  // The executor records an exit code for every exited execution, whether or
+  // not it still holds a final record, and completes retirement internally
+  // while retaining that record (execd-r5 decision 7). Final ranges therefore
+  // appear only on terminal states, never on running/orphaned items, and the
+  // range pair is all-or-nothing. A forced close can retire without an exit
+  // event, so an otherwise valid final record may have no exit code.
+  .refine((item) => {
+    if (item.finalFromByte === null && item.finalToByte === null) return true;
+    return (
+      item.finalFromByte !== null &&
+      item.finalToByte !== null &&
+      item.finalFromByte <= item.finalToByte &&
+      (item.state === "retired" || item.state === "unresolved")
+    );
+  }, "Final output ranges require both ordered cursors on a terminal state.")
+  .refine(
+    (item) =>
+      item.exitCode === null ||
+      item.state === "exited" ||
+      item.state === "retiring" ||
+      item.state === "retired" ||
+      item.state === "unresolved",
+    "An exit code requires an exit-driven executor state.",
+  );
+const inventory = {
+  executorStoreId: z.uuid(),
+  highestAcceptedEpoch: cursor,
+  highestAdmittedOperationSeq: cursor,
+  items: z.array(inventoryItem).max(4096),
+};
+const serviceError = {
+  code: z.enum(["protocol", "unsupported", "launch", "control", "transport", "retirement"]),
+  detail: z.string().max(1024),
+};
+
+export const execdServiceRequestSchema = z
+  .discriminatedUnion("type", [
+    connect,
+    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("open") }),
+    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("inventory") }),
+    z.strictObject({
+      ...serviceCommon,
+      ...authority,
+      ...execution,
+      type: z.literal("start"),
+      scopeKey,
+      command: nonemptyText,
+      args: z.array(text).max(4096),
+      cwd: nonemptyText,
+      env: z.record(envKey, text),
+      cols: dimension,
+      rows: dimension,
+    }),
+    z.strictObject({
+      ...serviceCommon,
+      ...authority,
+      ...execution,
+      type: z.literal("readopt"),
+      executorInstanceId: z.uuid(),
+      executorStoreId: z.uuid(),
+      pid: executorPid,
+      creationTicks,
+      incarnation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+      newLeaseId: z.uuid(),
+      committedHighWaterByte: cursor,
+      preservedStreamGenerationId: z.uuid(),
+    }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("renew") }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("output-ack"),
+      committedHighWaterByte: cursor,
+    }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("collect-final"),
+      committedHighWaterByte: cursor,
+    }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("input"),
+      inputSeq: z.int().positive().max(Number.MAX_SAFE_INTEGER),
+      data: inputBase64,
+    }),
+    z.strictObject({
+      ...serviceCommon,
+      ...execution,
+      type: z.literal("resize"),
+      cols: dimension,
+      rows: dimension,
+    }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("pause") }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("resume") }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("clear") }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("close") }),
+    z.strictObject({ ...serviceCommon, ...authority, type: z.literal("shutdown") }),
+  ])
+  .refine(
+    (frame) => frame.type !== "start" || frame.executionGenerationId === frame.operationId,
+    "Initial execution generation must match its launch operation.",
+  )
+  .refine(
+    (frame) => frame.type !== "readopt" || frame.newLeaseId !== frame.leaseId,
+    "Re-adoption must rotate the lease.",
+  );
+export type ExecdServiceRequest = z.infer<typeof execdServiceRequestSchema>;
+
+export const execdServiceReplySchema = z
+  .union([
+    z.discriminatedUnion("type", [
+      z.strictObject({
+        ...serviceCommon,
+        type: z.literal("service-ready"),
+        executorVersion: z.literal(EXECD_SERVICE_HELPER_VERSION),
+        protocolVersion: z.literal(EXECD_SERVICE_PROTOCOL_VERSION),
+        platform: z.literal("win32"),
+        arch: z.enum(["x64", "arm64"]),
+        executorInstanceId: z.uuid(),
+        executorStoreId: z.uuid(),
+        ...bootEvidence,
+      }),
+      serverChallenge,
+      z.strictObject({ type: z.literal("connect-accept"), serverProof: proof }),
+      z.strictObject({
+        type: z.literal("connect-reject"),
+        reason: z.enum(["authentication", "stale-epoch", "stale-incarnation", "protocol"]),
+        detail: z.string().max(1024),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...authority,
+        ...inventory,
+        type: z.literal("barrier"),
+      }),
+      z.strictObject({ ...serviceCommon, ...authority, type: z.literal("opened") }),
+      z.strictObject({
+        ...serviceCommon,
+        ...authority,
+        ...inventory,
+        type: z.literal("inventory"),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("readopted"),
+        retainedFromByte: cursor,
+        retainedToByte: cursor,
+        disconnectByte: cursor,
+        replayFromByte: cursor,
+        continuity: z.enum(["preserved", "replaced"]),
+        highestInputSeq: cursor,
+        cols: dimension,
+        rows: dimension,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("renewed"),
+        remainingLeaseMs: cursor,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("started"),
+        pid: executorPid,
+        creationTicks: creationTicks.optional(),
+        cols: dimension,
+        rows: dimension,
+        outputByteCursor: z.literal(0),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("output"),
+        fromByte: cursor,
+        toByte: cursor,
+        data: base64,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("exited"),
+        exitCode: z.int(),
+      }),
+      z.strictObject({ ...serviceCommon, ...execution, type: z.literal("retired") }),
+      z.strictObject({ ...serviceCommon, type: z.literal("shutdown-complete") }),
+    ]),
+    z.strictObject({ ...serviceCommon, type: z.literal("error"), ...serviceError }),
+    z.strictObject({ ...serviceCommon, ...execution, type: z.literal("error"), ...serviceError }),
+  ])
+  .refine(
+    (frame) =>
+      frame.type !== "readopted" ||
+      (frame.retainedFromByte <= frame.replayFromByte &&
+        frame.replayFromByte <= frame.retainedToByte &&
+        frame.disconnectByte <= frame.retainedToByte),
+    "Replay output must lie within the retained range.",
+  );
+export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
+
+/** Host-only IPC; phases keep admission closed while the host records inventory. */
+export const EXECD_AUTHORITY_REQUEST = "execution-authority-v1";
+export const execdAuthoritySchema = z.strictObject({ rootId: z.uuid(), ...authority });
+export const execdAuthorityRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    version: z.literal(1),
+    action: z.literal("prepare"),
+    authority: execdAuthoritySchema,
+    storeMode: z.enum(["create", "open"]),
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    action: z.literal("offer"),
+    authority: execdAuthoritySchema,
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    action: z.literal("open"),
+    authority: execdAuthoritySchema,
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    action: z.literal("inventory"),
+    authority: execdAuthoritySchema,
+  }),
+]);
+export type ExecdAuthority = z.infer<typeof execdAuthoritySchema>;
+export type ExecdAuthorityRequest = z.infer<typeof execdAuthorityRequestSchema>;
+export const execdAuthorityReplySchema = z.union([
+  z.strictObject({ version: z.literal(1), unavailable: z.literal(true) }),
+  z.strictObject({ version: z.literal(1), ready: execdServiceReplySchema }),
+  z.strictObject({ version: z.literal(1), barrier: execdServiceReplySchema }),
+  z.strictObject({ version: z.literal(1), opened: execdServiceReplySchema }),
+  z.strictObject({ version: z.literal(1), inventory: execdServiceReplySchema }),
+]);
+
+/** Decode one newline-stripped service frame without accepting duplicate JSON keys. */
+export function parseExecdServiceReply(bytes: Uint8Array): ExecdServiceReply {
+  if (bytes.byteLength >= EXECD_FRAME_MAX_BYTES) throw new Error("Executor frame is too large.");
+  const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const value: unknown = JSON.parse(json);
+  const objects: Array<Set<string> | null> = [];
+  for (const token of json.matchAll(/"(?:[^"\\]|\\.)*"|\{|\}|\[|\]/gu)) {
+    const part = token[0];
+    if (part === "{") objects.push(new Set());
+    else if (part === "[") objects.push(null);
+    else if (part === "}" || part === "]") objects.pop();
+    else {
+      let next = token.index + part.length;
+      while (next < json.length && /\s/u.test(json[next]!)) next++;
+      if (json[next] !== ":") continue;
+      const keys = objects.at(-1);
+      const key = JSON.parse(part) as string;
+      if (keys?.has(key)) throw new Error("Executor frame contains duplicate keys.");
+      keys?.add(key);
+    }
+  }
+  return execdServiceReplySchema.parse(value);
+}

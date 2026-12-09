@@ -1,7 +1,9 @@
 import type { TerminalColumnChange } from "@/shared/terminalColumnHistory";
+import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
 import { getSqlite } from "./connection";
 import { withRuntimeBusyTimeout } from "./runtimeBusyTimeout";
 import { terminalScrollbackStore } from "./terminalScrollbackStore";
+import type { StreamCommitRef } from "./terminalScrollbackStore";
 export { MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS } from "./terminalScrollbackStore";
 
 export function dbGetThreadTerminalScrollback(threadId: string): string {
@@ -15,10 +17,22 @@ export function dbGetThreadTerminalScrollback(threadId: string): string {
  * window when known; absent means every retained unit has unknown geometry.
  * Returns null when no row exists (distinct from empty transcript).
  */
-export function dbGetThreadTerminalScrollbackRecord(
-  threadId: string,
-): { transcript: string; outputLength: number; columnChanges?: TerminalColumnChange[] } | null {
+export function dbGetThreadTerminalScrollbackRecord(threadId: string): {
+  transcript: string;
+  outputLength: number;
+  columnChanges?: TerminalColumnChange[];
+  generationBoundaries?: TerminalGenerationBoundary[];
+} | null {
   return terminalScrollbackStore(getSqlite()).read(threadId);
+}
+
+export function dbMarkThreadTerminalGeneration(
+  threadId: string,
+  boundary: TerminalGenerationBoundary,
+): void {
+  withRuntimeBusyTimeout(() =>
+    terminalScrollbackStore(getSqlite()).markBoundary(threadId, boundary),
+  );
 }
 
 /**
@@ -34,10 +48,17 @@ export function dbAppendThreadTerminalOutput(
   data: string,
   outputLength: number,
   columnChanges?: TerminalColumnChange[],
+  streamCommit?: StreamCommitRef,
 ): void {
   if (!data) return;
   withRuntimeBusyTimeout(() =>
-    terminalScrollbackStore(getSqlite()).append(threadId, data, outputLength, columnChanges),
+    terminalScrollbackStore(getSqlite()).append(
+      threadId,
+      data,
+      outputLength,
+      columnChanges,
+      streamCommit,
+    ),
   );
 }
 

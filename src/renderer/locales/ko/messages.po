@@ -19513,6 +19513,10 @@ msgstr "터미널 패널 셸"
 msgid "Terminal position"
 msgstr "터미널 위치"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "터미널이 다시 연결되었습니다. 일부 출력이 누락되었을 수 있습니다."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

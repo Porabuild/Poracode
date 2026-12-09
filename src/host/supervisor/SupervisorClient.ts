@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
 import { constants as osConstants, setPriority } from "node:os";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
@@ -9,9 +9,49 @@ import { WorkspaceLaunchBridge, type WorkspaceLaunchSelection } from "./Workspac
 import {
   THREAD_WORKSPACE_RUNTIME_REQUEST,
   CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
+  controlledWorkspaceRuntimePayloadSchema,
 } from "@/shared/threadWorkspaceRuntimeProtocol";
-import { controlThreadExecutionPayloadSchema } from "@/shared/contracts/threadExecution";
+import {
+  controlThreadExecutionPayloadSchema,
+  controlThreadExecutionResultSchema,
+  threadExecutionReservationResultSchema,
+  controlledThreadLaunchSchema,
+  THREAD_EXECUTION_CONTROL_VERSION,
+  THREAD_EXECUTION_RESERVATION_VERSION,
+  threadExecutionReservationPayloadSchema,
+} from "@/shared/contracts/threadExecution";
+import {
+  retirementOperationId,
+  type ExecutionClaim,
+  type ExecutionCustodyChangedScopes,
+  type ExecutionCustodyJournal,
+  type JournalEntry,
+  type RetirementProof,
+  type WslRecoveryClaim,
+} from "@/backend/executionCustody/ExecutionCustodyJournal";
+import {
+  EXECD_AUTHORITY_REQUEST,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+  type ExecdAuthority,
+  type ExecdServiceReply,
+} from "@/shared/contracts/execd";
+import {
+  EXECD_CONTROL_VERSION,
+  execdControlLostSchema,
+  execdControlReplySchema,
+  type ExecdRecoverySession,
+} from "@/shared/execdControl";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
+import { hasStagedWslexecHelper } from "@/supervisor/wsl/wslexec/binary";
+import {
+  WSL_EXECUTION_AUTHORITY_REQUEST,
+  WSL_RECOVERY_PROTOCOL_VERSION,
+  WSL_RECOVERY_REQUEST_TIMEOUT_MS,
+  wslExecutionAuthorityReplySchema,
+  type WslExecutionAuthorityReply,
+  type WslExecutionAuthorityRequest,
+} from "@/supervisor/wsl/wslexec/recovery";
+import { DEFAULT_TERMINAL_SIZE } from "@/shared/contracts/thread";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
   IpcProcedurePayload,
@@ -58,6 +98,38 @@ import {
   ThreadSessionAbsenceRefusalError,
   isThreadSessionAbsenceRefusalCode,
 } from "@/shared/threadSessionRefusal";
+
+// The journal must commit these outcomes together with its sequence bookkeeping.
+// Until the journal supplies them, leave the claim unresolved rather than
+// treating a no-effect cancellation as an admitted executor retirement.
+interface ExecutorOutcomeJournal {
+  recordSupervisorNotAttempted?(
+    operationId: string,
+    evidence: {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+      launchEffectsFenced: true;
+    },
+  ): JournalEntry;
+  recordExecutorNotAdmitted?(
+    operationId: string,
+    evidence: {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+      launchEffectsFenced: true;
+    },
+  ): JournalEntry;
+  completeExecutorRetirement?(
+    operationId: string,
+    proof: RetirementProof & {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+    },
+  ): JournalEntry;
+}
 
 function isSupervisorReply(message: unknown): message is SupervisorReply {
   return typeof message === "object" && message !== null && "replyTo" in message;
@@ -148,6 +220,8 @@ function pipeSupervisorStreamsToParent(child: ChildProcess): void {
 
 export interface SupervisorClientOptions {
   baseDir: string;
+  executorStateDir?: string;
+  executionCustody?: ExecutionCustodyJournal;
   appVersion: string;
   isDev: boolean;
   supervisorPath: string;
@@ -193,6 +267,17 @@ export interface SupervisorClientOptions {
   prepareStartThread?(payload: StartThreadPayload): StartThreadPayload;
   /** Host SQL authority only; client launch fields never supply workspace scope. */
   prepareWorkspaceLaunch?(payload: StartThreadPayload): WorkspaceLaunchSelection | undefined;
+  /** Reconstruct only persisted, non-secret thread metadata for executor reattachment. */
+  recoverExecutorSession?(threadId: string): ExecdRecoverySession | undefined;
+  /**
+   * Durable write-back truth for re-adoption (execd v4): the stream ledger's
+   * latest committed high-water and generation for one execution. Undefined
+   * means nothing durable is known — re-adoption must force replacement per
+   * the decision matrix ("a missing row never means continuity").
+   */
+  readStreamHighWater?(
+    executionGenerationId: string,
+  ): { highWaterByte: number; streamGenerationId: string } | undefined;
   assignPid?(pid: number): Promise<void>;
   reportError?(error: unknown, tags?: PoracodeDiagnosticTags): void;
   onEvent(event: SupervisorEvent, custody?: TrustedRuntimePayloadAdmission): void;
@@ -206,6 +291,7 @@ export interface SupervisorClientOptions {
    */
   onOutputShed?(threadIds: string[]): void;
   onReset(): void;
+  onExecutionCustodyChanged?(scopes: ExecutionCustodyChangedScopes): void;
   /**
    * Invoked after every (re)spawn of the supervisor process — including
    * crash-restarts — once requests can be sent. Used to push state the
@@ -326,6 +412,28 @@ export class SupervisorClient {
   private readonly threadMutationTails = new Map<string, Promise<void>>();
   private readonly threadMutationEpochs = new Map<string, number>();
   private readonly workspaceLaunchBridge = new WorkspaceLaunchBridge();
+  private readonly controlledRetirements = new Map<string, Promise<unknown>>();
+  private readonly controlledLaunchChildren = new Map<string, ChildProcess>();
+  private readonly pendingControlledStarts = new Map<string, { threadId: string; count: number }>();
+  // Reservation-only cancellations have no journal row; keep their IDs fenced
+  // for this host lifetime, including when a cancellation reply is lost.
+  private readonly cancelledReservations = new Map<string, string | undefined>();
+  private readonly supervisorReplyFailures = new WeakSet<Error>();
+  private readonly executorEnabledChildren = new WeakSet<ChildProcess>();
+  private readonly reconciledExecutorChildren = new WeakSet<ChildProcess>();
+  private executorBinding:
+    | {
+        child: ChildProcess;
+        executorInstanceId: string;
+        ready: Extract<ExecdServiceReply, { type: "service-ready" }>;
+      }
+    | undefined;
+  private executorHandshake:
+    | { child: ChildProcess; promise: Promise<string | undefined> }
+    | undefined;
+  private lastOfferedExecutor: { storeId: string; authority: ExecdAuthority } | undefined;
+  private executorAdmissionTail: Promise<void> = Promise.resolve();
+  private executorAdmissionPoisoned: { child: ChildProcess; operationId: string } | undefined;
   /**
    * Flow-control vocabulary the current child advertised at boot. Empty for a
    * legacy supervisor, which must never receive `set-event-backpressure`: a
@@ -351,7 +459,23 @@ export class SupervisorClient {
   private pendingAckSeq = 0;
   private ackScheduled: ReturnType<typeof setImmediate> | null = null;
 
-  constructor(private readonly options: SupervisorClientOptions) {}
+  private readonly unsubscribeExecutionCustody: (() => void) | undefined;
+
+  constructor(private readonly options: SupervisorClientOptions) {
+    this.unsubscribeExecutionCustody = options.onExecutionCustodyChanged
+      ? options.executionCustody?.onCommitted((scopes) =>
+          this.notifyExecutionCustodyChanged(scopes),
+        )
+      : undefined;
+  }
+
+  private notifyExecutionCustodyChanged(scopes: ExecutionCustodyChangedScopes): void {
+    try {
+      this.options.onExecutionCustodyChanged?.(scopes);
+    } catch (error) {
+      console.error("[supervisor] execution custody projection failed:", error);
+    }
+  }
 
   private rejectPendingRequests(error: Error): void {
     for (const [id, pending] of this.pendingRequests) {
@@ -360,8 +484,74 @@ export class SupervisorClient {
     }
   }
 
+  private retryLostControlledLaunches(): void {
+    for (const [operationId, owner] of this.controlledLaunchChildren) {
+      if (owner === this.child) continue;
+      try {
+        this.options.executionCustody?.markOwnerLost(operationId);
+        this.controlledLaunchChildren.delete(operationId);
+      } catch (custodyError) {
+        this.options.reportError?.(custodyError, {
+          "poracode.feature_area": "supervisor",
+        });
+      }
+    }
+  }
+
+  private recoverLostExecutorConnection(child: ChildProcess): void {
+    const journal = this.options.executionCustody;
+    const binding = this.executorBinding;
+    if (!journal || !binding || binding.child !== child || this.disposed || this.stopPromise)
+      return;
+    try {
+      for (const [operationId, owner] of this.controlledLaunchChildren) {
+        if (owner !== child) continue;
+        journal.markOwnerLost(operationId);
+        this.controlledLaunchChildren.delete(operationId);
+      }
+      journal.forgetExecutorInstance(binding.executorInstanceId);
+    } catch (error) {
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
+      return;
+    }
+    this.executorBinding = undefined;
+    this.reconciledExecutorChildren.delete(child);
+    this.executorAdmissionPoisoned = undefined;
+    const prior =
+      this.executorHandshake?.child === child ? this.executorHandshake.promise : Promise.resolve();
+    const recovery = prior
+      .catch(() => undefined)
+      .then(() => {
+        if (this.executorHandshake?.promise === recovery) this.executorHandshake = undefined;
+        return this.executorAuthority(child);
+      });
+    this.executorHandshake = { child, promise: recovery };
+    void recovery.catch((error) =>
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      }),
+    );
+  }
+
   private reset(error: Error): void {
+    if (this.executorBinding) {
+      try {
+        this.options.executionCustody?.forgetExecutorInstance(
+          this.executorBinding.executorInstanceId,
+        );
+      } catch (custodyError) {
+        this.options.reportError?.(custodyError, {
+          "poracode.feature_area": "supervisor",
+        });
+      }
+      this.executorBinding = undefined;
+    }
+    this.executorHandshake = undefined;
+    this.executorAdmissionPoisoned = undefined;
     this.rejectPendingRequests(error);
+    this.retryLostControlledLaunches();
     this.options.onReset();
   }
 
@@ -426,28 +616,43 @@ export class SupervisorClient {
     this.restartTimer = null;
     this.resetPeerFlowControl();
     const extraEnv = this.options.resolveExtraEnv?.() ?? {};
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORACODE_APP_VERSION: this.options.appVersion,
+      PORACODE_IS_DEV: this.options.isDev ? "1" : "0",
+      PORACODE_DATA_DIR: this.options.baseDir,
+      PORACODE_SECRET_STORAGE_KEY: this.options.secretStorageKey,
+      PORACODE_WSL_HELPERS_DIR: this.options.wslHelpersDir,
+      // Back-compat for one release; older supervisor builds still read
+      // the legacy var. Safe to drop once min supported supervisor knows
+      // about PORACODE_WSL_HELPERS_DIR.
+      PORACODE_WSL_WATCHER_DIR: this.options.wslHelpersDir,
+      ...(this.options.bundledSkillsDir
+        ? { PORACODE_BUNDLED_SKILLS_DIR: this.options.bundledSkillsDir }
+        : {}),
+      ...(this.options.bundledPluginsDir
+        ? { PORACODE_BUNDLED_PLUGINS_DIR: this.options.bundledPluginsDir }
+        : {}),
+      ...extraEnv,
+    };
+    if (this.options.executorStateDir) {
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === "PORACODE_EXECD_STATE_DIR") delete env[key];
+      }
+      env.PORACODE_EXECD_STATE_DIR = this.options.executorStateDir;
+    }
     const child = fork(this.options.supervisorPath, [], {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
-      env: {
-        ...process.env,
-        PORACODE_APP_VERSION: this.options.appVersion,
-        PORACODE_IS_DEV: this.options.isDev ? "1" : "0",
-        PORACODE_DATA_DIR: this.options.baseDir,
-        PORACODE_SECRET_STORAGE_KEY: this.options.secretStorageKey,
-        PORACODE_WSL_HELPERS_DIR: this.options.wslHelpersDir,
-        // Back-compat for one release; older supervisor builds still read
-        // the legacy var. Safe to drop once min supported supervisor knows
-        // about PORACODE_WSL_HELPERS_DIR.
-        PORACODE_WSL_WATCHER_DIR: this.options.wslHelpersDir,
-        ...(this.options.bundledSkillsDir
-          ? { PORACODE_BUNDLED_SKILLS_DIR: this.options.bundledSkillsDir }
-          : {}),
-        ...(this.options.bundledPluginsDir
-          ? { PORACODE_BUNDLED_PLUGINS_DIR: this.options.bundledPluginsDir }
-          : {}),
-        ...extraEnv,
-      },
+      env,
     });
+
+    if (
+      Object.entries(env).some(
+        ([key, value]) =>
+          key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
+      )
+    )
+      this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
 
@@ -461,7 +666,9 @@ export class SupervisorClient {
             "[poracode] failed to lower supervisor process priority:",
             error instanceof Error ? error.message : String(error),
           );
-          this.options.reportError?.(error, { "poracode.feature_area": "process-lifecycle" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "process-lifecycle",
+          });
         }
       }
       void this.options.assignPid?.(child.pid).catch((error) => {
@@ -470,7 +677,9 @@ export class SupervisorClient {
           "[poracode] failed to assign supervisor to Windows Job Object:",
           error instanceof Error ? error.message : String(error),
         );
-        this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
       });
     }
 
@@ -488,6 +697,10 @@ export class SupervisorClient {
         if (this.child !== child) return;
         if (isSupervisorOutputShedSignal(message)) {
           this.options.onOutputShed?.(message.threadIds);
+          return;
+        }
+        if (execdControlLostSchema.safeParse(message).success) {
+          this.recoverLostExecutorConnection(child);
           return;
         }
         if (isSupervisorFlowControlCapabilities(message)) {
@@ -536,7 +749,9 @@ export class SupervisorClient {
           if (message.ok) {
             pending.resolve(message.data);
           } else {
-            pending.reject(createSupervisorFailureError(message));
+            const error = createSupervisorFailureError(message);
+            this.supervisorReplyFailures.add(error);
+            pending.reject(error);
           }
           return;
         }
@@ -550,7 +765,9 @@ export class SupervisorClient {
           try {
             this.options.onCanonicalAdmission?.(message);
           } catch (error) {
-            this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+            this.options.reportError?.(error, {
+              "poracode.feature_area": "supervisor",
+            });
           }
           return;
         }
@@ -565,10 +782,36 @@ export class SupervisorClient {
             this.peerPayloadOriginGeneration,
           );
           const publicEvent = stripRuntimePayloadOriginMetadata(message);
+          if (publicEvent.type === "thread-exited") {
+            try {
+              const journal = this.options.executionCustody;
+              for (const [operationId, owner] of this.controlledLaunchChildren) {
+                if (!journal || owner !== child) continue;
+                const operation = journal.getOperation(operationId);
+                if (!operation || operation.scopeKey !== publicEvent.threadId) continue;
+                const claim = journal.getClaim(operation.executionGenerationId);
+                const current = journal.getScopeClaim(publicEvent.threadId);
+                if (
+                  claim?.scopeKey !== publicEvent.threadId ||
+                  current?.executionGenerationId !== operation.executionGenerationId
+                )
+                  continue;
+                if (claim.state === "dispatching" && operation.state === "dispatching")
+                  journal.markLaunchAmbiguous(operationId);
+                else journal.observeScopeExit(publicEvent.threadId);
+              }
+            } catch (custodyError) {
+              this.options.reportError?.(custodyError, {
+                "poracode.feature_area": "supervisor",
+              });
+            }
+          }
           if (custody) this.options.onEvent(publicEvent, custody);
           else this.options.onEvent(publicEvent);
         } catch (error) {
-          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
         }
       },
     );
@@ -582,12 +825,16 @@ export class SupervisorClient {
       if (!this.disposed && this.retiringChild !== child && code !== 0) {
         const error = new Error(`Supervisor exited with code ${code ?? "unknown"}`);
         console.error(`[poracode] ${error.message}, restarting…`);
-        this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
         this.restartTimer = setTimeout(() => {
           this.restartTimer = null;
           if (!this.disposed && !this.child) {
             void this.start().catch((restartError) =>
-              this.options.reportError?.(restartError, { "poracode.feature_area": "supervisor" }),
+              this.options.reportError?.(restartError, {
+                "poracode.feature_area": "supervisor",
+              }),
             );
           }
         }, 1000);
@@ -596,8 +843,41 @@ export class SupervisorClient {
     child.on("error", (error) => {
       if (this.child !== child) return;
       this.rejectPendingRequests(error);
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
     });
+    if (
+      this.executorEnabledChildren.has(child) &&
+      this.options.recoverExecutorSession &&
+      this.options.executionCustody?.getRecoveryExecutorBinding()
+    ) {
+      setImmediate(() => {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        void this.executorAuthority(child).catch((error) =>
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          }),
+        );
+      });
+    }
+    // W3b: WSL executions survive a host/supervisor restart in the detached
+    // daemon. Recover them in the same scheduling turn as the Windows executor
+    // so the 30 s orphan lease is spend on re-adoption, not a timer.
+    if (
+      this.wslRecoveryAvailable() &&
+      this.options.recoverExecutorSession &&
+      this.options.executionCustody
+    ) {
+      setImmediate(() => {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        void this.recoverWslExecutions(child).catch((error) =>
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          }),
+        );
+      });
+    }
     this.options.onStarted?.();
   }
 
@@ -691,9 +971,33 @@ export class SupervisorClient {
       if (ackSeq <= this.sentAckSeq) return;
       if (this.child !== child || this.peerCanonicalFlowGeneration !== generation) return;
       this.sentAckSeq = ackSeq;
-      this.sendFlowControl({ control: "ack-canonical-flow", ackSeq, generation });
+      this.sendFlowControl({
+        control: "ack-canonical-flow",
+        ackSeq,
+        generation,
+      });
     });
     this.ackScheduled.unref?.();
+  }
+
+  /**
+   * Forward one durable write-back acknowledgement toward the executor
+   * (execd v4). Fire-and-forget control-plane traffic: loss permits
+   * retransmission, never release, and acks must flow while output is
+   * backpressured. Host-side ledger commits are monotone per generation, so
+   * no coalescing is required for correctness.
+   */
+  sendExecdOutputAck(commit: {
+    executionGenerationId: string;
+    streamGenerationId: string;
+    committedHighWaterByte: number;
+  }): void {
+    this.sendFlowControl({
+      control: "execd-output-ack",
+      executionGenerationId: commit.executionGenerationId,
+      streamGenerationId: commit.streamGenerationId,
+      committedHighWaterByte: commit.committedHighWaterByte,
+    });
   }
 
   /** Flow-control vocabulary advertised by the current child (tests/diagnostics). */
@@ -783,11 +1087,15 @@ export class SupervisorClient {
       child.send(message, (error) => {
         if (this.child !== child) return;
         if (error) {
-          this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
         }
       });
     } catch (error) {
-      this.options.reportError?.(error, { "poracode.feature_area": "supervisor" });
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
     }
   }
 
@@ -801,7 +1109,11 @@ export class SupervisorClient {
       try {
         await this.stop(new Error("Supervisor exited"));
       } finally {
-        await this.drainThreadMutations();
+        try {
+          await this.drainThreadMutations();
+        } finally {
+          this.unsubscribeExecutionCustody?.();
+        }
       }
     })();
     return this.disposePromise;
@@ -926,6 +1238,726 @@ export class SupervisorClient {
     }
   }
 
+  /**
+   * Host-visible WSL execution capability: a staged helper. The wire version
+   * (v1 vs v2 continuity) is negotiated inside the supervisor, so staging is
+   * the only witness this process can check before a launch; a v1 handshake
+   * stays honest through the supervisor's protocol refusal.
+   */
+  private wslExecutionContinuityAvailable(): boolean {
+    return hasStagedWslexecHelper(this.options.wslHelpersDir);
+  }
+
+  /** W3b recovery is only meaningful on a Windows host with a staged helper. */
+  private wslRecoveryAvailable(): boolean {
+    return process.platform === "win32" && this.wslExecutionContinuityAvailable();
+  }
+
+  private async requestWslRecovery(
+    child: ChildProcess,
+    request: WslExecutionAuthorityRequest,
+  ): Promise<WslExecutionAuthorityReply> {
+    const reply = await this.sendRequest<unknown>(
+      child,
+      WSL_EXECUTION_AUTHORITY_REQUEST,
+      request,
+      WSL_RECOVERY_REQUEST_TIMEOUT_MS,
+    );
+    const parsed = wslExecutionAuthorityReplySchema.safeParse(reply);
+    if (!parsed.success) throw new Error("Invalid WSL recovery reply.");
+    return parsed.data;
+  }
+
+  /**
+   * W3b host-restart recovery pass. It mirrors the Windows sequence: the
+   * journal was already taken over at boot (running -> reconciling), the
+   * daemon inventory is the authoritative live set, and each claim is either
+   * readopt+attached at the durable ledger high-water, collected from its
+   * retired final record, or fenced unresolved. No step fabricates continuity
+   * or retirement.
+   */
+  private async recoverWslExecutions(child: ChildProcess): Promise<void> {
+    const journal = this.options.executionCustody;
+    const resolveSession = this.options.recoverExecutorSession;
+    if (!journal || !resolveSession || this.child !== child) return;
+    const candidates = new Map<
+      string,
+      { claim: ExecutionClaim; distro: string; session: ExecdRecoverySession }
+    >();
+    for (const entry of journal.listRecoveryClaims()) {
+      const session = resolveSession(entry.claim.scopeKey);
+      if (!session || session.projectLocation.kind !== "wsl") continue;
+      let claim = entry.claim;
+      const distro = claim.wslDistro ?? session.projectLocation.distro;
+      if (claim.executorKind !== "wslexec-v2" || claim.wslDistro !== distro) {
+        try {
+          claim = journal.classifyWslClaim(claim.executionGenerationId, distro);
+        } catch (error) {
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+          // A claim already attributed to WSL whose recorded distro contradicts
+          // the persisted thread location is an identity contradiction: fence
+          // it rather than guessing which executor owns it.
+          if (entry.claim.executorKind === "wslexec-v2")
+            journal.markWslUnresolved(entry.claim.executionGenerationId);
+          continue;
+        }
+      }
+      candidates.set(claim.executionGenerationId, { claim, distro, session });
+    }
+    const distros = new Set<string>([...candidates.values()].map((entry) => entry.distro));
+    for (const distro of journal.getWslRecoveryDistros()) distros.add(distro);
+    for (const distro of distros) {
+      if (this.child !== child || this.disposed || this.stopPromise) return;
+      let inventory: Extract<WslExecutionAuthorityReply, { ok: true; action: "inventory" }>;
+      try {
+        const reply = await this.requestWslRecovery(child, {
+          version: WSL_RECOVERY_PROTOCOL_VERSION,
+          action: "inventory",
+          distro,
+        });
+        if (!reply.ok) {
+          if (reply.code !== "EUNAVAIL" && reply.code !== "EPROTOCOL")
+            this.options.reportError?.(
+              new Error(`WSL recovery inventory for "${distro}" was refused: ${reply.detail}`),
+              { "poracode.feature_area": "supervisor" },
+            );
+          // Without an authoritative inventory these claims cannot be
+          // re-adopted or retired; fence them instead of leaving them
+          // reconciling forever on a stale snapshot.
+          this.fenceWslRecoveryDistro(journal, candidates, distro);
+          continue;
+        }
+        if (reply.action !== "inventory") {
+          this.fenceWslRecoveryDistro(journal, candidates, distro);
+          continue;
+        }
+        inventory = reply;
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+        // A timed-out inventory must never fall through to readopt: the daemon
+        // may already have retired these executions and attaching stale
+        // claims would resurrect a dead pty.
+        this.fenceWslRecoveryDistro(journal, candidates, distro);
+        continue;
+      }
+      let reconciled;
+      try {
+        reconciled = journal.reconcileWslInventory({
+          rootId: journal.authority.rootId,
+          distro,
+          daemonInstanceId: inventory.executorInstanceId,
+          items: inventory.items,
+        });
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+        this.fenceWslRecoveryDistro(journal, candidates, distro);
+        continue;
+      }
+      for (const entry of reconciled.live) {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        const executionId = entry.claim.executionGenerationId;
+        const session =
+          candidates.get(executionId)?.session ?? resolveSession(entry.claim.scopeKey);
+        const item = inventory.items.find((value) => value.executionId === executionId);
+        if (!session || !item) {
+          journal.markWslUnresolved(executionId);
+          continue;
+        }
+        const ledger = this.options.readStreamHighWater?.(executionId);
+        const highWater = ledger?.highWaterByte ?? 0;
+        // A missing ledger row never means continuity: a random generation can
+        // never match the daemon, so the readopt answers "replaced".
+        const streamGenerationId = ledger?.streamGenerationId ?? randomUUID();
+        let operationId: string;
+        try {
+          const prepared = journal.prepareWslReAdoption({
+            executionGenerationId: executionId,
+            distro,
+            daemonInstanceId: inventory.executorInstanceId,
+            highWater,
+            streamGenerationId,
+          });
+          operationId = prepared.operation.operationId;
+          journal.markWslReAdoptionDispatching(operationId);
+        } catch (error) {
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+          journal.markWslUnresolved(executionId);
+          continue;
+        }
+        try {
+          const readopted = await this.requestWslRecovery(child, {
+            version: WSL_RECOVERY_PROTOCOL_VERSION,
+            action: "readopt",
+            distro,
+            executionId,
+            highWater,
+            streamGenerationId,
+          });
+          if (!readopted.ok || readopted.action !== "readopt") {
+            journal.rejectWslReAdoption(operationId);
+            journal.markWslUnresolved(executionId);
+            continue;
+          }
+          if (
+            readopted.executorInstanceId !== inventory.executorInstanceId ||
+            readopted.pid !== item.pid ||
+            (readopted.processStart !== undefined &&
+              item.processStart !== undefined &&
+              readopted.processStart !== item.processStart)
+          ) {
+            journal.rejectWslReAdoption(operationId);
+            journal.markWslUnresolved(executionId);
+            continue;
+          }
+          if (readopted.state === "final") {
+            // The execution retired after the inventory snapshot. The readopt
+            // was served from the daemon's final record, so a live attach
+            // would own a pty with no lifecycle. Reconcile the daemon's final
+            // evidence through the inventory rules, then collect the record.
+            journal.rejectWslReAdoption(operationId);
+            const finalItem = readopted.finalItem;
+            if (!finalItem) {
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            let settled: ReturnType<ExecutionCustodyJournal["reconcileWslInventory"]>;
+            try {
+              settled = journal.reconcileWslInventory({
+                rootId: journal.authority.rootId,
+                distro,
+                daemonInstanceId: inventory.executorInstanceId,
+                items: inventory.items.map((value) =>
+                  value.executionId === executionId ? finalItem : value,
+                ),
+              });
+            } catch (error) {
+              this.options.reportError?.(error, {
+                "poracode.feature_area": "supervisor",
+              });
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            const finalEntry = settled.finals.find(
+              (value) => value.claim.executionGenerationId === executionId,
+            );
+            if (!finalEntry) {
+              journal.markWslUnresolved(executionId);
+              continue;
+            }
+            await this.collectWslFinal(
+              child,
+              distro,
+              finalEntry,
+              session,
+              highWater,
+              readopted.streamGenerationId,
+            );
+            continue;
+          }
+          const attached = await this.requestWslRecovery(child, {
+            version: WSL_RECOVERY_PROTOCOL_VERSION,
+            action: "attach",
+            distro,
+            executionId,
+            highWater,
+            streamGenerationId: readopted.streamGenerationId,
+            operationSeq: entry.operationSeq ?? 1,
+            leaseId: entry.claim.leaseId ?? executionId,
+            scopeKey: entry.claim.scopeKey,
+            pid: readopted.pid,
+            ...(readopted.processStart ? { processStart: readopted.processStart } : {}),
+            cols: DEFAULT_TERMINAL_SIZE.cols,
+            rows: DEFAULT_TERMINAL_SIZE.rows,
+            session,
+          });
+          if (!attached.ok) {
+            journal.markWslReAdoptionAmbiguous(operationId);
+            this.options.reportError?.(
+              new Error(
+                `WSL recovered session for "${entry.claim.scopeKey}" was not attached: ${attached.detail}`,
+              ),
+              { "poracode.feature_area": "supervisor" },
+            );
+            continue;
+          }
+          journal.completeWslReAdoption(operationId, {
+            daemonInstanceId: inventory.executorInstanceId,
+            pid: readopted.pid,
+            ...(readopted.processStart ? { processStart: readopted.processStart } : {}),
+            verdict: readopted.verdict,
+            streamGenerationId: readopted.streamGenerationId,
+            highWater,
+          });
+        } catch (error) {
+          journal.markWslReAdoptionAmbiguous(operationId);
+          this.options.reportError?.(error, {
+            "poracode.feature_area": "supervisor",
+          });
+        }
+      }
+      for (const entry of reconciled.finals) {
+        if (this.child !== child || this.disposed || this.stopPromise) return;
+        const executionId = entry.claim.executionGenerationId;
+        const session =
+          candidates.get(executionId)?.session ?? resolveSession(entry.claim.scopeKey);
+        if (!session) continue;
+        const ledger = this.options.readStreamHighWater?.(executionId);
+        const highWater = ledger?.highWaterByte ?? 0;
+        const streamGenerationId = ledger?.streamGenerationId ?? randomUUID();
+        await this.collectWslFinal(child, distro, entry, session, highWater, streamGenerationId);
+      }
+    }
+  }
+
+  /**
+   * Fence every claim this recovery pass could have offered to the daemon for
+   * one distro. Missing or timed-out inventory is not evidence of anything:
+   * the claims become unresolved and can never be re-adopted from the stale
+   * snapshot.
+   */
+  private fenceWslRecoveryDistro(
+    journal: ExecutionCustodyJournal,
+    candidates: ReadonlyMap<string, { distro: string }>,
+    distro: string,
+  ): void {
+    const executionIds = new Set<string>();
+    try {
+      for (const entry of journal.listRecoveryClaims()) {
+        const executionId = entry.claim.executionGenerationId;
+        if (entry.claim.wslDistro === distro || candidates.get(executionId)?.distro === distro)
+          executionIds.add(executionId);
+      }
+    } catch (error) {
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
+    }
+    for (const executionId of executionIds) {
+      try {
+        journal.markWslUnresolved(executionId);
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+      }
+    }
+  }
+
+  private async collectWslFinal(
+    child: ChildProcess,
+    distro: string,
+    entry: WslRecoveryClaim,
+    session: ExecdRecoverySession,
+    highWater: number,
+    streamGenerationId: string,
+  ): Promise<void> {
+    try {
+      const collected = await this.requestWslRecovery(child, {
+        version: WSL_RECOVERY_PROTOCOL_VERSION,
+        action: "collect-final",
+        distro,
+        executionId: entry.claim.executionGenerationId,
+        highWater,
+        streamGenerationId,
+        operationSeq: entry.operationSeq ?? 1,
+        leaseId: entry.claim.leaseId ?? entry.claim.executionGenerationId,
+        scopeKey: entry.claim.scopeKey,
+        cols: DEFAULT_TERMINAL_SIZE.cols,
+        rows: DEFAULT_TERMINAL_SIZE.rows,
+        session,
+      });
+      // An already-released final record is idempotent success for the host:
+      // the claim is retired by the inventory and nothing is lost.
+      if (!collected.ok && collected.code !== "ENOEXECUTION")
+        this.options.reportError?.(
+          new Error(
+            `WSL final record for "${entry.claim.scopeKey}" was not collected: ${collected.detail}`,
+          ),
+          { "poracode.feature_area": "supervisor" },
+        );
+    } catch (error) {
+      this.options.reportError?.(error, {
+        "poracode.feature_area": "supervisor",
+      });
+    }
+  }
+
+  private executorAuthority(child: ChildProcess): Promise<string | undefined> {
+    if (!this.executorEnabledChildren.has(child)) return Promise.resolve(undefined);
+    if (this.executorHandshake?.child === child) return this.executorHandshake.promise;
+    const journal = this.options.executionCustody;
+    if (!journal) return Promise.reject(new Error("Executor custody is unavailable."));
+    const current = () => {
+      if (this.child !== child || !child.connected || this.stopPromise || this.restartPromise)
+        throw new Error("Supervisor changed during executor authority negotiation.");
+    };
+    const request = async (payload: unknown) => {
+      const result = await this.sendRequest(
+        child,
+        EXECD_AUTHORITY_REQUEST,
+        payload,
+        REQUEST_TIMEOUT_MS,
+      );
+      current();
+      const parsed = execdControlReplySchema.safeParse(result);
+      if (!parsed.success) throw new Error("Invalid executor authority reply.");
+      return parsed.data;
+    };
+    const promise = (async () => {
+      const initial = journal.authority;
+      let authority: ExecdAuthority = {
+        rootId: initial.rootId,
+        rootEpoch: initial.rootEpoch,
+        authorityInstanceId: initial.authorityInstanceId,
+      };
+      let previous = journal.getRecoveryExecutorBinding();
+      if (previous?.pid) {
+        try {
+          process.kill(previous.pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") previous = undefined;
+          else
+            throw new Error("Executor process availability could not be established.", {
+              cause: error,
+            });
+        }
+      }
+      const executorInstanceId = previous?.executorInstanceId ?? randomUUID();
+      const pipeEndpoint =
+        previous?.pipeEndpoint ??
+        `\\\\.\\pipe\\poracode-execd-${authority.rootId}-${executorInstanceId}`;
+      const controlKey = previous?.controlKey ?? randomBytes(32).toString("hex");
+      journal.recordExecutorBinding({
+        executorInstanceId,
+        pipeEndpoint,
+        controlKey,
+      });
+      const incarnation = journal.mintControllerIncarnation(executorInstanceId);
+      const storeMode = journal.getExecutorWitness() ? "open" : "create";
+      const response = await request({
+        version: EXECD_CONTROL_VERSION,
+        action: "prepare",
+        authority,
+        provisioning: {
+          rootId: authority.rootId,
+          executorInstanceId,
+          pipeEndpoint,
+          controlKey,
+          protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+          storeMode,
+        },
+        incarnation,
+        reconnect: previous !== undefined,
+        ...(previous?.executorStoreId && previous.pid && previous.bootId && previous.creationTicks
+          ? {
+              expected: {
+                executorStoreId: previous.executorStoreId,
+                pid: previous.pid,
+                bootId: previous.bootId,
+                creationTicks: previous.creationTicks,
+              },
+            }
+          : {}),
+      });
+      if ("unavailable" in response) {
+        if (journal.getExecutorWitness()) throw new Error("Witnessed executor is unavailable.");
+        return undefined;
+      }
+      if (!("ready" in response) || response.ready.type !== "service-ready")
+        throw new Error("Executor service did not identify itself.");
+      const ready = response.ready;
+      if (ready.rootId !== authority.rootId || ready.executorInstanceId !== executorInstanceId)
+        throw new Error("Executor root or instance identity differs.");
+      const last = this.lastOfferedExecutor;
+      const knownSameAuthority =
+        last?.storeId === ready.executorStoreId &&
+        last.authority.rootId === authority.rootId &&
+        last.authority.rootEpoch === authority.rootEpoch &&
+        last.authority.authorityInstanceId === authority.authorityInstanceId;
+      if (
+        ready.highestAcceptedEpoch > authority.rootEpoch ||
+        (ready.highestAcceptedEpoch === authority.rootEpoch && !knownSameAuthority)
+      ) {
+        const next = journal.reserveEpochAbove(ready.highestAcceptedEpoch);
+        authority = {
+          rootId: next.rootId,
+          rootEpoch: next.rootEpoch,
+          authorityInstanceId: next.authorityInstanceId,
+        };
+      }
+      const offered = await request({
+        version: EXECD_CONTROL_VERSION,
+        action: "offer",
+        authority,
+      });
+      if (!("barrier" in offered) || offered.barrier.type !== "barrier")
+        throw new Error("Executor did not establish its inventory barrier.");
+      const barrier = offered.barrier;
+      journal.recordExecutorInstance({
+        rootId: ready.rootId,
+        executorInstanceId: ready.executorInstanceId,
+        executorStoreId: ready.executorStoreId,
+        highestAcceptedEpoch: ready.highestAcceptedEpoch,
+        highestAdmittedOperationSeq: ready.highestAdmittedOperationSeq,
+        pid: ready.pid,
+        bootId: ready.bootId,
+        creationTicks: ready.creationTicks,
+      });
+      this.executorBinding = {
+        child,
+        executorInstanceId: ready.executorInstanceId,
+        ready,
+      };
+      if (barrier.items.some((item) => item.operationSeq > barrier.highestAdmittedOperationSeq))
+        throw new Error("Invalid executor inventory item.");
+      if (
+        barrier.rootId !== authority.rootId ||
+        barrier.rootEpoch !== authority.rootEpoch ||
+        barrier.authorityInstanceId !== authority.authorityInstanceId ||
+        barrier.executorStoreId !== ready.executorStoreId ||
+        barrier.highestAcceptedEpoch > authority.rootEpoch
+      ) {
+        journal.recordExecutorBarrierIdentityContradiction(ready.executorInstanceId, {
+          rootId: barrier.rootId,
+          rootEpoch: barrier.rootEpoch,
+          authorityInstanceId: barrier.authorityInstanceId,
+          executorStoreId: barrier.executorStoreId,
+          highestAcceptedEpoch: barrier.highestAcceptedEpoch,
+          highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
+        });
+        throw new Error("Executor inventory identity differs.");
+      }
+      this.lastOfferedExecutor = { storeId: ready.executorStoreId, authority };
+      journal.reconcileInventory({
+        rootId: authority.rootId,
+        rootEpoch: authority.rootEpoch,
+        authorityInstanceId: authority.authorityInstanceId,
+        executorInstanceId: ready.executorInstanceId,
+        executorStoreId: barrier.executorStoreId,
+        highestAcceptedEpoch: barrier.highestAcceptedEpoch,
+        highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
+        items: barrier.items,
+      });
+      const opened = await request({
+        version: EXECD_CONTROL_VERSION,
+        action: "open",
+        authority,
+      });
+      if (
+        !("opened" in opened) ||
+        opened.opened.type !== "opened" ||
+        opened.opened.rootId !== authority.rootId ||
+        opened.opened.rootEpoch !== authority.rootEpoch ||
+        opened.opened.authorityInstanceId !== authority.authorityInstanceId
+      )
+        throw new Error("Executor epoch acknowledgement differs.");
+      journal.confirmExecutorEpochOpened({
+        ...authority,
+        executorInstanceId: ready.executorInstanceId,
+        controllerIncarnation: incarnation,
+      });
+      for (const item of barrier.items) {
+        // The executor completes exit-driven retirement internally but keeps
+        // the unacknowledged tail under acknowledgement discipline, so the
+        // final range — not an "exited" inventory state — identifies a
+        // collectable record. A missing exit code cannot be fabricated into a
+        // collect-final request and is reconciled through the inventory.
+        if (item.finalFromByte !== null && item.finalToByte !== null && item.exitCode !== null) {
+          const highWater = this.options.readStreamHighWater?.(item.executionGenerationId);
+          const committedHighWaterByte = Math.max(
+            highWater?.highWaterByte ?? 0,
+            item.finalFromByte,
+          );
+          if (committedHighWaterByte < item.finalToByte) {
+            const session = this.options.recoverExecutorSession?.(item.scopeKey);
+            if (session) {
+              const collectRequest = {
+                version: EXECD_CONTROL_VERSION,
+                action: "collect-final" as const,
+                executionGenerationId: item.executionGenerationId,
+                operationId: item.operationId,
+                operationSeq: item.operationSeq,
+                leaseId: item.leaseId,
+                // same_launch ignores lease and stream generation, so a missing
+                // ledger row can safely mint a fresh stream generation here.
+                streamGenerationId: highWater?.streamGenerationId ?? randomUUID(),
+                committedHighWaterByte,
+                finalToByte: item.finalToByte,
+                exitCode: item.exitCode,
+                session,
+              };
+              const collected = await request(collectRequest);
+              if (!("collected" in collected))
+                throw new Error("Executor final-record collection was not acknowledged.");
+            }
+          }
+          continue;
+        }
+        if (
+          item.state !== "orphaned" ||
+          !item.remainingLeaseMs ||
+          item.pid === null ||
+          item.creationTicks === null ||
+          item.jobName === null
+        )
+          continue;
+        let claim = journal.getClaim(item.executionGenerationId);
+        if (
+          !claim ||
+          claim.state !== "reconciling" ||
+          claim.desiredState !== "run" ||
+          claim.executorInstanceId !== ready.executorInstanceId ||
+          claim.scopeKey !== item.scopeKey ||
+          claim.pid !== item.pid ||
+          claim.creationTicks !== item.creationTicks ||
+          claim.jobName !== item.jobName
+        )
+          continue;
+        const ambiguous = journal.getAmbiguousReAdoption(item.executionGenerationId);
+        if (
+          ambiguous &&
+          ambiguous.operationSeq !== null &&
+          ambiguous.leaseId &&
+          (item.leaseId === claim.leaseId || item.leaseId === ambiguous.leaseId)
+        ) {
+          journal.resolveAmbiguousReAdoption(ambiguous.operationId, {
+            ...authority,
+            executorInstanceId: ready.executorInstanceId,
+            executorStoreId: ready.executorStoreId,
+            executionGenerationId: item.executionGenerationId,
+            operationSeq: ambiguous.operationSeq,
+            leaseId: ambiguous.leaseId,
+            controllerIncarnation: incarnation,
+            pid: item.pid,
+            creationTicks: item.creationTicks,
+            jobName: item.jobName,
+            rotationApplied: item.leaseId === ambiguous.leaseId,
+            executorConfirmed: true,
+          });
+          claim = journal.getClaim(item.executionGenerationId);
+        }
+        const session = this.options.recoverExecutorSession?.(item.scopeKey);
+        if (!claim || claim.leaseId !== item.leaseId || !session) continue;
+        const operationId = randomUUID(),
+          newLeaseId = randomUUID(),
+          streamGenerationId = randomUUID();
+        // Durable write-back truth drives the re-adoption contract: the
+        // executor replays exactly [H, T) and preserves the stream generation
+        // iff its retained range still covers H and the generation matches.
+        // A missing ledger row never means continuity — the random fallback
+        // can never match, forcing replacement with a full honest replay.
+        const highWater = this.options.readStreamHighWater?.(item.executionGenerationId);
+        const details = {
+          executorInstanceId: ready.executorInstanceId,
+          executorStoreId: ready.executorStoreId,
+          pid: item.pid,
+          creationTicks: item.creationTicks,
+          incarnation,
+          newLeaseId,
+          streamGenerationId,
+          committedHighWaterByte: highWater?.highWaterByte ?? 0,
+          preservedStreamGenerationId: highWater?.streamGenerationId ?? randomUUID(),
+        };
+        journal.prepareReAdoption({
+          operationId,
+          executionGenerationId: item.executionGenerationId,
+          scopeKey: item.scopeKey,
+          launchDigest: claim.launchDigest,
+          executorInstanceId: ready.executorInstanceId,
+          executorStoreId: ready.executorStoreId,
+          leaseId: newLeaseId,
+          controllerIncarnation: incarnation,
+          request: details,
+        });
+        const dispatched = journal.markReAdoptionDispatching(operationId);
+        if (dispatched.operation.operationSeq === null)
+          throw new Error("Re-adoption sequence is unavailable.");
+        try {
+          const adoption = await request({
+            version: EXECD_CONTROL_VERSION,
+            action: "readopt",
+            request: {
+              v: EXECD_SERVICE_PROTOCOL_VERSION,
+              ...authority,
+              ...details,
+              type: "readopt",
+              operationId,
+              operationSeq: dispatched.operation.operationSeq,
+              executionGenerationId: item.executionGenerationId,
+              leaseId: item.leaseId,
+            },
+          });
+          if (
+            !("readopted" in adoption) ||
+            adoption.readopted.type !== "readopted" ||
+            adoption.readopted.operationId !== operationId ||
+            adoption.readopted.operationSeq !== dispatched.operation.operationSeq ||
+            adoption.readopted.executionGenerationId !== item.executionGenerationId ||
+            adoption.readopted.leaseId !== newLeaseId
+          )
+            throw new Error("Executor re-adoption acknowledgement differs.");
+          // The generation in effect must agree with the continuity verdict:
+          // preservation keeps the ledger generation, replacement uses the
+          // freshly minted candidate from the request.
+          const generationInEffectMatches =
+            adoption.readopted.continuity === "preserved"
+              ? adoption.readopted.streamGenerationId === details.preservedStreamGenerationId
+              : adoption.readopted.streamGenerationId === streamGenerationId;
+          if (!generationInEffectMatches)
+            throw new Error("Executor re-adoption acknowledgement differs.");
+          journal.completeReAdoption(operationId, {
+            ...authority,
+            executorInstanceId: ready.executorInstanceId,
+            executorStoreId: ready.executorStoreId,
+            executionGenerationId: item.executionGenerationId,
+            operationSeq: dispatched.operation.operationSeq,
+            leaseId: newLeaseId,
+            controllerIncarnation: incarnation,
+            pid: item.pid,
+            creationTicks: item.creationTicks,
+            jobName: item.jobName,
+            executorConfirmed: true,
+            wasOrphaned: true,
+            leaseUnexpiredAtCommit: true,
+          });
+          const attached = await request({
+            version: EXECD_CONTROL_VERSION,
+            action: "attach",
+            executionGenerationId: item.executionGenerationId,
+            session,
+          });
+          if (!("attached" in attached)) throw new Error("Executor session was not reattached.");
+          this.controlledLaunchChildren.set(item.operationId, child);
+        } catch (error) {
+          const operation = journal.getOperation(operationId);
+          if (operation?.state === "completed") journal.markOwnerLost(item.operationId);
+          else if (operation && ["dispatching", "acknowledged"].includes(operation.state))
+            journal.markReAdoptionAmbiguous(operationId);
+          if (
+            operation?.state !== "completed" &&
+            error instanceof Error &&
+            error.message === "Executor re-adoption was rejected."
+          )
+            continue;
+          throw error;
+        }
+      }
+      current();
+      this.reconciledExecutorChildren.add(child);
+      return ready.executorInstanceId;
+    })();
+    this.executorHandshake = { child, promise };
+    return promise;
+  }
+
   private async callUncoordinated<Name extends SupervisorProcedureName>(
     type: Name,
     payload: IpcProcedurePayload<Name>,
@@ -936,7 +1968,116 @@ export class SupervisorClient {
       type === "controlThreadExecution"
         ? controlThreadExecutionPayloadSchema.parse(payload)
         : undefined;
+    const reservation =
+      type === "reserveThreadExecution"
+        ? threadExecutionReservationPayloadSchema.parse(payload)
+        : undefined;
+    if (controlled || reservation || type === "startThread" || type === "ensureThreadRunning")
+      this.retryLostControlledLaunches();
+    const journal = this.options.executionCustody;
+    const retirement =
+      controlled?.action === "cancel"
+        ? { operationId: controlled.operationId }
+        : reservation?.action === "cancel"
+          ? {
+              operationId: reservation.operationId,
+              threadId: reservation.threadId,
+            }
+          : undefined;
+    if (journal && retirement) {
+      const { operationId } = retirement;
+      const pending = this.pendingControlledStarts.get(operationId);
+      const fencedThread = this.cancelledReservations.get(operationId);
+      if (
+        retirement.threadId !== undefined &&
+        ((pending && pending.threadId !== retirement.threadId) ||
+          (fencedThread !== undefined && fencedThread !== retirement.threadId))
+      )
+        throw new Error("Controlled retirement does not match the execution scope.");
+      const version = reservation
+        ? THREAD_EXECUTION_RESERVATION_VERSION
+        : THREAD_EXECUTION_CONTROL_VERSION;
+      const retired = this.retiredExecutionResult(journal, retirement, version);
+      if (retired) return retired as IpcProcedureResult<Name>;
+      if (!journal.getOperation(operationId)) {
+        if (retirement.threadId && journal.getScopeClaim(retirement.threadId))
+          throw new Error("Controlled retirement does not match the execution scope.");
+        this.cancelledReservations.set(
+          operationId,
+          retirement.threadId ?? pending?.threadId ?? fencedThread,
+        );
+      }
+    }
     const controlledStart = controlled?.action === "start" ? controlled : undefined;
+    if (journal && controlledStart) {
+      const { operationId } = controlledStart;
+      if (this.cancelledReservations.has(operationId))
+        throw new Error("Controlled launch was cancelled before dispatch.");
+      const pending = this.pendingControlledStarts.get(operationId);
+      if (pending && pending.threadId !== controlledStart.launch.threadId)
+        throw new Error("Controlled launch operation identity conflicts with another thread.");
+      const entry = pending ?? {
+        threadId: controlledStart.launch.threadId,
+        count: 0,
+      };
+      entry.count++;
+      this.pendingControlledStarts.set(operationId, entry);
+      try {
+        return await this.performCall(type, payload, options, controlled, reservation);
+      } finally {
+        if (--entry.count === 0) this.pendingControlledStarts.delete(operationId);
+      }
+    }
+    return this.performCall(type, payload, options, controlled, reservation);
+  }
+
+  private retiredExecutionResult(
+    journal: ExecutionCustodyJournal,
+    retirement: { operationId: string; threadId?: string },
+    version: number,
+  ):
+    | {
+        version: number;
+        operationId: string;
+        threadId: string;
+        state: "cancelled";
+        confirmed: true;
+      }
+    | undefined {
+    const operation = journal.getOperation(retirement.operationId);
+    if (!operation) return;
+    if (
+      operation.kind !== "launch" ||
+      (retirement.threadId !== undefined && retirement.threadId !== operation.scopeKey)
+    )
+      throw new Error("Controlled retirement does not match the execution scope.");
+    const claim = journal.getClaim(operation.executionGenerationId);
+    if (!claim || claim.scopeKind !== operation.scopeKind || claim.scopeKey !== operation.scopeKey)
+      throw new Error("Controlled retirement does not match the execution claim.");
+    if (claim.state !== "retired" || claim.desiredState !== "retire") return;
+    if (journal.hasUnresolvedScopeEvidence(claim.scopeKey))
+      throw new Error("Controlled retirement is contradicted by blocked execution custody.");
+    if (!journal.hasExactRetirementEvidence(operation.operationId))
+      throw new Error("Controlled retirement has no exact durable evidence.");
+    return {
+      version,
+      operationId: operation.operationId,
+      threadId: operation.scopeKey,
+      state: "cancelled",
+      confirmed: true,
+    };
+  }
+
+  private async performCall<Name extends SupervisorProcedureName>(
+    type: Name,
+    payload: IpcProcedurePayload<Name>,
+    options: SupervisorCallOptions,
+    controlled: ReturnType<typeof controlThreadExecutionPayloadSchema.parse> | undefined,
+    reservation: ReturnType<typeof threadExecutionReservationPayloadSchema.parse> | undefined,
+  ): Promise<IpcProcedureResult<Name>> {
+    const controlledStart = controlled?.action === "start" ? controlled : undefined;
+    if (controlledStart?.executionIdentity)
+      throw new Error("Executor identity is supplied only by the owning host.");
     const isLaunch =
       type === "startThread" || type === "ensureThreadRunning" || controlledStart !== undefined;
     if (isLaunch) options.assertLaunchCurrent?.();
@@ -971,12 +2112,106 @@ export class SupervisorClient {
       launchPayload && this.options.prepareStartThread
         ? this.options.prepareStartThread(launchPayload)
         : launchPayload;
+    const controlledPreparedLaunch = controlledStart
+      ? controlledThreadLaunchSchema.parse(preparedLaunch)
+      : undefined;
+    if (controlledStart && controlledPreparedLaunch?.threadId !== controlledStart.launch.threadId)
+      throw new Error("Controlled launch thread identity changed during preparation.");
+    if (launchThreadId && preparedLaunch?.threadId !== launchThreadId)
+      throw new Error("Launch thread identity changed during preparation.");
+    if (
+      controlledStart &&
+      this.options.executionCustody &&
+      !controlledPreparedLaunch?.presentationMode
+    )
+      throw new Error("Controlled launch requires an explicit presentation mode.");
+    const journalControlledLaunchInWsl =
+      controlledPreparedLaunch !== undefined &&
+      (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
+        controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
+    const journalControlledLaunch =
+      controlledPreparedLaunch !== undefined &&
+      process.platform === "win32" &&
+      (journalControlledLaunchInWsl
+        ? // The staged helper is the host-visible wslexec capability witness.
+          // v2 continuity is negotiated supervisor-side (the launcher/daemon
+          // split and attach handshake are invisible to the host), so a v1
+          // handshake still journals the launch and stays honest through the
+          // supervisor's protocol refusal rather than silently unjournaled.
+          this.wslExecutionContinuityAvailable()
+        : controlledPreparedLaunch.projectLocation.kind === "windows" &&
+          controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl") &&
+      controlledPreparedLaunch.presentationMode === "terminal";
+    if (
+      controlledStart &&
+      !journalControlledLaunch &&
+      this.options.executionCustody?.getOperation(controlledStart.operationId)
+    )
+      throw new Error("Controlled launch operation identity conflicts with an existing claim.");
+    const journal = this.options.executionCustody;
+    const needsExecutorNegotiation =
+      journal &&
+      (journal.getExecutorWitness() ||
+        (journalControlledLaunch &&
+          !journalControlledLaunchInWsl &&
+          this.executorEnabledChildren.has(child))) &&
+      isLaunch;
+    if (
+      journal &&
+      launchThreadId &&
+      !journalControlledLaunch &&
+      journal.isScopeBlocked(launchThreadId) &&
+      (!needsExecutorNegotiation ||
+        !this.executorEnabledChildren.has(child) ||
+        this.reconciledExecutorChildren.has(child))
+    )
+      throw new Error("Execution scope is already claimed or quarantined by controlled custody.");
+    const executorInstanceId = needsExecutorNegotiation
+      ? await this.executorAuthority(child)
+      : undefined;
+    if (needsExecutorNegotiation && journal?.getExecutorWitness() && !executorInstanceId)
+      throw new Error("Witnessed executor inventory reconciliation is unavailable.");
+    const assertLaunchCurrent = () => {
+      options.assertLaunchCurrent?.();
+      if (isLaunch && journal?.isGloballyBlocked())
+        throw new Error(
+          "Execution launches are blocked by a global executor custody contradiction.",
+        );
+      if (controlledStart && this.cancelledReservations.has(controlledStart.operationId))
+        throw new Error("Controlled launch was cancelled before dispatch.");
+      if (
+        this.child !== child ||
+        !child.connected ||
+        this.stopPromise ||
+        this.restartPromise ||
+        (launchThreadId && (this.threadMutationEpochs.get(launchThreadId) ?? 0) !== launchEpoch)
+      )
+        throw new Error("Supervisor launch was cancelled before dispatch.");
+      if (
+        executorInstanceId &&
+        (this.executorBinding?.child !== child ||
+          this.executorBinding.executorInstanceId !== executorInstanceId)
+      )
+        throw new Error("Executor instance changed before dispatch.");
+    };
+    if (isLaunch && journal?.isGloballyBlocked())
+      throw new Error("Execution launches are blocked by a global executor custody contradiction.");
+    if (needsExecutorNegotiation) assertLaunchCurrent();
     const requestPayload = controlledStart
-      ? { ...controlledStart, launch: preparedLaunch! }
+      ? { ...controlledStart, launch: controlledPreparedLaunch! }
       : (preparedLaunch ?? payload);
+    let assertWorkspaceSelectionCurrent: (() => void) | undefined;
     if (isLaunch && this.options.prepareWorkspaceLaunch) {
       const launch = preparedLaunch!;
       const selection = this.options.prepareWorkspaceLaunch(launch);
+      const selected = JSON.stringify(selection);
+      assertWorkspaceSelectionCurrent = () => {
+        const current = this.options.prepareWorkspaceLaunch!(launch);
+        if (JSON.stringify(current) !== selected)
+          throw new WorkspaceLaunchUnavailableError(
+            "Workspace launch authority changed before dispatch.",
+          );
+      };
       if (selection) {
         if (!launchThreadId || launch.threadId !== launchThreadId) {
           throw new WorkspaceLaunchUnavailableError(
@@ -1020,22 +2255,43 @@ export class SupervisorClient {
         // Recheck in the sending continuation too: a control or SQL mutation
         // can run between the bridge's resolution and this await resuming.
         options.assertLaunchCurrent?.();
-        const finalSelection = this.options.prepareWorkspaceLaunch(launch);
-        if (!isCurrent() || JSON.stringify(finalSelection) !== JSON.stringify(selection)) {
+        assertWorkspaceSelectionCurrent();
+        if (!isCurrent()) {
           throw new WorkspaceLaunchUnavailableError(
             "Workspace launch authority changed before dispatch.",
           );
         }
-        return this.sendRequest<IpcProcedureResult<Name>>(
+        return this.sendWithExecutionCustody<IpcProcedureResult<Name>>(
           child,
           controlledStart ? CONTROLLED_WORKSPACE_RUNTIME_REQUEST : THREAD_WORKSPACE_RUNTIME_REQUEST,
           scopedPayload,
           options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+          journalControlledLaunch && scopedPayload.action === "launch"
+            ? {
+                operationId: controlledStart!.operationId,
+                launch: {
+                  ...controlledThreadLaunchSchema.parse(scopedPayload.launch),
+                  workspaceScope: scopedPayload.scope,
+                },
+              }
+            : undefined,
+          undefined,
+          launch.threadId,
+          executorInstanceId,
+          () => {
+            assertLaunchCurrent();
+            assertWorkspaceSelectionCurrent!();
+            if (!isCurrent())
+              throw new WorkspaceLaunchUnavailableError(
+                "Workspace launch authority changed before dispatch.",
+              );
+          },
+          undefined,
           options.trustedUserPrompt,
         );
       }
     }
-    return this.sendRequest<IpcProcedureResult<Name>>(
+    return this.sendWithExecutionCustody<IpcProcedureResult<Name>>(
       child,
       type,
       requestPayload,
@@ -1047,6 +2303,29 @@ export class SupervisorClient {
         type === "authenticateAcpAgent"
           ? AGENT_UPDATE_REQUEST_TIMEOUT_MS
           : REQUEST_TIMEOUT_MS),
+      journalControlledLaunch
+        ? {
+            operationId: controlledStart!.operationId,
+            launch: controlledPreparedLaunch!,
+          }
+        : undefined,
+      controlled?.action === "cancel"
+        ? { operationId: controlled.operationId }
+        : reservation?.action === "cancel"
+          ? {
+              operationId: reservation.operationId,
+              threadId: reservation.threadId,
+            }
+          : undefined,
+      preparedLaunch?.threadId,
+      executorInstanceId,
+      isLaunch
+        ? () => {
+            assertLaunchCurrent();
+            assertWorkspaceSelectionCurrent?.();
+          }
+        : undefined,
+      undefined,
       options.trustedUserPrompt,
     );
   }
@@ -1061,6 +2340,521 @@ export class SupervisorClient {
       { requestId, ok },
       REQUEST_TIMEOUT_MS,
     );
+  }
+
+  private async sendWithExecutionCustody<Result>(
+    child: ChildProcess,
+    type: string,
+    payload: unknown,
+    timeoutMs: number,
+    launch?: {
+      operationId: string;
+      launch: { threadId: string; workspaceScope?: unknown };
+    },
+    retirement?: { operationId: string; threadId?: string },
+    launchThreadId?: string,
+    executorInstanceId?: string,
+    assertLaunchCurrent?: () => void,
+    admission?: { dispatched: boolean; settled: boolean },
+    trustedUserPrompt?: true,
+  ): Promise<Result> {
+    const journal = this.options.executionCustody;
+    if (assertLaunchCurrent && journal?.isGloballyBlocked())
+      throw new Error("Execution launches are blocked by a global executor custody contradiction.");
+    if (launch && executorInstanceId && !admission) {
+      const previous = this.executorAdmissionTail;
+      const release = Promise.withResolvers<void>();
+      this.executorAdmissionTail = previous.then(() => release.promise);
+      await previous;
+      const next = { dispatched: false, settled: false };
+      try {
+        assertLaunchCurrent?.();
+        this.clearResolvedExecutorAdmission(child);
+        if (this.executorAdmissionPoisoned?.child === child)
+          throw new Error("Executor admission is blocked after an ambiguous launch.");
+        return await this.sendWithExecutionCustody<Result>(
+          child,
+          type,
+          payload,
+          timeoutMs,
+          launch,
+          retirement,
+          launchThreadId,
+          executorInstanceId,
+          assertLaunchCurrent,
+          next,
+          trustedUserPrompt,
+        );
+      } finally {
+        try {
+          if (next.dispatched && !next.settled) {
+            this.executorAdmissionPoisoned = {
+              child,
+              operationId: launch.operationId,
+            };
+            this.clearResolvedExecutorAdmission(child);
+          }
+        } finally {
+          release.resolve();
+        }
+      }
+    }
+    if (journal && launchThreadId && !launch && journal.isScopeBlocked(launchThreadId))
+      throw new Error("Execution scope is already claimed or quarantined by controlled custody.");
+    if (
+      journal &&
+      launchThreadId &&
+      journal.getExecutorWitness() &&
+      !this.reconciledExecutorChildren.has(child)
+    )
+      throw new Error("Witnessed executor inventory reconciliation is unavailable.");
+    if (!journal || (!launch && !retirement))
+      return this.sendRequest<Result>(child, type, payload, timeoutMs, trustedUserPrompt);
+
+    if (launch) {
+      const { operationId } = launch;
+      const request =
+        type === CONTROLLED_WORKSPACE_RUNTIME_REQUEST
+          ? controlledWorkspaceRuntimePayloadSchema.parse(payload)
+          : controlThreadExecutionPayloadSchema.parse(payload);
+      if (
+        (request.action !== "start" && request.action !== "launch") ||
+        request.operationId !== operationId ||
+        request.launch.threadId !== launch.launch.threadId ||
+        request.executionIdentity
+      )
+        throw new Error("Controlled launch does not match the execution claim.");
+      assertLaunchCurrent?.();
+      const launchConfig = request.launch.config;
+      const launchLocation = request.launch.projectLocation;
+      const wslDistro =
+        launchLocation.kind === "wsl"
+          ? launchLocation.distro
+          : launchConfig.executionEnvironment?.kind === "wsl"
+            ? launchConfig.executionEnvironment.distro
+            : undefined;
+      const entry = journal.prepareControlledLaunch({
+        ...launch,
+        executionGenerationId: operationId,
+        ...(wslDistro !== undefined ? { executorKind: "wslexec-v2" as const, wslDistro } : {}),
+      });
+      if (!entry.canDispatch)
+        throw new Error("Controlled launch was already dispatched or retired.");
+      let dispatched: ReturnType<ExecutionCustodyJournal["markLaunchDispatching"]>;
+      try {
+        dispatched = journal.markLaunchDispatching(operationId, executorInstanceId);
+      } catch (error) {
+        try {
+          const current = journal.getOperation(operationId);
+          if (current?.state === "prepared") journal.rejectLaunchBeforeEffect(operationId);
+          else this.recordControlledLaunchFailure(journal, operationId);
+        } catch (custodyError) {
+          throw new AggregateError(
+            [error, custodyError],
+            "Controlled launch admission could not be recorded.",
+            { cause: custodyError },
+          );
+        }
+        throw error;
+      }
+      if (admission) admission.dispatched = true;
+      this.controlledLaunchChildren.set(operationId, child);
+      let result: Result;
+      try {
+        const { operationSeq } = dispatched.operation;
+        const { leaseId, executionGenerationId, scopeKey } = dispatched.claim;
+        if (operationSeq === null || leaseId === null)
+          throw new Error("Controlled launch has no durable executor identity.");
+        result = await this.sendRequest<Result>(
+          child,
+          type,
+          {
+            ...request,
+            executionIdentity: {
+              operationSeq,
+              executionGenerationId,
+              leaseId,
+              scopeKey,
+            },
+          },
+          timeoutMs,
+          trustedUserPrompt,
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          this.supervisorReplyFailures.has(error) &&
+          executorInstanceId &&
+          this.child === child &&
+          child.connected &&
+          !this.stopPromise &&
+          !this.restartPromise &&
+          this.controlledLaunchChildren.get(operationId) === child &&
+          this.executorBinding?.child === child &&
+          this.executorBinding.executorInstanceId === executorInstanceId
+        ) {
+          // Bypass the admission queue while joining any existing retirement.
+          // Its journal and exact-owner checks determine whether cleanup is proof.
+          await this.sendWithExecutionCustody(
+            child,
+            "controlThreadExecution",
+            {
+              version: THREAD_EXECUTION_CONTROL_VERSION,
+              action: "cancel",
+              operationId,
+            },
+            timeoutMs,
+            undefined,
+            { operationId },
+          ).catch(() => undefined);
+        }
+        try {
+          this.recordControlledLaunchFailure(journal, operationId);
+        } catch (journalError) {
+          throw new AggregateError(
+            [error, journalError],
+            "Controlled launch outcome could not be recorded.",
+            { cause: journalError },
+          );
+        }
+        throw error;
+      }
+      const reply = controlThreadExecutionResultSchema.safeParse(result);
+      const operation = journal.getOperation(operationId);
+      const claim = operation && journal.getClaim(operation.executionGenerationId);
+      const matching =
+        reply.success &&
+        reply.data.operationId === operationId &&
+        reply.data.threadId === launch.launch.threadId;
+      if (!matching) {
+        this.recordControlledLaunchFailure(journal, operationId);
+        throw new Error("Controlled launch reply does not match the execution claim.");
+      }
+      let identityRecorded = false;
+      if (executorInstanceId && matching && reply.data.state === "started") {
+        if (!reply.data.executorEvidence) {
+          if (operation?.state === "dispatching" && claim?.state === "dispatching")
+            journal.markLaunchAmbiguous(operationId);
+          throw new Error("Executor process identity was not confirmed.");
+        }
+        const binding = this.executorBinding;
+        if (
+          !binding ||
+          this.child !== child ||
+          !child.connected ||
+          binding.child !== child ||
+          binding.executorInstanceId !== executorInstanceId ||
+          operation?.operationSeq === null ||
+          operation?.operationSeq === undefined
+        )
+          throw new Error("Executor admission witness is unavailable.");
+        if (claim?.state === "retired" && operation.state === "rejected") {
+          journal.recordExecutorOutcomeContradiction(
+            operationId,
+            {
+              executorInstanceId,
+              operationSeq: operation.operationSeq,
+              leaseId: claim.leaseId!,
+            },
+            "started",
+            reply.data.executorEvidence,
+          );
+          throw new Error(
+            "Executor process identity contradicts its durable no-admission outcome.",
+          );
+        } else if (claim && claim.state !== "retired") {
+          journal.recordExecutionIdentity({
+            operationId,
+            executorInstanceId,
+            leaseId: claim.leaseId!,
+            ...reply.data.executorEvidence,
+          });
+          identityRecorded = true;
+        } else if (
+          claim?.state === "retired" &&
+          (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >= operation.operationSeq
+        ) {
+          identityRecorded = true;
+        } else {
+          throw new Error("Executor process identity cannot be recorded after retirement.");
+        }
+      }
+      if (admission && matching && reply.data.state === "started" && identityRecorded)
+        admission.settled = true;
+      if (reply.success && reply.data.state === "cancelled" && reply.data.confirmed) {
+        await this.controlledRetirements.get(operationId)?.catch(() => undefined);
+        const current = journal.getOperation(operationId);
+        const currentClaim = current && journal.getClaim(current.executionGenerationId);
+        if (
+          executorInstanceId &&
+          currentClaim?.state === "retired" &&
+          reply.data.executorOutcome &&
+          reply.data.executorOutcome !== journal.getExactExecutorOutcome(operationId)
+        ) {
+          if (
+            current &&
+            currentClaim?.leaseId &&
+            current.operationSeq !== null &&
+            this.child === child &&
+            child.connected &&
+            this.executorBinding?.child === child &&
+            this.executorBinding.executorInstanceId === executorInstanceId
+          )
+            journal.recordExecutorOutcomeContradiction(
+              operationId,
+              {
+                executorInstanceId,
+                operationSeq: current.operationSeq,
+                leaseId: currentClaim.leaseId,
+              },
+              reply.data.executorOutcome,
+              reply.data,
+            );
+          throw new Error("Controlled cancellation conflicts with its durable executor outcome.");
+        }
+        const retired = this.retiredExecutionResult(
+          journal,
+          { operationId },
+          THREAD_EXECUTION_CONTROL_VERSION,
+        );
+        if (!retired) {
+          this.recordControlledLaunchFailure(journal, operationId);
+          throw new Error("Controlled cancellation was not durably recorded.");
+        }
+        if (admission)
+          admission.settled =
+            current?.state === "rejected" ||
+            (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >=
+              (current?.operationSeq ?? Number.MAX_SAFE_INTEGER);
+      }
+      // A concurrent cancellation owns the claim once it enters retirement.
+      // Its joined reply settles that claim; a late start reply must not undo it.
+      const currentOperation = journal.getOperation(operationId);
+      const currentClaim =
+        currentOperation && journal.getClaim(currentOperation.executionGenerationId);
+      if (currentOperation?.state === "dispatching" && currentClaim?.state === "dispatching") {
+        if (matching && reply.data.state === "started") journal.completeLaunch(operationId);
+        else journal.markLaunchAmbiguous(operationId);
+      }
+      return result;
+    }
+
+    const operationId = retirement!.operationId;
+    const operation = journal.getOperation(operationId);
+    // Prepare reservations have no process effect and therefore no claim.
+    if (!operation) {
+      if (retirement!.threadId && journal.getScopeClaim(retirement!.threadId))
+        throw new Error("Controlled retirement does not match the execution scope.");
+      return this.sendRequest<Result>(child, type, payload, timeoutMs, trustedUserPrompt);
+    }
+    if (
+      operation.kind !== "launch" ||
+      (retirement!.threadId !== undefined && retirement!.threadId !== operation.scopeKey)
+    )
+      throw new Error("Controlled retirement does not match the execution scope.");
+    const pending = this.controlledRetirements.get(operationId);
+    const replyVersion =
+      type === "reserveThreadExecution"
+        ? THREAD_EXECUTION_RESERVATION_VERSION
+        : THREAD_EXECUTION_CONTROL_VERSION;
+    const retired = this.retiredExecutionResult(journal, retirement!, replyVersion);
+    if (retired) return retired as Result;
+    const replyForCaller = (result: unknown): Result => {
+      const reply = result as {
+        operationId: string;
+        threadId: string;
+        state: "cancelled";
+        confirmed: boolean;
+      };
+      return (
+        replyVersion === THREAD_EXECUTION_RESERVATION_VERSION
+          ? {
+              version: replyVersion,
+              operationId: reply.operationId,
+              threadId: reply.threadId,
+              state: reply.state,
+              confirmed: reply.confirmed,
+            }
+          : { ...reply, version: replyVersion }
+      ) as Result;
+    };
+    if (pending) return pending.then(replyForCaller);
+
+    const task = (async (): Promise<Result> => {
+      const previous = journal.getOperation(retirementOperationId(operationId));
+      if (previous && previous.state !== "prepared")
+        throw new Error(
+          "Controlled retirement outcome is ambiguous; it cannot be dispatched again.",
+        );
+      if (this.controlledLaunchChildren.get(operationId) !== child)
+        throw new Error("Controlled retirement has no exact owning supervisor.");
+      const launchClaim = journal.getClaim(operation.executionGenerationId);
+      const owningExecutorId = launchClaim?.executorInstanceId;
+      const executorOwned = owningExecutorId !== null && owningExecutorId !== undefined;
+      if (
+        executorOwned &&
+        (this.child !== child ||
+          !child.connected ||
+          this.executorBinding?.child !== child ||
+          this.executorBinding.executorInstanceId !== owningExecutorId)
+      )
+        throw new Error("Controlled retirement has no exact owning executor.");
+      const entry = journal.prepareRetirement(operationId);
+      if (!entry.canDispatch) throw new Error("Controlled retirement cannot be dispatched.");
+      journal.markRetirementDispatching(operationId);
+
+      let result: Result;
+      try {
+        result = await this.sendRequest<Result>(
+          child,
+          executorOwned ? "controlThreadExecution" : type,
+          executorOwned
+            ? {
+                version: THREAD_EXECUTION_CONTROL_VERSION,
+                action: "cancel",
+                operationId,
+              }
+            : payload,
+          timeoutMs,
+        );
+      } catch (error) {
+        try {
+          journal.markRetirementAmbiguous(operationId);
+        } catch (journalError) {
+          throw new AggregateError(
+            [error, journalError],
+            "Controlled retirement outcome could not be recorded.",
+            { cause: journalError },
+          );
+        }
+        throw error;
+      }
+      const reply = (
+        !executorOwned && type === "reserveThreadExecution"
+          ? threadExecutionReservationResultSchema
+          : controlThreadExecutionResultSchema
+      ).safeParse(result);
+      if (
+        reply.success &&
+        reply.data.operationId === operationId &&
+        reply.data.threadId === operation.scopeKey &&
+        reply.data.state === "cancelled" &&
+        reply.data.confirmed &&
+        this.controlledLaunchChildren.get(operationId) === child &&
+        (!executorOwned ||
+          (this.child === child &&
+            child.connected &&
+            this.executorBinding?.child === child &&
+            this.executorBinding.executorInstanceId === owningExecutorId))
+      ) {
+        const proof = {
+          executorConfirmed: true,
+          kernelEmpty: true,
+          resourcesJoined: true,
+          launchEffectsFenced: true,
+        } as const;
+        if (!executorOwned) {
+          journal.completeRetirement(operationId, proof);
+        } else {
+          const outcome = "executorOutcome" in reply.data ? reply.data.executorOutcome : undefined;
+          const operationSeq = operation.operationSeq;
+          const leaseId = entry.claim.leaseId;
+          const outcomeJournal = journal as ExecutionCustodyJournal & ExecutorOutcomeJournal;
+          if (!outcome || operationSeq === null || leaseId === null) {
+            journal.markRetirementAmbiguous(operationId);
+            throw new Error("Executor retirement evidence is unavailable.");
+          }
+          const identity = {
+            executorInstanceId: owningExecutorId,
+            operationSeq,
+            leaseId,
+          };
+          try {
+            if (outcome === "not-attempted") {
+              if (!outcomeJournal.recordSupervisorNotAttempted)
+                throw new Error("Supervisor no-effect journal integration is unavailable.");
+              outcomeJournal.recordSupervisorNotAttempted(operationId, {
+                ...identity,
+                launchEffectsFenced: true,
+              });
+            } else if (outcome === "not-admitted") {
+              if (!outcomeJournal.recordExecutorNotAdmitted)
+                throw new Error("Executor no-effect journal integration is unavailable.");
+              outcomeJournal.recordExecutorNotAdmitted(operationId, {
+                ...identity,
+                launchEffectsFenced: true,
+              });
+            } else if (outcomeJournal.completeExecutorRetirement) {
+              outcomeJournal.completeExecutorRetirement(operationId, {
+                ...proof,
+                ...identity,
+              });
+            } else {
+              throw new Error("Executor retirement witness journal integration is unavailable.");
+            }
+          } catch (error) {
+            if (journal.getOperation(retirementOperationId(operationId))?.state === "dispatching")
+              journal.markRetirementAmbiguous(operationId);
+            throw error;
+          } finally {
+            this.clearResolvedExecutorAdmission(child);
+          }
+        }
+        this.controlledLaunchChildren.delete(operationId);
+      } else {
+        journal.markRetirementAmbiguous(operationId);
+        if (
+          !reply.success ||
+          reply.data.operationId !== operationId ||
+          reply.data.threadId !== operation.scopeKey ||
+          reply.data.state !== "cancelled" ||
+          reply.data.confirmed
+        )
+          throw new Error("Controlled retirement could not be confirmed by its exact owner.");
+      }
+      return result;
+    })();
+    this.controlledRetirements.set(operationId, task);
+    try {
+      return replyForCaller(await task);
+    } finally {
+      if (this.controlledRetirements.get(operationId) === task)
+        this.controlledRetirements.delete(operationId);
+    }
+  }
+
+  private clearResolvedExecutorAdmission(child: ChildProcess): void {
+    const blocked = this.executorAdmissionPoisoned;
+    const journal = this.options.executionCustody;
+    if (!blocked || blocked.child !== child || !journal || this.executorBinding?.child !== child)
+      return;
+    const operation = journal.getOperation(blocked.operationId);
+    const claim = operation && journal.getClaim(operation.executionGenerationId);
+    if (
+      !operation ||
+      claim?.state !== "retired" ||
+      claim.executorInstanceId !== this.executorBinding.executorInstanceId
+    )
+      return;
+    const retirement = journal.getOperation(retirementOperationId(blocked.operationId));
+    if (
+      operation.state === "rejected" ||
+      operation.state === "completed" ||
+      (retirement?.state === "completed" &&
+        operation.operationSeq !== null &&
+        (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >= operation.operationSeq)
+    )
+      this.executorAdmissionPoisoned = undefined;
+  }
+
+  private recordControlledLaunchFailure(
+    journal: ExecutionCustodyJournal,
+    operationId: string,
+  ): void {
+    const operation = journal.getOperation(operationId);
+    const claim = operation && journal.getClaim(operation.executionGenerationId);
+    if (operation?.state !== "dispatching" || claim?.state !== "dispatching") return;
+    journal.markLaunchAmbiguous(operationId);
   }
 
   /** Shared request custody for public procedures and the separately versioned host-only bridge. */

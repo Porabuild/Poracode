@@ -11,7 +11,11 @@ import {
 } from "../src/build/runtimeSourceDeclaration.ts";
 
 const workerPath = resolve(import.meta.dirname, "../src/build/devRuntimeBuild.ts");
-const configurationFiles = new Set(runtimeConfigurationFiles);
+const configurationFiles = new Set([
+  ...runtimeConfigurationFiles,
+  "scripts/prepare-execd.mjs",
+  "scripts/lib/native-helper-prepare.mjs",
+]);
 
 export async function watchRuntime({
   root = process.cwd(),
@@ -148,6 +152,25 @@ export async function watchRuntime({
     });
     watcher.on("error", onError);
     watchers.push(watcher);
+    return watcher;
+  };
+  const addOptionalWatcher = (path, recursive, include) => {
+    const directory = join(root, path);
+    let active;
+    const refresh = () => {
+      active?.close();
+      active = existsSync(directory) ? addWatcher(directory, recursive, include) : undefined;
+    };
+    addWatcher(dirname(directory), false, (changed) => {
+      if (changed !== path || closed) return false;
+      try {
+        refresh();
+      } catch (error) {
+        onError(error);
+      }
+      return true;
+    });
+    refresh();
   };
   const close = async () => {
     if (closed) return;
@@ -184,7 +207,13 @@ export async function watchRuntime({
       });
     }
     addWatcher(join(root, "resources", "plugins"), true, () => true);
-    for (const directory of new Set(runtimeConfigurationFiles.map((path) => dirname(path))))
+    addOptionalWatcher("resources/execd", true, () => true);
+    addOptionalWatcher("native/execd", true, (path) => !path.split("/").includes("target"));
+    addOptionalWatcher("native/.cargo", false, (path) => path === "native/.cargo/config.toml");
+    addWatcher(join(root, "native"), false, (path) =>
+      ["native/Cargo.toml", "native/Cargo.lock", "native/rust-toolchain.toml"].includes(path),
+    );
+    for (const directory of new Set([...configurationFiles].map((path) => dirname(path))))
       addWatcher(resolve(root, directory), false, (path) => configurationFiles.has(path));
     for (const directory of ["dist/electron-native", "dist/server-native"])
       if (existsSync(join(root, directory))) addWatcher(join(root, directory), true, () => true);

@@ -46,14 +46,29 @@ export function readRuntimeClosure(mainBundleDir) {
   const dependencies = new Set();
   const manifestFiles = [];
   const resources = new Map();
+  let sourceHash;
   for (const name of readdirSync(mainBundleDir)) {
     if (!name.endsWith(".ssh-runtime-manifest.json")) continue;
     const path = join(mainBundleDir, name);
-    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    // Validate the whole closed envelope, not only resource identities: a
+    // future or malformed version must not be silently republished.
+    const manifest = sshRuntimeBuildManifestSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    // Different source generations were never a valid closure; the manifest
+    // and closure formats stay unchanged for coherent older artifacts.
+    if (sourceHash !== undefined && manifest.sourceHash !== sourceHash)
+      throw new Error(
+        `Runtime manifests disagree about source hashes: ${manifestFiles[0]} and ${name}.`,
+      );
+    sourceHash = manifest.sourceHash;
     manifestFiles.push(name);
-    for (const file of manifest.files ?? []) files.set(file.path, file);
-    for (const dependency of manifest.dependencies ?? []) dependencies.add(dependency);
-    for (const candidate of manifest.resources ?? []) {
+    for (const file of manifest.files) {
+      const previous = files.get(file.path);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(file))
+        throw new Error(`Runtime manifests disagree about code ${file.path}.`);
+      files.set(file.path, file);
+    }
+    for (const dependency of manifest.dependencies) dependencies.add(dependency);
+    for (const candidate of manifest.resources) {
       const resource = runtimeResourceIdentitySchema.parse(candidate);
       const previous = resources.get(resource.kind);
       if (previous && previous.sha256 !== resource.sha256)

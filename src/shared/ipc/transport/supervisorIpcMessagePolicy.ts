@@ -48,6 +48,8 @@ export function laneForMessage<AdditionalMessage>(
   if (
     type === "thread-state" ||
     type === "thread-exited" ||
+    type === "thread-stream-generation" ||
+    type === "execd-control-lost" ||
     type === "cross-host-thread-grants-requested" ||
     type === "cross-host-thread-grants-activated" ||
     type === "cross-host-thread-grants-retired" ||

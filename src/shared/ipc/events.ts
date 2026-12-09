@@ -107,6 +107,21 @@ export type SupervisorFlowControl =
       control: "ack-canonical-flow";
       ackSeq: number;
       generation: string;
+    }
+  | {
+      /**
+       * Durable stream write-back acknowledgement (execd v4): the host's
+       * scrollback+ledger transaction committed through this execution-
+       * absolute byte position. Loss-tolerant by design — a dropped ack
+       * permits retransmission, never release — so this is fire-and-forget
+       * control-plane traffic that must keep flowing while output is
+       * backpressured. Byte positions are execution-absolute and monotone
+       * across stream generations, so no generation fencing is required.
+       */
+      control: "execd-output-ack";
+      executionGenerationId: string;
+      streamGenerationId: string;
+      committedHighWaterByte: number;
     };
 
 /** Supervisor→host capability advertisement, emitted once per boot. */
@@ -165,6 +180,17 @@ export function isSupervisorFlowControl(message: unknown): message is Supervisor
       Number.isFinite(candidate.ackSeq) &&
       typeof candidate.generation === "string" &&
       candidate.generation.length > 0
+    );
+  }
+  if (candidate.control === "execd-output-ack") {
+    return (
+      typeof candidate.executionGenerationId === "string" &&
+      candidate.executionGenerationId.length > 0 &&
+      typeof candidate.streamGenerationId === "string" &&
+      candidate.streamGenerationId.length > 0 &&
+      typeof candidate.committedHighWaterByte === "number" &&
+      Number.isSafeInteger(candidate.committedHighWaterByte) &&
+      candidate.committedHighWaterByte >= 0
     );
   }
   return (
@@ -293,6 +319,12 @@ export type SupervisorEvent =
   | { type: "thread-voice"; threadId: string; event: LiveVoiceEvent }
   | { type: "thread-scrollback-resync"; threadId: string }
   | {
+      type: "thread-stream-generation";
+      threadId: string;
+      generation: string;
+      fromCursor: number;
+    }
+  | {
       type: "thread-output";
       threadId: string;
       data: string;
@@ -301,6 +333,19 @@ export type SupervisorEvent =
       terminalInstanceId: string;
       /** Observed PTY width for this span. Omitted when unavailable. */
       terminalColumns?: number;
+      /**
+       * Executor-backed stream-commit position for durable write-back
+       * (additive; absent for non-executor terminals and older supervisors).
+       * Exact for this data chunk: persisting through it durable-covers the
+       * execution byte stream through highWaterByte.
+       */
+      streamCommit?: {
+        executionGenerationId: string;
+        streamGenerationId: string;
+        scopeKey: string;
+        rootId: string;
+        highWaterByte: number;
+      };
     }
   | {
       type: "thread-runtime-event";

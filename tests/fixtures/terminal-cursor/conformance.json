@@ -1,0 +1,253 @@
+{
+  "formatVersion": 1,
+  "decodeCases": [
+    {
+      "id": "ascii-and-empty",
+      "startCursor": 0,
+      "chunks": [
+        { "hex": "48", "units": [72], "toCursor": 1 },
+        { "hex": "656c6c6f", "units": [101, 108, 108, 111], "toCursor": 5 },
+        { "hex": "", "units": [], "toCursor": 5 },
+        { "hex": "0d0a", "units": [13, 10], "toCursor": 7 }
+      ],
+      "end": { "units": [], "toCursor": 7 }
+    },
+    {
+      "id": "bmp-combining-bom-and-nul",
+      "startCursor": 10,
+      "chunks": [
+        { "hex": "e4b8ad", "units": [20013], "toCursor": 11 },
+        { "hex": "65cc81", "units": [101, 769], "toCursor": 13 },
+        { "hex": "efbbbf00", "units": [65279, 0], "toCursor": 15 }
+      ],
+      "end": { "units": [], "toCursor": 15 }
+    },
+    {
+      "id": "emoji-modifier-and-zwj",
+      "startCursor": 0,
+      "chunks": [
+        { "hex": "41", "units": [65], "toCursor": 1 },
+        {
+          "hex": "f09f91a9f09f8fbde2808df09f92bb",
+          "units": [55357, 56425, 55356, 57341, 8205, 55357, 56507],
+          "toCursor": 8
+        },
+        { "hex": "42", "units": [66], "toCursor": 9 }
+      ],
+      "end": { "units": [], "toCursor": 9 }
+    },
+    {
+      "id": "split-astral-with-empty-chunk",
+      "startCursor": 3,
+      "chunks": [
+        { "hex": "f0", "units": [], "toCursor": 3 },
+        { "hex": "9f", "units": [], "toCursor": 3 },
+        { "hex": "", "units": [], "toCursor": 3 },
+        { "hex": "98", "units": [], "toCursor": 3 },
+        { "hex": "80", "units": [55357, 56832], "toCursor": 5 }
+      ],
+      "end": { "units": [], "toCursor": 5 }
+    },
+    {
+      "id": "split-bmp-and-bom",
+      "startCursor": 0,
+      "chunks": [
+        { "hex": "c3", "units": [], "toCursor": 0 },
+        { "hex": "a9", "units": [233], "toCursor": 1 },
+        { "hex": "e282", "units": [], "toCursor": 1 },
+        { "hex": "ac", "units": [8364], "toCursor": 2 },
+        { "hex": "efbb", "units": [], "toCursor": 2 },
+        { "hex": "bf", "units": [65279], "toCursor": 3 }
+      ],
+      "end": { "units": [], "toCursor": 3 }
+    },
+    {
+      "id": "invalid-overlong-surrogate-and-out-of-range",
+      "startCursor": 0,
+      "chunks": [
+        {
+          "hex": "61ff62c0afeda080",
+          "units": [97, 65533, 98, 65533, 65533, 65533, 65533, 65533],
+          "toCursor": 8
+        },
+        { "hex": "f4908080", "units": [65533, 65533, 65533, 65533], "toCursor": 12 }
+      ],
+      "end": { "units": [], "toCursor": 12 }
+    },
+    {
+      "id": "invalid-interrupted-carry",
+      "startCursor": 0,
+      "chunks": [
+        { "hex": "e282", "units": [], "toCursor": 0 },
+        { "hex": "41", "units": [65533, 65], "toCursor": 2 },
+        { "hex": "80", "units": [65533], "toCursor": 3 },
+        { "hex": "f09f", "units": [], "toCursor": 3 },
+        { "hex": "e2", "units": [65533], "toCursor": 4 },
+        { "hex": "82ac", "units": [8364], "toCursor": 5 }
+      ],
+      "end": { "units": [], "toCursor": 5 }
+    },
+    {
+      "id": "incomplete-sequence-at-end",
+      "startCursor": 9,
+      "chunks": [
+        { "hex": "f09f", "units": [], "toCursor": 9 },
+        { "hex": "", "units": [], "toCursor": 9 }
+      ],
+      "end": { "units": [65533], "toCursor": 10 }
+    },
+    {
+      "id": "utf8-surrogate-prefix-at-end",
+      "startCursor": 0,
+      "chunks": [{ "hex": "eda0", "units": [], "toCursor": 0 }],
+      "end": { "units": [65533, 65533], "toCursor": 2 }
+    },
+    {
+      "id": "utf8-surrogate-split",
+      "startCursor": 0,
+      "chunks": [
+        { "hex": "eda0", "units": [], "toCursor": 0 },
+        { "hex": "80", "units": [65533, 65533, 65533], "toCursor": 3 }
+      ],
+      "end": { "units": [], "toCursor": 3 }
+    }
+  ],
+  "stringCases": [
+    {
+      "id": "separately-emitted-surrogates-and-empty",
+      "startCursor": 7,
+      "maxLength": 2,
+      "steps": [
+        { "units": [65], "toCursor": 8 },
+        { "units": [55357], "toCursor": 9 },
+        { "units": [], "toCursor": 9 },
+        { "units": [56832], "toCursor": 10 },
+        { "units": [66], "toCursor": 11 }
+      ],
+      "tailUnits": [56832, 66],
+      "storageRows": [{ "chars": 4, "headUnits": [65, 55357], "tailUnits": [56832, 66] }]
+    },
+    {
+      "id": "lone-and-reversed-surrogates",
+      "startCursor": 0,
+      "maxLength": 5,
+      "steps": [
+        { "units": [56832, 88, 55357], "toCursor": 3 },
+        { "units": [89, 56320], "toCursor": 5 }
+      ],
+      "tailUnits": [56832, 88, 55357, 89, 56320],
+      "storageRows": [{ "chars": 5, "headUnits": [56832, 88], "tailUnits": [89, 56320] }]
+    },
+    {
+      "id": "surrogate-pair-across-storage-chunks",
+      "startCursor": 0,
+      "maxLength": 4,
+      "steps": [
+        { "units": [120], "repeat": 8191, "toCursor": 8191 },
+        { "units": [55357], "toCursor": 8192 },
+        { "units": [56832], "toCursor": 8193 },
+        { "units": [33], "toCursor": 8194 }
+      ],
+      "tailUnits": [120, 55357, 56832, 33],
+      "storageRows": [
+        { "chars": 8192, "headUnits": [120, 120], "tailUnits": [120, 55357] },
+        { "chars": 2, "headUnits": [56832, 33], "tailUnits": [56832, 33] }
+      ]
+    },
+    {
+      "id": "maximum-safe-cursor",
+      "startCursor": 9007199254740989,
+      "maxLength": 2,
+      "steps": [{ "units": [55357, 56832], "toCursor": 9007199254740991 }],
+      "tailUnits": [55357, 56832],
+      "storageRows": [{ "chars": 2, "headUnits": [55357, 56832], "tailUnits": [55357, 56832] }]
+    }
+  ],
+  "baselineCases": [
+    {
+      "id": "empty-window",
+      "fromCursor": 5,
+      "dataUnits": [],
+      "budgetBytes": 10,
+      "envelopeOverheadBytes": 0,
+      "chunks": [{ "fromCursor": 5, "toCursor": 5, "units": [] }]
+    },
+    {
+      "id": "pair-is-not-split-even-if-budget-too-small",
+      "fromCursor": 10,
+      "dataUnits": [65, 55357, 56832, 66],
+      "budgetBytes": 2,
+      "envelopeOverheadBytes": 0,
+      "chunks": [
+        { "fromCursor": 10, "toCursor": 11, "units": [65] },
+        { "fromCursor": 11, "toCursor": 13, "units": [55357, 56832] },
+        { "fromCursor": 13, "toCursor": 14, "units": [66] }
+      ]
+    },
+    {
+      "id": "lone-surrogates-and-json-escapes",
+      "fromCursor": 0,
+      "dataUnits": [55357, 0, 34, 92, 65, 56832],
+      "budgetBytes": 6,
+      "envelopeOverheadBytes": 0,
+      "chunks": [
+        { "fromCursor": 0, "toCursor": 1, "units": [55357] },
+        { "fromCursor": 1, "toCursor": 2, "units": [0] },
+        { "fromCursor": 2, "toCursor": 5, "units": [34, 92, 65] },
+        { "fromCursor": 5, "toCursor": 6, "units": [56832] }
+      ]
+    },
+    {
+      "id": "no-data-budget-falls-back-to-one-chunk",
+      "fromCursor": 2,
+      "dataUnits": [65, 55357, 56832],
+      "budgetBytes": 10,
+      "envelopeOverheadBytes": 10,
+      "chunks": [{ "fromCursor": 2, "toCursor": 5, "units": [65, 55357, 56832] }]
+    }
+  ],
+  "rangeCases": [
+    {
+      "id": "normal",
+      "dataUnits": [65, 55357, 56832],
+      "toCursor": 12,
+      "fromCursor": 9,
+      "valid": true,
+      "machineAccepts": true
+    },
+    {
+      "id": "empty",
+      "dataUnits": [],
+      "toCursor": 12,
+      "fromCursor": 12,
+      "valid": true,
+      "machineAccepts": false
+    },
+    {
+      "id": "end-undershoots-payload",
+      "dataUnits": [65, 66, 67],
+      "toCursor": 2,
+      "fromCursor": 0,
+      "valid": false,
+      "machineAccepts": false
+    }
+  ],
+  "batchCase": {
+    "events": [
+      { "generation": "a", "columns": 80, "units": [65], "toCursor": 1 },
+      { "generation": "a", "columns": 80, "units": [55357], "toCursor": 2 },
+      { "generation": "a", "columns": 100, "units": [56832], "toCursor": 3 },
+      { "generation": "a", "columns": 100, "units": [33], "toCursor": 4 },
+      { "generation": "b", "columns": 80, "units": [90], "toCursor": 1 }
+    ],
+    "ipcBatches": [
+      { "generation": "a", "columns": 80, "units": [65, 55357], "toCursor": 2 },
+      { "generation": "a", "columns": 100, "units": [56832, 33], "toCursor": 4 },
+      { "generation": "b", "columns": 80, "units": [90], "toCursor": 1 }
+    ],
+    "persistedBatches": [
+      { "units": [65, 55357, 56832, 33], "toCursor": 4 },
+      { "units": [90], "toCursor": 1 }
+    ]
+  }
+}

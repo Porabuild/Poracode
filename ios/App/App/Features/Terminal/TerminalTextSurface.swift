@@ -70,6 +70,7 @@ struct TerminalTextSurface: UIViewRepresentable {
   var transcriptFromCursor: Int64 = 0
   /// Accepted observed-width markers; empty keeps the widthless projection.
   var columnChanges: [TerminalCursorColumnChange] = []
+  var generationBoundaries: [TerminalCursorGenerationBoundary] = []
   let accessibilityLabel: String
   let font: UIFont
   /// Hardware-keyboard passthrough. When nil the surface stays a purely
@@ -111,6 +112,7 @@ struct TerminalTextSurface: UIViewRepresentable {
     guard context.coordinator.transcript != transcript
       || context.coordinator.transcriptFromCursor != transcriptFromCursor
       || context.coordinator.columnChanges != columnChanges
+      || context.coordinator.generationBoundaries != generationBoundaries
       || context.coordinator.font != font
       || context.coordinator.foreground != foreground || context.coordinator.background != background
     else { return }
@@ -119,7 +121,8 @@ struct TerminalTextSurface: UIViewRepresentable {
     let distanceFromBottom = view.contentSize.height - view.contentOffset.y - view.bounds.height
     let shouldFollowOutput = context.coordinator.transcript.isEmpty || distanceFromBottom < 72
     let rendered = TerminalANSIParser.render(
-      transcript, fromCursor: transcriptFromCursor, columnChanges: columnChanges
+      transcript, fromCursor: transcriptFromCursor, columnChanges: columnChanges,
+      generationBoundaries: generationBoundaries, generationBanner: TerminalStrings.resyncBanner
     )
     view.font = font
     view.attributedText = TerminalTextAttributes.attributed(rendered, font: font,
@@ -129,6 +132,7 @@ struct TerminalTextSurface: UIViewRepresentable {
     context.coordinator.transcript = transcript
     context.coordinator.transcriptFromCursor = transcriptFromCursor
     context.coordinator.columnChanges = columnChanges
+    context.coordinator.generationBoundaries = generationBoundaries
     context.coordinator.font = font
     context.coordinator.foreground = foreground
     context.coordinator.background = background
@@ -141,6 +145,7 @@ struct TerminalTextSurface: UIViewRepresentable {
     var transcript = ""
     var transcriptFromCursor: Int64 = 0
     var columnChanges: [TerminalCursorColumnChange] = []
+    var generationBoundaries: [TerminalCursorGenerationBoundary] = []
     var font: UIFont?
     var foreground: UIColor?
     var background: UIColor?

@@ -7,6 +7,9 @@ const state = vi.hoisted(() => ({
   dispose: vi.fn<() => Promise<void>>(),
   options: null as { onEvent(event: SupervisorEvent): void } | null,
 }));
+vi.mock("@/backend/executionCustody/ExecutionCustodyJournal", () => ({
+  ExecutionCustodyJournal: { open: () => ({ close: () => undefined }) },
+}));
 // This fixture mocks the application DB. Admission is an explicit unit dependency;
 // real SQLite/Core qualification lives in BackendHostCore.settingsAdmission.test.ts.
 vi.mock("@/host/db/preparedDatabaseWriteAdmission", async (importOriginal) => ({
@@ -30,6 +33,7 @@ vi.mock("@/host/db", () => ({
   getRuntimePersistenceShutdownReport: vi.fn<() => null>(() => null),
   setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
   dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
   dbClearThreadTerminalScrollback: vi.fn<() => void>(),
   dbAppendUsageEvents: vi.fn<() => void>(),
   dbGetProjects: vi.fn<() => { id: string }[]>(() => []),

@@ -10,7 +10,7 @@
   "schemaRoots": 645,
   "semanticValidators": 31,
   "stateMachines": 5,
-  "structuralTypes": 1682,
+  "structuralTypes": 1683,
   "swiftFiles": 182,
   "voidProcedureResults": 67,
   "webSocketClientVariants": 12,
@@ -18,7 +18,7 @@
  },
  "doNotEdit": "GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.",
  "formatVersion": 5,
- "generatorVersion": 8,
+ "generatorVersion": 9,
  "languages": {
   "kotlin": {
    "files": [
@@ -38,7 +38,7 @@
      "bytes": 83925,
      "lines": 385,
      "path": "kotlin/Metadata_92092375.kt",
-     "sha256": "sha256:865a024a51e87f73a7d6c3f46b25527f01123d0f748345ac2b7dd2f966829cdc"
+     "sha256": "sha256:027f144b0e61814f3e44b0e03915dbfaf8d5837e89196a72222a20c52c517258"
     },
     {
      "bytes": 10138,
@@ -62,7 +62,7 @@
      "bytes": 45151,
      "lines": 439,
      "path": "kotlin/Models_0794a5ce.kt",
-     "sha256": "sha256:6484d4fbeb943e70d1d2250f08e28ae4f72de23fb722f7555f80c918a9669b4e"
+     "sha256": "sha256:36e27a889398e8925bf089f672a6890fd312c4c34a1889bd87d6e5c19c7aa93c"
     },
     {
      "bytes": 20176,
@@ -173,6 +173,12 @@
      "sha256": "sha256:ce150ad2ecc9756870060a57afb9ca81a994cce8449228bc97e6f2d1c33ec454"
     },
     {
+     "bytes": 14848,
+     "lines": 252,
+     "path": "kotlin/Models_3150e2a3.kt",
+     "sha256": "sha256:cec00947c49f2c852f8b3763c67798c8f9fc04330b6ca678408521d1bdb53cec"
+    },
+    {
      "bytes": 34755,
      "lines": 415,
      "path": "kotlin/Models_31f76e58.kt",
@@ -242,7 +248,7 @@
      "bytes": 9503,
      "lines": 84,
      "path": "kotlin/Models_517d0d37.kt",
-     "sha256": "sha256:7e103233444affc42223ae79c42c77adc2fd02675d82c4e539cee6a2a2b6a579"
+     "sha256": "sha256:a7f42706e2830d11a69151f924c57913e6f4078b3f7bfbe73d9a9529cc7b42c4"
     },
     {
      "bytes": 25327,
@@ -293,10 +299,10 @@
      "sha256": "sha256:fa32485b9d473bbbc895db649bda1e42faa9bc97353e1666e9be4cbe79568682"
     },
     {
-     "bytes": 9993,
-     "lines": 148,
+     "bytes": 11256,
+     "lines": 165,
      "path": "kotlin/Models_6cee3a88.kt",
-     "sha256": "sha256:5eb25691e96d6376c305763f32ed138047d6d82e4948843d1ea532cc255c763e"
+     "sha256": "sha256:c4ccd24781ad24b83c37aab94fd824f90d4ba192ec44dde23dcf9fca56c1bbee"
     },
     {
      "bytes": 18587,
@@ -345,12 +351,6 @@
      "lines": 346,
      "path": "kotlin/Models_803696ef.kt",
      "sha256": "sha256:4805d39ad63d9893b333ad0790300b643a34ada801819dd687667a4b4dc4e652"
-    },
-    {
-     "bytes": 20527,
-     "lines": 327,
-     "path": "kotlin/Models_857f8737.kt",
-     "sha256": "sha256:de7ecd6afeea240fd8351fd091b213cae8db07e24a2b2fda217e1397155797e3"
     },
     {
      "bytes": 14288,
@@ -458,7 +458,7 @@
      "bytes": 27845,
      "lines": 305,
      "path": "kotlin/Models_b0a68c1d.kt",
-     "sha256": "sha256:b28363f714f0e9df292bfb3cd0e2688fed3543e8dc78f551cf6114849550b913"
+     "sha256": "sha256:a642961676f17cd3e365d6d1a39280e7d6889175eb55c11fe1c6271c644bd241"
     },
     {
      "bytes": 15202,
@@ -503,10 +503,10 @@
      "sha256": "sha256:9293f8593ac645ed9225598e5099db7cd406844b5c0eabd8086d344932c59f33"
     },
     {
-     "bytes": 29369,
-     "lines": 364,
+     "bytes": 35902,
+     "lines": 443,
      "path": "kotlin/Models_cf7b120f.kt",
-     "sha256": "sha256:f4d23e0410c90daae0e43e63ddc5700b255a09805381a20320d814df0009da29"
+     "sha256": "sha256:7eb45e89607aae38ff14f6f4e47c6ca3a64bf7293a59060a947af8e499c6bee7"
     },
     {
      "bytes": 15957,
@@ -680,13 +680,13 @@
      "bytes": 41057,
      "lines": 450,
      "path": "kotlin/RootCodecs_488f05fc_2.kt",
-     "sha256": "sha256:5b236556b00a7239d92ccc27c32baa49028b83f798ba36c967b6ab316e6e4e82"
+     "sha256": "sha256:be25d699371d141b3043e994d33426f22ca1ca179f20c5877280a8d251d984a9"
     },
     {
      "bytes": 42127,
      "lines": 450,
      "path": "kotlin/RootCodecs_488f05fc_3.kt",
-     "sha256": "sha256:b952e82751c176738c4af8cdf83037a219890a343db30333a2f6ea753f843b34"
+     "sha256": "sha256:9b18c3d16e8626f8cf50f3faa39529f07145e7bc882ec0c135cc0a9830dda739"
     },
     {
      "bytes": 40653,
@@ -698,7 +698,7 @@
      "bytes": 14912,
      "lines": 165,
      "path": "kotlin/RootCodecs_488f05fc_5.kt",
-     "sha256": "sha256:ac7107b7a8da4ddf437f0a341f5f73f0c29b6ef43d90f307579a33119ebe080e"
+     "sha256": "sha256:da05ec01652fc60728691e5ce23846d61dcbc5149c12e1d36f3e5d25cc9372ab"
     },
     {
      "bytes": 41693,
@@ -707,10 +707,10 @@
      "sha256": "sha256:18200aaff2c5129bf924eb490a8a462b65dc386899904a193d3c85e5ec14dd0f"
     },
     {
-     "bytes": 21269,
-     "lines": 447,
+     "bytes": 22130,
+     "lines": 424,
      "path": "kotlin/TerminalCursorMachine.kt",
-     "sha256": "sha256:7a4d1fda96754411aaebc116403f4b3346eabb00d3c1aed35d26872ccaa65bc4"
+     "sha256": "sha256:fbecfad189978f8b344d21f31af8cefa0b84c01998988232c207fcb290db8b3e"
     },
     {
      "bytes": 9790,
@@ -725,40 +725,40 @@
      "sha256": "sha256:44dd715b9c61cf4bd9bda8b91cd17a28f0efb82abb551cc7df7034819549983a"
     },
     {
+     "bytes": 9957,
+     "lines": 130,
+     "path": "kotlin/Validation_08c799d1.kt",
+     "sha256": "sha256:e53445b10d4a45bf011cb15b7abc1484e08522432d2a586ea680ee5ae92eb62d"
+    },
+    {
      "bytes": 23748,
      "lines": 250,
      "path": "kotlin/Validation_116e0cd8.kt",
      "sha256": "sha256:a8e4af0bea8c94437cb6213150d825a26ed2351fe63453bb2fee79b006261ed4"
     },
     {
-     "bytes": 13648,
-     "lines": 158,
+     "bytes": 13866,
+     "lines": 162,
      "path": "kotlin/Validation_174861be.kt",
-     "sha256": "sha256:01386dda4064fa1dac4495bfaa4e3b048bfd319ca129b0b183e3e3f441ef94aa"
+     "sha256": "sha256:1e95bcffab411b26ae1f0887432a819e730da58d8d7628fbaa21f1971e406daa"
     },
     {
-     "bytes": 9075,
-     "lines": 98,
+     "bytes": 8557,
+     "lines": 94,
      "path": "kotlin/Validation_18ed766f.kt",
-     "sha256": "sha256:b7132805a2ae52c43111ba87e9ca40fc4f9aee5de639f209d36011ba3fd28d64"
+     "sha256": "sha256:b856cda04dbbd5e49ddbf316bb9144b7fb4752de81cfbefe5c6ef7d852548acf"
     },
     {
-     "bytes": 38216,
+     "bytes": 38383,
      "lines": 450,
      "path": "kotlin/Validation_24497a8c.kt",
-     "sha256": "sha256:df5badfe7eaf776b064d09cec5bdd00d8fc574277de7342642456c0b602dc14a"
+     "sha256": "sha256:e12d1678335f7590126f8d9b41290334b29248efb5e1d213d7e3b1a2e9184cbe"
     },
     {
      "bytes": 14921,
      "lines": 166,
      "path": "kotlin/Validation_2589eab2.kt",
      "sha256": "sha256:e3c8b49dfe55f59e9c7aec35ab3786ed1c783aa874dbbd18f0b5128246330afc"
-    },
-    {
-     "bytes": 36760,
-     "lines": 450,
-     "path": "kotlin/Validation_2cfc768d.kt",
-     "sha256": "sha256:fd60dc6b9628ec6bad3b5a0f7baf8951668daaacbe3fda6828eb18d1335d22b6"
     },
     {
      "bytes": 6523,
@@ -773,10 +773,16 @@
      "sha256": "sha256:7fad51e3afea23d566253e31151c87706d4fce42f081e6b1d5afc88f63c0f0f5"
     },
     {
-     "bytes": 7586,
-     "lines": 106,
+     "bytes": 37142,
+     "lines": 450,
+     "path": "kotlin/Validation_3e781e04.kt",
+     "sha256": "sha256:551d9c1ab4b3e53d459cc34495be8bcd4c3a681d1733594302d8372bbdd1a6fc"
+    },
+    {
+     "bytes": 7368,
+     "lines": 102,
      "path": "kotlin/Validation_4379c3f1.kt",
-     "sha256": "sha256:3b0bd9326602748e399fa9f920879afee503e0d47596404559b0bfb5a7c0bf07"
+     "sha256": "sha256:39c2f3bfb190e7444f18cb848fde29082600a81184d6860a87d68ce09f5005cf"
     },
     {
      "bytes": 14424,
@@ -785,22 +791,22 @@
      "sha256": "sha256:b3b0fb3d63740e78d44fd989ca24f38c8e2de3ead2f4b532af0186d99a8f870e"
     },
     {
-     "bytes": 34808,
+     "bytes": 34888,
      "lines": 450,
      "path": "kotlin/Validation_56383555.kt",
-     "sha256": "sha256:e5115ade216bd7c4c489d1e156c209ca64a120c29eb5a381d6d53a2233a95c01"
+     "sha256": "sha256:8aaa845f0e21768d2c393b37754d60174296454be61b1379c8b05a63803b2281"
     },
     {
-     "bytes": 12301,
-     "lines": 162,
-     "path": "kotlin/Validation_5bc94a95.kt",
-     "sha256": "sha256:ec09e13c5d4ba8194392bc2be7ed971cbca45a5928f71f6e042c06fc1824e882"
+     "bytes": 13388,
+     "lines": 178,
+     "path": "kotlin/Validation_5dcafc33.kt",
+     "sha256": "sha256:a765eba7f1dd9a757e9970ed963961898e7ec902e837338e9b1e9e1a72282887"
     },
     {
-     "bytes": 13255,
+     "bytes": 13102,
      "lines": 174,
      "path": "kotlin/Validation_63bea13d.kt",
-     "sha256": "sha256:6bb6381b39f088eac20d005bf584035f0e38c903bdbe300bc185c06201975714"
+     "sha256": "sha256:0381fe205cc1a64f247127e329070516514af1177fe90030e80e16a3824a5c04"
     },
     {
      "bytes": 22917,
@@ -815,10 +821,10 @@
      "sha256": "sha256:0a73a3ac21602e2b7f6831bd2fa58e4de3d5521ff3cbcd6c496eb5ff6ece6c4c"
     },
     {
-     "bytes": 10934,
-     "lines": 134,
+     "bytes": 11120,
+     "lines": 138,
      "path": "kotlin/Validation_777a419e.kt",
-     "sha256": "sha256:c992074b2309238456a7d2a08a229c3fdf8566b7f48845893ed62a88bbe87e14"
+     "sha256": "sha256:fb9c8a8cf5a4b1b0a8738db7931d1efc474cdd01ef5f96fa730945af5551cfd9"
     },
     {
      "bytes": 12129,
@@ -827,28 +833,22 @@
      "sha256": "sha256:b47c4dee9827e9ba9bc18bf396efcf4b5f9c98db5941f553a7d2c7afee250b15"
     },
     {
-     "bytes": 34161,
+     "bytes": 34857,
      "lines": 450,
      "path": "kotlin/Validation_8126b527.kt",
-     "sha256": "sha256:18248ae08b9647e679eaf2cedb594357a55c64b3b460210bc3e435d220db25cf"
+     "sha256": "sha256:5c3264984229ac99d04b5354dfd43b21dd50d81a5d09befb441e195b0bd531ac"
     },
     {
-     "bytes": 8897,
-     "lines": 134,
+     "bytes": 9589,
+     "lines": 138,
      "path": "kotlin/Validation_898b985a.kt",
-     "sha256": "sha256:f0a38de91ab6ba030a7434f24afb5a45661fd9398f3ed78b86e5f0491899d4e8"
+     "sha256": "sha256:3c0517fbf0e0551b84d438bf5db58afd7a920bc5fd9fc51747ed5075d87fba6f"
     },
     {
-     "bytes": 25607,
-     "lines": 326,
-     "path": "kotlin/Validation_8acd2283.kt",
-     "sha256": "sha256:f45d48ad87eea62cd833c97c9983fcccc1d1aa199c3e23644b398a42a3db94c0"
-    },
-    {
-     "bytes": 15272,
-     "lines": 226,
+     "bytes": 14542,
+     "lines": 222,
      "path": "kotlin/Validation_92bb5ddc.kt",
-     "sha256": "sha256:52296d672912ced3edfbcb3c377283d55d6b8622ade1446d955bbb57167280fd"
+     "sha256": "sha256:86413134e5c0919eb2bd48b4dd4f634319e31e7e386b1a9c2ccb26fb656e306a"
     },
     {
      "bytes": 6748,
@@ -857,10 +857,10 @@
      "sha256": "sha256:c46998a5e4860ba7c588fb69b0831d5dd5fed2950b502d489c37706f08fac40a"
     },
     {
-     "bytes": 17816,
-     "lines": 202,
+     "bytes": 18172,
+     "lines": 206,
      "path": "kotlin/Validation_9c943d42.kt",
-     "sha256": "sha256:edf069f1ab7c8d9c8bf92ba7b3beaf3a275fed512258212421fa347b505dbbfc"
+     "sha256": "sha256:18661fbe08f824e5d4a8a2d97688f8a88c7d4a92899b6ad7f7b4d608f4cfd8d1"
     },
     {
      "bytes": 6055,
@@ -869,28 +869,22 @@
      "sha256": "sha256:0be3019dd2b9a7f53c07258dfb0a99a62adcb18b9bae5ea8a25599139591914b"
     },
     {
-     "bytes": 30019,
-     "lines": 386,
+     "bytes": 30366,
+     "lines": 390,
      "path": "kotlin/Validation_b4b6db70.kt",
-     "sha256": "sha256:42c471c189fea27f60fd972ebd18eb043f5173cbdabaef8bda4ba360ae6797e6"
+     "sha256": "sha256:d4808b377bfd0c80ab1f15f564ae3ecbca02b456fcdc0909c3fd68bc99ab8d7a"
     },
     {
-     "bytes": 34284,
+     "bytes": 33947,
      "lines": 450,
      "path": "kotlin/Validation_bc387e4a.kt",
-     "sha256": "sha256:b351f4aaae1dc8e8cf1efa60a6647a2b75d8e6d78ec8c597b4d62501a683af0c"
+     "sha256": "sha256:91448f956b52b190eb0c67e1e697ce2776577f0ad1215d9720df1ad7adaed16d"
     },
     {
-     "bytes": 9777,
-     "lines": 126,
-     "path": "kotlin/Validation_bf42b1be.kt",
-     "sha256": "sha256:afa15276dbbc4883794d988e9d89e43adff394a54f3fe84a58a5aaef72f3b62a"
-    },
-    {
-     "bytes": 16368,
-     "lines": 222,
+     "bytes": 16021,
+     "lines": 218,
      "path": "kotlin/Validation_c7e22364.kt",
-     "sha256": "sha256:b57432953c31e65122706b6487f7bbd3e514fe004294a130b2b79136e73e224c"
+     "sha256": "sha256:632d59fa83e9d5a82908e18a94be6f1790fc052994d3fed6482395d478b33012"
     },
     {
      "bytes": 10221,
@@ -911,10 +905,22 @@
      "sha256": "sha256:31cbaa9983c7a84134868e194786eb7f5a7e3088fd1884f1ea2850af42e059d6"
     },
     {
-     "bytes": 36271,
+     "bytes": 36231,
      "lines": 450,
      "path": "kotlin/Validation_dc817da7.kt",
-     "sha256": "sha256:4d86c3b63141aae1e73ec1019d01c0e5ceeceaaec839e849f82f2b3ef4c6ae40"
+     "sha256": "sha256:850a256d09619c0ba1d6b20f9f9b002644f2d4138cad5101903caf39d7fceccc"
+    },
+    {
+     "bytes": 24628,
+     "lines": 318,
+     "path": "kotlin/Validation_e1b5eb4e.kt",
+     "sha256": "sha256:fc8160938929654c86c24830225bef845d0e98ceaa00a5e7d061c8b072c73ab1"
+    },
+    {
+     "bytes": 17930,
+     "lines": 222,
+     "path": "kotlin/Validation_eb4b2685.kt",
+     "sha256": "sha256:617e591c58b0851f4492a78dd1bfcf90191dca3d90cf795fb5084a1dd57ed1f1"
     },
     {
      "bytes": 14621,
@@ -927,17 +933,11 @@
      "lines": 230,
      "path": "kotlin/Validation_f329b988.kt",
      "sha256": "sha256:51d8941d72d0189f60d3969d4b99d72f89d10f62107eda2f72280479130ed754"
-    },
-    {
-     "bytes": 18108,
-     "lines": 226,
-     "path": "kotlin/Validation_f5a03d4f.kt",
-     "sha256": "sha256:6e843c198d3b62f3340f386b7a85c0b05be45bea70948799bf8162bbe72f8cd0"
     }
    ],
    "languageVersion": "2.4",
-   "lines": 36631,
-   "treeHash": "sha256:1428853bbebb1f76f094b3edfe968c4bf86817325b7c43b944106253ed5dd819"
+   "lines": 36641,
+   "treeHash": "sha256:2433fe26bcd0bc5eab1cd23fd4a48493a3c1500c270fae958b9f9230c032b858"
   },
   "swift": {
    "files": [
@@ -957,7 +957,7 @@
      "bytes": 101082,
      "lines": 380,
      "path": "swift/Metadata_92092375.swift",
-     "sha256": "sha256:6497210db683b0aad53f473da5d8197faacf2634aa93f2bc35dd3ef899c10a53"
+     "sha256": "sha256:7401b1398fc801d94e9cff25a1e8fe806373c2b11d9c45fd4a53adc2eb8ba016"
     },
     {
      "bytes": 27791,
@@ -1083,7 +1083,7 @@
      "bytes": 41294,
      "lines": 437,
      "path": "swift/Models_25633b17.swift",
-     "sha256": "sha256:ac86bcc6bca071bb5453337c10ee311c766e57c83bf106c0666fa793f97f22d2"
+     "sha256": "sha256:061f647291240e651b1a83d4e007e6462801eba5cbf237f1be87821f4449c683"
     },
     {
      "bytes": 15218,
@@ -1155,7 +1155,7 @@
      "bytes": 26546,
      "lines": 273,
      "path": "swift/Models_43d5220e.swift",
-     "sha256": "sha256:926b07445064eb28b525ba7031995c98358fe6363b64551b8041125c214e491a"
+     "sha256": "sha256:ad32014fa43a71be5db3cfc8082c459891f996eb7651edc9b9a7f4d99888fd2b"
     },
     {
      "bytes": 8517,
@@ -1206,6 +1206,12 @@
      "sha256": "sha256:6a848d76836f2f72b6fef1efdaee03fb143795bdf948826207d461fc9e942e77"
     },
     {
+     "bytes": 31691,
+     "lines": 404,
+     "path": "swift/Models_4cde6e6c.swift",
+     "sha256": "sha256:9a3d11ebee1007cc63112e78469bdf65e9d2157da398d6d78345af037c7388f8"
+    },
+    {
      "bytes": 8660,
      "lines": 118,
      "path": "swift/Models_4d876240.swift",
@@ -1221,7 +1227,7 @@
      "bytes": 7700,
      "lines": 109,
      "path": "swift/Models_517d0d37.swift",
-     "sha256": "sha256:3471958d9a16b34602294ab32d7f2129cbe3446b735884e1b1c919ef9bcd3ee5"
+     "sha256": "sha256:6295906fd9246363e7ab3f2b7daaae76a6f5e48620ee260d182f0b5ca48aadf9"
     },
     {
      "bytes": 21759,
@@ -1296,10 +1302,10 @@
      "sha256": "sha256:62896aed9799b0b1402d663f767c515df8501777a108ea8455a1562865332d49"
     },
     {
-     "bytes": 18686,
-     "lines": 225,
+     "bytes": 20513,
+     "lines": 246,
      "path": "swift/Models_6cee3a88.swift",
-     "sha256": "sha256:36290908629555d452a077db886f4decc4f70dbcb9149a35939980fbb172dea4"
+     "sha256": "sha256:7601ccb5e20ee840e4ae01f47ac436cb9251df2fe4b39e44be4ad7675b9b24b9"
     },
     {
      "bytes": 19660,
@@ -1360,12 +1366,6 @@
      "lines": 364,
      "path": "swift/Models_803696ef.swift",
      "sha256": "sha256:b63151222167c3d27dacfe1af1ee31b84cfd031ab9481016134d7991be7022b3"
-    },
-    {
-     "bytes": 32811,
-     "lines": 423,
-     "path": "swift/Models_857f8737.swift",
-     "sha256": "sha256:11ff52fc17fdbaff3a8361b141d965e064c39f8b09282f8584ee4b7540573788"
     },
     {
      "bytes": 14696,
@@ -1560,10 +1560,10 @@
      "sha256": "sha256:92060394ba8010c585266bb07623c93c79fe9950d92bb4917a78e6c198ef3655"
     },
     {
-     "bytes": 31528,
-     "lines": 425,
+     "bytes": 33714,
+     "lines": 450,
      "path": "swift/Models_cf7b120f.swift",
-     "sha256": "sha256:ecde6872b65a1456e74686582d614e6ff62037b09737260f8967721f47c9586c"
+     "sha256": "sha256:5bda673db135306f991e2f74342e9653bfe734a0d2d4185bcfeca9e04eadd149"
     },
     {
      "bytes": 17681,
@@ -1761,13 +1761,13 @@
      "bytes": 10324,
      "lines": 165,
      "path": "swift/RootCodecs_67a79496.swift",
-     "sha256": "sha256:3413577de9be9d80c981b58b01c89b8968d0845d2a6e62a33d9d817e7e6fcc1d"
+     "sha256": "sha256:72d994286b82e98383a2c6d955fd8e78f5ee14038352f441cf3d25c45e216cf9"
     },
     {
      "bytes": 25487,
      "lines": 401,
      "path": "swift/RootCodecs_7a7fec75.swift",
-     "sha256": "sha256:66b99c58025d449dbdb37467993e2399753fe46e7f5408b09eca5f1a1ad80b49"
+     "sha256": "sha256:a21db2628a6ff572972af8213e6c3ca9fa6995e61a0cb4209e79bb9b954bd8d8"
     },
     {
      "bytes": 28786,
@@ -1779,7 +1779,7 @@
      "bytes": 28673,
      "lines": 449,
      "path": "swift/RootCodecs_ae0c7a00.swift",
-     "sha256": "sha256:476e73ed6f187ffc0f8dbd8058087903a6735813848990e06552fc1b1b2676aa"
+     "sha256": "sha256:33acd210560b7ebc5a93ded978e1768beab9833ca8c894fa591c19fba6d84b54"
     },
     {
      "bytes": 4797,
@@ -1806,10 +1806,10 @@
      "sha256": "sha256:d9dec5b4047b10cc6343271e5b127c5b443b33da77b7d7952f03cb35518c950a"
     },
     {
-     "bytes": 20456,
-     "lines": 449,
+     "bytes": 21653,
+     "lines": 427,
      "path": "swift/TerminalCursorMachine.swift",
-     "sha256": "sha256:ce52a4fe948e23a7322f8cb614366f8949b49a4ce01b30723707dd4777522f6e"
+     "sha256": "sha256:11074e0cad796271920be1d713d9da475a5df2a0f4a4578169ceb7457f0495b6"
     },
     {
      "bytes": 9256,
@@ -1824,34 +1824,34 @@
      "sha256": "sha256:46d3dc3f56284a5cb1ca5463570b6678198953a56c158712ca698800c52f7ef0"
     },
     {
-     "bytes": 9360,
-     "lines": 117,
-     "path": "swift/Validation_0fc94b61.swift",
-     "sha256": "sha256:2ae04b79888c4d68524a7912b5f116839332e4e110e338a04212d5a3b8c990cf"
-    },
-    {
-     "bytes": 13951,
-     "lines": 153,
+     "bytes": 14171,
+     "lines": 157,
      "path": "swift/Validation_174861be.swift",
-     "sha256": "sha256:679a275b9ad0281b7ec2223426b9a447b45d14eabde9813984cc9e8fd0088ad7"
+     "sha256": "sha256:042c9dabea119aebc9bdafa954a391193961089b5567079b28e4789f980ff1c2"
     },
     {
-     "bytes": 9422,
-     "lines": 93,
+     "bytes": 8734,
+     "lines": 89,
      "path": "swift/Validation_18ed766f.swift",
-     "sha256": "sha256:6e3a94497de65c3302f8640c342967c940aabaf3c4047500c39eba97d23a831d"
+     "sha256": "sha256:72502f1c1068d3d3a65750226c88faa3f0d3fe0c5657caf6bc29e3470176d539"
     },
     {
-     "bytes": 39604,
+     "bytes": 39694,
      "lines": 449,
      "path": "swift/Validation_24497a8c.swift",
-     "sha256": "sha256:0d1d39d8953a3402fdbaa2d37fa63f4008b58ff0b1c79251369290ce66497a98"
+     "sha256": "sha256:7da42285f0bb959a9564de4065e1798b823dbe570a91325837d47bb08d4d1fa2"
     },
     {
      "bytes": 15048,
      "lines": 161,
      "path": "swift/Validation_2589eab2.swift",
      "sha256": "sha256:6083d950c07dc12986ae82fb8f0fa70ab065753514f3bfcbbb0f49f0a72c20a2"
+    },
+    {
+     "bytes": 24017,
+     "lines": 309,
+     "path": "swift/Validation_2b690e09.swift",
+     "sha256": "sha256:9c79f7c4af8fe07c3e06f74e9622fd635c496aa1a5802b65f9acfc6b32aaf029"
     },
     {
      "bytes": 6356,
@@ -1866,10 +1866,10 @@
      "sha256": "sha256:118e60f5c1fc16c9460b2a1a44beaa50188fb59b10413d6d26fd70402027f0e7"
     },
     {
-     "bytes": 7351,
-     "lines": 101,
+     "bytes": 7131,
+     "lines": 97,
      "path": "swift/Validation_4379c3f1.swift",
-     "sha256": "sha256:6771a13716c926f97294df4d4be6904709d004fe41518f550cdbe6ea6b640958"
+     "sha256": "sha256:f253f2a5d84b74d0a1ea405ec836cc602b211310c135a39426f4600b39371957"
     },
     {
      "bytes": 14433,
@@ -1878,22 +1878,22 @@
      "sha256": "sha256:1f655eddb1320da26130b1bd05cb9bd53b70b7766f3c22cf6a82d5c3da031645"
     },
     {
-     "bytes": 35074,
+     "bytes": 35159,
      "lines": 449,
      "path": "swift/Validation_56383555.swift",
-     "sha256": "sha256:a1193b1c0c11af74f2741c1c1ef92a484fadf08a8f7619e6f81d4cddf244f420"
+     "sha256": "sha256:83c4c182096536cc5b795ba93803f35d686bd4a7d65db1c1780c9fd37f8004ae"
     },
     {
-     "bytes": 11789,
-     "lines": 149,
-     "path": "swift/Validation_5ccebef7.swift",
-     "sha256": "sha256:d0bb59ca5c27d9dd2be0eddb8d3cd0bcdec44909c4f26c3f93a371c4aee86e26"
-    },
-    {
-     "bytes": 13155,
+     "bytes": 12986,
      "lines": 169,
      "path": "swift/Validation_63bea13d.swift",
-     "sha256": "sha256:d6a1033dfb9d2a1967864af6edcb837989a89de107f24d89ae450b1ddc2783bc"
+     "sha256": "sha256:ea0078c4bfa962ac62209eed9aba1a23166613d21d668237fb2be972a718de79"
+    },
+    {
+     "bytes": 17823,
+     "lines": 213,
+     "path": "swift/Validation_6463c1cf.swift",
+     "sha256": "sha256:0938c9f4ddafc62fb284960ebbfd4e2fbe49b0f329d9121697b0efc747db3493"
     },
     {
      "bytes": 22533,
@@ -1908,10 +1908,16 @@
      "sha256": "sha256:05625c0b3d11d57153f29af3d71105489c19ce94f55ad2734ab77299c8800671"
     },
     {
-     "bytes": 10942,
-     "lines": 129,
+     "bytes": 12736,
+     "lines": 165,
+     "path": "swift/Validation_7276c34b.swift",
+     "sha256": "sha256:44168001137a5a5f5c867e6f8fbacffd228796c1eb65459f3ce6aaacdbf3debf"
+    },
+    {
+     "bytes": 11091,
+     "lines": 133,
      "path": "swift/Validation_777a419e.swift",
-     "sha256": "sha256:7c80d7958af16f14f60ad793a008441725a99f2d2688700a5b71222d919ba590"
+     "sha256": "sha256:2424c1623cce59cf8e14136eb5adbe99349a0d75800964acaa7a67fb4d864201"
     },
     {
      "bytes": 12047,
@@ -1920,28 +1926,22 @@
      "sha256": "sha256:c41a0f00f76d52d6dac6d5ac3cfd9983326c72e6f8a4c7672db2a6fb5df7cc2c"
     },
     {
-     "bytes": 34256,
+     "bytes": 34825,
      "lines": 449,
      "path": "swift/Validation_8126b527.swift",
-     "sha256": "sha256:8c449b2864c6965864896f09097df23256be6eb5bdcd95cbfedc9c8b082cb18e"
+     "sha256": "sha256:3e1aded417be776f456e831c137b95cd97c59c3af3db930edfde169a599134e7"
     },
     {
-     "bytes": 8344,
-     "lines": 129,
+     "bytes": 9129,
+     "lines": 133,
      "path": "swift/Validation_898b985a.swift",
-     "sha256": "sha256:75d747024691ce90d3d03abb649cae9f1a269b97124ee6b83a636ba4e79c3ace"
+     "sha256": "sha256:605ceea1ca6f43f2245d58cf67498ef4abf8ceb9b8d7ad047ab60854d2651cc5"
     },
     {
-     "bytes": 14676,
-     "lines": 221,
+     "bytes": 13872,
+     "lines": 217,
      "path": "swift/Validation_92bb5ddc.swift",
-     "sha256": "sha256:23502dcb54f0056f034a0d301481588628bb22776fc3422315d313cf09cad7c2"
-    },
-    {
-     "bytes": 36877,
-     "lines": 449,
-     "path": "swift/Validation_9582ad1b.swift",
-     "sha256": "sha256:301da52dd03cfebfb3c453347cc39c24cab458081e53d1cae7f0e1ac4fd52e75"
+     "sha256": "sha256:96d766845a240304b2e1d431552560f9eff5c19c0e82987f2087e5ecf2167cb9"
     },
     {
      "bytes": 6715,
@@ -1950,10 +1950,10 @@
      "sha256": "sha256:6446f043879a1b1aea2a18a04f06edeb94d7819f3e5ed1491e3fd1fc9c4ea2b3"
     },
     {
-     "bytes": 18477,
-     "lines": 197,
+     "bytes": 18842,
+     "lines": 201,
      "path": "swift/Validation_9c943d42.swift",
-     "sha256": "sha256:7eb0fd0e19363754903475c76689d7173a38423e076935150e4be1103d7b24c3"
+     "sha256": "sha256:cf9d23db50095f659ac54f56b5840b3c0070369c5f2a5ca448bd64715b507f35"
     },
     {
      "bytes": 5898,
@@ -1962,22 +1962,28 @@
      "sha256": "sha256:faa38a488f872f609e99ba3c6a7e55e112de46b5642a6272292dab33745c4ba7"
     },
     {
-     "bytes": 25028,
-     "lines": 317,
-     "path": "swift/Validation_ab577114.swift",
-     "sha256": "sha256:0ba198bf3888c763d3fabaeb4fc15c5492f9e542925312b0e0780d2d9226f512"
+     "bytes": 37842,
+     "lines": 449,
+     "path": "swift/Validation_aed40283.swift",
+     "sha256": "sha256:59022f81efa1d681c0bdd30446bf688bc3b47164ce090f343e5643c9dd38551a"
     },
     {
-     "bytes": 29943,
-     "lines": 381,
+     "bytes": 30299,
+     "lines": 385,
      "path": "swift/Validation_b4b6db70.swift",
-     "sha256": "sha256:4596eb2b24dd5caec83f1693f92001d8b7284ccc31845f9c69e38a07de18e150"
+     "sha256": "sha256:09b4726e98892aa2049845fd71b3dc8ebb8f700b891ec02c989fc8a9e6372820"
     },
     {
-     "bytes": 34227,
+     "bytes": 33806,
      "lines": 449,
      "path": "swift/Validation_bc387e4a.swift",
-     "sha256": "sha256:7e88685b34456f816b641a3daee0f95b720d92888cff3a30018ef4b583c55a69"
+     "sha256": "sha256:67124dc7449a335ded1f5c28c4c7ae2b03df984fbe3234a6c40b0ed38f5dd390"
+    },
+    {
+     "bytes": 9626,
+     "lines": 121,
+     "path": "swift/Validation_bf42b1be.swift",
+     "sha256": "sha256:7b08f9e1e83834803a95ff24b025a570ebe4ce1a8195b9a306b10b58f1d736b3"
     },
     {
      "bytes": 24425,
@@ -1986,10 +1992,10 @@
      "sha256": "sha256:5a55ddb99d091a054482d5ae4d804d6298c0e04169bf305ebb22eb1769d9a9c1"
     },
     {
-     "bytes": 16247,
-     "lines": 217,
+     "bytes": 15891,
+     "lines": 213,
      "path": "swift/Validation_c7e22364.swift",
-     "sha256": "sha256:dfe7bead8aacd4459dac905809b58df2415feeb42d0d2fb9fc0d479f04595b0d"
+     "sha256": "sha256:c7001285b816642c88d96838f419b34398ec143c8128acfa18e2ab0c344fff14"
     },
     {
      "bytes": 9957,
@@ -2010,16 +2016,10 @@
      "sha256": "sha256:fa87b0e58d632331aeb0a19cecb6820cbf78ce38f3ab1be261e5109a1b1c0326"
     },
     {
-     "bytes": 36722,
+     "bytes": 36740,
      "lines": 449,
      "path": "swift/Validation_dc817da7.swift",
-     "sha256": "sha256:51826cc3d5fd0621278dfb73a9ca44bda09bf2196d25d1ee5961579ca12e2909"
-    },
-    {
-     "bytes": 18061,
-     "lines": 217,
-     "path": "swift/Validation_eb4b2685.swift",
-     "sha256": "sha256:c10a2cd8257868ce4455bb70bcc60f98d1bb14065416848ce660fe2bba2018d2"
+     "sha256": "sha256:9e9943e2e6e75e9e2a6da4d59d816e3db688c5da83c9c167aaf526e9835e9af0"
     },
     {
      "bytes": 14054,
@@ -2035,14 +2035,14 @@
     }
    ],
    "languageVersion": "6",
-   "lines": 42884,
-   "treeHash": "sha256:6858b6e011a3e707d6dff492d47d30e569ae10ea929437c402e81babc435cde8"
+   "lines": 42901,
+   "treeHash": "sha256:13143799d0908cde95f99c4d759ab12de2eb019a0fb8a3d9138f98c884cca371"
   }
  },
- "manifestHash": "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
- "outputHash": "sha256:c5a452d7940ccb70205b689c8d515f0f09e90dab526e80d7b31205c7e18b0c87",
- "protocolVersion": 16,
- "sourceHash": "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c",
+ "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+ "outputHash": "sha256:532d02b0184a8c14e5803623201b4e0f60faa4a8fe631494a848b4e39744c7e8",
+ "protocolVersion": 17,
+ "sourceHash": "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
  "stateMachines": [
   {
    "id": "pairing",
@@ -2067,7 +2067,7 @@
     "kotlin": "kotlin/TerminalCursorMachine.kt",
     "swift": "swift/TerminalCursorMachine.swift"
    },
-   "specVersion": 1
+   "specVersion": 2
   },
   {
    "effectCount": 8,

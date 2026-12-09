@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">Proponuj umiejętności</string>
     <string name="settings_memory_prefer_poracode">Preferuj pamięć Poracode</string>
     <string name="settings_memory_sync_across_environments">Synchronizuj między środowiskami</string>
+    <string name="terminal_resync_banner">Terminal połączono ponownie; część danych wyjściowych może brakować.</string>
 </resources>

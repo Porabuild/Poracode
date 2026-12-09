@@ -19,6 +19,7 @@ import {
   runtimeDirectoryFiles,
 } from "./build-ssh-runtime-archive.mjs";
 import {
+  execdResource,
   ptyJobOwnerResource,
   runtimeResourceIdentity,
 } from "../src/shared/runtimeResourceInventory.ts";
@@ -33,6 +34,78 @@ function tempDir(prefix) {
   tempDirs.push(dir);
   return dir;
 }
+
+void test("release SSH archives include declared execd targets and reject drift before replacing output", () => {
+  const fixture = writeFixture();
+  const root = join(fixture.root, "execd");
+  mkdirSync(root);
+  writeFileSync(join(root, "partial"), "not declared by an old manifest");
+  const options = {
+    ...fixture,
+    shrinkwrap: false,
+    rootPackage: {
+      version: "2.0.0-fixture",
+      dependencies: { "node-pty": "1.1.0", "better-sqlite3": "13.0.3" },
+    },
+  };
+  const old = buildSshRuntimeArchive(options);
+  assert.ok(
+    !execFileSync("tar", ["-tzf", old.archivePath], { encoding: "utf8" }).includes("./execd/"),
+  );
+  rmSync(join(root, "partial"));
+  const targets = {};
+  for (const [target, machine] of [
+    ["win32-x64", 0x8664],
+    ["win32-arm64", 0xaa64],
+  ]) {
+    const bytes = Buffer.alloc(512);
+    bytes.writeUInt16LE(0x5a4d, 0);
+    bytes.writeUInt32LE(64, 0x3c);
+    bytes.writeUInt32LE(0x00004550, 64);
+    bytes.writeUInt16LE(machine, 68);
+    bytes.writeUInt16LE(240, 84);
+    bytes.writeUInt16LE(0x20b, 88);
+    bytes.writeUInt16LE(2, 156);
+    mkdirSync(join(root, target));
+    const relativePath = `${target}/execd-v1.exe`;
+    writeFileSync(join(root, relativePath), bytes);
+    targets[target] = { relativePath, bytes: bytes.length, sha256: sha256(bytes) };
+  }
+  writeFileSync(
+    join(root, "manifest.json"),
+    JSON.stringify({
+      formatVersion: 1,
+      protocolVersion: 2,
+      helperVersion: "0.2.0",
+      sourceSha256: "a".repeat(64),
+      targets,
+    }),
+  );
+  const manifestPath = join(fixture.mainBundleDir, "server.ssh-runtime-manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const identity = runtimeResourceIdentity("execd", execdResource(root).files);
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, resources: [identity] }));
+  const result = buildSshRuntimeArchive(options);
+  const extract = join(fixture.root, "execd-extract");
+  mkdirSync(extract);
+  execFileSync("tar", ["-xzf", result.archivePath, "-C", extract]);
+  assert.deepEqual(
+    runtimeResourceIdentity("execd", execdResource(join(extract, "execd")).files),
+    identity,
+  );
+  for (const target of ["win32-x64", "win32-arm64"])
+    assert.ok(existsSync(join(extract, "execd", target, "execd-v1.exe")));
+  const sentinel = join(fixture.outDir, "preserve.txt");
+  writeFileSync(sentinel, "existing archive");
+  const partial = join(root, "manifest.json.pending");
+  writeFileSync(partial, "partial");
+  assert.throws(() => buildSshRuntimeArchive(options), /partial execd publication/u);
+  assert.equal(readFileSync(sentinel, "utf8"), "existing archive");
+  rmSync(partial);
+  writeFileSync(join(root, "win32-arm64/execd-v1.exe"), "corrupt");
+  assert.throws(() => buildSshRuntimeArchive(options), /differs/u);
+  assert.equal(readFileSync(sentinel, "utf8"), "existing archive");
+});
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -62,7 +135,7 @@ function writeFixture() {
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 1,
+      version: 4,
       entry: "server",
       sourceHash,
       captureProtocolVersion: 1,
@@ -215,6 +288,24 @@ void test("unknown native resource kinds refuse before replacing an existing arc
   assert.throws(() => buildSshRuntimeArchive(fixture));
   assert.equal(readFileSync(sentinel, "utf8"), "existing owned archive");
   assert.equal(fixture.npmCalls.length, 0);
+});
+
+void test("invalid manifest versions and schemas refuse before replacing an archive", () => {
+  const fixture = writeFixture();
+  const path = join(fixture.mainBundleDir, "server.ssh-runtime-manifest.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  mkdirSync(fixture.outDir);
+  const sentinel = join(fixture.outDir, "preserve.txt");
+  writeFileSync(sentinel, "existing owned archive");
+  for (const invalid of [
+    { ...manifest, version: 3 },
+    { ...manifest, version: 999 },
+    { ...manifest, files: [{ ...manifest.files[0], format: "module" }] },
+  ]) {
+    writeFileSync(path, JSON.stringify(invalid));
+    assert.throws(() => buildSshRuntimeArchive(fixture));
+    assert.equal(readFileSync(sentinel, "utf8"), "existing owned archive");
+  }
 });
 
 void test("buildSshRuntimeArchive emits the loader manifest from the frozen closure", () => {

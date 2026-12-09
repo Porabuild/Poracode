@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "@/shared/contracts/execd";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { once } from "node:events";
@@ -18,6 +22,7 @@ import { verifyRuntimeResources } from "../shared/runtimeResourceInventory";
 import { RUNTIME_BUILD_SOURCE_HASH as SOURCE_HASH_PLACEHOLDER } from "../shared/runtimeBuildIdentity";
 
 import { readRuntimeSourceDeclaration } from "./runtimeSourceDeclaration";
+import { nativeLauncherSourceFingerprint } from "./nativeLauncherIdentity";
 
 const taskRequire = createRequire(import.meta.url);
 const roots: string[] = [];
@@ -42,8 +47,11 @@ async function fixture() {
     "packages/agents-usage/src",
     "packages/poracode-cli/lib",
     "native/pty-job-owner",
+    "native/execd/src",
+    "src/shared/contracts",
     "resources/plugins",
     "scripts",
+    "scripts/lib",
     "out",
   ])
     await mkdir(join(root, path), { recursive: true });
@@ -53,7 +61,22 @@ async function fixture() {
     "bunfig.toml",
     "scripts/prepare-agent-plugins.mjs",
     "scripts/prepare-pty-job-owner.mjs",
+    "scripts/prepare-execd.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/pty-job-owner/Cargo.toml",
     "native/pty-job-owner/main.rs",
+    "native/execd/Cargo.toml",
+    "native/execd/src/main.rs",
+    "src/shared/contracts/execd.ts",
+    "src/shared/contracts/execdArtifact.ts",
+    "src/shared/execdArtifact.ts",
+    "src/shared/readBoundedRuntimeFile.ts",
+    "src/shared/runtimeResourceInventory.ts",
+    "src/shared/windowsGuiExecutable.ts",
     "packages/poracode-cli/lib/completion.mjs",
     "packages/poracode-cli/lib/desktopBundle.mjs",
     "packages/poracode-cli/lib/installPaths.mjs",
@@ -121,7 +144,7 @@ it("captures native owner source and generator inputs and refuses a stale staged
       formatVersion: 1,
       protocolVersion: 1,
       helperVersion: "1.0.0",
-      sourceSha256: createHash("sha256").update("").digest("hex"),
+      sourceSha256: nativeLauncherSourceFingerprint(root, "pty-job-owner"),
       targets: {
         "win32-x64": {
           relativePath: "win32-x64/pty-job-owner-v1.exe",
@@ -138,10 +161,88 @@ it("captures native owner source and generator inputs and refuses a stale staged
     "bundled-plugins",
     "pty-job-owner",
   ]);
-  await writeFile(join(root, "native/pty-job-owner/main.rs"), "changed source");
-  expect(() => readRuntimeSourceDeclaration(root, {})).toThrow(
-    "Staged PTY job owner source differs",
+  for (const path of [
+    "native/pty-job-owner/main.rs",
+    "native/pty-job-owner/Cargo.toml",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "scripts/prepare-pty-job-owner.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+  ]) {
+    await writeFile(join(root, path), "changed source");
+    expect(() => readRuntimeSourceDeclaration(root, {})).toThrow(
+      "Staged PTY job owner source differs",
+    );
+    await writeFile(join(root, path), "");
+  }
+});
+
+it("declares execd inputs and checks its resource and source provenance", async () => {
+  const root = await fixture();
+  const initial = readRuntimeSourceDeclaration(root, {});
+  expect(initial.files).toContain(join(root, "native/execd/src/main.rs"));
+  expect(initial.files).toContain(join(root, "scripts/prepare-execd.mjs"));
+  const nativeRoot = join(root, "resources/execd");
+  await mkdir(join(nativeRoot, "win32-x64"), { recursive: true });
+  const bytes = Buffer.alloc(512);
+  bytes.writeUInt16LE(0x5a4d, 0);
+  bytes.writeUInt32LE(64, 0x3c);
+  bytes.writeUInt32LE(0x00004550, 64);
+  bytes.writeUInt16LE(0x8664, 68);
+  bytes.writeUInt16LE(240, 84);
+  bytes.writeUInt16LE(0x20b, 88);
+  bytes.writeUInt16LE(2, 156);
+  await writeFile(join(nativeRoot, "win32-x64/execd-v1.exe"), bytes);
+  await writeFile(
+    join(nativeRoot, "manifest.json"),
+    JSON.stringify({
+      formatVersion: 1,
+      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+      helperVersion: EXECD_SERVICE_HELPER_VERSION,
+      sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
+      targets: {
+        "win32-x64": {
+          relativePath: "win32-x64/execd-v1.exe",
+          bytes: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      },
+    }),
   );
+  const declared = readRuntimeSourceDeclaration(root, {});
+  expect(declared.sourceHash).not.toBe(initial.sourceHash);
+  expect(declared.resources.map((resource) => resource.kind)).toEqual([
+    "agent-plugins",
+    "bundled-plugins",
+    "execd",
+  ]);
+  const common = {
+    agentPlugins: { path: join(root, "src/supervisor/agents"), layout: "source" as const },
+    bundledPlugins: join(root, "resources/plugins"),
+  };
+  expect(() => verifyRuntimeResources(declared.resources, common)).toThrow(
+    /execd resource is missing/,
+  );
+  verifyRuntimeResources(declared.resources, { ...common, execd: nativeRoot });
+  const execdIdentity = declared.resources.find((resource) => resource.kind === "execd")!;
+  expect(() =>
+    verifyRuntimeResources(
+      [{ ...execdIdentity, kind: "future-native-owner" }] as unknown as typeof declared.resources,
+      { ...common, execd: nativeRoot },
+    ),
+  ).toThrow(/Unknown runtime resource discriminator/);
+  for (const path of [
+    "native/execd/src/main.rs",
+    "scripts/prepare-execd.mjs",
+    "src/shared/contracts/execdArtifact.ts",
+  ]) {
+    await writeFile(join(root, path), "changed source");
+    expect(() => readRuntimeSourceDeclaration(root, {})).toThrow("Staged execd source differs");
+    await writeFile(join(root, path), "");
+  }
+  await writeFile(join(nativeRoot, "unexpected"), "not declared");
+  expect(() => readRuntimeSourceDeclaration(root, {})).toThrow(/undeclared/);
 });
 
 it("refuses a bundled application module outside the declared source roots", async () => {

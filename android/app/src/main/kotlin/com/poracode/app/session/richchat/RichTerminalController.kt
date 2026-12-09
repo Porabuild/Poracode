@@ -80,6 +80,8 @@ class RichTerminalController(
             lease = lease,
             cursor = RichTerminalWatchPolicy.seedFromRetained(retained, watchId),
             activeOperations = setOf(OP_WATCH),
+            streamBoundaryRevision = mutableState.value.streamBoundaryRevision,
+            lastStreamBoundaryGeneration = mutableState.value.lastStreamBoundaryGeneration,
         )
         return run(token, RichChatCapability.TerminalRead, false) {
             gateway.watchTerminal(
@@ -236,13 +238,21 @@ class RichTerminalController(
         }
     }
 
-    suspend fun write(data: String): RichChatOperationResult<Unit> = writeMutex.withLock {
-        if (mutableState.value.processState == TerminalProcessState.Exited) {
-            return@withLock RichChatOperationResult.Failed(RichChatOperationFailure.NoThread)
-        }
-        if (data.isEmpty()) return@withLock RichChatOperationResult.Success(Unit)
-        terminalMutation(OP_WRITE) { host, terminalId ->
-            gateway.writeTerminal(host, terminalId, data)
+    suspend fun write(data: String): RichChatOperationResult<Unit> {
+        val queued = mutableState.value
+        return writeMutex.withLock {
+            val current = mutableState.value
+            if (current.lease != queued.lease ||
+                current.cursor?.generation != queued.cursor?.generation ||
+                current.needsAuthoritativeRefresh
+            ) return@withLock RichChatOperationResult.Stale
+            if (current.processState == TerminalProcessState.Exited) {
+                return@withLock RichChatOperationResult.Failed(RichChatOperationFailure.NoThread)
+            }
+            if (data.isEmpty()) return@withLock RichChatOperationResult.Success(Unit)
+            terminalMutation(OP_WRITE) { host, terminalId ->
+                gateway.writeTerminal(host, terminalId, data)
+            }
         }
     }
 
@@ -296,6 +306,27 @@ class RichTerminalController(
     fun clearTerminal() {
         bumpGenerationAndEpoch()
         mutableState.value = RichTerminalState()
+    }
+
+    @Synchronized
+    fun applyHostStreamGeneration(terminalId: String, streamGeneration: String, fromCursor: Long): Boolean {
+        val current = mutableState.value
+        val lease = current.lease ?: return false
+        if (lease.terminalId != terminalId || current.cursor?.generation == streamGeneration ||
+            current.lastStreamBoundaryGeneration == streamGeneration ||
+            fromCursor < (current.cursor?.toCursor ?: 0L)
+        ) return false
+        bumpGenerationAndEpoch()
+        mutableState.value = current.copy(
+            lease = lease.copy(generation = generation),
+            watching = false,
+            activeOperations = emptySet(),
+            needsAuthoritativeRefresh = true,
+            connection = TerminalConnectionStatus(TerminalConnectionPhase.Connecting),
+            streamBoundaryRevision = current.streamBoundaryRevision + 1,
+            lastStreamBoundaryGeneration = streamGeneration,
+        )
+        return true
     }
 
     @Synchronized

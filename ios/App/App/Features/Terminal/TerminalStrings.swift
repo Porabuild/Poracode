@@ -20,6 +20,7 @@ enum TerminalStrings {
   static let controlC = value("terminal.control_c", "Control-C")
   static let tab = value("terminal.tab", "Tab")
   static let reconnect = value("terminal.reconnect", "Reconnect")
+  static let resyncBanner = value("terminal.resync.banner", "Terminal reconnected; some output may be missing.")
   static let shellTitle = value("terminal.shell.title", "Shell")
   static let shellOpen = value("terminal.shell.open", "Open Shell")
   static let shellStart = value("terminal.shell.start", "Start Shell")

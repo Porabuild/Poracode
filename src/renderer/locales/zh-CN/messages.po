@@ -19512,6 +19512,10 @@ msgstr "终端面板 shell"
 msgid "Terminal position"
 msgstr "终端位置"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "终端已重新连接；部分输出可能已丢失。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

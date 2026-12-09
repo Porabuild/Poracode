@@ -331,6 +331,29 @@ describe("hashImportFile", () => {
 });
 
 describe("copyImportFiles", () => {
+  it("excludes root SQLite custody files while retaining same-named nested files", async () => {
+    const source = seedPromotionSource();
+    const names = [
+      "execution-custody.sqlite",
+      "execution-custody.sqlite-wal",
+      "execution-custody.sqlite-shm",
+      "execution-custody.sqlite-journal",
+    ];
+    mkdirSync(join(source, "nested"));
+    for (const name of names) {
+      writeFileSync(join(source, name), "live SQLite bytes");
+      writeFileSync(join(source, "nested", name), "ordinary nested bytes");
+    }
+    const inventory = await inventoryImportFiles(source);
+    const destination = join(scratch(), "staged");
+    await copyImportFiles(source, destination, inventory);
+    for (const name of names) {
+      expect(inventory.entries.map((entry) => entry.path)).not.toContain(name);
+      expect(existsSync(join(destination, name))).toBe(false);
+      expect(readFileSync(join(destination, "nested", name), "utf8")).toBe("ordinary nested bytes");
+    }
+  });
+
   it("copies exactly the scoped inventory and the copy re-inventories identically", async () => {
     const source = seedPromotionSource();
     const options = { excludeChromiumCaches: true } as const;

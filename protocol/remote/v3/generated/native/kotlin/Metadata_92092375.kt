@@ -10,11 +10,11 @@ data class RemoteRouteDescriptor(val id: String, val method: String, val path: S
 data class RemoteProcedureDescriptor(val name: String, val scope: String, val owner: String, val resultKind: String, val requestType: String, val resultType: String)
 data class RemoteWebSocketVariantDescriptor(val direction: String, val type: String, val modelType: String)
 object RemoteContractMetadata {
-    const val protocolVersion = 16
+    const val protocolVersion = 17
     const val bindingFormatVersion = 2
-    const val generatorVersion = 8
-    const val sourceHash = "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c"
-    const val manifestHash = "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a"
+    const val generatorVersion = 9
+    const val sourceHash = "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2"
+    const val manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
     val portableTransformIds = listOf("agent-settings.strip-sensitive", "push.routing.client-connection-id.lowercase", "string.trim")
@@ -51,14 +51,14 @@ object RemoteContractMetadata {
         RemoteRouteDescriptor("device-preview-open", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DOpenRequest_5eca20bab2", "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", listOf()),
         RemoteRouteDescriptor("device-preview-renew", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DCloseRequest_8bcac1a204", "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", listOf()),
         RemoteRouteDescriptor("device-preview-websocket-ticket", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DWebsocketU2DTicketRequest_291e0a286e", "RoutedeviceU2DPreviewU2DWebsocketU2DTicketResponse_ddfb574eab", listOf()),
-        RemoteRouteDescriptor("environment", "GET", "/.well-known/poracode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_d1f7ed9729", listOf()),
+        RemoteRouteDescriptor("environment", "GET", "/.well-known/poracode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_049eef383e", listOf()),
         RemoteRouteDescriptor("environment-adopt-legacy", "POST", "/api/environments/{environmentId}/adopt-legacy", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DAdoptU2DLegacyRequest_399c72fc19", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-connect", "POST", "/api/environments/{environmentId}/connect", "bearer", listOf("session:operate", "ports:forward"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-create", "POST", "/api/environments", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DCreateRequest_ccc27289c7", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-delete", "POST", "/api/environments/{environmentId}/delete", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DDeleteRequest_939b432562", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("environment-disconnect", "POST", "/api/environments/{environmentId}/disconnect", "bearer", listOf("session:operate", "ports:forward"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-get", "GET", "/api/environments/{environmentId}", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
-        RemoteRouteDescriptor("environment-legacy", "GET", "/.well-known/lightcode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_d1f7ed9729", listOf()),
+        RemoteRouteDescriptor("environment-legacy", "GET", "/.well-known/lightcode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_049eef383e", listOf()),
         RemoteRouteDescriptor("environment-list", "GET", "/api/environments", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DListResponse_700ee4302b", listOf()),
         RemoteRouteDescriptor("environment-media-release", "POST", "/api/environments/{environmentId}/media-release", "bearer", listOf("session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("environment-media-renew", "POST", "/api/environments/{environmentId}/media-renew", "bearer", listOf("session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", "RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151", listOf()),
@@ -318,7 +318,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("readProjectFile", "session:read", "projectLocation", "json", "ProceduredeleteProjectEntryRequest_56df8e6416", "ProcedurereadProjectFileResult_891e9ab241"),
         RemoteProcedureDescriptor("readTerminalScrollback", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b"),
         RemoteProcedureDescriptor("readTerminalSize", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSizeResult_2d2a48957e"),
-        RemoteProcedureDescriptor("readTerminalSnapshot", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSnapshotResult_575ba25e2b"),
+        RemoteProcedureDescriptor("readTerminalSnapshot", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSnapshotResult_979d193c97"),
         RemoteProcedureDescriptor("readThreadBackgroundTasks", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadThreadBackgroundTasksResult_f5906c75b7"),
         RemoteProcedureDescriptor("refreshAgentStatuses", "session:operate", "desktop", "json", "ProcedurerefreshAgentStatusesRequest_0cf7156720", "ProcedurerefreshAgentStatusesResult_8c4b8eeb10"),
         RemoteProcedureDescriptor("refreshPlugins", "session:read", "optionalProjectLocation", "json", "ProcedurelistPluginsRequest_16b775effb", "ProcedurelistPluginsResult_c8fcec3264"),
@@ -379,7 +379,7 @@ object RemoteContractMetadata {
         RemoteWebSocketVariantDescriptor("server", "ready", "WebSocketServerMessageU2DOptionU2D4_dade9637ae"),
         RemoteWebSocketVariantDescriptor("server", "resync-required", "WebSocketServerMessageU2DOptionU2D6_a633f9a256"),
         RemoteWebSocketVariantDescriptor("server", "terminal-output", "WebSocketServerMessageU2DOptionU2D11_603f34fb30"),
-        RemoteWebSocketVariantDescriptor("server", "terminal-watch-baseline-chunk", "WebSocketServerMessageU2DOptionU2D13_6f3e43ed76"),
-        RemoteWebSocketVariantDescriptor("server", "terminal-watch-result", "WebSocketServerMessageU2DOptionU2D12_3bb130ec71"),
+        RemoteWebSocketVariantDescriptor("server", "terminal-watch-baseline-chunk", "WebSocketServerMessageU2DOptionU2D13_2006518db1"),
+        RemoteWebSocketVariantDescriptor("server", "terminal-watch-result", "WebSocketServerMessageU2DOptionU2D12_e061ed1263"),
     )
 }

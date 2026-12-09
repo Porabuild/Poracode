@@ -12,6 +12,7 @@ export interface PendingThreadActivityEntry {
   agentKind: Thread["agentKind"] | undefined;
   status: Thread["status"];
   attention: Thread["attention"];
+  canResumeWithConfig?: boolean;
   updatedAt?: string;
 }
 const pendingInterruptedTurns = new Map<string, PendingInterruptedTurnEntry>();
@@ -20,6 +21,12 @@ interface PendingThreadState {
   agentKind: Thread["agentKind"] | undefined;
   /** Null retires an earlier error even if its clearing state never reaches disk. */
   errorMessage: string | null;
+  recovery?: {
+    status: Thread["status"];
+    attention: Thread["attention"];
+    canResumeWithConfig: boolean;
+    errorMessage: string;
+  };
 }
 const pendingThreadStates = new Map<string, PendingThreadState>();
 
@@ -69,6 +76,38 @@ export function pendingThreadErrorMessage(thread: ThreadOwner): string | null | 
 
 export function isPendingThreadStateCurrent(threadId: string, token: object): boolean {
   return pendingThreadStates.get(threadId) === token;
+}
+
+/** Keep admitted session metadata while replacing only its stale runtime status. */
+export function projectPendingThreadState(thread: Thread): void {
+  const pending = pendingThreadStates.get(thread.id);
+  if (!pending || (pending.agentKind !== undefined && pending.agentKind !== thread.agentKind)) {
+    retirePendingThreadState(thread.id);
+    return;
+  }
+  pending.errorMessage = thread.errorMessage ?? null;
+  pending.recovery = {
+    status: thread.status,
+    attention: thread.attention,
+    canResumeWithConfig: thread.canResumeWithConfig,
+    errorMessage: thread.errorMessage ?? "",
+  };
+  pendingThreadActivities.set(thread.id, {
+    agentKind: thread.agentKind,
+    status: thread.status,
+    attention: thread.attention,
+    canResumeWithConfig: thread.canResumeWithConfig,
+    updatedAt: thread.updatedAt,
+  });
+  settlePendingInterruptedTurn(thread.id);
+}
+
+export function pendingThreadRecoveryState(
+  threadId: string,
+  token: object,
+): PendingThreadState["recovery"] {
+  const pending = pendingThreadStates.get(threadId);
+  return pending === token ? pending.recovery : undefined;
 }
 
 /** Call only after a committed rewind; failed/no-op rewinds retain queued state. */

@@ -10,6 +10,7 @@
  * real `HostDataFence`; only the supervisor constructor is mocked to throw.
  */
 import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,9 +26,11 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
   },
 }));
 
-import { closeDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
+import { closeDatabase, initDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
+import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { BackendHostCore, type RetainedStartupCustody } from "./BackendHostCore";
 import { HostDataFence, HostDataFenceInUseError } from "./ownership/hostDataFence";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
 
 if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
 
@@ -58,12 +61,118 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     vi.restoreAllMocks();
   });
 
+  it("keeps a previously dispatched controlled execution blocked across startup", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-boot-"));
+    const operationId = randomUUID();
+    try {
+      initDatabase(join(dir, "state.sqlite"));
+      dbUpsertProject(
+        {
+          id: "project",
+          name: "Fixture",
+          location: { kind: "windows", path: "C:\\fixture" },
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      for (const id of ["blocked", "unrelated"]) {
+        dbUpsertThread(
+          {
+            id,
+            projectId: "project",
+            title: id,
+            agentKind: "fixture",
+            config: { model: "model" },
+            status: "working",
+            attention: "working",
+            presentationMode: "terminal",
+            canResumeWithConfig: true,
+            archived: false,
+            done: false,
+            starred: false,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+          0,
+        );
+      }
+      closeDatabase();
+      const journal = ExecutionCustodyJournal.open({
+        path: join(dir, "execution-custody.sqlite"),
+        ownerGeneration: randomUUID(),
+        writerGeneration: randomUUID(),
+      });
+      journal.prepareControlledLaunch({ operationId, launch: { threadId: "blocked" } });
+      journal.markLaunchDispatching(operationId);
+      journal.markOwnerLost(operationId);
+      journal.close();
+
+      expect(
+        () =>
+          new BackendHostCore({
+            ...coreOptions(dir),
+            markLiveThreadsInactiveOnOpen: true,
+          }),
+      ).toThrow("supervisor-constructor-boom");
+
+      initDatabase(join(dir, "state.sqlite"));
+      expect(dbGetThread("blocked")).toMatchObject({
+        status: "error",
+        errorMessage: expect.stringContaining("custody is unresolved"),
+      });
+      expect(dbGetThread("unrelated")).toMatchObject({ status: "inactive" });
+    } finally {
+      closeDatabase();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("releases custody when the failed-startup close succeeds", () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-custody-release-"));
     const fencePath = join(dir, "state.host-data.sqlite");
     try {
       expect(() => new BackendHostCore(coreOptions(dir))).toThrow("supervisor-constructor-boom");
       const successor = HostDataFence.acquire(fencePath);
+      successor.release();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the fence writer generation and closes the journal before releasing the fence", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-journal-"));
+    const acquire = vi.spyOn(HostDataFence, "acquire");
+    const release = vi.spyOn(HostDataFence.prototype, "release");
+    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    const close = vi.spyOn(ExecutionCustodyJournal.prototype, "close");
+    const ownerGeneration = randomUUID();
+    try {
+      expect(() => new BackendHostCore({ ...coreOptions(dir), ownerGeneration })).toThrow(
+        "supervisor-constructor-boom",
+      );
+      const fence = acquire.mock.results[0]!.value as HostDataFence;
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerGeneration,
+          writerGeneration: fence.generation,
+          path: join(dir, "execution-custody.sqlite"),
+        }),
+      );
+      expect(acquire.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
+      expect(close.mock.invocationCallOrder[0]).toBeLessThan(release.mock.invocationCallOrder[0]!);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("releases the fence when the journal cannot open", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-open-fail-"));
+    vi.spyOn(ExecutionCustodyJournal, "open").mockImplementationOnce(() => {
+      throw new Error("journal open failed");
+    });
+    try {
+      expect(() => new BackendHostCore(coreOptions(dir))).toThrow("journal open failed");
+      const successor = HostDataFence.acquire(join(dir, "state.host-data.sqlite"));
       successor.release();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -77,10 +186,17 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     state.supervisorError = new Error("supervisor-constructor-boom");
     closeHookRefuses = true;
+    let custody: RetainedStartupCustody | null = null;
     let thrown: unknown;
     try {
       try {
-        const construct = () => new BackendHostCore(coreOptions(dir));
+        const construct = () =>
+          new BackendHostCore({
+            ...coreOptions(dir),
+            onStartupCustodyRetained: (handle) => {
+              custody = handle;
+            },
+          });
         construct();
       } catch (error) {
         thrown = error;
@@ -98,6 +214,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
       ).toBe(true);
     } finally {
       closeHookRefuses = false;
+      (custody as RetainedStartupCustody | null)?.retryCloseDatabase();
       for (const result of acquire.mock.results) {
         if (result.type === "return" && result.value instanceof HostDataFence)
           result.value.release();

@@ -169,7 +169,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EReadTerminalSnapshotU2EResult: RemoteRootCodec<ProcedurereadTerminalSnapshotResult_575ba25e2b> = .init(id: "procedure.readTerminalSnapshot.result", schema: RemoteSchemas.schema_575ba25e2be532de)
+  static let procedureU2EReadTerminalSnapshotU2EResult: RemoteRootCodec<ProcedurereadTerminalSnapshotResult_979d193c97> = .init(id: "procedure.readTerminalSnapshot.result", schema: RemoteSchemas.schema_979d193c977d3c02)
 }
 
 public extension RemoteRootCodecs {

@@ -8,6 +8,7 @@ const bridge = vi.hoisted(() => ({
   writeTerminal: vi.fn<(payload: { threadId: string; data: string }) => Promise<void>>(),
   closeThread: vi.fn<(payload: { threadId: string }) => Promise<void>>(),
   setRendererEventInterests: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  readTerminalSnapshot: vi.fn<() => Promise<null>>().mockResolvedValue(null),
 }));
 
 const supervisorHandlers: Array<(event: SupervisorEvent) => void> = [];
@@ -76,7 +77,7 @@ describe("global terminal panel", () => {
     },
   );
 
-  it("switches back to a project terminal with the same saved scope", () => {
+  it("switches back to a project terminal with the same saved scope", async () => {
     useSharedSettings.setState({ terminalPosition: "bottom" });
     useAppStore.setState({ projects: [project] });
     openTerminal(project.id);
@@ -95,7 +96,7 @@ describe("global terminal panel", () => {
     expect(useGlobalTerminalStore.getState().activeTabId).toBe(shellId);
   });
 
-  it("closes other right-panel surfaces when hiding the main global terminal", () => {
+  it("closes other right-panel surfaces when hiding the main global terminal", async () => {
     useSharedSettings.setState({ terminalPosition: "right" });
     usePanelStore.setState({
       filesPanelContext: { projectId: "p1", projectName: "Project", rootLabel: "Project" },
@@ -106,7 +107,7 @@ describe("global terminal panel", () => {
     expect(usePanelStore.getState().filesPanelContext).toBeNull();
   });
 
-  it("hides the global split while keeping the main panel", () => {
+  it("hides the global split while keeping the main panel", async () => {
     useSharedSettings.setState({ terminalPosition: "right" });
     toggleGlobalTerminal();
     usePanelStore.setState({
@@ -121,7 +122,7 @@ describe("global terminal panel", () => {
     });
   });
 
-  it("promotes the split sibling when hiding the main global terminal", () => {
+  it("promotes the split sibling when hiding the main global terminal", async () => {
     useSharedSettings.setState({ terminalPosition: "right" });
     toggleGlobalTerminal();
     usePanelStore.setState({ rightPanelSplit: { tab: "notes", placement: "bottom" } });
@@ -133,7 +134,7 @@ describe("global terminal panel", () => {
     });
   });
 
-  it("closes one global tab and keeps the panel open for the others", () => {
+  it("closes one global tab and keeps the panel open for the others", async () => {
     useSharedSettings.setState({ terminalPosition: "bottom" });
     toggleGlobalTerminal();
     const first = useGlobalTerminalStore.getState().tabs[0]!;
@@ -149,7 +150,7 @@ describe("global terminal panel", () => {
     expect(bridge.closeThread).toHaveBeenCalledExactlyOnceWith({ threadId: first.id });
   });
 
-  it("keeps a project terminal open when the last background global tab closes", () => {
+  it("keeps a project terminal open when the last background global tab closes", async () => {
     useSharedSettings.setState({ terminalPosition: "right" });
     toggleGlobalTerminal();
     const globalTab = useGlobalTerminalStore.getState().tabs[0]!;
@@ -168,7 +169,7 @@ describe("global terminal panel", () => {
     expect(bridge.closeThread).toHaveBeenCalledExactlyOnceWith({ threadId: globalTab.id });
   });
 
-  it("promotes a split sibling after closing the last global tab", () => {
+  it("promotes a split sibling after closing the last global tab", async () => {
     useSharedSettings.setState({ terminalPosition: "right" });
     toggleGlobalTerminal();
     const globalTab = useGlobalTerminalStore.getState().tabs[0]!;
@@ -183,7 +184,7 @@ describe("global terminal panel", () => {
     });
   });
 
-  it("ignores a close for an unowned tab without hiding the global panel", () => {
+  it("ignores a close for an unowned tab without hiding the global panel", async () => {
     useSharedSettings.setState({ terminalPosition: "bottom" });
     toggleGlobalTerminal();
     closeGlobalTerminalTab("shell:unrelated");
@@ -231,7 +232,7 @@ describe("runProjectAction", () => {
     expect(useDevTerminalStore.getState().runningTabs[firstTab.id]).toBe(true);
   });
 
-  it("tracks the same action separately in each worktree", () => {
+  it("tracks the same action separately in each worktree", async () => {
     runProjectAction(project.id, "dev", "C:\\repo\\wt-a");
     runProjectAction(project.id, "dev", "C:\\repo\\wt-b");
 
@@ -263,7 +264,7 @@ describe("runProjectAction", () => {
           terminalInstanceId: "gen-test",
         }),
       );
-      vi.advanceTimersByTime(250);
+      await vi.advanceTimersByTimeAsync(250);
       const command = bridge.writeTerminal.mock.calls[0]?.[0].data ?? "";
       const token = /poracode-shell-complete=([^:]+):/u.exec(command)?.[1];
       expect(token).toBeTruthy();
@@ -305,7 +306,7 @@ describe("runProjectAction", () => {
     }
   });
 
-  it("clears retained output when rerunning the action", () => {
+  it("clears retained output when rerunning the action", async () => {
     runProjectAction(project.id, "dev");
     const tab = useDevTerminalStore.getState().tabs[0]!;
     useThreadOutputStore.getState().appendOutput(tab.id, "old run");

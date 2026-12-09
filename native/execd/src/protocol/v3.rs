@@ -1,0 +1,411 @@
+//! Closed v3 provisioning, handshake and control messages.
+use super::{
+    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, dimension,
+    cursor, positive, take_number, take_string, text_valid, uuid,
+};
+use base64::Engine as _;
+
+pub const VERSION: u64 = super::PROTOCOL_VERSION;
+pub const CAPABILITIES: [&str; 9] = [
+    "windows-conpty-v2",
+    "executor-inventory-v2",
+    "epoch-barrier-v1",
+    "named-job-custody-v1",
+    "named-pipe-custody-v1",
+    "mutual-hmac-v1",
+    "lease-renewal-v1",
+    "execution-readoption-v1",
+    "stream-writeback-v1",
+];
+
+fn object(bytes: &[u8]) -> Result<Map<String, Value>, ()> {
+    match serde_json::from_slice(bytes).map_err(|_| ())? {
+        Unique(Value::Object(fields)) => Ok(fields),
+        _ => Err(()),
+    }
+}
+
+fn hex(fields: &mut Map<String, Value>, name: &str, len: usize) -> Result<String, ()> {
+    let value = take_string(fields, name)?;
+    if value.len() != len
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(());
+    }
+    Ok(value)
+}
+
+fn decode_key(value: &str) -> Result<[u8; 32], ()> {
+    let mut result = [0; 32];
+    for (index, byte) in result.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).map_err(|_| ())?;
+    }
+    Ok(result)
+}
+
+pub struct Provisioning {
+    pub root_id: String,
+    pub executor_instance_id: String,
+    pub endpoint: String,
+    pub control_key: [u8; 32],
+    pub create: bool,
+}
+
+impl Provisioning {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
+        let mut f = object(bytes)?;
+        let root_id = uuid(&mut f, "rootId")?;
+        let executor_instance_id = uuid(&mut f, "executorInstanceId")?;
+        let endpoint = take_string(&mut f, "pipeEndpoint")?;
+        let key = hex(&mut f, "controlKey", 64)?;
+        let version = take_number(&mut f, "protocolVersion")?;
+        let create = match take_string(&mut f, "storeMode")?.as_str() {
+            "create" => true,
+            "open" => false,
+            _ => return Err(()),
+        };
+        if !f.is_empty()
+            || version != VERSION
+            || endpoint != format!(r"\\.\pipe\poracode-execd-{root_id}-{executor_instance_id}")
+        {
+            return Err(());
+        }
+        Ok(Self {
+            root_id,
+            executor_instance_id,
+            endpoint,
+            control_key: decode_key(&key)?,
+            create,
+        })
+    }
+}
+
+pub struct Connect {
+    pub root_id: String,
+    pub executor_instance_id: String,
+    pub authority: Authority,
+    pub incarnation: u64,
+    pub client_nonce: String,
+    pub client_proof: [u8; 32],
+}
+
+impl Connect {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
+        let mut f = object(bytes)?;
+        if take_string(&mut f, "type")? != "connect"
+            || take_number(&mut f, "protocolVersion")? != VERSION
+        {
+            return Err(());
+        }
+        let root_id = uuid(&mut f, "rootId")?;
+        let executor_instance_id = uuid(&mut f, "executorInstanceId")?;
+        let client_nonce = hex(&mut f, "clientNonce", 48)?;
+        let authority = Authority {
+            epoch: positive(&mut f, "rootEpoch")?,
+            instance: uuid(&mut f, "authorityInstanceId")?,
+        };
+        let incarnation = positive(&mut f, "incarnation")?;
+        let client_proof = decode_key(&hex(&mut f, "clientProof", 64)?)?;
+        if !f.is_empty() {
+            return Err(());
+        }
+        Ok(Self {
+            root_id,
+            executor_instance_id,
+            authority,
+            incarnation,
+            client_nonce,
+            client_proof,
+        })
+    }
+
+    pub fn transcript(&self, challenge: &[u8], endpoint: &str) -> Vec<u8> {
+        let mut transcript = Vec::new();
+        for field in [
+            b"execd-v3".as_slice(),
+            challenge,
+            endpoint.as_bytes(),
+            self.root_id.as_bytes(),
+            self.authority.epoch.to_string().as_bytes(),
+            self.authority.instance.as_bytes(),
+            self.incarnation.to_string().as_bytes(),
+            self.client_nonce.as_bytes(),
+        ] {
+            transcript.extend_from_slice(field);
+            transcript.push(0);
+        }
+        transcript
+    }
+}
+
+fn authority(f: &mut Map<String, Value>) -> Result<Authority, ()> {
+    Ok(Authority {
+        epoch: positive(f, "rootEpoch")?,
+        instance: uuid(f, "authorityInstanceId")?,
+    })
+}
+
+fn execution(f: &mut Map<String, Value>) -> Result<Execution, ()> {
+    Ok(Execution {
+        operation_id: uuid(f, "operationId")?,
+        operation_seq: positive(f, "operationSeq")?,
+        generation_id: uuid(f, "executionGenerationId")?,
+        lease_id: uuid(f, "leaseId")?,
+        stream_id: uuid(f, "streamGenerationId")?,
+    })
+}
+
+pub enum Request {
+    Open(Authority),
+    Inventory(Authority),
+    Shutdown(Authority),
+    Start {
+        authority: Authority,
+        execution: Execution,
+        scope: String,
+        start: Start,
+    },
+    Readopt {
+        authority: Authority,
+        execution: Execution,
+        executor_instance_id: String,
+        executor_store_id: String,
+        pid: u32,
+        creation_ticks: String,
+        incarnation: u64,
+        new_lease_id: String,
+        committed_high_water_byte: u64,
+        preserved_stream_generation_id: String,
+    },
+    Renew(Execution),
+    OutputAck {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
+    CollectFinal {
+        execution: Execution,
+        committed_high_water_byte: u64,
+    },
+    Action {
+        execution: Execution,
+        action: Action,
+    },
+}
+
+pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
+    let mut f = object(bytes)?;
+    if take_number(&mut f, "v")? != VERSION || take_string(&mut f, "rootId")? != root_id {
+        return Err(());
+    }
+    let kind = take_string(&mut f, "type")?;
+    let request = match kind.as_str() {
+        "open" => Request::Open(authority(&mut f)?),
+        "inventory" => Request::Inventory(authority(&mut f)?),
+        "shutdown" => Request::Shutdown(authority(&mut f)?),
+        "start" => {
+            let authority = authority(&mut f)?;
+            let execution = execution(&mut f)?;
+            let scope = take_string(&mut f, "scopeKey")?;
+            let command = take_string(&mut f, "command")?;
+            let cwd = take_string(&mut f, "cwd")?;
+            let args: Vec<String> =
+                serde_json::from_value(f.remove("args").ok_or(())?).map_err(|_| ())?;
+            let env: BTreeMap<String, String> =
+                serde_json::from_value(f.remove("env").ok_or(())?).map_err(|_| ())?;
+            let cols = dimension(&mut f, "cols")?;
+            let rows = dimension(&mut f, "rows")?;
+            if execution.operation_id != execution.generation_id
+                || !text_valid(&scope, 200, true)
+                || !text_valid(&command, 32767, true)
+                || !text_valid(&cwd, 32767, true)
+                || args.len() > 4096
+                || args.iter().any(|a| !text_valid(a, 32767, false))
+                || env.iter().any(|(k, v)| {
+                    !text_valid(k, 32767, true) || k.contains('=') || !text_valid(v, 32767, false)
+                })
+            {
+                return Err(());
+            }
+            Request::Start {
+                authority,
+                execution,
+                scope,
+                start: Start {
+                    command,
+                    args,
+                    cwd,
+                    env,
+                    cols,
+                    rows,
+                },
+            }
+        }
+        "readopt" => {
+            let authority = authority(&mut f)?;
+            let execution = execution(&mut f)?;
+            let executor_instance_id = uuid(&mut f, "executorInstanceId")?;
+            let executor_store_id = uuid(&mut f, "executorStoreId")?;
+            let pid = u32::try_from(positive(&mut f, "pid")?).map_err(|_| ())?;
+            let creation_ticks = take_string(&mut f, "creationTicks")?;
+            if creation_ticks.is_empty()
+                || creation_ticks.len() > 20
+                || creation_ticks.starts_with('0')
+                || !creation_ticks.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(());
+            }
+            let incarnation = positive(&mut f, "incarnation")?;
+            let new_lease_id = uuid(&mut f, "newLeaseId")?;
+            if new_lease_id.eq_ignore_ascii_case(&execution.lease_id) {
+                return Err(());
+            }
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            let preserved_stream_generation_id = uuid(&mut f, "preservedStreamGenerationId")?;
+            Request::Readopt {
+                authority,
+                execution,
+                executor_instance_id,
+                executor_store_id,
+                pid,
+                creation_ticks,
+                incarnation,
+                new_lease_id,
+                committed_high_water_byte,
+                preserved_stream_generation_id,
+            }
+        }
+        "renew" => Request::Renew(execution(&mut f)?),
+        "output-ack" => {
+            let execution = execution(&mut f)?;
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            Request::OutputAck {
+                execution,
+                committed_high_water_byte,
+            }
+        }
+        "collect-final" => {
+            let execution = execution(&mut f)?;
+            let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
+            Request::CollectFinal {
+                execution,
+                committed_high_water_byte,
+            }
+        }
+        "input" | "resize" | "pause" | "resume" | "clear" | "close" => {
+            let execution = execution(&mut f)?;
+            let action = match kind.as_str() {
+                "input" => {
+                    let seq = positive(&mut f, "inputSeq")?;
+                    let data = take_string(&mut f, "data")?;
+                    if data.len() > (64usize * 1024).div_ceil(3) * 4 {
+                        return Err(());
+                    }
+                    let bytes = STANDARD.decode(data).map_err(|_| ())?;
+                    if bytes.len() > 64 * 1024 {
+                        return Err(());
+                    }
+                    Action::Input { seq, bytes }
+                }
+                "resize" => Action::Resize {
+                    cols: dimension(&mut f, "cols")?,
+                    rows: dimension(&mut f, "rows")?,
+                },
+                "pause" => Action::Pause,
+                "resume" => Action::Resume,
+                "clear" => Action::Clear,
+                _ => Action::Close,
+            };
+            Request::Action { execution, action }
+        }
+        _ => return Err(()),
+    };
+    if !f.is_empty() {
+        return Err(());
+    }
+    Ok(request)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ROOT: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
+    const INSTANCE: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
+
+    #[test]
+    fn provisioning_binds_the_exact_endpoint_and_rejects_v2_or_duplicates() {
+        let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
+        let mut frame = json!({"rootId": ROOT, "executorInstanceId": INSTANCE,
+            "pipeEndpoint": endpoint, "controlKey": "ab".repeat(32),
+            "protocolVersion": 4, "storeMode": "create"});
+        let provision = Provisioning::parse(frame.to_string().as_bytes()).unwrap();
+        assert_eq!(provision.control_key, [0xab; 32]);
+        frame["pipeEndpoint"] = json!("\\\\.\\pipe\\wrong");
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+        frame["pipeEndpoint"] = json!(format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}"));
+        frame["protocolVersion"] = json!(2);
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+        frame["protocolVersion"] = json!(4);
+        frame["rootId"] = json!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+        let duplicate = format!(r#"{{"rootId":"{ROOT}","rootId":"{ROOT}"}}"#);
+        assert!(Provisioning::parse(duplicate.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn transcript_preserves_exact_challenge_bytes_and_delimits_every_scalar() {
+        let connect = Connect {
+            root_id: ROOT.into(),
+            executor_instance_id: INSTANCE.into(),
+            authority: Authority {
+                epoch: 11,
+                instance: INSTANCE.into(),
+            },
+            incarnation: 12,
+            client_nonce: "ef".repeat(24),
+            client_proof: [0; 32],
+        };
+        let challenge = br#"{ "type":"server-challenge", "pid":123 }"#;
+        let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
+        let expected = format!(
+            "execd-v3\0{}\0{}\0{}\011\0{}\012\0{}\0",
+            std::str::from_utf8(challenge).unwrap(),
+            endpoint,
+            ROOT,
+            INSTANCE,
+            connect.client_nonce
+        );
+        assert_eq!(
+            connect.transcript(challenge, &endpoint),
+            expected.as_bytes()
+        );
+    }
+
+    #[test]
+    fn closed_v3_frames_refuse_legacy_envelopes_and_stream_numbers() {
+        let execution = json!({"operationId":INSTANCE,"operationSeq":1,
+            "executionGenerationId":INSTANCE,"leaseId":ROOT,"streamGenerationId":ROOT});
+        let mut frame = execution;
+        frame.as_object_mut().unwrap().extend(
+            json!({"v":4,"rootId":ROOT,"type":"renew"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(matches!(
+            parse(frame.to_string().as_bytes(), ROOT),
+            Ok(Request::Renew(_))
+        ));
+        frame["v"] = json!(2);
+        frame["serviceNonce"] = json!("a".repeat(48));
+        assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
+        frame["v"] = json!(4);
+        frame.as_object_mut().unwrap().remove("serviceNonce");
+        frame["streamGenerationId"] = json!(1);
+        assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
+    }
+}

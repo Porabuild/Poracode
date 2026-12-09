@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs, { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -15,6 +16,7 @@ import {
 } from "../src/build/runtimeSourceDeclaration.ts";
 import { RUNTIME_BUILD_SOURCE_HASH } from "../src/shared/runtimeBuildIdentity.ts";
 import { SSH_RUNTIME_ENTRY_CONFIG } from "../src/shared/sshRuntimeManifest.ts";
+import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
 
 const taskRequire = createRequire(import.meta.url);
 
@@ -28,7 +30,22 @@ async function fixture() {
     ".tmp",
   ])
     await mkdir(join(root, path), { recursive: true });
-  for (const path of runtimeConfigurationFiles) {
+  for (const path of [
+    ...runtimeConfigurationFiles,
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/execd/src/main.rs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "scripts/prepare-execd.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    "src/shared/contracts/execd.ts",
+    "src/shared/contracts/execdArtifact.ts",
+    "src/shared/execdArtifact.ts",
+    "src/shared/readBoundedRuntimeFile.ts",
+    "src/shared/runtimeResourceInventory.ts",
+    "src/shared/windowsGuiExecutable.ts",
+  ]) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), "");
   }
@@ -181,6 +198,119 @@ await test(
     await runtime.close();
     const restarted = await watchRuntime({ root });
     await restarted.close();
+  },
+);
+
+await test(
+  "rebuilds declarations for execd sources, preparation inputs and staged resources",
+  { timeout: 90_000 },
+  async (t) => {
+    const root = await fixture();
+    let runtime;
+    t.after(async () => {
+      await runtime?.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    const publications = [];
+    const errors = [];
+    runtime = await watchRuntime({
+      root,
+      onPublished: async ({ entries, changedPaths }) => {
+        const host = output(root, "backendHost");
+        const supervisor = output(root, "supervisor");
+        const manifest = JSON.parse(
+          await readFile(join(root, "dist/main/supervisor.ssh-runtime-manifest.json"), "utf8"),
+        );
+        assert.equal(host.__poracodeRuntimeSourceHash, supervisor.__poracodeRuntimeSourceHash);
+        assert.equal(host.__poracodeRuntimeSourceHash, manifest.sourceHash);
+        publications.push({
+          entries,
+          changedPaths,
+          hash: manifest.sourceHash,
+          resources: manifest.resources,
+        });
+      },
+      onError: (error) => errors.push(error),
+    });
+    await runtime.ready;
+    for (const path of [
+      "native/execd/src/main.rs",
+      "native/Cargo.lock",
+      "scripts/prepare-execd.mjs",
+      "scripts/lib/native-helper-prepare.mjs",
+    ]) {
+      const count = publications.length;
+      const previous = publications.at(-1).hash;
+      await writeFile(join(root, path), `changed ${path}`);
+      await waitFor(() => publications.length > count);
+      assert.notEqual(publications.at(-1).hash, previous, path);
+      assert.ok(publications.at(-1).changedPaths.includes(path), path);
+    }
+
+    await mkdir(join(root, "native/.cargo"));
+    await writeFile(join(root, "native/.cargo/config.toml"), "first config");
+    let count = publications.length;
+    await waitFor(() => publications.length > count);
+    count = publications.length;
+    await writeFile(join(root, "native/.cargo/config.toml"), "updated config");
+    await waitFor(() => publications.length > count);
+    assert.ok(publications.at(-1).changedPaths.includes("native/.cargo/config.toml"));
+
+    const stage = join(root, ".tmp/execd-stage");
+    await mkdir(join(stage, "win32-x64"), { recursive: true });
+    const bytes = Buffer.alloc(512);
+    bytes.writeUInt16LE(0x5a4d, 0);
+    bytes.writeUInt32LE(64, 0x3c);
+    bytes.writeUInt32LE(0x4550, 64);
+    bytes.writeUInt16LE(0x8664, 68);
+    bytes.writeUInt16LE(240, 84);
+    bytes.writeUInt16LE(0x20b, 88);
+    bytes.writeUInt16LE(2, 156);
+    await writeFile(join(stage, "win32-x64/execd-v1.exe"), bytes);
+    const manifest = {
+      formatVersion: 1,
+      protocolVersion: 3,
+      helperVersion: "0.3.0",
+      sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
+      targets: {
+        "win32-x64": {
+          relativePath: "win32-x64/execd-v1.exe",
+          bytes: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      },
+    };
+    await writeFile(join(stage, "manifest.json"), JSON.stringify(manifest));
+    count = publications.length;
+    await rename(stage, join(root, "resources/execd"));
+    await waitFor(() => publications.length > count);
+    assert.ok(publications.at(-1).resources.some((resource) => resource.kind === "execd"));
+
+    count = publications.length;
+    const errorCount = errors.length;
+    await writeFile(join(root, "native/execd/src/main.rs"), "source requiring a rebuild");
+    await waitFor(() => errors.length > errorCount);
+    assert.equal(publications.length, count);
+    manifest.sourceSha256 = nativeLauncherSourceFingerprint(root, "execd");
+    await writeFile(join(root, "resources/execd/manifest.json"), JSON.stringify(manifest));
+    await waitFor(() => publications.length > count);
+    assert.ok(publications.at(-1).changedPaths.includes("resources/execd/manifest.json"));
+
+    count = publications.length;
+    const resourceHash = publications.at(-1).hash;
+    await writeFile(join(root, "resources/execd/manifest.json"), JSON.stringify(manifest, null, 2));
+    await waitFor(() => publications.length > count);
+    assert.notEqual(publications.at(-1).hash, resourceHash);
+
+    count = publications.length;
+    const corruptionErrors = errors.length;
+    const executable = join(root, "resources/execd/win32-x64/execd-v1.exe");
+    await writeFile(executable, "corrupt");
+    await waitFor(() => errors.length > corruptionErrors);
+    assert.equal(publications.length, count);
+    await writeFile(executable, bytes);
+    await waitFor(() => publications.length > count);
+    assert.ok(publications.at(-1).changedPaths.includes("resources/execd/win32-x64/execd-v1.exe"));
   },
 );
 

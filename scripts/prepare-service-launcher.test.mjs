@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -8,11 +8,13 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, toNamespacedPath } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { prepareServiceLauncher } from "./prepare-service-launcher.mjs";
@@ -21,6 +23,52 @@ import { readServiceLauncherArtifact } from "../src/shared/serverServiceLauncher
 const scratch = resolve("tmp");
 mkdirSync(scratch, { recursive: true });
 const root = realpathSync.native(mkdtempSync(join(scratch, "service-launcher-native-")));
+process.once("exit", () => {
+  for (const directory of [root]) {
+    const location = relative(realpathSync.native(scratch), realpathSync.native(directory));
+    assert(
+      location && location !== ".." && !location.startsWith(`..${sep}`) && !isAbsolute(location),
+    );
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function compilerArtifact(args) {
+  return join(
+    args[args.indexOf("--target-dir") + 1],
+    args[args.indexOf("--target") + 1],
+    "launcher",
+    "poracode-service-launcher.exe",
+  );
+}
+
+function fakeCompiler(command, args, options) {
+  if (command !== "cargo") {
+    assert.deepEqual(args, ["--version"]);
+    return "poracode-service-launcher 1.0.0\n";
+  }
+  assert.equal(args[0], "rustc");
+  assert.equal(args[args.indexOf("--package") + 1], "poracode-service-launcher");
+  assert.equal(args[args.indexOf("--bin") + 1], "poracode-service-launcher");
+  assert.equal(args[args.indexOf("--profile") + 1], "launcher");
+  assert(args.includes("--locked"));
+  assert(args.includes("warnings"));
+  assert.equal(options.cwd, resolve("native"));
+  assert.equal(options.windowsHide, true);
+  const triple = args[args.indexOf("--target") + 1];
+  const bytes = Buffer.alloc(512);
+  bytes.writeUInt16LE(0x5a4d, 0);
+  bytes.writeUInt32LE(64, 0x3c);
+  bytes.writeUInt32LE(0x00004550, 64);
+  bytes.writeUInt16LE(triple.startsWith("x86_64") ? 0x8664 : 0xaa64, 68);
+  bytes.writeUInt16LE(240, 84);
+  bytes.writeUInt16LE(0x20b, 88);
+  bytes.writeUInt16LE(2, 156);
+  const compiled = compilerArtifact(args);
+  mkdirSync(dirname(compiled), { recursive: true });
+  writeFileSync(compiled, bytes);
+}
+
 await test(
   "non-Windows builder refuses before invoking a compiler",
   { skip: process.platform === "win32" },
@@ -40,10 +88,172 @@ await test(
   },
 );
 if (process.platform === "win32") {
-  const manifest = prepareServiceLauncher({ outDir: join(root, "resources") });
+  let realBuildDirectory;
+  const manifest = prepareServiceLauncher({
+    outDir: join(root, "resources"),
+    run: (command, args, options) => {
+      if (command === "cargo") realBuildDirectory = args[args.indexOf("--target-dir") + 1];
+      return execFileSync(command, args, options);
+    },
+  });
+  assert.equal(existsSync(realBuildDirectory), false);
   const target = `win32-${process.arch}`,
     qualified = readServiceLauncherArtifact(join(root, "resources"), target);
   assert.equal(qualified.artifact.sha256, manifest.targets[target].sha256);
+  await test("accepts a pre-workspace v1 manifest before staging Cargo output", () => {
+    const outDir = join(root, "pre-workspace"),
+      directory = join(outDir, target),
+      filename = "service-launcher-v1.exe",
+      bytes = readFileSync(qualified.path),
+      digest = (value) => createHash("sha256").update(value).digest("hex");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, filename), bytes);
+    writeFileSync(
+      join(outDir, "manifest.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        protocolVersion: 1,
+        helperVersion: "1.0.0",
+        sourceSha256: digest(readFileSync(resolve("native/server-service-launcher/main.rs"))),
+        targets: {
+          [target]: {
+            relativePath: `${target}/${filename}`,
+            bytes: bytes.length,
+            sha256: digest(bytes),
+          },
+        },
+      }),
+    );
+    const old = readServiceLauncherArtifact(outDir, target).manifest;
+    let builds = 0;
+    const next = prepareServiceLauncher({
+      outDir,
+      run: (command, args, options) => {
+        if (command === "cargo") builds++;
+        return fakeCompiler(command, args, options);
+      },
+    });
+    assert.equal(builds, 1);
+    assert.notEqual(next.sourceSha256, old.sourceSha256);
+    assert.equal(next.formatVersion, 1);
+    assert.equal(
+      readServiceLauncherArtifact(outDir, target).artifact.sha256,
+      next.targets[target].sha256,
+    );
+  });
+  await test("cleans the temporary Cargo target after a compiler failure", () => {
+    let targetDirectory;
+    assert.throws(
+      () =>
+        prepareServiceLauncher({
+          outDir: join(root, "cargo-failure"),
+          run: (_command, args) => {
+            targetDirectory = args[args.indexOf("--target-dir") + 1];
+            throw new Error("original compiler failure");
+          },
+        }),
+      /original compiler failure/,
+    );
+    assert.equal(existsSync(targetDirectory), false);
+  });
+  for (const failingRename of [1, 2]) {
+    await test(`refuses an interrupted publication at rename ${failingRename}`, () => {
+      const outDir = join(root, `interrupted-${failingRename}`);
+      const before = prepareServiceLauncher({ outDir, run: fakeCompiler });
+      let calls = 0;
+      let targetDirectory;
+      assert.throws(
+        () =>
+          prepareServiceLauncher({
+            outDir,
+            run: (command, args, options) => {
+              const result = fakeCompiler(command, args, options);
+              if (command === "cargo") {
+                targetDirectory = args[args.indexOf("--target-dir") + 1];
+                const file = compilerArtifact(args);
+                const bytes = readFileSync(file);
+                bytes[511] = 1;
+                writeFileSync(file, bytes);
+              }
+              return result;
+            },
+            publish: (source, destination) => {
+              if (++calls === failingRename) throw new Error("interrupted publication");
+              renameSync(source, destination);
+            },
+          }),
+        /interrupted publication/,
+      );
+      assert.equal(existsSync(targetDirectory), false);
+      assert.equal(existsSync(join(outDir, "manifest.json.pending")), true);
+      if (failingRename === 1) {
+        assert.deepEqual(readServiceLauncherArtifact(outDir, target).manifest, before);
+      } else {
+        assert.throws(() => readServiceLauncherArtifact(outDir, target), /content.*differs/);
+      }
+      let compiled = false;
+      assert.throws(
+        () =>
+          prepareServiceLauncher({
+            outDir,
+            run: () => {
+              compiled = true;
+            },
+          }),
+        /partial.*preserve/,
+      );
+      assert.equal(compiled, false);
+    });
+  }
+  await test("preserves a partial manifest and the staged executable before Cargo", () => {
+    const outDir = join(root, "partial-manifest"),
+      directory = join(outDir, target),
+      staged = join(directory, "service-launcher-v1.exe"),
+      pending = join(outDir, "manifest.json.pending");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(staged, "existing executable");
+    writeFileSync(pending, "retained partial manifest");
+    let calls = 0;
+    assert.throws(
+      () => prepareServiceLauncher({ outDir, run: () => calls++ }),
+      /partial.*preserve/,
+    );
+    assert.equal(calls, 0);
+    assert.equal(readFileSync(staged, "utf8"), "existing executable");
+    assert.equal(readFileSync(pending, "utf8"), "retained partial manifest");
+  });
+  await test("rejects a wrong compiled version before publishing", () => {
+    const outDir = join(root, "wrong-version");
+    assert.throws(
+      () =>
+        prepareServiceLauncher({
+          outDir,
+          run: (command, args, options) =>
+            command === "cargo"
+              ? fakeCompiler(command, args, options)
+              : "poracode-service-launcher 2.0.0\n",
+        }),
+      /compiled helper version differs/,
+    );
+    assert.equal(existsSync(join(outDir, "manifest.json")), false);
+    assert.equal(existsSync(join(outDir, target, "service-launcher-v1.exe.pending.exe")), true);
+  });
+  await test("rejects non-GUI compiler output before publishing", () => {
+    const outDir = join(root, "not-gui");
+    assert.throws(
+      () =>
+        prepareServiceLauncher({
+          outDir,
+          run: (command, args, options) => {
+            const value = fakeCompiler(command, args, options);
+            if (command === "cargo") writeFileSync(compilerArtifact(args), "not a GUI executable");
+            return value;
+          },
+        }),
+      /not the selected native GUI executable/,
+    );
+    assert.equal(existsSync(join(outDir, "manifest.json")), false);
+  });
   async function fixture(transform) {
     const own = realpathSync.native(mkdtempSync(join(root, "case ü-"))),
       prefix = join(own, "selected prefix"),

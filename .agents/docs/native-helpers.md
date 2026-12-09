@@ -4,6 +4,10 @@ Read this before writing a new standalone process or optimizing a module's
 memory, CPU, startup, or latency. `AGENTS.md` states the rule; this doc holds
 the decision guide and the procedure.
 
+For the longer-term ownership and migration contract, see
+[Rust migration](rust-migration.md). This guide remains the procedure for
+individual helpers.
+
 ## When to write Rust
 
 - **New code is Rust by default** when it is a standalone executable (helper,
@@ -44,11 +48,26 @@ Linux SSH runtime archives. Standalone server tarballs currently bundle the
 upstreams, and macOS SSH hosts use the MCP `.mjs` fallbacks. Git operations in
 WSL continue through the existing bridge.
 
+The crates share `native/Cargo.toml`, `native/Cargo.lock`, the pinned Rust
+toolchain, and the default `native/target` build directory. Git history retains
+the old per-helper lockfiles; workspace builds use the shared lockfile. The
+release profile uses unwinding for computer-use's per-job panic recovery, so
+the Git and MCP helpers unwind too. Computer-use shares the workspace's full
+LTO setting.
+
+Run a helper's Cargo commands from its crate directory, or pass its
+`.cargo/config.toml` to Cargo explicitly, to retain the MSVC static-CRT flags.
+The shared preparation driver fingerprints the native workspace, prepare
+scripts, and staged binary under the Cargo target directory; a missing or changed
+fingerprint rebuilds the helper. Packaging cache keys include workspace sources
+and root configuration, and the shared workspace CI scope runs all three helper
+lanes.
+
 ## Adding a helper
 
-1. **Crate.** Create `native/<name>/` like the existing crates: a pinned
-   `rust-toolchain.toml`, `.cargo/config.toml` (static CRT on MSVC),
-   `rustfmt.toml`, `deny.toml`, a committed `Cargo.lock`, and a `README.md`. No
+1. **Crate.** Create `native/<name>/` as a member of the workspace, with
+   `.cargo/config.toml` (static CRT on MSVC), `deny.toml`, and a `README.md`.
+   Reuse the workspace toolchain, formatting configuration, and lockfile. No
    `unwrap`, `expect`, or `panic!` outside tests. Prefer `std` and small,
    established crates, since every dependency ships in every install; new crate
    versions must be at least 7 days old, and `cargo deny check` must pass.
@@ -62,8 +81,8 @@ WSL continue through the existing bridge.
    staging, `--hello` handshake, manifest, `--check`, `--require`,
    `--host-only`): the script only declares its crate, binary name, staging
    dir, version constant, hello validation, manifest schema, and messages.
-   Include `scripts/lib/native-helper-prepare.mjs` in every artifact-cache
-   `hashFiles` key that names the prepare script.
+   Include the native workspace inputs and `scripts/lib/native-helper-prepare.mjs`
+   in every artifact-cache `hashFiles` key that names the prepare script.
 4. **Shipping.** Stage into a directory that every layout already ships
    (desktop extraResources, server tarball, SSH runtime bundles);
    `resources/wsl-helpers/` covers MCP launch helpers. Wire the prepare step

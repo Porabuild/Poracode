@@ -62,7 +62,7 @@ const EXPECTED_COUNTS = {
   webSocketClientMessages: 12,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
   webSocketServerMessages: 14,
-  replayableEventTypes: 17,
+  replayableEventTypes: 19,
   runtimeEventTypes: 16,
 } as const;
 
@@ -287,6 +287,10 @@ const PLANNED_ABSENCE_TOKENS: Record<
   "local-image-ticket": [
     { platform: "ios", token: "LocalImageTicket" },
     { platform: "android", token: "LocalImageTicket" },
+  ],
+  "thread-scrollback-resync": [
+    { platform: "ios", token: "thread-scrollback-resync" },
+    { platform: "android", token: "thread-scrollback-resync" },
   ],
   "agent-profiles-read": [
     { platform: "ios", token: "/api/settings/agent-profiles" },

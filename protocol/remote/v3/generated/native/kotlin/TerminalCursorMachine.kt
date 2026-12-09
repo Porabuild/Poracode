@@ -1,17 +1,19 @@
 // GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.
 // Terminal-cursor reconciliation machine rendered from the declarative spec in
-// src/shared/remote/contract/terminalCursorMachineSpec.ts (spec version 1).
+// src/shared/remote/contract/terminalCursorMachineSpec.ts (spec version 2).
 package com.poracode.remote.v3.generated
-
 enum class TerminalCursorFrameKind { BASELINE, OUTPUT, }
-
 /** One observed-width marker in absolute UTF-16 cursor space; `columns` null
  * marks an unknown span. Mirrors `TerminalColumnChange`. */
 data class TerminalCursorColumnChange(
     val fromCursor: Long,
     val columns: Int?,
 )
-
+data class TerminalCursorGenerationBoundary(
+    val fromCursor: Long,
+    val generation: String,
+    val count: Int = 1,
+)
 /** One terminal-cursor frame: an assembled baseline or an output increment.
  * `fromCursor`/`toCursor` and every bound count UTF-16 code units. */
 data class TerminalCursorFrame(
@@ -24,17 +26,16 @@ data class TerminalCursorFrame(
     val data: String,
     /** Optional width markers; only nonempty spans carry width. */
     val columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+    val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
     /** Optional absolute cursor from which baseline bytes are live (terminal
      * query replies enabled); null means the whole baseline is historical.
      * Clamp to [fromCursor, toCursor]. */
     val repliesFromCursor: Long? = null,
 )
-
 data class TerminalCursorPosition(
     val generation: String?,
     val toCursor: Long,
 )
-
 data class TerminalCursorState(
     val watchId: String,
     val baselineReceived: Boolean = false,
@@ -47,33 +48,33 @@ data class TerminalCursorState(
     val needsResync: Boolean = false,
     /** Bounded width history over the retained tail; empty = all widthless. */
     val columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+    val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
 ) {
     init {
         require(watchId.isNotEmpty()) { "watchId must not be empty" }
         require(toCursor >= 0L) { "toCursor must not be negative" }
         require(transcript.length <= TerminalCursorReconciler.MAX_TRANSCRIPT_UTF16_UNITS)
     }
-
     companion object {
         fun watching(watchId: String): TerminalCursorState = TerminalCursorState(watchId)
-
         fun established(
             watchId: String,
             generation: String?,
             toCursor: Long,
             transcript: String = "",
             columnChanges: List<TerminalCursorColumnChange> = emptyList(),
+            generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
         ): TerminalCursorState {
             val tail = TerminalCursorReconciler.boundedTail(transcript)
             return TerminalCursorState(
                 watchId = watchId, baselineReceived = true, generation = generation, toCursor = toCursor,
                 transcript = tail,
                 columnChanges = TerminalCursorReconciler.normalizedColumnChanges(toCursor, tail.length, columnChanges),
+                generationBoundaries = generationBoundaries.filter { it.fromCursor >= toCursor - tail.length && it.fromCursor <= toCursor },
             )
         }
     }
 }
-
 /** Consumer-facing reconciliation actions; entry names carry the shared parity
  * fixture tokens. */
 enum class TerminalCursorAction(val token: String) {
@@ -84,7 +85,6 @@ enum class TerminalCursorAction(val token: String) {
     APPEND_UNSEEN_SUFFIX("append-unseen-suffix"),
     RESYNC("resync"),
 }
-
 /** Why a frame produced its action. `StaleWatch` is informational and never
  * arms a resync; the other entries arm the authoritative-refresh flag. */
 enum class TerminalCursorReconciliationReason(val token: String) {
@@ -95,14 +95,12 @@ enum class TerminalCursorReconciliationReason(val token: String) {
     CursorGap("cursor-gap"),
     InvalidUtf16Boundary("invalid-utf16-boundary"),
 }
-
 data class TerminalCursorResult(
     val state: TerminalCursorState,
     val action: TerminalCursorAction,
     val appendedText: String = "",
     val reason: TerminalCursorReconciliationReason? = null,
 )
-
 internal enum class TerminalCursorGuardKind {
     Always,
     StaleWatch,
@@ -118,7 +116,6 @@ internal enum class TerminalCursorGuardKind {
     CursorGap,
     UnappendableOverlap,
 }
-
 internal enum class TerminalCursorEffect {
     Ignore,
     Resync,
@@ -127,7 +124,6 @@ internal enum class TerminalCursorEffect {
     ResumeSuffix,
     AppendSuffix,
 }
-
 internal data class TerminalCursorRule(
     val id: String,
     /** null applies to every frame kind. */
@@ -137,7 +133,6 @@ internal data class TerminalCursorRule(
     val reason: TerminalCursorReconciliationReason?,
     val clearsBufferedOutput: Boolean,
 )
-
 /** THE terminal-cursor reconciliation machine, generated from one spec shared
  * with Swift and the TS contract tests. Guards and transitions only — JSON
  * decoding, transports, and UI stay in the app-owned coordinators that consume
@@ -148,7 +143,6 @@ object TerminalCursorReconciler {
     const val MAX_TRANSCRIPT_UTF16_UNITS: Int = 200000
     private const val MAX_BUFFERED_UTF16_UNITS: Int = 200000
     private const val MAX_BUFFERED_FRAMES: Int = 1024
-
     /** Ordered first-match reconcile rules (spec `rules`); the first matching
      * row wins, and the append-suffix catch-all is last. */
     private val rules: List<TerminalCursorRule> = listOf(
@@ -166,20 +160,16 @@ object TerminalCursorReconciler {
         TerminalCursorRule("unappendable-overlap", TerminalCursorFrameKind.OUTPUT, TerminalCursorGuardKind.UnappendableOverlap, TerminalCursorEffect.Resync, TerminalCursorReconciliationReason.InvalidUtf16Boundary, false),
         TerminalCursorRule("append-suffix", TerminalCursorFrameKind.OUTPUT, TerminalCursorGuardKind.Always, TerminalCursorEffect.AppendSuffix, null, false),
     )
-
     fun isStale(frame: TerminalCursorFrame, currentWatchId: String): Boolean =
         frame.watchId != currentWatchId
-
     fun isAppendCompatible(previous: TerminalCursorPosition?, frame: TerminalCursorFrame): Boolean {
         if (previous == null) return true
         return previous.generation == frame.generation && previous.toCursor == frame.fromCursor
     }
-
     fun isValid(frame: TerminalCursorFrame): Boolean =
         frame.fromCursor >= 0L &&
             frame.toCursor >= frame.fromCursor &&
             frame.toCursor - frame.fromCursor == frame.data.length.toLong()
-
     fun reconcile(state: TerminalCursorState, frame: TerminalCursorFrame): TerminalCursorResult {
         val valid = isValid(frame)
         for (rule in rules) {
@@ -189,12 +179,10 @@ object TerminalCursorReconciler {
         }
         error("terminal-cursor rule table has no catch-all")
     }
-
     /** Bounded display tail: drop leading UTF-16 units to the bound. */
     fun boundedTail(value: String): String =
         if (value.length <= MAX_TRANSCRIPT_UTF16_UNITS) value
         else value.substring(value.length - MAX_TRANSCRIPT_UTF16_UNITS)
-
     private fun matches(
         guardKind: TerminalCursorGuardKind,
         state: TerminalCursorState,
@@ -230,7 +218,6 @@ object TerminalCursorReconciler {
         TerminalCursorGuardKind.UnappendableOverlap ->
             state.toCursor - frame.fromCursor > frame.data.length
     }
-
     private fun apply(
         rule: TerminalCursorRule,
         state: TerminalCursorState,
@@ -260,14 +247,12 @@ object TerminalCursorReconciler {
         }
         TerminalCursorEffect.AppendSuffix -> appendOutput(state, frame)
     }
-
     private fun result(
         state: TerminalCursorState,
         action: TerminalCursorAction,
         appendedText: String = "",
         reason: TerminalCursorReconciliationReason? = null,
     ): TerminalCursorResult = TerminalCursorResult(state, action, appendedText, reason)
-
     private fun resync(
         state: TerminalCursorState,
         reason: TerminalCursorReconciliationReason,
@@ -280,7 +265,6 @@ object TerminalCursorReconciler {
         }
         return result(cleared.copy(needsResync = true), TerminalCursorAction.RESYNC, reason = reason)
     }
-
     /** Shared by the output path, the baseline replay, and the resume suffix. */
     private fun appendOutput(
         state: TerminalCursorState,
@@ -309,13 +293,15 @@ object TerminalCursorReconciler {
             state.copy(
                 toCursor = frame.toCursor,
                 transcript = boundedTail(state.transcript + suffix),
+                generationBoundaries = (state.generationBoundaries + frame.generationBoundaries)
+                    .distinctBy { it.fromCursor to it.generation }
+                    .filter { it.fromCursor >= frame.toCursor - boundedTail(state.transcript + suffix).length && it.fromCursor <= frame.toCursor },
             ),
             frame,
             state,
         )
         return TerminalCursorResult(next, action, suffix)
     }
-
     private fun replaceBaseline(
         state: TerminalCursorState,
         frame: TerminalCursorFrame,
@@ -326,6 +312,7 @@ object TerminalCursorReconciler {
             toCursor = frame.toCursor,
             transcript = frame.data,
             columnChanges = frame.columnChanges,
+            generationBoundaries = frame.generationBoundaries,
         )
         // Buffered pre-baseline frames replay only under a durable generation;
         // the first resync aborts the replay.
@@ -338,18 +325,14 @@ object TerminalCursorReconciler {
         }
         return TerminalCursorResult(next, TerminalCursorAction.REPLACE)
     }
-
     // ---- Width geometry (mirrors TerminalColumnHistory + applyGeometry) ----
-
     /** One known-width span in absolute UTF-16 cursor space. */
     private data class ColumnSpan(val fromCursor: Long, val toCursor: Long, val columns: Int)
-
     private const val MIN_TERMINAL_COLUMNS: Int = 20
     private const val MAX_TERMINAL_COLUMNS: Int = 400
     /** Safe-integer cursor bound; retained known spans = (MAX_TERMINAL_COLUMN_CHANGES - 1) / 2. */
     private const val MAX_CURSOR: Long = 9_007_199_254_740_991L
     private const val MAX_COLUMN_SPANS: Int = 1024
-
     private fun recordColumnSpan(spans: MutableList<ColumnSpan>, from: Long, to: Long, columns: Int) {
         val last = spans.lastOrNull()
         if (last != null && last.toCursor == from && last.columns == columns) {
@@ -359,27 +342,23 @@ object TerminalCursorReconciler {
         spans.add(ColumnSpan(from, to, columns))
         if (spans.size > MAX_COLUMN_SPANS) spans.removeAt(0)
     }
-
     /** Absolute window start of a retained tail; null when it cannot be positioned. */
     private fun tailWindowStart(toCursor: Long, transcriptLength: Int): Long? {
         if (toCursor < 0L || toCursor > MAX_CURSOR) return null
         return (toCursor - transcriptLength).takeIf { it >= 0L }
     }
-
     /** Snapshots spans onto the tail window; empty when unpositioned or all-unknown. */
     private fun snapshotKnown(spans: List<ColumnSpan>, toCursor: Long, transcriptLength: Int): List<TerminalCursorColumnChange> {
         val from = tailWindowStart(toCursor, transcriptLength) ?: return emptyList()
         val changes = snapshotColumnChanges(spans, from, toCursor)
         return if (changes.any { it.columns != null }) changes else emptyList()
     }
-
     /** Clips caller markers onto the bounded tail window for established states. */
     fun normalizedColumnChanges(toCursor: Long, transcriptLength: Int, changes: List<TerminalCursorColumnChange>): List<TerminalCursorColumnChange> {
         val spans = mutableListOf<ColumnSpan>()
         tailWindowStart(toCursor, transcriptLength)?.let { from -> recordColumnChanges(spans, from, toCursor, changes) }
         return snapshotKnown(spans, toCursor, transcriptLength)
     }
-
     /** Mirrors TerminalColumnHistory.recordChanges: malformed markers or an
      * unpositionable range leave the span widthless; only known spans record. */
     private fun recordColumnChanges(spans: MutableList<ColumnSpan>, fromCursor: Long, toCursor: Long, changes: List<TerminalCursorColumnChange>) {
@@ -416,7 +395,6 @@ object TerminalCursorReconciler {
         }
         recordSpan(toCursor)
     }
-
     /** Mirrors TerminalColumnHistory.snapshot: clips, emits null gaps, coalesces equal widths. */
     private fun snapshotColumnChanges(spans: List<ColumnSpan>, fromCursor: Long, toCursor: Long): List<TerminalCursorColumnChange> {
         if (toCursor <= fromCursor) return emptyList()
@@ -434,7 +412,6 @@ object TerminalCursorReconciler {
         if (coveredThrough < toCursor) push(coveredThrough, null)
         return changes
     }
-
     /** Folds accepted geometry into the retained window; unpositionable or
      * all-unknown geometry empties the list. */
     private fun applyGeometry(next: TerminalCursorState, frame: TerminalCursorFrame, previous: TerminalCursorState): TerminalCursorState {

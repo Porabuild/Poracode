@@ -3,6 +3,7 @@ package com.poracode.app.chat
 import com.poracode.remote.v3.generated.TerminalCursorColumnChange
 import com.poracode.remote.v3.generated.TerminalCursorFrame
 import com.poracode.remote.v3.generated.TerminalCursorFrameKind
+import com.poracode.remote.v3.generated.TerminalCursorGenerationBoundary
 
 import com.poracode.app.model.terminal.TerminalBaselineChunk
 import com.poracode.app.model.terminal.TerminalDimensions
@@ -60,6 +61,7 @@ class TerminalBaselineAssembler(private val maxUnits: Int = MAX_ASSEMBLY_UTF16_U
             current.units += chunk.data.length
         }
         recordWidth(chunk)
+        assembly?.generationBoundaries?.addAll(chunk.generationBoundaries)
 
         if (chunk.chunkIndex < chunk.chunkCount - 1) {
             if ((assembly?.units ?: 0) > maxUnits) {
@@ -81,6 +83,7 @@ class TerminalBaselineAssembler(private val maxUnits: Int = MAX_ASSEMBLY_UTF16_U
                 toCursor = done.toCursor,
                 data = done.parts.joinToString(""),
                 columnChanges = if (changes.any { it.columns != null }) changes else emptyList(),
+                generationBoundaries = done.generationBoundaries,
                 repliesFromCursor = chunk.repliesFromCursor,
             ),
             throughCursor = chunk.toCursor,
@@ -166,6 +169,7 @@ class TerminalBaselineAssembler(private val maxUnits: Int = MAX_ASSEMBLY_UTF16_U
         val parts: MutableList<String>,
         var units: Int,
         val columnSpans: MutableList<ColumnSpan> = mutableListOf(),
+        val generationBoundaries: MutableList<TerminalCursorGenerationBoundary> = mutableListOf(),
     )
 
     sealed interface Outcome {

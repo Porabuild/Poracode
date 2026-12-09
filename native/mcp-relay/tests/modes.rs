@@ -529,3 +529,405 @@ fn v3_filter_limits_deep_schemas_and_omits_invalid_patterns() {
     let status = proc.wait_exit(TIMEOUT).expect("process exit");
     assert!(status.success());
 }
+
+fn isolated_filter_config(
+    version: u8,
+    name: &str,
+    transport: Value,
+    disabled: &[&str],
+    omit_invalid_patterns: bool,
+) -> String {
+    encode_json(&json!({
+        "version": version,
+        "isolateConnectionFailures": true,
+        "omitInvalidSchemaPatterns": omit_invalid_patterns,
+        "disabledTools": disabled,
+        "server": {
+            "name": name,
+            "timeoutMs": 5000,
+            "transport": transport
+        }
+    }))
+}
+
+fn send_initialize(proc: &mut RelayProcess, expected_name: &str) {
+    proc.send(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "client", "version": "1" }
+            }
+        })
+        .to_string(),
+    );
+    let init = recv_json(proc);
+    assert_eq!(init["result"]["serverInfo"]["name"], expected_name);
+    proc.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+}
+
+fn unavailable_text(name: &str) -> String {
+    format!(
+        "MCP server \"{name}\" could not connect. Its tools are unavailable for this session. Fix its connection or sign-in, then start a new session to use them."
+    )
+}
+
+fn call_failure_text(name: &str) -> String {
+    format!("MCP server \"{name}\" could not complete this tool call.")
+}
+
+fn is_tools_call(req: &RecordedRequest) -> bool {
+    req.json_body()["method"].as_str() == Some("tools/call")
+}
+
+fn is_tools_list(req: &RecordedRequest) -> bool {
+    req.json_body()["method"].as_str() == Some("tools/list")
+}
+
+#[test]
+fn filter_proxy_isolates_connect_failure_and_keeps_the_downstream_alive() {
+    let server = MockServer::start(Arc::new(|_req, mut stream| {
+        respond(
+            &mut stream,
+            401,
+            &[("content-type", "text/plain")],
+            "Unauthorized private-fixture-token",
+        );
+    }));
+    let cfg = isolated_filter_config(
+        1,
+        "broken-auth",
+        json!({ "type": "http", "url": server.url(), "headers": {} }),
+        &[],
+        false,
+    );
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V1", &cfg)]);
+    send_initialize(&mut proc, "broken-auth");
+
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let listed = recv_json(&proc);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "poracode_mcp_unavailable");
+    assert_eq!(tools[0]["description"], unavailable_text("broken-auth"));
+    assert_eq!(tools[0]["inputSchema"], json!({ "type": "object" }));
+
+    for (id, tool) in [(3, "poracode_mcp_unavailable"), (4, "alpha")] {
+        proc.send(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": {} }
+            })
+            .to_string(),
+        );
+        let called = recv_json(&proc);
+        assert_eq!(called["result"]["isError"], true);
+        assert_eq!(
+            called["result"]["content"][0]["text"],
+            unavailable_text("broken-auth")
+        );
+        assert!(!called.to_string().contains("private-fixture-token"));
+    }
+
+    // No reconnect: the dead upstream was contacted exactly once (initialize).
+    assert_eq!(server.recorded().len(), 1);
+
+    proc.send(&json!({ "jsonrpc": "2.0", "id": 5, "method": "ping", "params": {} }).to_string());
+    assert_eq!(recv_json(&proc)["result"], json!({}));
+
+    proc.close_stdin();
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(status.success(), "isolation must exit 0 on downstream EOF");
+}
+
+#[test]
+fn filter_proxy_isolates_tools_list_failure_without_dropping_the_downstream() {
+    let server = MockServer::start(Arc::new(|req, mut stream| {
+        if req.method == "DELETE" {
+            respond(&mut stream, 200, &[], "");
+            return;
+        }
+        let body = req.json_body();
+        if body.get("id").is_none() {
+            respond(&mut stream, 202, &[], "");
+            return;
+        }
+        let id = body["id"].clone();
+        let reply = match body["method"].as_str() {
+            Some("initialize") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "list-failure", "version": "1" }
+                }
+            }),
+            Some("tools/list") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32603, "message": "fixture list failure" }
+            }),
+            _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        };
+        respond_json(&mut stream, 200, &reply.to_string());
+    }));
+    let cfg = isolated_filter_config(
+        1,
+        "list-failure",
+        json!({ "type": "http", "url": server.url(), "headers": {} }),
+        &[],
+        false,
+    );
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V1", &cfg)]);
+    send_initialize(&mut proc, "list-failure");
+
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let listed = recv_json(&proc);
+    assert_eq!(
+        listed["result"]["tools"][0]["name"],
+        "poracode_mcp_unavailable"
+    );
+
+    // A failed discovery is sticky and must not be retried.
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let again = recv_json(&proc);
+    assert_eq!(
+        again["result"]["tools"][0]["name"],
+        "poracode_mcp_unavailable"
+    );
+    assert_eq!(
+        server
+            .recorded()
+            .iter()
+            .filter(|req| is_tools_list(req))
+            .count(),
+        1
+    );
+
+    proc.send(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "alpha", "arguments": {} }
+        })
+        .to_string(),
+    );
+    let called = recv_json(&proc);
+    assert_eq!(called["result"]["isError"], true);
+    assert_eq!(
+        called["result"]["content"][0]["text"],
+        unavailable_text("list-failure")
+    );
+    assert_eq!(
+        server
+            .recorded()
+            .iter()
+            .filter(|req| is_tools_call(req))
+            .count(),
+        0
+    );
+
+    proc.close_stdin();
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(status.success());
+}
+
+#[test]
+fn filter_proxy_reports_a_call_failure_without_poisoning_later_requests() {
+    let server = MockServer::start(Arc::new(|req, mut stream| {
+        if req.method == "DELETE" {
+            respond(&mut stream, 200, &[], "");
+            return;
+        }
+        let body = req.json_body();
+        if body.get("id").is_none() {
+            respond(&mut stream, 202, &[], "");
+            return;
+        }
+        let id = body["id"].clone();
+        let reply = match body["method"].as_str() {
+            Some("initialize") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "call-failure", "version": "1" }
+                }
+            }),
+            Some("tools/list") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": [{
+                        "name": "alpha",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "q": { "type": "string", "pattern": "[" } }
+                        }
+                    }]
+                }
+            }),
+            Some("tools/call") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32603, "message": "fixture call failure" }
+            }),
+            _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        };
+        respond_json(&mut stream, 200, &reply.to_string());
+    }));
+    // V2 + isolation also normalizes schemas on the healthy path.
+    let cfg = isolated_filter_config(
+        2,
+        "call-failure",
+        json!({ "type": "http", "url": server.url(), "headers": {} }),
+        &[],
+        true,
+    );
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V2", &cfg)]);
+    send_initialize(&mut proc, "call-failure");
+
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let listed = recv_json(&proc);
+    assert_eq!(listed["result"]["tools"][0]["name"], "alpha");
+    assert!(
+        listed["result"]["tools"][0]["inputSchema"]["properties"]["q"]
+            .get("pattern")
+            .is_none()
+    );
+
+    for id in [3, 5] {
+        proc.send(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "alpha", "arguments": {} }
+            })
+            .to_string(),
+        );
+        let called = recv_json(&proc);
+        assert_eq!(called["result"]["isError"], true);
+        assert_eq!(
+            called["result"]["content"][0]["text"],
+            call_failure_text("call-failure")
+        );
+        if id == 3 {
+            proc.send(
+                &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {} })
+                    .to_string(),
+            );
+            let healthy = recv_json(&proc);
+            assert_eq!(healthy["result"]["tools"][0]["name"], "alpha");
+        }
+    }
+
+    proc.close_stdin();
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(status.success());
+}
+
+#[test]
+fn filter_proxy_isolates_stdio_spawn_failure() {
+    let cfg = isolated_filter_config(
+        1,
+        "missing-stdio",
+        json!({
+            "type": "stdio",
+            "command": "poracode-definitely-nonexistent-binary-xyz-999",
+            "args": []
+        }),
+        &[],
+        false,
+    );
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V1", &cfg)]);
+    send_initialize(&mut proc, "missing-stdio");
+
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let listed = recv_json(&proc);
+    assert_eq!(
+        listed["result"]["tools"][0]["name"],
+        "poracode_mcp_unavailable"
+    );
+    proc.send(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "alpha", "arguments": {} }
+        })
+        .to_string(),
+    );
+    let called = recv_json(&proc);
+    assert_eq!(
+        called["result"]["content"][0]["text"],
+        unavailable_text("missing-stdio")
+    );
+
+    proc.close_stdin();
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(status.success());
+}
+
+#[test]
+fn filter_proxy_isolates_an_upstream_that_exits_before_initialize() {
+    let cfg = isolated_filter_config(
+        1,
+        "early-exit",
+        json!({ "type": "stdio", "command": RELAY_BIN, "args": ["--hello"], "env": {} }),
+        &[],
+        false,
+    );
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V1", &cfg)]);
+    send_initialize(&mut proc, "early-exit");
+
+    proc.send(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    );
+    let listed = recv_json(&proc);
+    assert_eq!(
+        listed["result"]["tools"][0]["name"],
+        "poracode_mcp_unavailable"
+    );
+
+    proc.close_stdin();
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(status.success());
+}
+
+#[test]
+fn filter_proxy_without_isolation_still_exits_on_connect_failure() {
+    let server = MockServer::start(Arc::new(|_req, mut stream| {
+        respond(&mut stream, 401, &[("content-type", "text/plain")], "no");
+    }));
+    let cfg = encode_json(&json!({
+        "version": 1,
+        "disabledTools": [],
+        "server": {
+            "name": "no-isolation",
+            "timeoutMs": 5000,
+            "transport": { "type": "http", "url": server.url(), "headers": {} }
+        }
+    }));
+    let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG_V1", &cfg)]);
+    let status = proc.wait_exit(TIMEOUT).expect("process exit");
+    assert!(!status.success());
+}

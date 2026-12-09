@@ -9,6 +9,9 @@ export const MCP_FILTER_CONFIG_V2_ENV = "PORACODE_MCP_FILTER_CONFIG_V2";
 // Depth-limited schemas need a worker that understands the new policy.
 export const MCP_FILTER_CONFIG_V3_ENV = "PORACODE_MCP_FILTER_CONFIG_V3";
 export const MCP_STDIO_CONFIG_ENV = "PORACODE_MCP_STDIO_CONFIG";
+// v1 is the first stdio-launch envelope; the worker refuses any other version
+// before it executes the wrapped command.
+export const MCP_STDIO_CONFIG_VERSION = 1;
 export const MCP_HTTP_RELAY_CONFIG_ENV = "PORACODE_MCP_HTTP_RELAY_CONFIG";
 // v1 is the first relay envelope. A changed shape takes a new version, and the
 // relay refuses any other version before connecting.

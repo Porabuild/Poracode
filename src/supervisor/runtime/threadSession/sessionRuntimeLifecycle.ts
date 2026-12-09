@@ -283,12 +283,16 @@ export class SessionRuntimeLifecycle {
     this.context.followUpQueue?.onStructuredRuntimeEvent(session, event);
   }
 
+  reattachPty(session: SessionRuntime): void {
+    this.bindPty(session);
+  }
+
   private bindPty(session: SessionRuntime): void {
     const pty = session.pty;
     if (!pty) return;
 
     pty.onData((data) => {
-      if (!this.context.isCurrentSession(session)) return;
+      if (session.pty !== pty || !this.context.isCurrentSession(session)) return;
       try {
         this.context.outputPipeline.handlePtyData(session, data);
       } catch (error) {
@@ -306,6 +310,7 @@ export class SessionRuntimeLifecycle {
     });
 
     pty.onExit((event) => {
+      if (session.pty !== pty) return;
       const context = this.context;
       context.ptyLifecycle.resolveExit(session);
       // Observed PTY exit releases a terminal session's slot; instance-keyed,

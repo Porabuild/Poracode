@@ -24,7 +24,12 @@ function tempDir(prefix) {
 void test("resource identities survive the closure and unknown or inconsistent resources refuse", () => {
   const root = tempDir("poracode-native-closure-");
   const manifest = (kind, sha256 = "a".repeat(64)) => ({
-    files: [],
+    version: 4,
+    entry: "server",
+    sourceHash: "c".repeat(64),
+    captureProtocolVersion: 1,
+    settingsServiceVersion: 0,
+    files: [{ path: "server.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
     dependencies: [],
     resources: [{ kind, sha256 }],
   });
@@ -47,15 +52,27 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      files: [{ path: "server.cjs", sha256: "a".repeat(64) }],
+      version: 4,
+      entry: "server",
+      sourceHash: "c".repeat(64),
+      captureProtocolVersion: 1,
+      settingsServiceVersion: 0,
+      files: [{ path: "server.cjs", format: "commonjs", bytes: 0, sha256: "a".repeat(64) }],
       dependencies: ["ws", "node-pty"],
+      resources: [],
     })}\n`,
   );
   writeFileSync(
     join(mainBundleDir, "supervisor.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      files: [{ path: "supervisor.cjs" }],
+      version: 4,
+      entry: "supervisor",
+      sourceHash: "c".repeat(64),
+      captureProtocolVersion: 1,
+      settingsServiceVersion: 0,
+      files: [{ path: "supervisor.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
       dependencies: ["node-pty"],
+      resources: [],
     })}\n`,
   );
   const closure = readRuntimeClosure(mainBundleDir);
@@ -65,10 +82,60 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
     "server.ssh-runtime-manifest.json",
     "supervisor.ssh-runtime-manifest.json",
   ]);
+  const supervisorPath = join(mainBundleDir, "supervisor.ssh-runtime-manifest.json");
+  const supervisor = JSON.parse(readFileSync(supervisorPath, "utf8"));
+  writeFileSync(supervisorPath, JSON.stringify({ ...supervisor, sourceHash: "e".repeat(64) }));
+  assert.throws(() => readRuntimeClosure(mainBundleDir), /disagree about source hashes/u);
   assert.throws(
     () => readRuntimeClosure(tempDir("poracode-closure-empty-")),
     /No ssh-runtime manifests/u,
   );
+});
+
+void test("readRuntimeClosure refuses a future manifest version before packaging", () => {
+  const root = tempDir("poracode-closure-future-");
+  writeFileSync(
+    join(root, "server.ssh-runtime-manifest.json"),
+    JSON.stringify({
+      version: 999,
+      entry: "server",
+      sourceHash: "c".repeat(64),
+      captureProtocolVersion: 1,
+      settingsServiceVersion: 0,
+      files: [{ path: "server.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
+      dependencies: [],
+      resources: [],
+    }),
+  );
+  assert.throws(() => readRuntimeClosure(root));
+});
+
+void test("readRuntimeClosure refuses an invalid second manifest or conflicting shared code", () => {
+  const root = tempDir("poracode-closure-invalid-");
+  const manifest = {
+    version: 4,
+    entry: "server",
+    sourceHash: "c".repeat(64),
+    captureProtocolVersion: 1,
+    settingsServiceVersion: 0,
+    files: [{ path: "server.cjs", format: "commonjs", bytes: 0, sha256: "d".repeat(64) }],
+    dependencies: [],
+    resources: [],
+  };
+  writeFileSync(join(root, "server.ssh-runtime-manifest.json"), JSON.stringify(manifest));
+  const other = join(root, "supervisor.ssh-runtime-manifest.json");
+  writeFileSync(other, JSON.stringify({ ...manifest, version: 3 }));
+  assert.throws(() => readRuntimeClosure(root));
+  writeFileSync(
+    other,
+    JSON.stringify({ ...manifest, files: [{ ...manifest.files[0], format: "module" }] }),
+  );
+  assert.throws(() => readRuntimeClosure(root));
+  writeFileSync(
+    other,
+    JSON.stringify({ ...manifest, files: [{ ...manifest.files[0], sha256: "e".repeat(64) }] }),
+  );
+  assert.throws(() => readRuntimeClosure(root), /disagree about code server\.cjs/u);
 });
 
 void test("pinInstalledVersions freezes the installed version, not the range", () => {

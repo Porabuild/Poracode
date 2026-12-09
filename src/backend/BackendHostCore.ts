@@ -1,6 +1,11 @@
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
-import { dirname, join } from "node:path";
-import { retirePendingThreadState } from "@/host/remote/server/pendingInterruptedTurns";
+import { dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  pendingInterruptedTurn,
+  pendingThreadActivity,
+  retirePendingThreadState,
+} from "@/host/remote/server/pendingInterruptedTurns";
 import {
   closeAsyncDatabaseReads,
   enableAsyncDatabaseReads,
@@ -17,7 +22,6 @@ import {
   dbGetThread,
   dbFindProjectByLocation,
   dbGetProject,
-  dbMarkLiveThreadsInactive,
   dbTruncateThreadRuntimeAfter,
   initDatabase,
   dbClaimCheckpointRevertOperation,
@@ -61,14 +65,22 @@ import {
 } from "@/host/db/threadForks";
 import { prepareLaunchMemory, recordMemoryUsage } from "@/host/memory/runtime";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
+import { HOST_ROOT_SUFFIX } from "@/backend/ownership/hostRootPaths";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import { inactivateLiveThreads, refreshExecutionCustody } from "@/backend/inactivateLiveThreads";
+import { EXECUTION_CUSTODY_ERROR } from "@/host/db/projectsThreads";
 import {
   persistSupervisorEvent,
   persistAdmittedSupervisorEvent,
 } from "@/host/remote/server/runtimePersistence";
 import { TerminalScrollbackPersistence } from "@/host/remote/server/terminalScrollbackPersistence";
+import { dbGetThreadTerminalScrollbackRecord } from "@/host/db/terminalScrollback";
+import { getSqlite } from "@/host/db/connection";
+import { terminalStreamLedgerStore } from "@/host/db/terminalStreamLedgerStore";
 import { RuntimeUsageRecorder } from "@/host/profile/runtimeUsageRecorder";
 import { HostPersistenceProducerControl } from "@/backend/hostPersistenceProducerControl";
 import { HostCanonicalAdmissionControl } from "@/backend/HostCanonicalAdmissionControl";
+import { WriterQuiesceController, type WriterQuiesceResult } from "@/backend/quiesce/writerQuiesce";
 import { settleOrphanedDelegatedAgentRuns } from "@/backend/delegatedAgentBootSettle";
 import { DelegatedAgentSettlementRecovery } from "@/backend/delegatedAgentSettlementRecovery";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -143,7 +155,12 @@ export interface RetainedStartupCustody {
 
 export interface BackendHostCoreOptions {
   baseDir: string;
+  /** Override for isolated executor-store fixtures. */
+  executorStateDir?: string;
   dbPath: string;
+  /** The owning host lease generation; direct database harnesses may omit it. */
+  ownerGeneration?: string;
+  assertOwnerActive?(): void;
   /** Packaged read-only worker; direct/offline database harnesses omit it. */
   databaseReadWorkerPath?: string;
   /** Packaged SQLite runtime-write worker; defaults beside `databaseReadWorkerPath`. */
@@ -171,7 +188,15 @@ export interface BackendHostCoreOptions {
    * failed process instead (desktop backend child) omit it.
    */
   onStartupCustodyRetained?(custody: RetainedStartupCustody): void;
-  supervisor: Omit<SupervisorClientOptions, "baseDir" | "onEvent" | "onReset" | "onOutputShed">;
+  supervisor: Omit<
+    SupervisorClientOptions,
+    | "baseDir"
+    | "executorStateDir"
+    | "onEvent"
+    | "onReset"
+    | "onOutputShed"
+    | "onExecutionCustodyChanged"
+  >;
   onEvent(event: SupervisorEvent): void;
   onReset(): void;
   /**
@@ -190,6 +215,19 @@ export interface BackendHostCoreOptions {
    * `applied`, and a throwing hook never fails the acknowledgement.
    */
   onRuntimeGapAcknowledged?(threadId: string): void;
+}
+
+/**
+ * Phase-5 rehearsal composition hooks. They are additive: the normal dispose
+ * path still owns shutdown, and no production caller is required to use these.
+ */
+export interface BackendHostQuiesceOptions {
+  /** Stop command/remote admission before the asynchronous drain begins. */
+  closeAdmission?(): void | Promise<void>;
+  /** Stop timers, schedulers, pollers and background services owned by the composition. */
+  stopBackgroundServices?(): void | Promise<void>;
+  /** Additional producer joins after the supervisor has been disposed. */
+  retireProducers?(): void | Promise<void>;
 }
 
 /**
@@ -216,6 +254,7 @@ export class BackendHostCore {
    * the first compound fully settles. */
   private readonly revertLocks = new Map<string, Promise<unknown>>();
   private dataFence: HostDataFence | null = null;
+  private executionCustody: ExecutionCustodyJournal | null = null;
   private readonly delegatedAgentRecovery: DelegatedAgentSettlementRecovery | null = null;
 
   constructor(private readonly options: BackendHostCoreOptions) {
@@ -224,8 +263,20 @@ export class BackendHostCore {
     if (options.dataFencePath) {
       this.dataFence = HostDataFence.acquire(options.dataFencePath);
     }
-    this.databaseOpen = true;
     try {
+      const ownerGeneration = options.ownerGeneration ?? randomUUID();
+      const fence = this.dataFence;
+      const writerGeneration = fence?.generation ?? ownerGeneration;
+      this.executionCustody = ExecutionCustodyJournal.open({
+        path: join(options.baseDir, "execution-custody.sqlite"),
+        ownerGeneration,
+        writerGeneration,
+        assertActive: () => {
+          fence?.assertActive(writerGeneration);
+          options.assertOwnerActive?.();
+        },
+      });
+      this.databaseOpen = true;
       const database = options.databaseSchemaMode
         ? initDatabase(options.dbPath, { schemaMode: options.databaseSchemaMode })
         : initDatabase(options.dbPath);
@@ -272,7 +323,8 @@ export class BackendHostCore {
         // alive instead of force-failing it.
         this.settleOrphanedDelegatedAgentRuns("boot");
       }
-      if (options.markLiveThreadsInactiveOnOpen) dbMarkLiveThreadsInactive();
+      if (options.markLiveThreadsInactiveOnOpen)
+        inactivateLiveThreads((threadId) => this.isExecutionScopeBlocked(threadId));
       if (options.databaseSchemaMode !== "validate") {
         // Canonical Home row before this host can serve its first catalog or
         // launch: a managed root launches Home threads against
@@ -285,6 +337,16 @@ export class BackendHostCore {
 
       this.terminalScrollbackPersistence = new TerminalScrollbackPersistence({
         onOverflow: (threadIds) => options.onSupervisorOutputShed?.(threadIds),
+        // Lazy client reference: the persistence service is constructed before
+        // the supervisor client, but commits only exist after both are live.
+        // The acknowledgement is loss-tolerant by design (execd-r5 decision 3).
+        onStreamCommitted: (_threadId, commit) => {
+          this.supervisorClient?.sendExecdOutputAck({
+            executionGenerationId: commit.executionGenerationId,
+            streamGenerationId: commit.streamGenerationId,
+            committedHighWaterByte: commit.highWaterByte,
+          });
+        },
       });
       this.runtimeUsageRecorder = new RuntimeUsageRecorder({
         getThread: dbGetThread,
@@ -296,9 +358,73 @@ export class BackendHostCore {
           console.error("[backend] runtime usage persistence failed:", error);
         },
       });
+      const dataRoot = resolve(options.baseDir);
+      const namespace = dataRoot.endsWith(HOST_ROOT_SUFFIX)
+        ? dataRoot.slice(0, -HOST_ROOT_SUFFIX.length)
+        : dataRoot;
       this.supervisorClient = new SupervisorClient({
         ...options.supervisor,
         baseDir: options.baseDir,
+        executorStateDir: options.executorStateDir ?? `${namespace}.host-executor-v1`,
+        executionCustody: this.executionCustody,
+        recoverExecutorSession: (threadId) => {
+          const thread = dbGetThread(threadId);
+          const project = thread && dbGetProject(thread.projectId);
+          if (!thread || !project?.location || thread.presentationMode === "gui") return undefined;
+          const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
+          if (projectLocation.kind !== "windows" && projectLocation.kind !== "wsl")
+            return undefined;
+          // A Windows project pinned to a WSL execution environment is not a
+          // controlled WSL pty today (the pty factory requires a WSL location),
+          // so it stays outside host-restart recovery instead of being handed
+          // to the wrong executor transport.
+          if (
+            projectLocation.kind === "windows" &&
+            thread.config.executionEnvironment?.kind === "wsl"
+          )
+            return undefined;
+          this.terminalScrollbackPersistence.flush();
+          const history = dbGetThreadTerminalScrollbackRecord(threadId);
+          const fenced = thread.errorMessage === EXECUTION_CUSTODY_ERROR;
+          const wasActive =
+            thread.activeTurnStartedAt !== undefined || thread.interruptedTurn === "restart";
+          return {
+            threadId,
+            agentKind: thread.agentKind,
+            projectLocation,
+            config: thread.config,
+            status: fenced ? (wasActive ? "working" : "idle") : thread.status,
+            attention: fenced ? (wasActive ? "working" : "none") : thread.attention,
+            canResumeWithConfig: thread.canResumeWithConfig,
+            scrollback: history?.transcript ?? "",
+            outputLength: history?.outputLength ?? 0,
+            ...(history?.generationBoundaries
+              ? { generationBoundaries: history.generationBoundaries }
+              : {}),
+            ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
+          };
+        },
+        onExecutionCustodyChanged: (scopes) => {
+          for (const event of refreshExecutionCustody(
+            (threadId) => this.isExecutionScopeBlocked(threadId),
+            scopes,
+          ))
+            options.onEvent(event);
+        },
+        // Durable write-back truth for re-adoption. recoverExecutorSession's
+        // scrollback flush runs first in the re-adoption sequence, so pending
+        // batches are already committed (with their ledger rows) when this
+        // read happens; anything still uncommitted is correctly replayed.
+        readStreamHighWater: (executionGenerationId) => {
+          if (!this.databaseOpen) return undefined;
+          const row =
+            terminalStreamLedgerStore(getSqlite()).readLatestByExecution(executionGenerationId);
+          if (!row) return undefined;
+          return {
+            highWaterByte: row.committedHighWaterByte,
+            streamGenerationId: row.streamGenerationId,
+          };
+        },
         // B1 pre-launch bridge: every host launch funnels through
         // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and
         // this hook runs before the request is built and sent. It composes any
@@ -385,9 +511,22 @@ export class BackendHostCore {
                 }
               },
             } satisfies import("@/host/remote/server/runtimePersistence").PersistSupervisorEventOptions;
+            let projectedEvent = event;
+            if (event.type === "thread-state" && this.isExecutionScopeBlocked(event.threadId)) {
+              const blockedEvent = {
+                ...event,
+                status: "error" as const,
+                attention: "error" as const,
+                errorMessage: EXECUTION_CUSTODY_ERROR,
+              };
+              // The recovery marker belongs to the host, not this stale session.
+              delete blockedEvent.interruptedTurn;
+              delete blockedEvent.turnStopRequested;
+              projectedEvent = blockedEvent;
+            }
             const outcome = custody
               ? persistAdmittedSupervisorEvent(custody, persistOptions)
-              : persistSupervisorEvent(event, persistOptions);
+              : persistSupervisorEvent(projectedEvent, persistOptions);
             // The original envelope's credit is resolved even on an explicit
             // refusal. Publication uses only the accepted envelope/prefix.
             this.persistenceProducerControl?.acknowledgeCanonicalFlow(event);
@@ -403,6 +542,40 @@ export class BackendHostCore {
               if (outcome.event.type === "thread-reset")
                 this.delegatedAgentRecovery?.forget(outcome.event.threadId);
               options.onEvent(outcome.event);
+              if (
+                outcome.event.type === "thread-exited" &&
+                this.isExecutionScopeBlocked(outcome.event.threadId)
+              ) {
+                // Clients use the exit to close terminal resources; publish the
+                // still-blocked state after it so their catalog stays fenced.
+                const updates = refreshExecutionCustody(
+                  (threadId) => this.isExecutionScopeBlocked(threadId),
+                  [outcome.event.threadId],
+                );
+                if (updates.length > 0) {
+                  for (const update of updates) options.onEvent(update);
+                } else {
+                  const thread = dbGetThread(outcome.event.threadId);
+                  if (thread) {
+                    const activity = pendingThreadActivity(thread);
+                    const interruptedTurn = pendingInterruptedTurn(thread);
+                    options.onEvent({
+                      type: "thread-state",
+                      threadId: thread.id,
+                      agentKind: thread.agentKind,
+                      status: "error",
+                      attention: "error",
+                      errorMessage: EXECUTION_CUSTODY_ERROR,
+                      canResumeWithConfig:
+                        activity?.canResumeWithConfig ?? thread.canResumeWithConfig,
+                      interruptedTurn:
+                        interruptedTurn === undefined
+                          ? (thread.interruptedTurn ?? null)
+                          : interruptedTurn,
+                    });
+                  }
+                }
+              }
             }
           } catch (error) {
             console.error("[backend] supervisor event persistence failed:", error);
@@ -459,10 +632,17 @@ export class BackendHostCore {
       // then a successor acquisition must be refused instead of writing the
       // still-open root.
       try {
-        closeDatabase();
+        if (this.databaseOpen) {
+          closeDatabase();
+          this.databaseOpen = false;
+        }
+        this.executionCustody?.close();
+        this.executionCustody = null;
       } catch (closeError) {
         console.error(
-          "[backend] database close refused during failed startup; custody retained:",
+          this.databaseOpen
+            ? "[backend] database close refused during failed startup; custody retained:"
+            : "[backend] execution custody close refused during failed startup; custody retained:",
           getRuntimePersistenceShutdownReport() ?? closeError,
         );
         // Hand the composition the only retryable path to the still-open
@@ -472,12 +652,16 @@ export class BackendHostCore {
         const custody: RetainedStartupCustody = {
           retryCloseDatabase: () => {
             if (!retained) return;
-            closeDatabase();
-            retained = false;
-            this.databaseOpen = false;
+            if (this.databaseOpen) {
+              closeDatabase();
+              this.databaseOpen = false;
+            }
+            this.executionCustody?.close();
+            this.executionCustody = null;
             this.preparedDatabaseWriteAdmission = null;
             this.dataFence?.release();
             this.dataFence = null;
+            retained = false;
           },
         };
         try {
@@ -547,6 +731,25 @@ export class BackendHostCore {
           assertActive: (expectedGeneration) => fence.assertActive(expectedGeneration),
         }
       : null;
+  }
+
+  isExecutionScopeBlocked(threadId: string): boolean {
+    if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
+    return this.executionCustody.isScopeRecoveryBlocked(threadId);
+  }
+
+  executionRetirementStatus(
+    threadId: string,
+    operationId: string,
+  ): "untracked" | "confirmed" | "unresolved" {
+    if (!this.executionCustody) throw new Error("Execution custody is unavailable.");
+    const operation = this.executionCustody.getOperation(operationId);
+    if (!operation) return "untracked";
+    if (operation.kind !== "launch" || operation.scopeKey !== threadId) return "unresolved";
+    return !this.executionCustody.hasUnresolvedScopeEvidence(threadId) &&
+      this.executionCustody.hasExactRetirementEvidence(operationId)
+      ? "confirmed"
+      : "unresolved";
   }
 
   /** Revalidate the successfully prepared connection and root at every write checkpoint.
@@ -1113,10 +1316,55 @@ export class BackendHostCore {
     return this.supervisorDisposal;
   }
 
+  /**
+   * Build the reusable source-side quiesce for this host. The rehearsal and a
+   * future handoff use the same controller; this method only wires the core's
+   * existing shutdown primitives into it and never changes normal disposal.
+   * Like `dispose()`, this is terminal for the in-process host; recovery after
+   * a handoff opens a new host rather than resuming this instance.
+   */
+  createWriterQuiesce(options: BackendHostQuiesceOptions = {}): WriterQuiesceController {
+    return new WriterQuiesceController(
+      {
+        closeAdmission: async () => {
+          this.closing = true;
+          await options.closeAdmission?.();
+        },
+        stopBackgroundServices: async () => {
+          await options.stopBackgroundServices?.();
+        },
+        retireProducers: async () => {
+          await this.disposeSupervisor();
+          await options.retireProducers?.();
+        },
+        flushPersistence: () => {
+          this.terminalScrollbackPersistence.flush();
+          this.runtimeUsageRecorder.flush();
+        },
+        closeAsyncWriters: closeAsyncDatabaseWrites,
+        closeAsyncReaders: closeAsyncDatabaseReads,
+        closeDatabase: () => this.closeDatabase(),
+      },
+      { databasePath: this.options.dbPath },
+    );
+  }
+
+  /** Convenience wrapper for compositions that only need one rehearsal. */
+  quiesceWrites(options: BackendHostQuiesceOptions = {}): Promise<WriterQuiesceResult> {
+    return this.createWriterQuiesce(options).quiesce();
+  }
+
   closeDatabase(): void {
-    if (!this.databaseOpen) return;
+    if (!this.databaseOpen && !this.executionCustody && !this.dataFence) return;
     if (!this.supervisorJoined)
       throw new Error("Cannot close the database before supervisor work has joined.");
+    if (!this.databaseOpen) {
+      this.executionCustody?.close();
+      this.executionCustody = null;
+      this.dataFence?.release();
+      this.dataFence = null;
+      return;
+    }
     this.terminalScrollbackPersistence.flush();
     // Buffered usage must reach the database before it closes. The recorder
     // stays live through the close: a failed close keeps the handle open and
@@ -1143,6 +1391,8 @@ export class BackendHostCore {
     this.persistenceProducerControl = null;
     this.canonicalAdmissionControl?.dispose();
     this.canonicalAdmissionControl = null;
+    this.executionCustody?.close();
+    this.executionCustody = null;
     // The fence outlives the database handle on purpose: custody ends only
     // when nothing can write anymore. Process death also releases it.
     this.dataFence?.release();

@@ -1246,6 +1246,13 @@ describe("RemoteDesktopClient", () => {
       { status: 200, headers: { "content-type": "application/json" } },
     );
 
+  it("rejects a v16 host that cannot deliver generation boundaries", async () => {
+    const client = new RemoteDesktopClient("http://127.0.0.1:38987/", undefined, async () =>
+      descriptorResponse(16, ["session:read"]),
+    );
+    await expect(client.environment()).rejects.toMatchObject({ code: "protocol_version_mismatch" });
+  });
+
   it("rejects a released v1 host that cannot preserve optimistic user-message ids", async () => {
     const client = new RemoteDesktopClient("http://127.0.0.1:38987/", undefined, async () =>
       descriptorResponse(1, ["session:read"]),

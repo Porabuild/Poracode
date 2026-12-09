@@ -27,6 +27,7 @@ import {
   HOST_ACTIVATION_RECORD_VERSION,
   readHostActivationRecordFromPaths,
   revalidateStagedEvidence,
+  revalidateStagedExecutionCustody,
   writeActivationMarker,
   type HostActivationRecord,
 } from "./activationHostRoot";
@@ -399,6 +400,7 @@ async function settlePromotionCustody(
     // deterministic, so re-deriving it cannot duplicate anything).
     const stateApplied = existsSync(join(paths.dataRoot, "host-credentials.json"));
     if (!stateApplied) await revalidateStagedEvidence(paths, receipt);
+    else await revalidateStagedExecutionCustody(paths, receipt);
     markHostOperationPhase(lease, {
       operation: "promotion",
       operationId: running.operationId,

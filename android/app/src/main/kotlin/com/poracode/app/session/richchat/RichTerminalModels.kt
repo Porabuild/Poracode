@@ -28,4 +28,6 @@ data class RichTerminalState(
     val exitCode: Int? = null,
     val dimensions: TerminalDimensions? = null,
     val watchError: TerminalWatchError? = null,
+    val streamBoundaryRevision: Long = 0,
+    val lastStreamBoundaryGeneration: String? = null,
 )

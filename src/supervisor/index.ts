@@ -29,6 +29,21 @@ import {
   type ThreadWorkspaceRuntimeRequest,
 } from "@/shared/threadWorkspaceRuntimeProtocol";
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
+import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
+import { EXECD_CONTROL_VERSION, type ExecdControlLost } from "@/shared/execdControl";
+import { WSL_EXECUTION_AUTHORITY_REQUEST } from "./wsl/wslexec/recovery";
+
+interface ExecdAuthorityIpcRequest {
+  id: string;
+  type: typeof EXECD_AUTHORITY_REQUEST;
+  payload: unknown;
+}
+
+interface WslExecutionAuthorityIpcRequest {
+  id: string;
+  type: typeof WSL_EXECUTION_AUTHORITY_REQUEST;
+  payload: unknown;
+}
 
 const performanceDiagnostics = startNodePerformanceDiagnostics("supervisor");
 const isDev = process.env.PORACODE_IS_DEV === "1" || Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -60,7 +75,7 @@ let canonicalDroppedBytes = 0;
 // still the advertised retained bound, and message shapes are unchanged.
 const SUPERVISOR_IPC_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 const ipcSender = new SupervisorIpcSender<
-  SupervisorOutputShedSignal | SupervisorFlowControlCapabilities
+  SupervisorOutputShedSignal | SupervisorFlowControlCapabilities | ExecdControlLost
 >({
   ...(performanceDiagnostics ? { queueDiagnostics: performanceDiagnostics.queueCapture } : {}),
   maxQueuedBytes: SUPERVISOR_IPC_MAX_QUEUED_BYTES,
@@ -128,6 +143,10 @@ performanceDiagnostics?.observeIpcQueue("supervisor-to-host", () =>
 let runtimeReady = false;
 const runtime = new SupervisorRuntime((event, meta) => ipcSender.emit(event, meta), {
   canonicalCapacity: () => ipcSender.canonicalSendCapacity(),
+  onExecutorConnectionLost: () => {
+    if (process.connected)
+      ipcSender.sendMessage({ kind: "execd-control-lost", version: EXECD_CONTROL_VERSION });
+  },
 });
 runtimeReady = true;
 
@@ -194,6 +213,8 @@ async function handleRequest(
   request: (
     | SupervisorRequest
     | ThreadWorkspaceRuntimeRequest
+    | ExecdAuthorityIpcRequest
+    | WslExecutionAuthorityIpcRequest
     | {
         id: string;
         type: "cross-host-grants-confirm-v1";
@@ -202,6 +223,9 @@ async function handleRequest(
   ) & { trustedUserPrompt?: true },
 ): Promise<unknown> {
   await runtime.whenReady();
+  if (request.type === EXECD_AUTHORITY_REQUEST) return runtime.executionAuthority(request.payload);
+  if (request.type === WSL_EXECUTION_AUTHORITY_REQUEST)
+    return runtime.wslExecutionAuthority(request.payload);
   if (request.type === "cross-host-grants-confirm-v1") {
     if (typeof request.payload?.requestId !== "string" || typeof request.payload?.ok !== "boolean")
       throw new Error("Invalid cross-host grant confirmation.");
@@ -255,6 +279,14 @@ process.on("message", (message: SupervisorRequest | unknown) => {
         // ack rather than freeing ledger bytes this boot never emitted.
         ipcSender.acknowledgeCanonicalFlow(message.ackSeq, message.generation);
         return;
+      case "execd-output-ack":
+        // Durable write-back acknowledgement: forward to the executor so it
+        // can release retained output the host provably holds. Loss-tolerant.
+        runtime.acknowledgeExecutionOutput(
+          message.executionGenerationId,
+          message.committedHighWaterByte,
+        );
+        return;
       default:
         // Unknown control from a newer parent: ignore rather than misapply.
         return;
@@ -271,6 +303,8 @@ process.on("message", (message: SupervisorRequest | unknown) => {
   const request = message as (
     | SupervisorRequest
     | ThreadWorkspaceRuntimeRequest
+    | ExecdAuthorityIpcRequest
+    | WslExecutionAuthorityIpcRequest
     | {
         id: string;
         type: "cross-host-grants-confirm-v1";

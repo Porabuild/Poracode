@@ -258,6 +258,7 @@ extension GeneratedRemoteV3Contract {
       data: data,
       resumeServed: resumeServed,
       terminalColumns: terminalColumns,
+      generationBoundaries: TerminalCursorFrameDecoder.decodeGenerationBoundaries(sync["generationBoundaries"]),
       repliesFromCursor: repliesFromCursor
     )
   }

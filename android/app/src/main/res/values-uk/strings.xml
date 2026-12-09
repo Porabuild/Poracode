@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">Пропонувати навички</string>
     <string name="settings_memory_prefer_poracode">Надавати перевагу пам\'яті Poracode</string>
     <string name="settings_memory_sync_across_environments">Синхронізація між середовищами</string>
+    <string name="terminal_resync_banner">Термінал повторно підключено; частина виводу могла бути втрачена.</string>
 </resources>

@@ -61,6 +61,28 @@ describe("offline import physical identity fence", () => {
     expect(() => assertDistinctHostImportSource(paths, source)).toThrow(/physically aliases/u);
   });
 
+  it.each(["state.sqlite", "execution-custody.sqlite"])(
+    "refuses a custody database aliased to protected %s",
+    (name) => {
+      const { paths, source } = fixture();
+      mkdirSync(paths.profileNamespace);
+      const protectedDatabase = join(paths.profileNamespace, name);
+      writeFileSync(protectedDatabase, "protected");
+      const sourceCustody = join(source, "execution-custody.sqlite");
+      writeFileSync(sourceCustody, "custody");
+      identities.set(sourceCustody, protectedDatabase);
+      expect(() => assertDistinctHostImportSource(paths, source)).toThrow(/physically aliases/u);
+    },
+  );
+
+  it("refuses the two source databases sharing one identity", () => {
+    const { paths, source } = fixture();
+    const sourceCustody = join(source, "execution-custody.sqlite");
+    writeFileSync(sourceCustody, "custody");
+    identities.set(sourceCustody, join(source, "state.sqlite"));
+    expect(() => assertDistinctHostImportSource(paths, source)).toThrow(/physically alias/u);
+  });
+
   it("will not open the permanent owner lease through a backup alias during promotion", () => {
     const { paths, source } = fixture();
     writeFileSync(paths.leasePath, "synthetic lease identity");

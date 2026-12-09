@@ -42,7 +42,7 @@ describe("remote WS/runtime inventory goldens", () => {
   it("derives counts from protocol schemas and the v3 manifest", () => {
     const manifest = readGeneratedManifest();
     expect(manifest.formatVersion).toBe(1);
-    expect(manifest.protocolVersion).toBe(16);
+    expect(manifest.protocolVersion).toBe(17);
 
     const client = discriminatedTypes(remoteWebSocketClientMessageSchema);
     const server = discriminatedTypes(remoteWebSocketServerMessageSchema);
@@ -60,7 +60,7 @@ describe("remote WS/runtime inventory goldens", () => {
       manifest.webSocket.replayableEventTypes.length,
     );
     expect(REMOTE_CONTRACT_INVENTORY.runtimeEventTypes).toBe(runtime.length);
-    expect(REMOTE_CONTRACT_INVENTORY.replayableEventTypes).toBe(17);
+    expect(REMOTE_CONTRACT_INVENTORY.replayableEventTypes).toBe(19);
     expect(REMOTE_CONTRACT_INVENTORY.runtimeEventTypes).toBe(16);
     expect(REMOTE_CONTRACT_INVENTORY.webSocketClientMessages).toBe(12);
     // 13 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).

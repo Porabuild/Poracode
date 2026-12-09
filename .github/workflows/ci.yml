@@ -135,6 +135,9 @@ jobs:
       - name: Desktop packaging regression tests
         run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
 
+      - name: Execd preparation regression tests
+        run: node --test scripts/prepare-execd.test.mjs
+
       - name: Electron development regression tests
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
@@ -215,7 +218,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     defaults:
       run:
-        working-directory: native/computer-use-helper
+        working-directory: native
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,7 +232,8 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: native/computer-use-helper
+          workspaces: native
+          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
       - name: Install Linux integration-test tools
         if: runner.os == 'Linux'
@@ -256,23 +260,55 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo --config computer-use-helper/.cargo/config.toml clippy -p poracode-computer-use --all-targets --all-features --locked -- -D warnings
 
       - name: Test (Linux X11 and D-Bus)
         if: runner.os == 'Linux'
-        run: dbus-run-session -- xvfb-run --auto-servernum cargo test --locked
+        run: dbus-run-session -- xvfb-run --auto-servernum cargo --config computer-use-helper/.cargo/config.toml test -p poracode-computer-use --locked
 
       - name: Test
         if: runner.os != 'Linux'
-        run: cargo test --locked
+        run: cargo --config computer-use-helper/.cargo/config.toml test -p poracode-computer-use --locked
+
+      - name: Test foundational workspace crates
+        run: >-
+          cargo test --locked -p poracode-framing -p poracode-hello
+          -p poracode-custody -p poracode-paths -p poracode-terminal
+
+      - name: Lint foundational crates and service launcher
+        run: >-
+          cargo clippy --locked --all-targets --all-features
+          -p poracode-framing -p poracode-hello -p poracode-custody
+          -p poracode-paths -p poracode-terminal -p poracode-service-launcher -- -D warnings
+
+      - name: Test execd
+        run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked
+
+      - name: Lint execd
+        run: cargo --config execd/.cargo/config.toml clippy -p poracode-execd --all-targets --all-features --locked -- -D warnings
+
+      - name: Check execd documentation
+        run: cargo --config execd/.cargo/config.toml doc -p poracode-execd --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Check execd dependencies
+        if: runner.os == 'Linux'
+        working-directory: native/execd
+        run: cargo deny check
+
+      - name: Lint Windows PTY job owner
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --all-targets --all-features -p poracode-pty-job-owner -- -D warnings
 
       - name: Check documentation
-        run: cargo doc --no-deps --all-features --locked
+        run: cargo --config computer-use-helper/.cargo/config.toml doc -p poracode-computer-use --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
       - name: Check dependencies
         if: runner.os == 'Linux'
+        working-directory: native/computer-use-helper
         run: cargo deny check
 
       # The authorization plug-in and its installer are macOS-only; these tests
@@ -294,7 +330,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.mcp_relay_runners) }}
     defaults:
       run:
-        working-directory: native/mcp-relay
+        working-directory: native
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,7 +344,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: native/mcp-relay
+          workspaces: native
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
@@ -320,18 +356,19 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo --config mcp-relay/.cargo/config.toml clippy -p poracode-mcp-relay --all-targets --all-features --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo --config mcp-relay/.cargo/config.toml test -p poracode-mcp-relay --locked
 
       - name: Check documentation
-        run: cargo doc --no-deps --all-features --locked
+        run: cargo --config mcp-relay/.cargo/config.toml doc -p poracode-mcp-relay --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
       - name: Check dependencies
         if: runner.os == 'Linux'
+        working-directory: native/mcp-relay
         run: cargo deny check
 
       # cargo test already builds the binary the integration suite spawns;
@@ -351,7 +388,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         env:
-          PORACODE_MCP_RELAY_BIN: ${{ github.workspace }}/native/mcp-relay/target/debug/poracode-mcp-relay
+          PORACODE_MCP_RELAY_BIN: ${{ github.workspace }}/native/target/debug/poracode-mcp-relay
         run: >-
           bun run vitest run
           src/supervisor/mcp/mcpHttpRelay.test.ts
@@ -371,7 +408,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.git_helper_runners) }}
     defaults:
       run:
-        working-directory: native/git-helper
+        working-directory: native
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -389,7 +426,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: native/git-helper
+          workspaces: native
           prefix-key: git-helper-ci
 
       - name: Install cargo-deny
@@ -402,18 +439,19 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo --config git-helper/.cargo/config.toml clippy -p poracode-git-helper --all-targets --all-features --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo --config git-helper/.cargo/config.toml test -p poracode-git-helper --locked
 
       - name: Check documentation
-        run: cargo doc --no-deps --all-features --locked
+        run: cargo --config git-helper/.cargo/config.toml doc -p poracode-git-helper --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
       - name: Check dependencies
         if: runner.os == 'Linux'
+        working-directory: native/git-helper
         run: cargo deny check
 
       - name: Setup Bun
@@ -431,7 +469,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         env:
-          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/git-helper/target/debug/poracode-git-helper
+          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
         run: bun run vitest run src/supervisor/git/gitNativeHelper.test.ts
 
       - name: Build and verify the shipped Linux helper

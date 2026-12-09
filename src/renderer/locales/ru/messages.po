@@ -19513,6 +19513,10 @@ msgstr "Оболочка панели терминала"
 msgid "Terminal position"
 msgstr "Положение терминала"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Терминал переподключён; часть вывода могла быть потеряна."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

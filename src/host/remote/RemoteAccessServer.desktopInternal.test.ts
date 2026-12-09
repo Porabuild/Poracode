@@ -194,6 +194,34 @@ async function expectOrdinarySession(
 }
 
 describe("RemoteAccessServer desktop-internal sessions (V5 plan 2.5)", () => {
+  it("delivers a terminal resync once to both legacy remote and desktop sessions", async () => {
+    const server = buildServer();
+    const info = await server.start();
+    const external = await openSocket(server, info);
+    const desktop = await openSocket(server, info, { desktopInternal: true });
+    await expect(external.next()).resolves.toMatchObject({ type: "ready" });
+    await expect(desktop.next()).resolves.toMatchObject({ type: "ready" });
+
+    server.publishSupervisorEvent({ type: "thread-scrollback-resync", threadId: "t1" });
+    server.publishSupervisorEvent({ type: "remote-threads-changed", threadIds: ["t1"] });
+    for (const socket of [external, desktop]) {
+      const resync = await socket.next();
+      expect(remoteWebSocketServerMessageSchema.safeParse(resync).success).toBe(true);
+      expect(resync).toMatchObject({
+        type: "event",
+        seq: 1,
+        event: { type: "thread-scrollback-resync", threadId: "t1" },
+      });
+      await expect(socket.next()).resolves.toMatchObject({
+        type: "event",
+        seq: 2,
+        event: { type: "remote-threads-changed" },
+      });
+    }
+    external.ws.close();
+    desktop.ws.close();
+  });
+
   it("delivers the desktop-only event set to a loopback desktop session and never to an external client", async () => {
     const server = buildServer();
     const info = await server.start();

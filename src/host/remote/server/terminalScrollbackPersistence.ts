@@ -4,7 +4,12 @@ import {
   TerminalColumnHistory,
   type TerminalColumnChange,
 } from "@/shared/terminalColumnHistory";
-import { dbAppendThreadTerminalOutput, dbClearThreadTerminalScrollback } from "@/host/db";
+import {
+  dbAppendThreadTerminalOutput,
+  dbClearThreadTerminalScrollback,
+  dbMarkThreadTerminalGeneration,
+} from "@/host/db";
+import type { TerminalGenerationBoundary } from "@/shared/contracts/thread";
 import { runRuntimeControlWrite } from "@/host/db/runtimePersistenceRuntime";
 
 const FLUSH_INTERVAL_MS = 250;
@@ -13,12 +18,28 @@ const DEFAULT_MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_PENDING_BYTES_PER_THREAD = 2 * 1024 * 1024;
 const RETRY_BACKOFF_MS = 250;
 
+interface StreamCommitRef {
+  executionGenerationId: string;
+  streamGenerationId: string;
+  scopeKey: string;
+  rootId: string;
+  highWaterByte: number;
+}
+
 interface PendingOutput {
   data: string;
   bytes: number;
   outputLength: number;
   /** Terminal instance/generation id; never coalesce across this. */
   terminalInstanceId: string;
+  /**
+   * Commit position of the most recent coalesced event. High-water is
+   * monotone within one execution stream, so the last event's position is the
+   * batch's exact durable coverage; committing it with the append means the
+   * ledger never claims bytes whose text is not in this transaction. Never
+   * coalesced across stream generations: a generation change flushes first.
+   */
+  streamCommit?: StreamCommitRef;
   /** Absolute UTF-16 cursor where `data` begins (first coalesced event). */
   startCursor: number;
   /**
@@ -41,8 +62,16 @@ export interface TerminalScrollbackPersistenceOptions {
     data: string,
     outputLength: number,
     columnChanges?: TerminalColumnChange[],
+    streamCommit?: StreamCommitRef,
   ): void;
   clear?(threadId: string): void;
+  markBoundary?(threadId: string, boundary: TerminalGenerationBoundary): void;
+  /**
+   * Fires after the scrollback append and ledger commit land in the same
+   * committed transaction. The composition wires this to the output-ack path
+   * so the executor only releases bytes the host durably holds.
+   */
+  onStreamCommitted?(threadId: string, commit: StreamCommitRef): void;
   flushIntervalMs?: number;
   /**
    * PTY bytes are rebuildable, so an overflow after a failed write drops the
@@ -67,27 +96,48 @@ export interface TerminalScrollbackPersistenceOptions {
  */
 export class TerminalScrollbackPersistence {
   private readonly pending = new Map<string, PendingOutput>();
+  private readonly pendingBoundaries = new Map<string, TerminalGenerationBoundary[]>();
+  /**
+   * Newest stream generation observed per execution. Generations cut over
+   * cleanly (never interleave), so arrival order tracks succession. A retry
+   * batch whose generation has been superseded must not commit its
+   * high-water: the replacement generation's replay already covers those
+   * bytes, and a stale ledger row would corrupt the re-adoption truth.
+   */
+  private readonly latestStreamGenerations = new Map<string, string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly append: NonNullable<TerminalScrollbackPersistenceOptions["append"]>;
   private readonly clear: NonNullable<TerminalScrollbackPersistenceOptions["clear"]>;
+  private readonly markBoundary: NonNullable<TerminalScrollbackPersistenceOptions["markBoundary"]>;
   private readonly flushIntervalMs: number;
   private readonly maxPendingBytes: number;
   private readonly maxPendingBytesPerThread: number;
   private readonly onOverflow: TerminalScrollbackPersistenceOptions["onOverflow"];
+  private readonly onStreamCommitted: TerminalScrollbackPersistenceOptions["onStreamCommitted"];
   private pendingBytes = 0;
   private droppedBytes = 0;
 
   constructor(options: TerminalScrollbackPersistenceOptions = {}) {
     this.append = options.append ?? dbAppendThreadTerminalOutput;
     this.clear = options.clear ?? dbClearThreadTerminalScrollback;
+    this.markBoundary = options.markBoundary ?? dbMarkThreadTerminalGeneration;
     this.flushIntervalMs = options.flushIntervalMs ?? FLUSH_INTERVAL_MS;
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
     this.maxPendingBytesPerThread =
       options.maxPendingBytesPerThread ?? DEFAULT_MAX_PENDING_BYTES_PER_THREAD;
     this.onOverflow = options.onOverflow;
+    this.onStreamCommitted = options.onStreamCommitted;
   }
 
   handle(event: SupervisorEvent): void {
+    if (event.type === "thread-stream-generation") {
+      this.flushThread(event.threadId);
+      const boundaries = this.pendingBoundaries.get(event.threadId) ?? [];
+      boundaries.push({ fromCursor: event.fromCursor, generation: event.generation });
+      this.pendingBoundaries.set(event.threadId, boundaries);
+      this.flushBoundaries(event.threadId);
+      return;
+    }
     if (event.type === "thread-output") {
       if (event.threadId.startsWith("shell:")) return;
       this.appendPending(
@@ -96,11 +146,13 @@ export class TerminalScrollbackPersistence {
         event.outputLength,
         event.terminalInstanceId,
         event.terminalColumns,
+        event.streamCommit,
       );
       return;
     }
     if (event.type === "thread-reset") {
       this.dropPending(event.threadId);
+      this.pendingBoundaries.delete(event.threadId);
       runRuntimeControlWrite(() => this.clear(event.threadId), event.threadId);
       return;
     }
@@ -111,6 +163,7 @@ export class TerminalScrollbackPersistence {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     for (const threadId of [...this.pending.keys()]) this.flushThread(threadId);
+    for (const threadId of [...this.pendingBoundaries.keys()]) this.flushBoundaries(threadId);
   }
 
   /** Pending bytes retained for retry (diagnostics/tests). */
@@ -128,46 +181,46 @@ export class TerminalScrollbackPersistence {
     outputLength: number,
     terminalInstanceId: string,
     terminalColumns: number | undefined,
+    streamCommit: StreamCommitRef | undefined,
   ): void {
     const eventFromCursor = outputLength - data.length;
-    const existing = this.pending.get(threadId);
-    if (existing) {
-      // Never coalesce across terminal generations — a restart must not splice
-      // old instance bytes onto a new cursor space (matches SupervisorIpcSender).
-      if (existing.terminalInstanceId !== terminalInstanceId) {
-        this.flushThread(threadId);
-        // A failed flush reinserted the old batch. The new generation
-        // supersedes it just like a reset; remove its accounting before replace.
+    let existing = this.pending.get(threadId);
+    const generationChanged =
+      existing?.streamCommit !== undefined &&
+      streamCommit !== undefined &&
+      (existing.streamCommit.streamGenerationId !== streamCommit.streamGenerationId ||
+        existing.streamCommit.executionGenerationId !== streamCommit.executionGenerationId);
+    if (existing && (existing.terminalInstanceId !== terminalInstanceId || generationChanged)) {
+      this.flushThread(threadId);
+      existing = this.pending.get(threadId);
+      if (existing && eventFromCursor !== existing.outputLength) {
         this.dropPending(threadId);
-        this.insertPending(
-          threadId,
-          data,
-          outputLength,
-          terminalInstanceId,
+        existing = undefined;
+      } else if (existing) {
+        existing.terminalInstanceId = terminalInstanceId;
+      }
+    }
+    if (existing) {
+      if (eventFromCursor !== existing.outputLength) {
+        existing.geometryContiguous = false;
+      }
+      if (existing.geometryContiguous) {
+        this.recordPendingColumns(
+          existing,
           eventFromCursor,
+          outputLength,
+          data.length,
           terminalColumns,
         );
-      } else {
-        if (eventFromCursor !== existing.outputLength) {
-          existing.geometryContiguous = false;
-        }
-        if (existing.geometryContiguous) {
-          this.recordPendingColumns(
-            existing,
-            eventFromCursor,
-            outputLength,
-            data.length,
-            terminalColumns,
-          );
-        }
-        const previousBytes = existing.bytes;
-        existing.data += data;
-        existing.outputLength = outputLength;
-        // A surrogate pair can cross output chunks: encoding the halves
-        // separately overcounts the combined batch and leaves phantom bytes.
-        existing.bytes = Buffer.byteLength(existing.data, "utf8");
-        this.pendingBytes += existing.bytes - previousBytes;
       }
+      const previousBytes = existing.bytes;
+      existing.data += data;
+      existing.outputLength = outputLength;
+      // A surrogate pair can cross output chunks: encoding the halves
+      // separately overcounts the combined batch and leaves phantom bytes.
+      existing.bytes = Buffer.byteLength(existing.data, "utf8");
+      this.pendingBytes += existing.bytes - previousBytes;
+      if (streamCommit) existing.streamCommit = streamCommit;
     } else {
       this.insertPending(
         threadId,
@@ -176,7 +229,14 @@ export class TerminalScrollbackPersistence {
         terminalInstanceId,
         eventFromCursor,
         terminalColumns,
+        streamCommit,
       );
+    }
+    if (streamCommit) {
+      const key = streamCommit.executionGenerationId;
+      if (this.latestStreamGenerations.get(key) !== streamCommit.streamGenerationId) {
+        this.latestStreamGenerations.set(key, streamCommit.streamGenerationId);
+      }
     }
     const pending = this.pending.get(threadId);
     if (!pending) return;
@@ -202,6 +262,7 @@ export class TerminalScrollbackPersistence {
     terminalInstanceId: string,
     fromCursor: number,
     terminalColumns: number | undefined,
+    streamCommit: StreamCommitRef | undefined,
   ): void {
     const bytes = Buffer.byteLength(data, "utf8");
     const pending: PendingOutput = {
@@ -211,6 +272,7 @@ export class TerminalScrollbackPersistence {
       terminalInstanceId,
       startCursor: fromCursor,
       geometryContiguous: true,
+      ...(streamCommit ? { streamCommit } : {}),
     };
     this.pending.set(threadId, pending);
     this.pendingBytes += bytes;
@@ -261,20 +323,45 @@ export class TerminalScrollbackPersistence {
   }
 
   private flushThread(threadId: string): void {
-    const output = this.pending.get(threadId);
+    let output = this.pending.get(threadId);
     if (!output) return;
     this.pending.delete(threadId);
     this.pendingBytes -= output.bytes;
+    if (
+      output.streamCommit &&
+      this.latestStreamGenerations.get(output.streamCommit.executionGenerationId) !==
+        output.streamCommit.streamGenerationId
+    ) {
+      // Superseded generation: persist the text as history but never commit
+      // the stale high-water — see latestStreamGenerations.
+      output = { ...output };
+      delete output.streamCommit;
+    }
     const columnChanges = this.pendingColumnChanges(output);
-    const result = runRuntimeControlWrite(
-      () =>
-        columnChanges === undefined
-          ? this.append(threadId, output.data, output.outputLength)
-          : this.append(threadId, output.data, output.outputLength, columnChanges),
-      threadId,
-    );
+    // Keep the minimal legacy arity when the batch carries nothing extra:
+    // callers and tests pin the exact 3-arg and 4-arg call shapes.
+    const args: [
+      string,
+      string,
+      number,
+      (TerminalColumnChange[] | undefined)?,
+      (StreamCommitRef | undefined)?,
+    ] = [threadId, output.data, output.outputLength];
+    if (columnChanges !== undefined || output.streamCommit !== undefined) {
+      args.push(columnChanges);
+      if (output.streamCommit !== undefined) args.push(output.streamCommit);
+    }
+    const result = runRuntimeControlWrite(() => this.append(...args), threadId);
     if (result.ok) {
-      if (this.pending.size === 0 && this.timer) {
+      if (output.streamCommit) {
+        try {
+          this.onStreamCommitted?.(threadId, output.streamCommit);
+        } catch (error) {
+          console.error("[db] stream commit hook failed:", error);
+        }
+      }
+      this.flushBoundaries(threadId);
+      if (this.pending.size === 0 && this.pendingBoundaries.size === 0 && this.timer) {
         clearTimeout(this.timer);
         this.timer = undefined;
       }
@@ -290,6 +377,22 @@ export class TerminalScrollbackPersistence {
     this.pending.set(threadId, output);
     this.pendingBytes += bytes;
     this.scheduleFlush(RETRY_BACKOFF_MS);
+  }
+
+  private flushBoundaries(threadId: string): void {
+    if (this.pending.has(threadId)) return;
+    const boundaries = this.pendingBoundaries.get(threadId);
+    if (!boundaries) return;
+    while (boundaries.length) {
+      const boundary = boundaries[0]!;
+      const result = runRuntimeControlWrite(() => this.markBoundary(threadId, boundary), threadId);
+      if (!result.ok) {
+        this.scheduleFlush(RETRY_BACKOFF_MS);
+        return;
+      }
+      boundaries.shift();
+    }
+    this.pendingBoundaries.delete(threadId);
   }
 
   private enforceGlobalCap(): void {

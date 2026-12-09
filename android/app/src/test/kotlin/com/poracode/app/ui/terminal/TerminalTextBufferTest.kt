@@ -3,6 +3,7 @@ package com.poracode.app.ui.terminal
 import com.poracode.app.chat.longOrStrictNull
 import com.poracode.app.chat.readRichFixture
 import com.poracode.remote.v3.generated.TerminalCursorColumnChange
+import com.poracode.remote.v3.generated.TerminalCursorGenerationBoundary
 import com.poracode.remote.v3.generated.TerminalCursorReconciler
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -16,6 +17,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TerminalTextBufferTest {
+    @Test
+    fun generationBoundariesKeepHistoryAcrossScreenEraseAndSilentReconnections() {
+        val source = "old🌐" + "\u001b[2Jnew"
+        val boundary = TerminalCursorGenerationBoundary("old🌐".length.toLong(), "g2")
+        val buffer = TerminalGenerationTextBuffer()
+        assertEquals(
+            listOf("old🌐", "reconnected", "new"),
+            buffer.update(source, 0, emptyList(), listOf(boundary), "reconnected").lines,
+        )
+        assertEquals(
+            listOf("old🌐", "reconnected", "reconnected"),
+            buffer.update("old🌐", 0, emptyList(), listOf(boundary.copy(count = 2)), "reconnected").lines,
+        )
+    }
     @Test
     fun cursorPaddingBoundsTheWholeDocumentAndKeepsTheRecentSuffix() {
         val buffer = TerminalTextBuffer()

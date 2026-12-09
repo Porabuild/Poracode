@@ -11,11 +11,20 @@ import { HOST_CONTROL_DISCOVERY_FILE } from "@/shared/hostControlProtocol";
 import { HOST_KEY_ADOPTION_OFFER_FILE } from "./nativeSecretKey";
 import { HOST_OPERATION_JOURNAL_FILE } from "./hostOperationJournal";
 
+export const EXECUTION_CUSTODY_DATABASE_FILE = "execution-custody.sqlite";
+export const EXECUTION_CUSTODY_DATABASE_FILES = [
+  EXECUTION_CUSTODY_DATABASE_FILE,
+  `${EXECUTION_CUSTODY_DATABASE_FILE}-shm`,
+  `${EXECUTION_CUSTODY_DATABASE_FILE}-wal`,
+  `${EXECUTION_CUSTODY_DATABASE_FILE}-journal`,
+] as const;
+
 const EXCLUDED_ROOT_ENTRIES = new Set([
   "state.sqlite",
   "state.sqlite-shm",
   "state.sqlite-wal",
   "state.sqlite-journal",
+  ...EXECUTION_CUSTODY_DATABASE_FILES,
   HOST_CONTROL_DISCOVERY_FILE,
   // Private owned-root operation evidence, like the other markers below; a
   // backup inventory describes migrated data, never local mutation bookkeeping.

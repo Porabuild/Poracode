@@ -66,7 +66,9 @@ import { gitStatePatchSchema } from "../../gitState";
 // must keep a v15 client from receiving larger crews. Over-limit thread bindings
 // are written as crew binding v3, which v15 readers keep inert. Saved crews stay
 // unversioned; an older app drops saved crews over its limits after a downgrade.
-export const PORACODE_REMOTE_PROTOCOL_VERSION = 16;
+// v17 requires generation boundaries in terminal snapshots and live events;
+// v16 readers cannot present a re-adopted stream without false continuity.
+export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers
 // ignore unknown fields, and new readers accept previous responses without it.
 // Optional UsageWindow.breakdown adds additive per-model/sub-bucket display
@@ -595,6 +597,7 @@ export const remoteTerminalWatchResultReadySchema = z
      * widths (older snapshots, persisted fallback). Old readers strip it.
      */
     columnChanges: terminalSnapshotSchema.shape.columnChanges,
+    generationBoundaries: terminalSnapshotSchema.shape.generationBoundaries,
   })
   .superRefine((value, ctx) => {
     if (value.fromCursor > value.toCursor) {
@@ -690,6 +693,7 @@ export const remoteTerminalWatchBaselineChunkSchema = z
     repliesFromCursor: remoteTerminalCursorSchema.optional(),
     /** True = delta from the client's resume cursor; false = full window. */
     resumeServed: z.boolean(),
+    generationBoundaries: terminalSnapshotSchema.shape.generationBoundaries,
     /**
      * Observed PTY width for this chunk's homogeneous span; absent when the
      * width is unknown. Chunks never mix widths: the host splits the baseline

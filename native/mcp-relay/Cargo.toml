@@ -2,7 +2,7 @@
 name = "poracode-mcp-relay"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/versioning.md).
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -28,13 +28,6 @@ base64 = "0.23"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
 
 [lints.clippy]
 unwrap_used = "deny"

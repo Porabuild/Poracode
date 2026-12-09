@@ -6,7 +6,7 @@ import {
 } from "./threadWorkspaceGrantsSchema56";
 import { migrateScheduleAutomation } from "./scheduleAutomationMigration";
 import { createConversationSearchSchema } from "./conversationSearchSchema";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import {
   isAntigravityAgentKind,
@@ -1489,11 +1489,122 @@ export const DATABASE_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 83,
+    name: "terminal generation boundaries",
+    // Older rows have no known re-adoption boundaries; raw history is unchanged.
+    rollback: "rollback-compatible",
+    migrate: (sqlite) =>
+      addColumnIfMissing(sqlite, "thread_terminal_scrollback", "generation_boundaries", "TEXT"),
+  },
+  {
+    version: 84,
+    name: "terminal stream write-back ledger",
+    // Additive ledger table only: pre-upgrade rows simply have no ledger
+    // entries, which the continuity decision matrix already treats as a
+    // generation replacement (never fabricated continuity).
+    rollback: "rollback-compatible",
+    migrate: (sqlite) =>
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS thread_terminal_stream_ledger (
+          execution_generation_id TEXT NOT NULL,
+          stream_generation_id TEXT NOT NULL,
+          scope_key TEXT NOT NULL,
+          root_id TEXT NOT NULL,
+          committed_high_water_byte INTEGER NOT NULL CHECK(committed_high_water_byte >= 0),
+          commit_seq INTEGER NOT NULL CHECK(commit_seq > 0),
+          committed_at TEXT NOT NULL,
+          PRIMARY KEY (execution_generation_id, stream_generation_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_stream_ledger_scope
+          ON thread_terminal_stream_ledger (scope_key);
+      `),
+  },
 ] as const satisfies readonly DatabaseMigration[];
 
 // Worktree link reconciliation refreshes existing path/branch columns from Git;
 // old rows remain valid and are repaired on observation, without a schema bump.
 export const LATEST_SCHEMA_VERSION = DATABASE_MIGRATIONS[DATABASE_MIGRATIONS.length - 1]!.version;
+
+/**
+ * Phase-5 rehearsal registry digest, format 1.
+ *
+ * The canonical text is a compatibility boundary. Any future writer (Rust or
+ * otherwise) must reproduce these exact bytes before it may serve writes:
+ *
+ * ```
+ * poracode-database-registry/v1
+ * formatVersion\t1
+ * baseDdlSha256\t<64 lowercase hex>
+ * latestSchemaVersion\t<integer>
+ * migrations\t<count>
+ * migration\t<version>\t<name>\t<rollback>
+ * ...
+ * ```
+ *
+ * The migration lines are in registry order, `rollback` is the resolved class
+ * (`rollback-compatible` when a pre-floor migration omits it), and the text
+ * ends with one LF. The digest is the lowercase SHA-256 of the UTF-8 bytes.
+ *
+ * `BASE_SCHEMA_DDL_SHA256` is the SHA-256 of `BASE_SCHEMA_DDL` in
+ * `baseSchema.ts` after CRLF normalization and outer whitespace trimming.
+ * `migrations.test.ts` hashes `BASE_SCHEMA_DDL` directly and verifies this
+ * constant, so a base-DDL edit cannot silently leave the digest stale.
+ */
+export const DATABASE_REGISTRY_DIGEST_FORMAT_VERSION = 1 as const;
+export const DATABASE_REGISTRY_DIGEST_MAGIC = "poracode-database-registry/v1";
+export const BASE_SCHEMA_DDL_SHA256 =
+  "978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe";
+
+export interface DatabaseRegistryDigestEntry {
+  readonly version: number;
+  readonly name: string;
+  readonly rollback: DatabaseMigrationRollbackClass;
+}
+
+/**
+ * Canonical digest input. Names are registry identifiers, so a tab/newline in
+ * one cannot be represented unambiguously in the line format; refuse instead
+ * of producing a digest another implementation would parse differently.
+ */
+export function databaseRegistryDigestText(
+  migrations: readonly Pick<
+    DatabaseMigration,
+    "version" | "name" | "rollback"
+  >[] = DATABASE_MIGRATIONS,
+): string {
+  assertMigrationRollbackClassifications(migrations);
+  if (migrations.length === 0) throw new Error("Cannot digest an empty migration registry.");
+  const lines = [
+    DATABASE_REGISTRY_DIGEST_MAGIC,
+    `formatVersion\t${DATABASE_REGISTRY_DIGEST_FORMAT_VERSION}`,
+    `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
+    `latestSchemaVersion\t${migrations[migrations.length - 1]!.version}`,
+    `migrations\t${migrations.length}`,
+  ];
+  for (const migration of migrations) {
+    if (!migration.name || /[\t\r\n]/u.test(migration.name)) {
+      throw new Error(
+        `Migration ${migration.version} has a name that cannot be represented in the registry digest.`,
+      );
+    }
+    lines.push(
+      `migration\t${migration.version}\t${migration.name}\t${
+        migration.rollback ?? "rollback-compatible"
+      }`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function computeDatabaseRegistryDigest(
+  migrations: readonly Pick<
+    DatabaseMigration,
+    "version" | "name" | "rollback"
+  >[] = DATABASE_MIGRATIONS,
+): string {
+  return createHash("sha256").update(databaseRegistryDigestText(migrations), "utf8").digest("hex");
+}
 
 export interface MigrationRollbackPolicyEntry {
   readonly version: number;
@@ -1668,6 +1779,9 @@ export function repairSafeSchemaDrift(sqlite: SqliteDatabase): void {
     if (Number(schema?.value) >= 80) {
       addColumnIfMissing(sqlite, "thread_terminal_scrollback", "column_changes", "TEXT");
     }
+    if (Number(schema?.value) >= 82) {
+      addColumnIfMissing(sqlite, "thread_terminal_scrollback", "generation_boundaries", "TEXT");
+    }
     sqlite.exec(
       "UPDATE threads SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL",
     );
@@ -1791,6 +1905,7 @@ const REQUIRED_COLUMNS = {
     "stored_chars",
     "next_seq",
     "column_changes",
+    "generation_boundaries",
   ],
   thread_terminal_scrollback_chunks: ["thread_id", "seq", "chars", "data"],
   main_created_threads: ["thread_id"],

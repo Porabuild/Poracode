@@ -5,7 +5,12 @@ import {
 import { CROSSAGENT_MCP_TIMEOUT_MS } from "@/supervisor/crossagentMcp/waitTiming";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node-pty";
-import type { TerminalPtyFactory } from "../../pty/managedPty";
+import {
+  managedPtyCustody,
+  type ControlledPtyExecution,
+  type ManagedPtyCustody,
+  type TerminalPtyFactory,
+} from "../../pty/managedPty";
 import {
   MockAgentLaunchBlockedError,
   assertAgentLaunchAllowed,
@@ -406,6 +411,10 @@ export interface SpawnPipelineContext {
   onStructuredTurnCompletedWithoutTurn(session: SessionRuntime): void;
   isCurrentSession(session: SessionRuntime): boolean;
   isExecutionControlled(threadId: string): boolean;
+  getControlledPtyExecution(threadId: string): ControlledPtyExecution | undefined;
+  attachControlledPty(threadId: string, custody: ManagedPtyCustody): void;
+  markExecutorStartNotAttempted(threadId: string): void;
+  markExecutorStartAttempted(threadId: string): void;
   resolveAgentSettings(
     adapter: AgentAdapter,
     location?: ProjectLocation,
@@ -579,6 +588,7 @@ export class SpawnPipeline {
     if (ctx.pendingStartAborts.delete(payload.threadId)) {
       ctx.pendingStartInterrupts.delete(payload.threadId);
       payload.resourceLease?.cancel();
+      ctx.markExecutorStartNotAttempted(payload.threadId);
       return { threadId: payload.threadId };
     }
 
@@ -587,6 +597,8 @@ export class SpawnPipeline {
       payload.projectPluginOverrides,
       runtimeConfig.pluginOverrides,
     );
+    // Preparation has not reached the PTY factory; its attempt clears this marker.
+    ctx.markExecutorStartNotAttempted(payload.threadId);
     const pluginContributions = (await ctx.options.resolvePluginLaunchContributions?.(
       executionLocation,
       payload.agentKind,
@@ -661,6 +673,7 @@ export class SpawnPipeline {
     if (ctx.pendingStartAborts.delete(payload.threadId)) {
       ctx.pendingStartInterrupts.delete(payload.threadId);
       payload.resourceLease?.cancel();
+      ctx.markExecutorStartNotAttempted(payload.threadId);
       return { threadId: payload.threadId };
     }
 
@@ -927,6 +940,7 @@ export class SpawnPipeline {
         }
         ctx.pendingStartInterrupts.delete(payload.threadId);
         await unpublishedAttempt.abandon();
+        ctx.markExecutorStartNotAttempted(payload.threadId);
         return true;
       };
       if (await abortPendingStart()) {
@@ -1423,6 +1437,7 @@ export class SpawnPipeline {
         ctx.pendingStartInterrupts.delete(payload.threadId);
         await unpublishedAttempt.abandon();
         await command.cleanup?.();
+        ctx.markExecutorStartNotAttempted(payload.threadId);
         return { threadId: payload.threadId };
       }
 
@@ -2198,6 +2213,9 @@ export class SpawnPipeline {
       try {
         const createPty: TerminalPtyFactory =
           ctx.options.createPty ?? ((file, args, options) => spawn(file, args, options));
+        const controlled = ctx.isExecutionControlled(input.threadId);
+        const execution = controlled ? ctx.getControlledPtyExecution(input.threadId) : undefined;
+        if (controlled) ctx.markExecutorStartAttempted(input.threadId);
         pty = createPty(
           command.command,
           command.args,
@@ -2209,8 +2227,11 @@ export class SpawnPipeline {
             env: ptyEnv,
           },
           input.projectLocation,
-          ctx.isExecutionControlled(input.threadId),
+          controlled,
+          execution,
         );
+        const custody = managedPtyCustody(pty);
+        if (controlled && custody) ctx.attachControlledPty(input.threadId, custody);
       } catch (error) {
         try {
           void Promise.resolve(command.cleanup?.()).catch(() => {

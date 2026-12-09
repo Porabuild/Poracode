@@ -105,7 +105,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_0689518486> = .init(id: "websocket.server", schema: RemoteSchemas.schema_0689518486d5ef08)
+  static let websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_a5b15d7beb> = .init(id: "websocket.server", schema: RemoteSchemas.schema_a5b15d7bebff64b9)
 }
 
 public extension RemoteRootCodecs {
@@ -157,9 +157,9 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D13_6f3e43ed76> = .init(id: "websocket.server.terminal-watch-baseline-chunk", schema: RemoteSchemas.schema_6f3e43ed761d6806)
+  static let websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D13_2006518db1> = .init(id: "websocket.server.terminal-watch-baseline-chunk", schema: RemoteSchemas.schema_2006518db1016f21)
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D12_3bb130ec71> = .init(id: "websocket.server.terminal-watch-result", schema: RemoteSchemas.schema_3bb130ec71cc3096)
+  static let websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D12_e061ed1263> = .init(id: "websocket.server.terminal-watch-result", schema: RemoteSchemas.schema_e061ed12637a9bec)
 }

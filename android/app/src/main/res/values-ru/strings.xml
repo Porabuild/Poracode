@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">Предлагать навыки</string>
     <string name="settings_memory_prefer_poracode">Предпочитать память Poracode</string>
     <string name="settings_memory_sync_across_environments">Синхронизация между средами</string>
+    <string name="terminal_resync_banner">Терминал переподключён; часть вывода могла быть потеряна.</string>
 </resources>

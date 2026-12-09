@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { startThreadPayloadSchema, threadServerRequestIdSchema } from "./thread";
 import { canonicalRequestTypeSchema, requestPayloadSchema } from "./runtimeEvent";
+import { execdAdmissionIdentitySchema } from "./execd";
 
-// Supervisor-local only. Legacy thread commands and remote clients keep their
-// existing contracts; an older supervisor rejects this distinct procedure.
-export const THREAD_EXECUTION_CONTROL_VERSION = 1;
+// V2 adds host-owned executor identity and optional cancellation evidence to
+// the paired host/supervisor protocol. Released V1 control replies are refused;
+// V1 reservations retain their original closed shape.
+export const THREAD_EXECUTION_CONTROL_VERSION = 2;
 const operationId = z.uuid();
 const threadId = z.string().min(1).max(200);
 export const controlledThreadLaunchSchema = startThreadPayloadSchema
@@ -21,6 +23,7 @@ export const controlThreadExecutionPayloadSchema = z.discriminatedUnion("action"
     action: z.literal("start"),
     operationId,
     launch: controlledThreadLaunchSchema,
+    executionIdentity: execdAdmissionIdentitySchema.optional(),
   }),
   z.strictObject({
     version: z.literal(THREAD_EXECUTION_CONTROL_VERSION),
@@ -41,6 +44,13 @@ export const controlThreadExecutionResultSchema = z.discriminatedUnion("state", 
     operationId,
     threadId,
     state: z.literal("started"),
+    executorEvidence: z
+      .strictObject({
+        pid: z.int().positive().max(0xffff_ffff),
+        creationTicks: z.string().regex(/^[1-9][0-9]{0,19}$/u),
+        jobName: z.string().min(1).max(512),
+      })
+      .optional(),
   }),
   z.strictObject({
     version: z.literal(THREAD_EXECUTION_CONTROL_VERSION),
@@ -48,6 +58,8 @@ export const controlThreadExecutionResultSchema = z.discriminatedUnion("state", 
     threadId,
     state: z.literal("cancelled"),
     confirmed: z.boolean(),
+    // Older v2 readers reject the new outcome before accepting any no-effect proof.
+    executorOutcome: z.enum(["not-admitted", "not-attempted", "retired"]).optional(),
   }),
 ]);
 export type ControlThreadExecutionResult = z.infer<typeof controlThreadExecutionResultSchema>;
@@ -64,9 +76,33 @@ export const threadExecutionReservationPayloadSchema = z.strictObject({
 export type ThreadExecutionReservationPayload = z.infer<
   typeof threadExecutionReservationPayloadSchema
 >;
+export const threadExecutionReservationResultSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    version: z.literal(THREAD_EXECUTION_RESERVATION_VERSION),
+    operationId,
+    threadId,
+    state: z.literal("prepared"),
+  }),
+  z.strictObject({
+    version: z.literal(THREAD_EXECUTION_RESERVATION_VERSION),
+    operationId,
+    threadId,
+    state: z.literal("started"),
+  }),
+  z.strictObject({
+    version: z.literal(THREAD_EXECUTION_RESERVATION_VERSION),
+    operationId,
+    threadId,
+    state: z.literal("cancelled"),
+    confirmed: z.boolean(),
+  }),
+]);
+export type ThreadExecutionReservationResult = z.infer<
+  typeof threadExecutionReservationResultSchema
+>;
 
-// A distinct supervisor-local name qualifies support before controlled launch.
-// The original control/reservation v1 commands and public replies remain closed.
+// A distinct supervisor-local name qualifies request handling before launch.
+// Its version is independent of execution control and reservation.
 export const CONTROLLED_THREAD_REQUEST_VERSION = 2;
 const controlledRequestTarget = {
   version: z.literal(CONTROLLED_THREAD_REQUEST_VERSION),

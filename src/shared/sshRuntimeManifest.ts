@@ -7,6 +7,7 @@ import {
 
 // v4 declares source, captured code and resource identities. Owner-control v3
 // and settings v4 are incompatible parents; their combined artifact uses v5.
+// Older v4 readers reject the execd discriminator before using its resources.
 export const SSH_RUNTIME_MANIFEST_VERSION = 4 as const;
 
 /** The production supervisor has not activated the settings reverse service yet. */
@@ -25,7 +26,7 @@ export const SSH_RUNTIME_ENTRY_NAMES = Object.keys(
 ) as SshRuntimeEntryName[];
 
 export const runtimeResourceIdentitySchema = z.strictObject({
-  kind: z.enum(["agent-plugins", "bundled-plugins", "pty-job-owner"]),
+  kind: z.enum(["agent-plugins", "bundled-plugins", "pty-job-owner", "execd"]),
   sha256: runtimeDigestSchema,
 });
 export type RuntimeResourceIdentity = z.infer<typeof runtimeResourceIdentitySchema>;
@@ -39,7 +40,7 @@ export const sshRuntimeBuildManifestSchema = z
     settingsServiceVersion: z.union([z.literal(0), z.literal(1)]),
     files: runtimeCodeFilesSchema,
     dependencies: z.array(z.string().min(1)).max(256),
-    resources: z.array(runtimeResourceIdentitySchema).max(3),
+    resources: z.array(runtimeResourceIdentitySchema).max(4),
   })
   .superRefine((manifest, context) => {
     const entryExtension = manifest.entry.endsWith("Worker") ? "mjs" : "cjs";

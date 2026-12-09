@@ -93,6 +93,23 @@ final class RichChatTerminalController {
     if state.failure == .ambiguousOutcome { state.failure = nil }
   }
 
+  func applyHostStreamGeneration(threadID: String, generation: String, fromCursor: Int64) {
+    guard !isBackgrounded, let target = state.target, target.threadID == threadID,
+      let terminalID = state.terminalID, terminalID == threadID,
+      state.cursor?.generation != generation, state.lastStreamBoundaryGeneration != generation,
+      fromCursor >= (state.cursor?.toCursor ?? 0)
+    else { return }
+    cancelOwnedWork()
+    revision &+= 1
+    state.lastStreamBoundaryGeneration = generation
+    state.streamBoundaryRevision += 1
+    state.lifecycle = .starting
+    state.connectionState = .connecting
+    state.operation = nil
+    state.watchID = nil
+    scheduleFreshBaseline(terminalID: terminalID, target: target)
+  }
+
   /// Applies an accepted, contiguous `thread-reset` for the exact watched thread.
   ///
   /// Canonical semantics (`resetForNewPty` in `XTermSurface.tsx`): the PTY restarted,

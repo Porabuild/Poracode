@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { SupervisorEvent } from "@/shared/ipc";
+import type { Thread } from "@/shared/contracts";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
 import type {
   PersistOutcome,
@@ -8,11 +10,17 @@ import type {
 } from "@/host/remote/server/runtimePersistence";
 
 const mocks = vi.hoisted(() => ({
+  custodyOpen: vi.fn<(options: unknown) => unknown>(),
+  custodyClose: vi.fn<() => void>(),
   initDatabase: vi.fn<(path: string, options?: { schemaMode?: "migrate" | "validate" }) => void>(),
   closeDatabase: vi.fn<() => void>(),
   attachRuntimePersistenceDurableGapFromCurrentConnection: vi.fn<() => void>(),
   armRuntimeThreadForLaunch: vi.fn<(threadId: string) => void>(),
-  dbMarkLiveThreadsInactive: vi.fn<() => void>(),
+  dbMarkLiveThreadsInactive:
+    vi.fn<
+      (pending?: readonly string[], blocked?: readonly string[], only?: readonly string[]) => void
+    >(),
+  dbGetThreads: vi.fn<() => Thread[]>(() => []),
   dbGetProjects: vi.fn<() => { id: string }[]>(() => []),
   dbUpsertProject: vi.fn<(project: { id: string }) => void>(),
   dbTruncateThreadRuntimeAfter: vi.fn<
@@ -54,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   supervisorOptions: null as null | {
     onEvent(event: SupervisorEvent): void;
     onReset(): void;
+    onExecutionCustodyChanged?(scopes: readonly string[] | null): void;
     onFlowControlReady?(): void;
     prepareStartThread?(payload: { threadId?: string }): { threadId?: string };
   },
@@ -61,6 +70,10 @@ const mocks = vi.hoisted(() => ({
   supervisorConstructed: vi.fn<() => void>(),
   settleOrphanedDelegatedAgentRuns:
     vi.fn<() => import("./delegatedAgentBootSettle").DelegatedAgentBootSettleReport>(),
+}));
+
+vi.mock("@/backend/executionCustody/ExecutionCustodyJournal", () => ({
+  ExecutionCustodyJournal: { open: mocks.custodyOpen },
 }));
 
 // This fixture mocks the application DB. Admission is an explicit unit dependency;
@@ -85,6 +98,7 @@ vi.mock("@/host/db", async () => ({
   getRuntimePersistenceShutdownReport: vi.fn<() => null>(() => null),
   setRuntimePersistenceInFlightWindowBytes: vi.fn<(bytes: number | null) => void>(),
   dbMarkLiveThreadsInactive: mocks.dbMarkLiveThreadsInactive,
+  dbGetThreads: mocks.dbGetThreads,
   dbGetProjects: mocks.dbGetProjects,
   dbUpsertProject: mocks.dbUpsertProject,
   dbTruncateThreadRuntimeAfter: mocks.dbTruncateThreadRuntimeAfter,
@@ -96,6 +110,7 @@ vi.mock("@/host/db", async () => ({
   dbGetCheckpointRevertOperation: mocks.dbGetCheckpointRevertOperation,
   dbUpdateCheckpointRevertPhases: mocks.dbUpdateCheckpointRevertPhases,
   dbAppendThreadTerminalOutput: vi.fn<() => void>(),
+  dbMarkThreadTerminalGeneration: vi.fn<() => void>(),
   dbClearThreadTerminalScrollback: vi.fn<() => void>(),
 }));
 
@@ -141,12 +156,17 @@ describe("BackendHostCore", () => {
     }
     mocks.supervisorOptions = null;
     mocks.supervisorConstructorError = null;
+    mocks.custodyOpen.mockReturnValue({
+      close: mocks.custodyClose,
+      isScopeRecoveryBlocked: () => false,
+    });
     mocks.settleOrphanedDelegatedAgentRuns.mockReturnValue({
       threads: 0,
       items: 0,
       settledBatches: [],
     });
     mocks.dbGetProjects.mockImplementation(() => []);
+    mocks.dbGetThreads.mockImplementation(() => []);
     mocks.dbUpsertProject.mockImplementation(() => undefined);
     mocks.persistSupervisorEvent.mockImplementation((event) => ({ kind: "publish", event }));
     mocks.getPeerCanonicalCapabilities.mockReturnValue({
@@ -187,6 +207,138 @@ describe("BackendHostCore", () => {
       expect(mocks.settleOrphanedDelegatedAgentRuns.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.supervisorConstructed.mock.invocationCallOrder[0]!,
       );
+      await host.dispose();
+    });
+
+    it("opens execution custody before the database and closes it after the database", async () => {
+      const host = createHost({ ownerGeneration: "owner-generation" });
+      expect(mocks.custodyOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.stringMatching(/execution-custody\.sqlite$/),
+          ownerGeneration: "owner-generation",
+          writerGeneration: "owner-generation",
+        }),
+      );
+      expect(mocks.custodyOpen.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.initDatabase.mock.invocationCallOrder[0]!,
+      );
+      await host.dispose();
+      expect(mocks.closeDatabase.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.custodyClose.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("keeps executor state outside the owned host root and supports isolated fixtures", async () => {
+      const baseDir = `${resolve("fixture-profile")}.host-v1`;
+      const host = createHost({ baseDir });
+      expect(mocks.supervisorOptions).toMatchObject({
+        executorStateDir: `${resolve("fixture-profile")}.host-executor-v1`,
+      });
+      await host.dispose();
+      const fixtureDir = resolve("fixture-executor");
+      const isolated = createHost({ baseDir, executorStateDir: fixtureDir });
+      expect(mocks.supervisorOptions).toMatchObject({ executorStateDir: fixtureDir });
+      await isolated.dispose();
+    });
+
+    it("publishes newly blocked and resolved custody without sweeping unrelated rows", async () => {
+      const publish = vi.fn<(event: SupervisorEvent) => void>();
+      const custodyError =
+        "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked.";
+      const recovery = {
+        id: "resolved",
+        agentKind: "fixture",
+        status: "error",
+        attention: "error",
+        errorMessage: custodyError,
+        canResumeWithConfig: true,
+        interruptedTurn: "restart",
+      } as Thread;
+      const working = { ...recovery, id: "working", status: "working" } as Thread;
+      const other = { ...recovery, id: "provider-error", errorMessage: "Provider failed." };
+      let current = recovery;
+      let newlyBlocked = {
+        ...recovery,
+        id: "newly-blocked",
+        status: "inactive",
+        attention: "none",
+      } as Thread;
+      delete newlyBlocked.errorMessage;
+      mocks.custodyOpen.mockReturnValue({
+        close: mocks.custodyClose,
+        isScopeRecoveryBlocked: (id: string) => id === "newly-blocked",
+      });
+      mocks.dbGetThreads.mockImplementation(() => [current, newlyBlocked, working, other]);
+      mocks.dbGetThread.mockImplementation((id) =>
+        id === current.id ? current : id === newlyBlocked.id ? newlyBlocked : other,
+      );
+      mocks.dbMarkLiveThreadsInactive.mockImplementation((_pending, blocked, only) => {
+        expect(blocked).toEqual(["newly-blocked"]);
+        expect(only).toEqual(["resolved"]);
+        current = { ...current, status: "inactive", attention: "none" };
+        delete current.errorMessage;
+        newlyBlocked = {
+          ...newlyBlocked,
+          status: "error",
+          attention: "error",
+          errorMessage: custodyError,
+        };
+      });
+      const host = createHost({ onEvent: publish });
+      mocks.supervisorOptions!.onExecutionCustodyChanged!(null);
+      expect(publish).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          type: "thread-state",
+          threadId: "newly-blocked",
+          status: "error",
+          errorMessage: custodyError,
+        }),
+      );
+      expect(publish).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          type: "thread-state",
+          threadId: "resolved",
+          status: "inactive",
+          interruptedTurn: "restart",
+        }),
+      );
+      await host.dispose();
+    });
+
+    it("does not open the main database when execution custody cannot open", () => {
+      mocks.custodyOpen.mockImplementation(() => {
+        throw new Error("custody unavailable");
+      });
+      expect(() => createHost()).toThrow("custody unavailable");
+      expect(mocks.initDatabase).not.toHaveBeenCalled();
+      expect(mocks.closeDatabase).not.toHaveBeenCalled();
+    });
+
+    it("closes a partially initialized database before releasing execution custody", () => {
+      mocks.initDatabase.mockImplementationOnce(() => {
+        throw new Error("database initialization failed");
+      });
+      expect(() => createHost()).toThrow("database initialization failed");
+      expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+      expect(mocks.custodyClose).toHaveBeenCalledOnce();
+      expect(mocks.closeDatabase.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.custodyClose.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("checks the supplied owner assertion on each custody operation", async () => {
+      const owner = vi.fn<() => void>();
+      const host = createHost({ assertOwnerActive: owner });
+      const options = mocks.custodyOpen.mock.calls[0]![0] as { assertActive(): void };
+      options.assertActive();
+      expect(owner).toHaveBeenCalledOnce();
+      owner.mockImplementation(() => {
+        throw new Error("owner lost");
+      });
+      expect(() => options.assertActive()).toThrow("owner lost");
       await host.dispose();
     });
 
@@ -341,6 +493,43 @@ describe("BackendHostCore", () => {
     expect(mocks.restart).toHaveBeenCalledTimes(1);
     expect(mocks.dispose).toHaveBeenCalledOnce();
     expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+    expect(mocks.custodyClose).toHaveBeenCalledOnce();
+    expect(mocks.closeDatabase.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.custodyClose.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("qualifies retirement only for the exact journal operation and scope", async () => {
+    const journal = {
+      close: mocks.custodyClose,
+      getOperation: vi.fn<(id: string) => { kind: string; scopeKey: string } | undefined>(),
+      hasUnresolvedScopeEvidence: vi.fn<(id: string) => boolean>(() => false),
+      hasExactRetirementEvidence: vi.fn<(id: string) => boolean>(() => false),
+    };
+    mocks.custodyOpen.mockReturnValue(journal);
+    const host = new BackendHostCore({
+      baseDir: "/data",
+      dbPath: "/data/state.sqlite",
+      supervisor: {
+        appVersion: "test",
+        isDev: false,
+        supervisorPath: "/supervisor.cjs",
+        wslHelpersDir: "/wsl",
+        secretStorageKey: "secret",
+      },
+      onEvent: () => undefined,
+      onReset: () => undefined,
+    });
+    expect(host.executionRetirementStatus("thread", "operation")).toBe("untracked");
+    journal.getOperation.mockReturnValue({ kind: "launch", scopeKey: "other" });
+    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    journal.getOperation.mockReturnValue({ kind: "launch", scopeKey: "thread" });
+    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    journal.hasExactRetirementEvidence.mockReturnValue(true);
+    expect(host.executionRetirementStatus("thread", "operation")).toBe("confirmed");
+    journal.hasUnresolvedScopeEvidence.mockReturnValue(true);
+    expect(host.executionRetirementStatus("thread", "operation")).toBe("unresolved");
+    await host.dispose();
   });
 
   it("persists each supervisor event before publishing it", async () => {
@@ -476,6 +665,43 @@ describe("BackendHostCore", () => {
         }),
     ).toThrow("constructor failed");
     expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+  });
+
+  it("retains retryable startup custody when journal close fails after the database closes", () => {
+    mocks.supervisorConstructorError = new Error("constructor failed");
+    mocks.custodyClose.mockImplementationOnce(() => {
+      throw new Error("journal close refused");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let custody: import("./BackendHostCore").RetainedStartupCustody | null = null;
+    try {
+      expect(
+        () =>
+          new BackendHostCore({
+            baseDir: "/data",
+            dbPath: "/data/state.sqlite",
+            supervisor: {
+              appVersion: "test",
+              isDev: false,
+              supervisorPath: "/supervisor.cjs",
+              wslHelpersDir: "/wsl",
+              secretStorageKey: "secret",
+            },
+            onEvent: () => undefined,
+            onReset: () => undefined,
+            onStartupCustodyRetained: (handle) => {
+              custody = handle;
+            },
+          }),
+      ).toThrow("constructor failed");
+      expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+      expect(custody).not.toBeNull();
+      (custody as import("./BackendHostCore").RetainedStartupCustody | null)!.retryCloseDatabase();
+      expect(mocks.closeDatabase).toHaveBeenCalledOnce();
+      expect(mocks.custodyClose).toHaveBeenCalledTimes(2);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("can validate a schema owned by the desktop main process", async () => {

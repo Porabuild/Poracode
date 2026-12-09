@@ -19,6 +19,7 @@ import {
 } from "@/renderer/state/remoteProjection";
 import {
   emitRemoteTerminalExited,
+  emitRemoteTerminalGenerationBoundary,
   emitRemoteTerminalReset,
   handleRemoteTerminalServerMessage,
 } from "@/renderer/state/remoteTerminalFeed";
@@ -322,13 +323,31 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
           type?: unknown;
           threadId?: unknown;
           exitCode?: unknown;
+          generation?: unknown;
+          fromCursor?: unknown;
         };
         const terminalId =
           typeof terminalEvent.threadId === "string" ? terminalEvent.threadId : null;
         const isKnownRemoteTerminal =
           terminalId !== null &&
           (remoteThreadIds.has(terminalId) || remoteTerminalOwner(terminalId) === connectionKey);
-        if (terminalId && isKnownRemoteTerminal && terminalEvent.type === "thread-reset") {
+        if (
+          terminalId &&
+          isKnownRemoteTerminal &&
+          terminalEvent.type === "thread-stream-generation" &&
+          typeof terminalEvent.generation === "string" &&
+          typeof terminalEvent.fromCursor === "number"
+        ) {
+          emitRemoteTerminalGenerationBoundary(connectionKey, terminalId, {
+            generation: terminalEvent.generation,
+            fromCursor: terminalEvent.fromCursor,
+          });
+        } else if (
+          terminalId &&
+          isKnownRemoteTerminal &&
+          (terminalEvent.type === "thread-reset" ||
+            terminalEvent.type === "thread-scrollback-resync")
+        ) {
           emitRemoteTerminalReset(connectionKey, terminalId);
         } else if (terminalId && isKnownRemoteTerminal && terminalEvent.type === "thread-exited") {
           emitRemoteTerminalExited(

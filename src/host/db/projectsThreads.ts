@@ -470,29 +470,91 @@ export function dbSetThreadGroup(threadId: string, groupId: string, groupName: s
   notifyProjectThreadDataChanged();
 }
 
+export const EXECUTION_CUSTODY_ERROR =
+  "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked.";
+
 /**
- * No agent session survives a host restart, so any persisted live status
- * ("launching"/"working"/...) is stale by definition once the process boots.
+ * Persisted live statuses are stale after a supervisor restart unless execution
+ * custody remains unresolved for that thread.
  * DB-level counterpart of the renderer's `markThreadsInactiveOnLaunch`; the
  * headless server calls it at startup since it has no renderer to self-heal.
  * A turn that was still running is remembered as cut off by the restart, so
  * the user can resume it instead of typing "continue".
  */
-export function dbMarkLiveThreadsInactive(pendingStopThreadIds: readonly string[] = []): void {
-  getSqlite()
-    .prepare(
-      `UPDATE threads
+export function dbMarkLiveThreadsInactive(
+  pendingStopThreadIds: readonly string[] = [],
+  custodyBlockedThreadIds: readonly string[] = [],
+  onlyThreadIds?: readonly string[],
+  admittedStates: readonly Pick<
+    Thread,
+    "id" | "agentKind" | "status" | "canResumeWithConfig"
+  >[] = [],
+): void {
+  const sqlite = getSqlite();
+  sqlite
+    .transaction(() => {
+      const applyAdmitted = sqlite.prepare(
+        `UPDATE threads SET status = ?, can_resume_with_config = ?,
+         active_turn_started_at = CASE
+           WHEN ? IN ('launching', 'working', 'needs_approval', 'needs_reply')
+             THEN active_turn_started_at ELSE NULL END
+         WHERE id = ? AND agent_kind = ?`,
+      );
+      for (const state of admittedStates)
+        applyAdmitted.run(
+          state.status,
+          state.canResumeWithConfig ? 1 : 0,
+          state.status,
+          state.id,
+          state.agentKind,
+        );
+      sqlite
+        .prepare(
+          `UPDATE threads
        SET status = 'inactive', attention = 'none', active_turn_started_at = NULL,
+           error_message = CASE WHEN error_message = ? THEN NULL ELSE error_message END,
            interrupted_turn = CASE
              WHEN interrupted_turn = 'stopped'
                OR id IN (SELECT value FROM json_each(?)) THEN NULL
              WHEN status IN ('launching', 'working', 'needs_approval', 'needs_reply')
                THEN 'restart'
+             WHEN status = 'error' AND error_message = ? AND active_turn_started_at IS NOT NULL
+               THEN 'restart'
              ELSE interrupted_turn
            END
-       WHERE status NOT IN ('inactive', 'error')`,
-    )
-    .run(JSON.stringify(pendingStopThreadIds));
+       WHERE (status NOT IN ('inactive', 'error') OR (status = 'error' AND error_message = ?))
+         AND id NOT IN (SELECT value FROM json_each(?))
+         AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
+        )
+        .run(
+          EXECUTION_CUSTODY_ERROR,
+          JSON.stringify(pendingStopThreadIds),
+          EXECUTION_CUSTODY_ERROR,
+          EXECUTION_CUSTODY_ERROR,
+          JSON.stringify(custodyBlockedThreadIds),
+          onlyThreadIds === undefined ? null : JSON.stringify(onlyThreadIds),
+          onlyThreadIds === undefined ? null : JSON.stringify(onlyThreadIds),
+        );
+      if (custodyBlockedThreadIds.length > 0) {
+        sqlite
+          .prepare(
+            `UPDATE threads SET status = 'error', attention = 'error', error_message = ?,
+         interrupted_turn = CASE
+           WHEN interrupted_turn = 'stopped' OR id IN (SELECT value FROM json_each(?))
+             THEN 'stopped'
+           WHEN status IN ('launching', 'working', 'needs_approval', 'needs_reply')
+             THEN 'restart'
+           ELSE interrupted_turn END
+         WHERE id IN (SELECT value FROM json_each(?))`,
+          )
+          .run(
+            EXECUTION_CUSTODY_ERROR,
+            JSON.stringify(pendingStopThreadIds),
+            JSON.stringify(custodyBlockedThreadIds),
+          );
+      }
+    })
+    .immediate();
   notifyProjectThreadDataChanged();
 }
 

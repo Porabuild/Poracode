@@ -22,8 +22,8 @@
       "/.well-known/lightcode/environment"
     ],
     "endpointPathPolicy": "append-to-preserved-base-path",
-    "maximumAcceptedProtocolVersion": 16,
-    "minimumAcceptedProtocolVersion": 16,
+    "maximumAcceptedProtocolVersion": 17,
+    "minimumAcceptedProtocolVersion": 17,
     "pairingCredential": {
       "singleUse": true,
       "transport": "url-fragment-or-request-body"
@@ -2508,7 +2508,7 @@
       "scope": "session:read"
     }
   ],
-  "protocolVersion": 16,
+  "protocolVersion": 17,
   "scopes": [
     "session:read",
     "session:operate",
@@ -2552,6 +2552,8 @@
       "thread-pending-steer",
       "thread-follow-up-queue",
       "thread-reset",
+      "thread-scrollback-resync",
+      "thread-stream-generation",
       "thread-exited",
       "agent-status-updated",
       "windows-agent-statuses",

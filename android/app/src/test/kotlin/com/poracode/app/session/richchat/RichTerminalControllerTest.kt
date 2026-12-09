@@ -233,6 +233,45 @@ class RichTerminalControllerTest {
     }
 
     @Test
+    fun queuedWritesAreDiscardedWhenTerminalGenerationChanges() = runTest {
+        val session = MutableStateFlow<RichChatHostLease?>(richLease())
+        val gateway = FakeRichChatSessionGateway()
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstRelease = CompletableDeferred<Unit>()
+        var writes = 0
+        gateway.unitHandler = { name ->
+            if (name == "terminal-write") {
+                writes += 1
+                firstStarted.complete(Unit)
+                firstRelease.await()
+            }
+        }
+        val controller = RichTerminalController(session, gateway, ForegroundOperationRegistry())
+        val lease = (controller.watch("terminal-rich", "watch-a") as RichChatOperationResult.Success).value
+        val baseline = com.poracode.remote.v3.generated.TerminalCursorFrame(
+            kind = com.poracode.remote.v3.generated.TerminalCursorFrameKind.BASELINE,
+            terminalId = "terminal-rich", watchId = "watch-a", generation = "generation-a",
+            fromCursor = 0L, toCursor = 0L, data = "",
+        )
+        assertTrue(controller.applyFrame(lease, baseline))
+        val first = async { controller.write("a") }
+        val queued = async { controller.write("b") }
+        runCurrent()
+        firstStarted.await()
+        val replacement = baseline.copy(
+            kind = com.poracode.remote.v3.generated.TerminalCursorFrameKind.OUTPUT,
+            generation = "generation-b", toCursor = 1L, data = "x",
+        )
+        assertTrue(controller.applyFrame(lease, replacement))
+        assertTrue(controller.state.value.needsAuthoritativeRefresh)
+        firstRelease.complete(Unit)
+        runCurrent()
+        assertTrue(first.await() is RichChatOperationResult.Success)
+        assertTrue(queued.await() is RichChatOperationResult.Stale)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun terminalReadAndOperateUseDifferentExactScopes() = runTest {
         val host = richLease(scopes = setOf("terminal:read"))
         val session = MutableStateFlow<RichChatHostLease?>(host)

@@ -62,7 +62,7 @@ final class GeneratedRemoteV3ContractTests: XCTestCase {
       GeneratedRemoteV3Contract.isCompatible(
         withNativeBundleManifest: try JSONSerialization.data(withJSONObject: object)
       ))
-    XCTAssertEqual(GeneratedRemoteV3Contract.expectedGeneratorVersion, 8)
+    XCTAssertEqual(GeneratedRemoteV3Contract.expectedGeneratorVersion, 9)
   }
 
   func testGenerator4ManifestIsRefusedAfterScheduleSemanticChanges() throws {

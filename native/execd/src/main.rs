@@ -1,0 +1,95 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod protocol;
+mod store;
+#[cfg(windows)]
+mod windows_runtime;
+
+use protocol::{
+    PROTOCOL_VERSION,
+    v3::{CAPABILITIES, Provisioning},
+};
+use serde_json::json;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    }
+}
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+fn hello() -> String {
+    json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":PROTOCOL_VERSION, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string()
+}
+fn run() -> bool {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--hello" {
+        return writeln!(io::stdout().lock(), "{}", hello()).is_ok();
+    }
+    if args.len() != 2 || args[0] != "--serve" {
+        let _ = writeln!(io::stderr(), "executor: invalid arguments");
+        return false;
+    }
+    let frame = protocol::read_frame(&mut io::BufReader::new(io::stdin().lock()));
+    let Ok(Some(frame)) = frame else {
+        let _ = writeln!(io::stderr(), "executor: invalid provisioning");
+        return false;
+    };
+    let Ok(provisioning) = Provisioning::parse(&frame) else {
+        let _ = writeln!(io::stderr(), "executor: invalid provisioning");
+        return false;
+    };
+    drop(frame);
+    close_bootstrap_input();
+    serve(provisioning, PathBuf::from(&args[1]))
+}
+#[cfg(windows)]
+fn close_bootstrap_input() {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetStdHandle};
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_INPUT_HANDLE) {
+            let _ = SetStdHandle(STD_INPUT_HANDLE, HANDLE::default());
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn close_bootstrap_input() {}
+#[cfg(windows)]
+fn serve(provisioning: Provisioning, path: PathBuf) -> bool {
+    windows_runtime::serve(provisioning, path)
+}
+#[cfg(not(windows))]
+fn serve(provisioning: Provisioning, _path: PathBuf) -> bool {
+    let response = json!({"v":3,"rootId":provisioning.root_id,"type":"error", "code":"unsupported", "detail":"Windows ConPTY is required"});
+    let _ = writeln!(io::stdout().lock(), "{response}");
+    false
+}
+fn main() -> ExitCode {
+    if run() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hello_contract_is_exact() {
+        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.4.0", "protocolVersion":4, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
+    }
+}

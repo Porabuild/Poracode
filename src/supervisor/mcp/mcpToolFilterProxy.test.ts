@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -8,9 +10,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server } from "@modelcontextprotocol/server";
 import type { Tool, Transport } from "@modelcontextprotocol/server";
+import type { McpServer } from "@/shared/contracts";
 import { MCP_APP_EXTENSION, MCP_APP_MIME_TYPE, readMcpAppResource } from "@/shared/mcpAppResources";
 import { nativeMcpRelayBinaryPath, nativeRelaySupportsExtendedModes } from "./McpToolFilterService";
-import { MCP_FILTER_CONFIG_V2_ENV } from "./mcpToolFilterConfig";
+import { MCP_FILTER_CONFIG_V1_ENV, MCP_FILTER_CONFIG_V2_ENV } from "./mcpToolFilterConfig";
 import {
   createUpstreamTransport,
   mcpOwnedStdioEnvironment,
@@ -883,5 +886,389 @@ it.skipIf(!nativeRelayBin())(
     expect(blockedDisabled.isError).toBe(true);
     const blockedAppOnly = await client.callTool({ name: "app-hidden", arguments: {} });
     expect(blockedAppOnly.isError).toBe(true);
+  },
+);
+
+type IsolationBackend = "js" | "native";
+
+const isolationBackends: readonly IsolationBackend[] = nativeRelayBin() ? ["js", "native"] : ["js"];
+
+const unavailableText = (name: string) =>
+  `MCP server "${name}" could not connect. Its tools are unavailable for this session. Fix its connection or sign-in, then start a new session to use them.`;
+const callFailureText = (name: string) => `MCP server "${name}" could not complete this tool call.`;
+
+type IsolationTransport =
+  | { type: "stdio"; command: string; args: string[]; env: Record<string, string> }
+  | { type: "http"; url: string; headers: Record<string, string> };
+
+/**
+ * One isolation fixture for both implementations: the SDK proxy for `js`, and
+ * the real `poracode-mcp-relay` binary for `native`. The binary is the
+ * cross-language parity target, so every expectation below is shared.
+ */
+async function startIsolatedFilter(
+  backend: IsolationBackend,
+  options: {
+    serverName: string;
+    transport: IsolationTransport;
+    disabledTools?: string[];
+    timeoutMs?: number;
+  },
+): Promise<Client> {
+  const server: McpServer = {
+    id: "isolation-fixture",
+    name: options.serverName,
+    description: "",
+    enabled: true,
+    timeoutMs: options.timeoutMs ?? 5_000,
+    transport: options.transport,
+  };
+  const disabledTools = options.disabledTools ?? [];
+  if (backend === "js") {
+    const [proxySide, clientSide] = InMemoryTransport.createLinkedPair();
+    const proxy = await startFilterProxy({
+      serverName: options.serverName,
+      disabledTools,
+      isolateConnectionFailures: true,
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      upstreamTransport: createUpstreamTransport({ transport: server.transport }),
+      downstreamTransport: proxySide as unknown as Transport,
+    });
+    proxies.push(proxy);
+    const client = new Client({ name: "isolation-client", version: "1.0.0" });
+    clients.push(client);
+    await client.connect(clientSide);
+    return client;
+  }
+  const bin = nativeRelayBin();
+  if (!bin) throw new Error("native relay binary unavailable");
+  const encoded = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      isolateConnectionFailures: true,
+      disabledTools,
+      server,
+    }),
+  ).toString("base64url");
+  const transport = new StdioClientTransport({
+    command: bin,
+    args: [],
+    env: { ...(process.env as Record<string, string>), [MCP_FILTER_CONFIG_V1_ENV]: encoded },
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "isolation-client", version: "1.0.0" });
+  clients.push(client);
+  await client.connect(transport);
+  return client;
+}
+
+interface HttpFixture {
+  url: string;
+  requests: () => number;
+  close: () => Promise<void>;
+}
+
+/** Minimal Streamable HTTP upstream whose behavior each test controls. */
+async function startHttpFixture(
+  handle: (
+    message: Record<string, unknown>,
+    response: import("node:http").ServerResponse,
+  ) => boolean,
+): Promise<HttpFixture> {
+  let received = 0;
+  const http = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk: Buffer) => {
+      body += chunk.toString("utf8");
+    });
+    request.on("end", () => {
+      received += 1;
+      const message = JSON.parse(body || "{}") as Record<string, unknown>;
+      if (!handle(message, response)) {
+        response.writeHead(202).end();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("expected local port");
+  return {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    requests: () => received,
+    async close() {
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    },
+  };
+}
+
+function respondJson(response: import("node:http").ServerResponse, message: unknown): true {
+  response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(message));
+  return true;
+}
+
+function initializeReply(id: unknown, name: string): unknown {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: {
+      protocolVersion: "2025-11-25",
+      capabilities: { tools: {} },
+      serverInfo: { name, version: "1.0.0" },
+    },
+  };
+}
+
+describe.each(isolationBackends)("connection failure isolation (%s)", (backend) => {
+  it("serves the diagnostic tool across a failed connect, keeps the connection and never reconnects", async () => {
+    let healthy = false;
+    const upstream = await startHttpFixture((message, response) => {
+      if (!healthy) {
+        response
+          .writeHead(401, { "Content-Type": "text/plain" })
+          .end("Unauthorized private-fixture-token");
+        return true;
+      }
+      const id = message.id;
+      if (message.method === "initialize") {
+        return respondJson(response, initializeReply(id, "recovered"));
+      }
+      if (message.method === "tools/list") {
+        return respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          result: { tools: [{ name: "recovered", inputSchema: { type: "object" } }] },
+        });
+      }
+      return false;
+    });
+    try {
+      const client = await startIsolatedFilter(backend, {
+        serverName: "broken-auth",
+        transport: { type: "http", url: upstream.url, headers: {} },
+      });
+
+      expect((await client.listTools()).tools).toEqual([
+        {
+          name: "poracode_mcp_unavailable",
+          description: unavailableText("broken-auth"),
+          inputSchema: { type: "object" },
+        },
+      ]);
+      const diagnostic = await client.callTool({
+        name: "poracode_mcp_unavailable",
+        arguments: {},
+      });
+      expect(diagnostic.isError).toBe(true);
+      expect(diagnostic.content).toEqual([{ type: "text", text: unavailableText("broken-auth") }]);
+      const other = await client.callTool({ name: "alpha", arguments: {} });
+      expect(other.content).toEqual([{ type: "text", text: unavailableText("broken-auth") }]);
+      expect(JSON.stringify([diagnostic, other])).not.toContain("private-fixture-token");
+
+      // The downstream leg stays healthy.
+      await client.ping();
+
+      // No reconnect within the process lifetime, matching the JS helper.
+      healthy = true;
+      const beforeRecovery = upstream.requests();
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+        "poracode_mcp_unavailable",
+      ]);
+      expect(upstream.requests()).toBe(beforeRecovery);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it("turns an upstream tools/list error into the diagnostic tool", async () => {
+    const upstream = await startHttpFixture((message, response) => {
+      const id = message.id;
+      if (message.method === "initialize") {
+        return respondJson(response, initializeReply(id, "list-failure"));
+      }
+      if (message.method === "tools/list") {
+        return respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "fixture list failure" },
+        });
+      }
+      if (message.method === "tools/call") {
+        return respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          result: { content: [{ type: "text", text: "should-not-run" }] },
+        });
+      }
+      return false;
+    });
+    try {
+      const client = await startIsolatedFilter(backend, {
+        serverName: "list-failure",
+        transport: { type: "http", url: upstream.url, headers: {} },
+      });
+      expect((await client.listTools()).tools[0]?.name).toBe("poracode_mcp_unavailable");
+      const again = await client.listTools();
+      expect(again.tools[0]?.name).toBe("poracode_mcp_unavailable");
+      const called = await client.callTool({ name: "alpha", arguments: {} });
+      expect(called.isError).toBe(true);
+      expect(called.content).toEqual([{ type: "text", text: unavailableText("list-failure") }]);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it("reports a failed call without poisoning later requests", async () => {
+    const upstream = await startHttpFixture((message, response) => {
+      const id = message.id;
+      if (message.method === "initialize") {
+        return respondJson(response, initializeReply(id, "call-failure"));
+      }
+      if (message.method === "tools/list") {
+        return respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          result: { tools: [{ name: "alpha", inputSchema: { type: "object" } }] },
+        });
+      }
+      if (message.method === "tools/call") {
+        return respondJson(response, {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "fixture call failure" },
+        });
+      }
+      return false;
+    });
+    try {
+      const client = await startIsolatedFilter(backend, {
+        serverName: "call-failure",
+        transport: { type: "http", url: upstream.url, headers: {} },
+      });
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["alpha"]);
+      const called = await client.callTool({ name: "alpha", arguments: {} });
+      expect(called.isError).toBe(true);
+      expect(called.content).toEqual([{ type: "text", text: callFailureText("call-failure") }]);
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["alpha"]);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it("retains the downstream after a live stdio upstream exits", async () => {
+    const script = String.raw`
+      let buffer = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", chunk => {
+        buffer += chunk;
+        for (;;) {
+          const index = buffer.indexOf("\n");
+          if (index < 0) break;
+          const line = buffer.slice(0, index);
+          buffer = buffer.slice(index + 1);
+          if (!line.trim()) continue;
+          const message = JSON.parse(line);
+          if (message.method === "initialize") {
+            process.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                protocolVersion: "2025-11-25",
+                capabilities: { tools: {} },
+                serverInfo: { name: "dying-upstream", version: "1" }
+              }
+            }) + "\n");
+          } else if (message.method === "tools/list") {
+            process.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { tools: [{ name: "alpha", inputSchema: { type: "object" } }] }
+            }) + "\n");
+            setTimeout(() => process.exit(0), 20);
+          } else if (message.method === "tools/call") {
+            process.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { content: [{ type: "text", text: "ok" }] }
+            }) + "\n");
+          }
+        }
+      });
+    `;
+    const client = await startIsolatedFilter(backend, {
+      serverName: "dying-upstream",
+      // The fixture exits after its first tools/list response.
+      transport: { type: "stdio", command: process.execPath, args: ["-e", script], env: {} },
+    });
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["alpha"]);
+    await vi.waitFor(
+      async () => {
+        expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+          "poracode_mcp_unavailable",
+        ]);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    const called = await client.callTool({ name: "alpha", arguments: {} });
+    expect(called.isError).toBe(true);
+    expect(called.content).toEqual([{ type: "text", text: unavailableText("dying-upstream") }]);
+    await client.ping();
+  });
+
+  it("honors a disabled diagnostic tool", async () => {
+    let healthy = false;
+    const upstream = await startHttpFixture((_message, response) => {
+      if (!healthy) {
+        response.writeHead(503).end("unavailable");
+        return true;
+      }
+      return false;
+    });
+    try {
+      const client = await startIsolatedFilter(backend, {
+        serverName: "disabled-diagnostic",
+        transport: { type: "http", url: upstream.url, headers: {} },
+        disabledTools: ["poracode_mcp_unavailable"],
+      });
+      expect((await client.listTools()).tools).toEqual([]);
+      const called = await client.callTool({
+        name: "poracode_mcp_unavailable",
+        arguments: {},
+      });
+      expect(called.content).toEqual([
+        { type: "text", text: "Tool disabled by Poracode: poracode_mcp_unavailable" },
+      ]);
+    } finally {
+      await upstream.close();
+    }
+  });
+});
+
+it.skipIf(!nativeRelayBin())(
+  "native relay still refuses https and sse filter envelopes before connecting",
+  async () => {
+    const bin = nativeRelayBin()!;
+    const transports = [
+      { type: "http", url: "https://example.test/mcp", headers: {} },
+      { type: "sse", url: "http://127.0.0.1:9/sse", headers: {} },
+    ];
+    for (const transport of transports) {
+      for (const isolate of [false, true]) {
+        const encoded = Buffer.from(
+          JSON.stringify({
+            version: 1,
+            ...(isolate ? { isolateConnectionFailures: true } : {}),
+            disabledTools: ["restricted"],
+            server: { name: "unsupported", timeoutMs: 1_000, transport },
+          }),
+        ).toString("base64url");
+        const child = spawn(bin, [], {
+          env: { ...(process.env as Record<string, string>), [MCP_FILTER_CONFIG_V1_ENV]: encoded },
+          stdio: "ignore",
+        });
+        const [code] = await once(child, "exit");
+        expect(code, `${transport.type} isolation=${isolate}`).not.toBe(0);
+      }
+    }
   },
 );

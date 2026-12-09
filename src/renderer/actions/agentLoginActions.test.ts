@@ -11,6 +11,7 @@ const bridge = vi.hoisted(() => ({
   openExternal: vi.fn<(url: string) => Promise<void>>(),
   openExternalNative: vi.fn<(url: string) => Promise<void>>(),
   setRendererEventInterests: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  readTerminalSnapshot: vi.fn<() => Promise<null>>().mockResolvedValue(null),
 }));
 
 const supervisorHandlers = vi.hoisted(() => [] as Array<(event: SupervisorEvent) => void>);
@@ -258,7 +259,7 @@ describe("runAgentLoginCommand", () => {
     expect(loginTerminalStore.close).toHaveBeenCalledOnce();
   });
 
-  it("does not dismiss a replacement login when the old command's close timer fires", () => {
+  it("does not dismiss a replacement login when the old command's close timer fires", async () => {
     runAgentLoginCommand({ label: "Agent", command: "agent login", project: windowsProject });
     const shellId = loginTerminalStore.active!.shellId;
     const token = /poracode-login-complete=([^:]+):/u.exec(
@@ -272,11 +273,11 @@ describe("runAgentLoginCommand", () => {
       terminalInstanceId: "gen-test",
     });
     loginTerminalStore.active = { shellId: "login:replacement" };
-    vi.advanceTimersByTime(1200);
+    await vi.advanceTimersByTimeAsync(1200);
     expect(loginTerminalStore.close).not.toHaveBeenCalled();
   });
 
-  it("keeps a second install open when the previous installer's close timer fires", () => {
+  it("keeps a second install open when the previous installer's close timer fires", async () => {
     runAgentInstallCommand({
       label: "First agent",
       command: "first-agent install",
@@ -299,11 +300,11 @@ describe("runAgentLoginCommand", () => {
       command: "second-agent install",
       project: posixProject,
     });
-    vi.advanceTimersByTime(1200);
+    await vi.advanceTimersByTimeAsync(1200);
     expect(loginTerminalStore.close).not.toHaveBeenCalled();
   });
 
-  it("opens hard-wrapped WSL auth URLs in the native browser", () => {
+  it("opens hard-wrapped WSL auth URLs in the native browser", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login",
@@ -326,7 +327,7 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
     expect(bridge.openExternalNative).not.toHaveBeenCalled();
 
     emit({
@@ -336,14 +337,14 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledWith(
       "https://auth.x.ai/oauth2/authorize?response_type=code&client_id=grok-build&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback",
     );
   });
 
-  it("opens complete long WSL auth URLs after suppressing the agent browser", () => {
+  it("opens complete long WSL auth URLs after suppressing the agent browser", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login",
@@ -365,12 +366,12 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledWith(url);
   });
 
-  it("sets profile env via PowerShell assignments on native Windows, not a POSIX prefix", () => {
+  it("sets profile env via PowerShell assignments on native Windows, not a POSIX prefix", async () => {
     runAgentLoginCommand({
       label: "Claude Code",
       command: "claude auth login",
@@ -393,7 +394,7 @@ describe("runAgentLoginCommand", () => {
     );
   });
 
-  it("sets profile env via an inline POSIX prefix on WSL", () => {
+  it("sets profile env via an inline POSIX prefix on WSL", async () => {
     runAgentLoginCommand({
       label: "Claude Code",
       command: "claude auth login",
@@ -407,7 +408,7 @@ describe("runAgentLoginCommand", () => {
     );
   });
 
-  it("does not intercept login URLs on native Windows so the CLI's own browser opener wins", () => {
+  it("does not intercept login URLs on native Windows so the CLI's own browser opener wins", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login",
@@ -428,12 +429,12 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).not.toHaveBeenCalled();
   });
 
-  it("does not append following prompt text to xAI device auth URLs", () => {
+  it("does not append following prompt text to xAI device auth URLs", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login --device-auth",
@@ -453,14 +454,14 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledWith(
       "https://accounts.x.ai/oauth2/device?user_code=E9YP-N7CQ",
     );
   });
 
-  it("normalizes Codex device auth URLs when auto-opening from WSL output", () => {
+  it("normalizes Codex device auth URLs when auto-opening from WSL output", async () => {
     runAgentLoginCommand({
       label: "Codex",
       command: "codex login --device-auth",
@@ -476,12 +477,12 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledWith("https://auth.openai.com/codex/device");
   });
 
-  it("does not auto-open Codex's local callback server URL", () => {
+  it("does not auto-open Codex's local callback server URL", async () => {
     runAgentLoginCommand({
       label: "Codex",
       command: "codex login",
@@ -499,13 +500,13 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledTimes(1);
     expect(bridge.openExternalNative).toHaveBeenCalledWith(authUrl);
   });
 
-  it("opens Cursor WSL browser login URLs", () => {
+  it("opens Cursor WSL browser login URLs", async () => {
     runAgentLoginCommand({
       label: "Cursor",
       command: "cursor-agent login",
@@ -524,12 +525,12 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledWith(url);
   });
 
-  it("keeps Kimi WSL login to one native browser launch", () => {
+  it("keeps Kimi WSL login to one native browser launch", async () => {
     runAgentLoginCommand({
       label: "Kimi Code",
       command: "'/home/demo/.kimi-code/bin/kimi' login",
@@ -549,7 +550,7 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
     emit({
       type: "thread-output",
       threadId: shellId!,
@@ -557,13 +558,13 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).toHaveBeenCalledTimes(1);
     expect(bridge.openExternalNative).toHaveBeenCalledWith(url);
   });
 
-  it("does not auto-open Gemini WSL login links", () => {
+  it("does not auto-open Gemini WSL login links", async () => {
     runAgentLoginCommand({
       label: "Gemini",
       command: "gemini /auth",
@@ -582,12 +583,12 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(bridge.openExternalNative).not.toHaveBeenCalled();
   });
 
-  it("marks the login overlay as failed when the command exits unsuccessfully", () => {
+  it("marks the login overlay as failed when the command exits unsuccessfully", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login",
@@ -606,14 +607,14 @@ describe("runAgentLoginCommand", () => {
       outputLength: 0,
       terminalInstanceId: "gen-test",
     });
-    vi.advanceTimersByTime(1200);
+    await vi.advanceTimersByTimeAsync(1200);
 
     expect(loginTerminalStore.close).not.toHaveBeenCalled();
     expect(loginTerminalStore.markFailed).toHaveBeenCalledWith(shellId, 1);
     expect(toast.danger).not.toHaveBeenCalled();
   });
 
-  it("auto-closes the login overlay after a successful command exit", () => {
+  it("auto-closes the login overlay after a successful command exit", async () => {
     runAgentLoginCommand({
       label: "Grok",
       command: "grok login",
@@ -634,11 +635,11 @@ describe("runAgentLoginCommand", () => {
     });
 
     expect(loginTerminalStore.close).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1200);
+    await vi.advanceTimersByTimeAsync(1200);
     expect(loginTerminalStore.close).toHaveBeenCalledTimes(1);
   });
 
-  it("wraps non-Windows install commands in bash so fish does not parse POSIX syntax", () => {
+  it("wraps non-Windows install commands in bash so fish does not parse POSIX syntax", async () => {
     runAgentInstallCommand({
       label: "OpenCode",
       command:
@@ -655,7 +656,7 @@ describe("runAgentLoginCommand", () => {
     expect(innerScript).toContain('"$__lc_exit"');
   });
 
-  it("keeps the completion marker reachable after the Antigravity POSIX installer", () => {
+  it("keeps the completion marker reachable after the Antigravity POSIX installer", async () => {
     const command = antigravityCliInstallCommand(posixProject);
     expect(command).toContain('test "$antigravity_install_status" -eq 0');
     expect(command).toContain("else printf");
@@ -670,7 +671,7 @@ describe("runAgentLoginCommand", () => {
     );
   });
 
-  it("keeps the completion marker reachable after Antigravity Windows failures", () => {
+  it("keeps the completion marker reachable after Antigravity Windows failures", async () => {
     bridge.platform = "win32";
     const command = antigravityCliInstallCommand(windowsProject);
     expect(command).toContain("cmd /c exit 1");
@@ -744,7 +745,7 @@ describe("runAgentLoginCommand", () => {
       if (ending === "exit") {
         emit({ type: "thread-exited", threadId: shellId, exitCode: 0 });
       } else {
-        vi.advanceTimersByTime(10 * 60_000);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
       }
       await Promise.resolve();
 
@@ -777,7 +778,7 @@ describe("runAgentLoginCommand", () => {
 
   it.each(["exit", "timeout"] as const)(
     "reports an installer %s without a completion marker as a failure",
-    (ending) => {
+    async (ending) => {
       const onCommandComplete = vi.fn<(exitCode: number) => void>();
       runAgentInstallCommand({
         label: "SDK",
@@ -790,7 +791,7 @@ describe("runAgentLoginCommand", () => {
       if (ending === "exit") {
         emit({ type: "thread-exited", threadId: shellId, exitCode: 0 });
       } else {
-        vi.advanceTimersByTime(10 * 60_000);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
       }
 
       expect(onCommandComplete).toHaveBeenCalledExactlyOnceWith(-1);
@@ -815,7 +816,7 @@ describe("runAgentLoginCommand", () => {
       return { shellId: shellId!, token: token! };
     }
 
-    it("completes when a fresh-watch baseline already contains this action's marker", () => {
+    it("completes when a fresh-watch baseline already contains this action's marker", async () => {
       resetRemoteTerminalFeed();
       const sender = vi.fn<WatchSender>(() => true);
       setRemoteTerminalSocketSender("desktop-1", sender, { cursorSyncVersion: 1 });
@@ -829,11 +830,11 @@ describe("runAgentLoginCommand", () => {
 
       expect(loginTerminalStore.markFailed).not.toHaveBeenCalled();
       expect(loginTerminalStore.close).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1200);
+      await vi.advanceTimersByTimeAsync(1200);
       expect(loginTerminalStore.close).toHaveBeenCalledTimes(1);
     });
 
-    it("completes from a retained exited baseline and ignores a foreign token", () => {
+    it("completes from a retained exited baseline and ignores a foreign token", async () => {
       resetRemoteTerminalFeed();
       const sender = vi.fn<WatchSender>(() => true);
       setRemoteTerminalSocketSender("desktop-1", sender, { cursorSyncVersion: 1 });
@@ -842,7 +843,7 @@ describe("runAgentLoginCommand", () => {
       deliverReady(sender, shellId, {
         data: `\u001B]777;poracode-login-complete=lc_other-action:0\u0007`,
       });
-      vi.advanceTimersByTime(2000);
+      await vi.advanceTimersByTimeAsync(2000);
       expect(loginTerminalStore.markFailed).not.toHaveBeenCalled();
       expect(loginTerminalStore.close).not.toHaveBeenCalled();
 
@@ -856,7 +857,7 @@ describe("runAgentLoginCommand", () => {
       expect(loginTerminalStore.markFailed).toHaveBeenCalledWith(shellId, 1);
     });
 
-    it("waits for the full exit code when live output splits it before the terminator", () => {
+    it("waits for the full exit code when live output splits it before the terminator", async () => {
       runAgentLoginCommand({
         label: "Grok",
         command: "grok login",
@@ -873,7 +874,7 @@ describe("runAgentLoginCommand", () => {
         outputLength: 0,
         terminalInstanceId: "gen-test",
       });
-      vi.advanceTimersByTime(2000);
+      await vi.advanceTimersByTimeAsync(2000);
       // "1" alone is not an exit code: the marker has no terminator yet.
       expect(loginTerminalStore.markFailed).not.toHaveBeenCalled();
 
@@ -887,7 +888,7 @@ describe("runAgentLoginCommand", () => {
       expect(loginTerminalStore.markFailed).toHaveBeenCalledWith(shellId, 12);
     });
 
-    it("scans a whole oversized live chunk instead of only its trailing window", () => {
+    it("scans a whole oversized live chunk instead of only its trailing window", async () => {
       runAgentLoginCommand({
         label: "Grok",
         command: "grok login",
@@ -904,11 +905,11 @@ describe("runAgentLoginCommand", () => {
         outputLength: 0,
         terminalInstanceId: "gen-test",
       });
-      vi.advanceTimersByTime(1200);
+      await vi.advanceTimersByTimeAsync(1200);
       expect(loginTerminalStore.close).toHaveBeenCalledTimes(1);
     });
 
-    it("never completes from the echoed command text or after force close", () => {
+    it("never completes from the echoed command text or after force close", async () => {
       runAgentLoginCommand({
         label: "Grok",
         command: "grok login",
@@ -926,7 +927,7 @@ describe("runAgentLoginCommand", () => {
         outputLength: 0,
         terminalInstanceId: "gen-test",
       });
-      vi.advanceTimersByTime(2000);
+      await vi.advanceTimersByTimeAsync(2000);
       expect(loginTerminalStore.markFailed).not.toHaveBeenCalled();
       expect(loginTerminalStore.close).not.toHaveBeenCalled();
 

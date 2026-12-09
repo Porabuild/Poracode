@@ -80,7 +80,7 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
       DATABASE_MIGRATIONS.filter((migration) => migration.version > 68).map(
         (migration) => migration.version,
       ),
-    ).toEqual([69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]);
+    ).toEqual([69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84]);
     old.close();
     initDatabase(path);
     return before;
@@ -106,6 +106,21 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
       interruptedTurn: "restart",
     });
     expect(dbGetThread("thread-1")).not.toHaveProperty("interruptedTurn");
+  });
+
+  it("retains a pre-upgrade live turn through custody block and release", () => {
+    upgradeSchema68();
+    dbMarkLiveThreadsInactive([], ["thread-2"]);
+    expect(dbGetThread("thread-2")).toMatchObject({
+      status: "error",
+      interruptedTurn: "restart",
+      errorMessage: expect.stringContaining("custody is unresolved"),
+    });
+    dbMarkLiveThreadsInactive([], [], ["thread-2"]);
+    expect(dbGetThread("thread-2")).toMatchObject({
+      status: "inactive",
+      interruptedTurn: "restart",
+    });
   });
 
   it("preserves markers from the unpublished schema66 PR when applying migration70", () => {

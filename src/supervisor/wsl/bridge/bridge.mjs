@@ -64,7 +64,8 @@ const execFileAsync = promisify(execFile);
 // 2.18.0: project reads, listings and editor writes reject symlink escapes.
 // 2.19.0: checkpoint Git and login-shell capture yield while subprocesses run.
 // 2.20.0: git exec and batch commands accept `input` and write it to stdin.
-const BRIDGE_VERSION = "2.20.0";
+// 2.21.0: rename and find enforce project containment across symlinks.
+const BRIDGE_VERSION = "2.21.0";
 
 /**
  * Lazily loads `@parcel/watcher` (staged next to this script as
@@ -278,7 +279,7 @@ function resolveSafePath(projectRoot, target) {
   return normTarget;
 }
 
-function resolveContainedReadPath(projectRoot, target) {
+function resolveContainedReadPath(projectRoot, target, throwOnError = false) {
   const safe = resolveSafePath(projectRoot, target);
   if (!safe) return null;
   try {
@@ -287,6 +288,7 @@ function resolveContainedReadPath(projectRoot, target) {
     const tail = relative(root, candidate);
     return isAbsolute(tail) || tail.split("/")[0] === ".." ? null : candidate;
   } catch (err) {
+    if (throwOnError) throw err;
     // Preserve the endpoint's existing missing-file response. The eventual
     // read/stat cannot succeed when realpath failed with ENOENT.
     if (err?.code === "ENOENT") return safe;
@@ -503,7 +505,12 @@ function findNewestHandler(root, ignore, maxEntries, fileName) {
 }
 
 function findHandler(req, body) {
-  const root = resolveSafePath(body.projectRoot, body.root ?? body.projectRoot);
+  let root;
+  try {
+    root = resolveContainedReadPath(body.projectRoot, body.root ?? body.projectRoot, true);
+  } catch {
+    return { status: 200, data: { entries: [], truncated: false } };
+  }
   if (!root) return { status: 400, code: "ESCAPE", message: "root escapes projectRoot" };
   const ignore = new Set(Array.isArray(body.ignore) ? body.ignore : []);
   const maxEntries = Math.min(
@@ -679,13 +686,23 @@ function rmHandler(req, body) {
 function renameHandler(req, body) {
   const from = resolveSafePath(body.projectRoot, body.from);
   const to = resolveSafePath(body.projectRoot, body.to);
-  if (!from || !to) {
+  if (
+    !from ||
+    !to ||
+    relative(body.projectRoot, from) === "" ||
+    relative(body.projectRoot, to) === ""
+  ) {
     return {
       status: 400,
       code: "ESCAPE",
       message: "rename endpoints must stay within projectRoot",
     };
   }
+  const unsafeSource = rejectSymlinkPath(body.projectRoot, from);
+  if (unsafeSource) return unsafeSource;
+  const unsafeDestination = rejectSymlinkPath(body.projectRoot, to);
+  if (unsafeDestination) return unsafeDestination;
+  // Phase 0: concurrent filesystem changes can race these checks and renameSync.
   try {
     renameSync(from, to);
   } catch (err) {

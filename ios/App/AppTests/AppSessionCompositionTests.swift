@@ -1991,7 +1991,7 @@ final class AppSessionCompositionTests: XCTestCase {
   }
 
   func testReviewedStoredBindingsUpgradeOnlyAfterVerifiedRead() async throws {
-    for version in [9, 10, 11, 12, 13, 14] {
+    for version in [9, 10, 11, 12, 13, 14, 15, 16] {
       let gate = AsyncGate()
       let (session, repo, _) = try await makeSession { e, t in
         let api = FakeRemoteAPI(endpoint: e, accessToken: t)
@@ -2709,7 +2709,7 @@ final class AppSessionCompositionTests: XCTestCase {
     stored10.protocolVersion = ProtocolConstants.remoteProtocolVersion
     XCTAssertFalse(PreservedPairingUpgrade.verify(stored: stored10, environment: live10))
     // Reviewed previous v12/v13/v14 verify only against the live current host.
-    for version in [12, 13, 14] {
+    for version in [12, 13, 14, 15, 16] {
       var stored = stored9
       stored.protocolVersion = version
       XCTAssertTrue(PreservedPairingUpgrade.verify(stored: stored, environment: live10))

@@ -8,12 +8,12 @@
   },
   "contract": "poracode.remote",
   "doNotEdit": "GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.",
-  "generatorVersion": 8,
+  "generatorVersion": 9,
   "inventory": {
     "blockedProcedureResults": [],
     "jsonProcedureResults": 128,
     "procedures": 195,
-    "replayableEventTypes": 17,
+    "replayableEventTypes": 19,
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
@@ -21,7 +21,7 @@
     "webSocketServerMessages": 14
   },
   "manifestFormatVersion": 1,
-  "manifestHash": "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
+  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
   "portableTransformIds": [
     "agent-settings.strip-sensitive",
     "push.routing.client-connection-id.lowercase",
@@ -34942,6 +34942,31 @@
               ],
               "type": "object",
               "x-poracode-unknownFields": "strip"
+            },
+            "__schema2": {
+              "additionalProperties": true,
+              "properties": {
+                "count": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 256,
+                  "type": "integer"
+                },
+                "fromCursor": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "generation": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fromCursor",
+                "generation"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
             }
           },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -34973,6 +34998,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "generationBoundaries": {
+                  "items": {
+                    "$ref": "#/$defs/__schema2"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
                 },
                 "processState": {
                   "enum": [
@@ -45507,7 +45539,7 @@
     "writeExternalFile",
     "writeProjectFile"
   ],
-  "protocolVersion": 16,
+  "protocolVersion": 17,
   "routes": [
     {
       "auth": "bearer",
@@ -53231,7 +53263,7 @@
               "type": "string"
             },
             "protocolVersion": {
-              "const": 16,
+              "const": 17,
               "type": "number"
             },
             "toolPresentation": {
@@ -56022,7 +56054,7 @@
               "type": "string"
             },
             "protocolVersion": {
-              "const": 16,
+              "const": 17,
               "type": "number"
             },
             "toolPresentation": {
@@ -100179,7 +100211,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:7a9207589febded2cea2b9d21921749bf102b1a2f8aa3b36254551642210516c",
+  "sourceHash": "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [
@@ -101018,17 +101050,49 @@
           "x-poracode-unknownFields": "strip"
         },
         "__schema19": {
-          "const": 2,
-          "type": "number"
+          "items": {
+            "$ref": "#/$defs/__schema20"
+          },
+          "maxItems": 256,
+          "type": "array"
         },
         "__schema2": {
           "type": "string"
         },
         "__schema20": {
+          "additionalProperties": true,
+          "properties": {
+            "count": {
+              "exclusiveMinimum": 0,
+              "maximum": 256,
+              "type": "integer"
+            },
+            "fromCursor": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "generation": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "fromCursor",
+            "generation"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema21": {
+          "const": 2,
+          "type": "number"
+        },
+        "__schema22": {
           "minLength": 1,
           "type": "string"
         },
-        "__schema21": {
+        "__schema23": {
           "anyOf": [
             {
               "minLength": 1,
@@ -101039,27 +101103,27 @@
             }
           ]
         },
-        "__schema22": {
+        "__schema24": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "__schema23": {
+        "__schema25": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
         },
-        "__schema24": {
+        "__schema26": {
           "type": "string"
         },
-        "__schema25": {
+        "__schema27": {
           "enum": [
             "running",
             "exited"
           ],
           "type": "string"
         },
-        "__schema26": {
+        "__schema28": {
           "anyOf": [
             {
               "$ref": "#/$defs/__schema15"
@@ -101069,14 +101133,8 @@
             }
           ]
         },
-        "__schema27": {
-          "$ref": "#/$defs/__schema7"
-        },
-        "__schema28": {
-          "type": "boolean"
-        },
         "__schema29": {
-          "$ref": "#/$defs/__schema9"
+          "$ref": "#/$defs/__schema7"
         },
         "__schema3": {
           "additionalProperties": true,
@@ -101112,6 +101170,12 @@
             "terminal.cursor.output-range"
           ],
           "x-poracode-unknownFields": "strip"
+        },
+        "__schema30": {
+          "type": "boolean"
+        },
+        "__schema31": {
+          "$ref": "#/$defs/__schema9"
         },
         "__schema4": {
           "const": 1,
@@ -101670,6 +101734,9 @@
                         "generation": {
                           "$ref": "#/$defs/__schema11"
                         },
+                        "generationBoundaries": {
+                          "$ref": "#/$defs/__schema19"
+                        },
                         "processState": {
                           "$ref": "#/$defs/__schema13"
                         },
@@ -101775,43 +101842,46 @@
               "additionalProperties": true,
               "properties": {
                 "chunkCount": {
-                  "$ref": "#/$defs/__schema23"
+                  "$ref": "#/$defs/__schema25"
                 },
                 "chunkIndex": {
-                  "$ref": "#/$defs/__schema22"
+                  "$ref": "#/$defs/__schema24"
                 },
                 "data": {
-                  "$ref": "#/$defs/__schema24"
+                  "$ref": "#/$defs/__schema26"
                 },
                 "fromCursor": {
                   "$ref": "#/$defs/__schema7"
                 },
                 "generation": {
-                  "$ref": "#/$defs/__schema21"
+                  "$ref": "#/$defs/__schema23"
+                },
+                "generationBoundaries": {
+                  "$ref": "#/$defs/__schema19"
                 },
                 "processState": {
-                  "$ref": "#/$defs/__schema25"
-                },
-                "repliesFromCursor": {
                   "$ref": "#/$defs/__schema27"
                 },
-                "resumeServed": {
-                  "$ref": "#/$defs/__schema28"
-                },
-                "terminalColumns": {
+                "repliesFromCursor": {
                   "$ref": "#/$defs/__schema29"
                 },
+                "resumeServed": {
+                  "$ref": "#/$defs/__schema30"
+                },
+                "terminalColumns": {
+                  "$ref": "#/$defs/__schema31"
+                },
                 "terminalSize": {
-                  "$ref": "#/$defs/__schema26"
+                  "$ref": "#/$defs/__schema28"
                 },
                 "toCursor": {
                   "$ref": "#/$defs/__schema7"
                 },
                 "version": {
-                  "$ref": "#/$defs/__schema19"
+                  "$ref": "#/$defs/__schema21"
                 },
                 "watchId": {
-                  "$ref": "#/$defs/__schema20"
+                  "$ref": "#/$defs/__schema22"
                 }
               },
               "required": [

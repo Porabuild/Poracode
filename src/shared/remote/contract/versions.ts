@@ -32,7 +32,8 @@ export const REMOTE_BINDING_FORMAT_VERSION = 2 as const;
 // Content-defined native shard names affect build layout only; generated behavior
 // and old native readers remain valid, so the generator version stays at 7.
 // v8 publishes which HTTP procedure reads native clients may replay after a dropped response.
-export const REMOTE_GENERATOR_VERSION = 8 as const;
+// v9 preserves terminal generation boundaries in native cursor snapshots.
+export const REMOTE_GENERATOR_VERSION = 9 as const;
 
 export const REMOTE_CONTRACT_NAME = "poracode.remote" as const;
 

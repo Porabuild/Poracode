@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { BASE_SCHEMA_DDL } from "./baseSchema";
 import {
   assertMigrationRollbackClassifications,
+  BASE_SCHEMA_DDL_SHA256,
+  computeDatabaseRegistryDigest,
   DATABASE_MIGRATIONS,
+  DATABASE_REGISTRY_DIGEST_FORMAT_VERSION,
+  databaseRegistryDigestText,
   describeMigrationRollbackPolicy,
   LATEST_SCHEMA_VERSION,
   MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM,
@@ -90,8 +96,10 @@ describe("database migration registry", () => {
       [80, "terminal scrollback column history"],
       [81, "unify Grok Build runtime selections"],
       [82, "cross-host thread read grants"],
+      [83, "terminal generation boundaries"],
+      [84, "terminal stream write-back ledger"],
     ]);
-    expect(LATEST_SCHEMA_VERSION).toBe(82);
+    expect(LATEST_SCHEMA_VERSION).toBe(84);
     expect(() => validateMigrationRegistry()).not.toThrow();
   });
 
@@ -129,23 +137,23 @@ describe("database migration registry", () => {
     // instead of silently defaulting to rollback-compatible.
     expect(MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM).toBe(48);
     expect(describeMigrationRollbackPolicy().at(-1)).toEqual({
+      version: 84,
+      name: "terminal stream write-back ledger",
+      rollback: "rollback-compatible",
+    });
+    expect(describeMigrationRollbackPolicy().at(-2)).toEqual({
+      version: 83,
+      name: "terminal generation boundaries",
+      rollback: "rollback-compatible",
+    });
+    expect(describeMigrationRollbackPolicy().at(-3)).toEqual({
       version: 82,
       name: "cross-host thread read grants",
       rollback: "rollback-compatible",
     });
-    expect(describeMigrationRollbackPolicy().at(-2)).toEqual({
+    expect(describeMigrationRollbackPolicy().at(-4)).toEqual({
       version: 81,
       name: "unify Grok Build runtime selections",
-      rollback: "forward-only",
-    });
-    expect(describeMigrationRollbackPolicy().at(-3)).toEqual({
-      version: 80,
-      name: "terminal scrollback column history",
-      rollback: "rollback-compatible",
-    });
-    expect(describeMigrationRollbackPolicy().at(-4)).toEqual({
-      version: 79,
-      name: "adopt OpenCode provider",
       rollback: "forward-only",
     });
     // Migrations below the floor keep their reviewed defaults.
@@ -163,5 +171,66 @@ describe("database migration registry", () => {
         { version: 48, name: "classified", rollback: "forward-only" },
       ]),
     ).not.toThrow();
+  });
+
+  it("pins the phase-5 registry digest and its canonical text", () => {
+    expect(DATABASE_REGISTRY_DIGEST_FORMAT_VERSION).toBe(1);
+    expect(() => validateMigrationRegistry()).not.toThrow();
+    expect(databaseRegistryDigestText().split("\n").slice(0, 5)).toEqual([
+      "poracode-database-registry/v1",
+      "formatVersion\t1",
+      `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
+      "latestSchemaVersion\t84",
+      "migrations\t81",
+    ]);
+    expect(
+      databaseRegistryDigestText()
+        .split("\n")
+        .filter((line) => line.startsWith("migration\t")).length,
+    ).toBe(DATABASE_MIGRATIONS.length);
+    expect(computeDatabaseRegistryDigest()).toBe(
+      "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096",
+    );
+  });
+
+  it("verifies BASE_SCHEMA_DDL matches BASE_SCHEMA_DDL_SHA256", () => {
+    const ddl = BASE_SCHEMA_DDL.replace(/\r\n/gu, "\n").trim();
+    expect(createHash("sha256").update(ddl, "utf8").digest("hex")).toBe(BASE_SCHEMA_DDL_SHA256);
+  });
+
+  it("detects registry drift in the digest while append-only validation stays intact", () => {
+    const original = DATABASE_MIGRATIONS.map((entry) => ({
+      version: entry.version,
+      name: entry.name,
+      rollback: "rollback" in entry ? entry.rollback : ("rollback-compatible" as const),
+    }));
+    const originalDigest = computeDatabaseRegistryDigest(original);
+    expect(() =>
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 83 ? { ...entry, name: `${entry.name} (renamed)` } : entry,
+        ),
+      ),
+    ).not.toThrow();
+    expect(
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 83 ? { ...entry, name: `${entry.name} (renamed)` } : entry,
+        ),
+      ),
+    ).not.toBe(originalDigest);
+    expect(() =>
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 47 ? { ...entry, rollback: "rollback-compatible" as const } : entry,
+        ),
+      ),
+    ).not.toThrow();
+    expect(
+      computeDatabaseRegistryDigest([
+        ...original,
+        { version: 84, name: "future migration", rollback: "rollback-compatible" },
+      ]),
+    ).not.toBe(originalDigest);
   });
 });

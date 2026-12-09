@@ -111,6 +111,7 @@ describe("supervisorIpcMessagePolicy addressing and routing", () => {
         versions: [1],
       } as never),
     ).toBe("control");
+    expect(laneForMessage({ kind: "execd-control-lost", version: 2 })).toBe("control");
     expect(laneForMessage(runtimeEvent("t", error))).toBe("control");
     expect(laneForMessage(runtimeEvents("t", [delta, error]))).toBe("control");
     expect(

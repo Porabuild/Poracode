@@ -19513,6 +19513,10 @@ msgstr "Shell của bảng terminal"
 msgid "Terminal position"
 msgstr "Vị trí đầu cuối"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Đã kết nối lại thiết bị đầu cuối; một phần đầu ra có thể bị thiếu."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

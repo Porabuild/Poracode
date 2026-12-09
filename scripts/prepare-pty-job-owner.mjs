@@ -1,17 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
 import {
   PTY_JOB_OWNER_FILENAME,
   PTY_JOB_OWNER_MANIFEST_VERSION,
@@ -24,6 +16,7 @@ import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile
 import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { readPtyJobOwnerArtifact } from "../src/shared/ptyJobOwnerArtifact.ts";
 import { ptyJobOwnerResource } from "../src/shared/runtimeResourceInventory.ts";
+import { withTemporaryCargoTarget } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -54,8 +47,8 @@ export function preparePtyJobOwner({
       "Build the PTY job owner on native Windows for x64 or arm64; no target is downloaded implicitly.",
     );
   const resourceRoot = resolve(outDir);
-  const source = join(repoRoot, "native", "pty-job-owner", "main.rs");
-  const sourceSha256 = hash(readFileSync(source));
+  const workspace = join(repoRoot, "native");
+  const sourceSha256 = nativeLauncherSourceFingerprint(repoRoot, "pty-job-owner");
   const hostTarget = `win32-${process.arch}`;
   // Development runs only need the owner this host can execute. Retrying a
   // cross target the host cannot compile would cost every launch a rustc run.
@@ -104,88 +97,94 @@ export function preparePtyJobOwner({
     }
     if (rebuild.length === 0) return previous;
   }
-  const scratch = join(repoRoot, "tmp");
-  mkdirSync(scratch, { recursive: true });
-  const buildDirectory = mkdtempSync(join(scratch, "pty-job-owner-build-"));
-  const built = {};
-  for (const { target, triple } of PTY_JOB_OWNER_BUILD_TARGETS) {
-    if (!rebuild.includes(target)) continue;
-    try {
-      const compiled = join(buildDirectory, `${target}-${PTY_JOB_OWNER_FILENAME}`);
-      run(
-        "rustc",
-        [
-          "--edition=2024",
-          "--crate-name",
-          "poracode_pty_job_owner",
-          "--target",
-          triple,
-          "-D",
-          "warnings",
-          "-C",
-          "opt-level=2",
-          "-C",
-          "debuginfo=0",
-          source,
-          "-o",
-          compiled,
-        ],
-        { windowsHide: true, stdio: "pipe" },
-      );
-      const bytes = readBoundedRuntimeFileSync(compiled, PTY_JOB_OWNER_MAX_BYTES);
-      if (!isWindowsGuiExecutable(bytes, target, PTY_JOB_OWNER_MAX_BYTES))
-        throw new Error("Compiler output is not the selected native GUI executable.");
-      if (target === hostTarget) {
-        const version = String(
-          run(compiled, ["--version"], { windowsHide: true, encoding: "utf8" }),
-        ).trim();
-        if (version !== `poracode-pty-job-owner ${PTY_JOB_OWNER_VERSION}`)
-          throw new Error("The compiled PTY job owner version differs from the declared contract.");
+  return withTemporaryCargoTarget(repoRoot, "pty-job-owner-build-", (buildDirectory) => {
+    const built = {};
+    for (const { target, triple } of PTY_JOB_OWNER_BUILD_TARGETS) {
+      if (!rebuild.includes(target)) continue;
+      try {
+        const compiled = join(buildDirectory, triple, "launcher", "poracode-pty-job-owner.exe");
+        run(
+          "cargo",
+          [
+            "rustc",
+            "--manifest-path",
+            join(workspace, "Cargo.toml"),
+            "--locked",
+            "--package",
+            "poracode-pty-job-owner",
+            "--bin",
+            "poracode-pty-job-owner",
+            "--target",
+            triple,
+            "--target-dir",
+            buildDirectory,
+            "--profile",
+            "launcher",
+            "--",
+            "-D",
+            "warnings",
+          ],
+          { cwd: workspace, windowsHide: true, stdio: "pipe" },
+        );
+        const bytes = readBoundedRuntimeFileSync(compiled, PTY_JOB_OWNER_MAX_BYTES);
+        if (!isWindowsGuiExecutable(bytes, target, PTY_JOB_OWNER_MAX_BYTES))
+          throw new Error("Compiler output is not the selected native GUI executable.");
+        if (target === hostTarget) {
+          const version = String(
+            run(compiled, ["--version"], { windowsHide: true, encoding: "utf8" }),
+          ).trim();
+          if (version !== `poracode-pty-job-owner ${PTY_JOB_OWNER_VERSION}`)
+            throw new Error(
+              "The compiled PTY job owner version differs from the declared contract.",
+            );
+        }
+        built[target] = { bytes };
+      } catch (error) {
+        if (target === hostTarget) throw error;
+        process.stderr.write(
+          `[prepare-pty-job-owner] Skipping the optional ${target} owner: ${error.message}. ` +
+            "Desktop packaging still requires it; install this host's cross toolchain " +
+            "(for example `rustup target add aarch64-pc-windows-msvc`) and rerun.\n",
+        );
       }
-      built[target] = { bytes };
-    } catch (error) {
-      if (target === hostTarget) throw error;
-      process.stderr.write(
-        `[prepare-pty-job-owner] Skipping the optional ${target} owner: ${error.message}. ` +
-          "Desktop packaging still requires it; install this host's cross toolchain " +
-          "(for example `rustup target add aarch64-pc-windows-msvc`) and rerun.\n",
-      );
     }
-  }
-  if (Object.keys(built).length === 0) return previous;
-  const manifest = ptyJobOwnerManifestSchema.parse({
-    formatVersion: PTY_JOB_OWNER_MANIFEST_VERSION,
-    protocolVersion: PTY_JOB_OWNER_PROTOCOL_VERSION,
-    helperVersion: PTY_JOB_OWNER_VERSION,
-    sourceSha256,
-    targets: {
-      ...preserved,
-      ...Object.fromEntries(
-        Object.entries(built).map(([target, { bytes }]) => [
-          target,
-          {
-            relativePath: `${target}/${PTY_JOB_OWNER_FILENAME}`,
-            bytes: bytes.length,
-            sha256: hash(bytes),
-          },
-        ]),
-      ),
-    },
+    if (Object.keys(built).length === 0) return previous;
+    if (nativeLauncherSourceFingerprint(repoRoot, "pty-job-owner") !== sourceSha256)
+      throw new Error("PTY job owner inputs changed during the build; rerun preparation.");
+    const manifest = ptyJobOwnerManifestSchema.parse({
+      formatVersion: PTY_JOB_OWNER_MANIFEST_VERSION,
+      protocolVersion: PTY_JOB_OWNER_PROTOCOL_VERSION,
+      helperVersion: PTY_JOB_OWNER_VERSION,
+      sourceSha256,
+      targets: {
+        ...preserved,
+        ...Object.fromEntries(
+          Object.entries(built).map(([target, { bytes }]) => [
+            target,
+            {
+              relativePath: `${target}/${PTY_JOB_OWNER_FILENAME}`,
+              bytes: bytes.length,
+              sha256: hash(bytes),
+            },
+          ]),
+        ),
+      },
+    });
+    for (const target of Object.keys(built)) {
+      mkdirSync(join(resourceRoot, target), { recursive: true });
+      writeFileSync(pendingArtifactPath(resourceRoot, target), built[target].bytes, { flag: "wx" });
+    }
+    writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, {
+      flag: "wx",
+    });
+    for (const target of Object.keys(built))
+      renameSync(
+        pendingArtifactPath(resourceRoot, target),
+        join(resourceRoot, target, PTY_JOB_OWNER_FILENAME),
+      );
+    renameSync(pendingManifest, manifestPath);
+    return manifest;
   });
-  for (const target of Object.keys(built)) {
-    mkdirSync(join(resourceRoot, target), { recursive: true });
-    writeFileSync(pendingArtifactPath(resourceRoot, target), built[target].bytes, { flag: "wx" });
-  }
-  writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, {
-    flag: "wx",
-  });
-  for (const target of Object.keys(built))
-    renameSync(
-      pendingArtifactPath(resourceRoot, target),
-      join(resourceRoot, target, PTY_JOB_OWNER_FILENAME),
-    );
-  renameSync(pendingManifest, manifestPath);
-  return manifest;
 }
 
 if (

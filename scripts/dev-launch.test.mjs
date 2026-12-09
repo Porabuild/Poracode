@@ -21,7 +21,7 @@ async function waitFor(condition) {
   assert.fail("Development launcher did not finish the expected lifecycle transition.");
 }
 
-async function fixture(t, holdAcquisition = false) {
+async function fixture(t, holdAcquisition = false, failExecd = false) {
   const root = await mkdtemp(join(tmpdir(), "poracode-dev-launch-"));
   let child;
   t.after(async () => {
@@ -51,6 +51,7 @@ async function fixture(t, holdAcquisition = false) {
   for (const script of [
     "ensure-native-deps.mjs",
     "prepare-pty-job-owner.mjs",
+    "prepare-execd.mjs",
     "prepare-computer-use-helper.mjs",
     "prepare-mcp-relay.mjs",
     "prepare-git-helper.mjs",
@@ -62,6 +63,10 @@ async function fixture(t, holdAcquisition = false) {
   await writeFile(
     join(root, "scripts/prepare-pty-job-owner.mjs"),
     "import {writeFileSync} from 'node:fs'; if(!process.argv.includes('--if-supported')||!process.argv.includes('--host-only'))throw Error('Expected host-only preparation'); writeFileSync('.tmp/pty-owner-ready','');",
+  );
+  await writeFile(
+    join(root, "scripts/prepare-execd.mjs"),
+    `import {existsSync,writeFileSync} from 'node:fs'; if(!process.argv.includes('--if-supported')||!process.argv.includes('--host-only')||!existsSync('.tmp/pty-owner-ready'))throw Error('Expected host-only preparation after PTY owner'); ${failExecd ? "throw Error('execd preparation failed');" : "writeFileSync('.tmp/execd-ready','');"}`,
   );
   await writeFile(
     join(root, "scripts/sweepStaleSupervisors.mjs"),
@@ -77,6 +82,7 @@ async function fixture(t, holdAcquisition = false) {
 import {lock} from ${JSON.stringify(pathToFileURL(taskRequire.resolve("proper-lockfile")).href)};
 export async function watchRuntime({root,onPublished}){
 if(!existsSync(root+'/.tmp/pty-owner-ready'))throw Error('PTY owner was not prepared before building');
+if(!existsSync(root+'/.tmp/execd-ready'))throw Error('Executor was not prepared before building');
 const release=await lock(root+'/.tmp/dev-runtime');await writeFile(root+'/.tmp/acquiring','');
 while(existsSync(root+'/.tmp/hold-acquisition'))await new Promise(done=>setTimeout(done,10));
 const keepAlive=setInterval(()=>{},1000);let running,resolveReady,rejectReady;
@@ -137,5 +143,22 @@ await test(
     assert.ok(existsSync(join(root, ".tmp/closed")));
     const release = await lock(join(root, ".tmp/dev-runtime"));
     await release();
+  },
+);
+
+await test(
+  "does not start the runtime when executor preparation fails",
+  { timeout: 20_000 },
+  async (t) => {
+    const { root, child, log } = await fixture(t, false, true);
+    // fork() holds the fixture's control IPC open even after the launcher has
+    // handled the failure. Release that test-only channel before waiting for exit.
+    await waitFor(() => log().includes("execd preparation failed"));
+    child.disconnect();
+    await waitFor(() => child.exitCode !== null);
+    assert.equal(child.exitCode, 1, log());
+    assert.match(log(), /execd preparation failed/u);
+    assert.equal(existsSync(join(root, ".tmp/acquiring")), false);
+    assert.equal(existsSync(join(root, ".tmp/app-started")), false);
   },
 );

@@ -82,7 +82,7 @@ enum PreservedPairingUpgrade: Sendable {
 
     static func isEligibleStoredProtocol(_ version: Int) -> Bool {
         version == previousReleasedProtocolVersion || version == 10 || version == 11
-            || version == 12 || version == 13 || version == 14
+            || version == 12 || version == 13 || version == 14 || version == 15 || version == 16
     }
 
     /// Pure gate for the bootstrap upgrade attempt. No I/O, no capability

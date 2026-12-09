@@ -19513,6 +19513,10 @@ msgstr "Shell del panel de terminal"
 msgid "Terminal position"
 msgstr "Posición del terminal"
 
+#: src/renderer/components/terminal/XTermSurface.tsx
+msgid "Terminal reconnected; some output may be missing."
+msgstr "Terminal reconectado; puede faltar parte de la salida."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Terminal scroll speed"

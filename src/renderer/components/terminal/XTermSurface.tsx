@@ -218,6 +218,8 @@ export const XTermSurface = forwardRef<
     resizeBackingTerminal,
   } = props;
   const { t } = useLingui();
+  const generationBannerRef = useRef(t`Terminal reconnected; some output may be missing.`);
+  generationBannerRef.current = t`Terminal reconnected; some output may be missing.`;
   const terminalFontFamily = useSharedSettings((state) => state.terminalFontFamily);
   const appearance = useResolvedAppearance();
   const themePreset = useSharedSettings((state) => state.themePreset);
@@ -336,6 +338,11 @@ export const XTermSurface = forwardRef<
     let resetBeforeInitialHydration = false;
     let initialHydrationStarted = false;
     let receivedFeedSnapshot = false;
+    let pendingGeneration: {
+      fromCursor: number;
+      generation: string;
+      previousCursor: number | null;
+    } | null = null;
     const eventInterest = outputSource ? null : retainRendererEventInterest("terminal", terminalId);
     // First live output proves the PTY exists after a launch-race drop.
     let refitOnFirstOutput = true;
@@ -1140,6 +1147,18 @@ export const XTermSurface = forwardRef<
         if (isActive) onExitedRef.current?.(exitCode);
       });
     };
+    const handleGenerationBoundary = (
+      boundary: { fromCursor: number; generation: string },
+      previousCursor: number | null,
+    ) => {
+      inputQueue.reset();
+      if (bufferedOutputDuringHydration) writeLiveOutput(bufferedOutputDuringHydration);
+      bufferedOutputDuringHydration = "";
+      writeQueue.flush();
+      scrollbackHydrationToken++;
+      hydratingScrollback = true;
+      pendingGeneration = { ...boundary, previousCursor };
+    };
     const handleSnapshot = (snapshot: RemoteTerminalWatchResultReady) => {
       setWaitingForStart(false);
       setWatchError(null);
@@ -1150,34 +1169,89 @@ export const XTermSurface = forwardRef<
       hydrated = false;
       bufferedOutputDuringHydration = "";
       hydrationBufferOverflowed = false;
-      writeQueue.clear();
+      const pending =
+        pendingGeneration?.generation === snapshot.generation ? pendingGeneration : null;
+      pendingGeneration = null;
+      if (pending) writeQueue.flush();
+      else writeQueue.clear();
       // A feed baseline replaces the display. Its historical queries must not
       // produce replies to the current PTY while reconciled live bytes wait.
       const complete = () => finishHydration(token, snapshot.data.length > 0);
       // A snapshot carrying recorded PTY widths replays each width-homogeneous
       // span at its own columns; unknown spans fall back to the viewport width
       // inside the gate. Fieldless snapshots keep the legacy single write.
+      const replayFrom = pending
+        ? Math.max(
+            snapshot.fromCursor,
+            Math.min(pending.previousCursor ?? pending.fromCursor, pending.fromCursor),
+          )
+        : snapshot.fromCursor;
+      const replayData = snapshot.data.slice(replayFrom - snapshot.fromCursor);
+      const boundaries = (snapshot.generationBoundaries ?? [])
+        .filter(
+          (boundary) =>
+            boundary.fromCursor >= replayFrom && boundary.fromCursor <= snapshot.toCursor,
+        )
+        .map((boundary) =>
+          pending && boundary.generation === pending.generation
+            ? { ...boundary, count: 1 }
+            : boundary,
+        );
+      if (pending && !boundaries.some((boundary) => boundary.generation === pending.generation)) {
+        boundaries.push({
+          fromCursor: Math.max(replayFrom, pending.fromCursor),
+          generation: pending.generation,
+        });
+        boundaries.sort((a, b) => a.fromCursor - b.fromCursor);
+      }
+      const resetSequence = () =>
+        `\x1b[?1049l\x1b[!p\x1b[${terminal.rows};1H${"\r\n".repeat(terminal.rows)}\x1b[H${generationBannerRef.current}${"\r\n".repeat(terminal.rows)}\x1b[H`;
       const segments = segmentTerminalTranscript(
-        snapshot.data,
-        snapshot.fromCursor,
+        replayData,
+        replayFrom,
         snapshot.columnChanges,
-      ).map((segment) => ({
-        data: segment.data,
-        ...(segment.columns === null ? {} : { columns: segment.columns }),
-      }));
+      ).flatMap((segment) => {
+        const end = segment.fromCursor + segment.data.length;
+        const matching = boundaries.filter(
+          (boundary) => boundary.fromCursor >= segment.fromCursor && boundary.fromCursor < end,
+        );
+        const parts: Array<{ data: string; columns?: number }> = [];
+        let cursor = segment.fromCursor;
+        for (const boundary of matching) {
+          if (boundary.fromCursor > cursor)
+            parts.push({
+              data: segment.data.slice(
+                cursor - segment.fromCursor,
+                boundary.fromCursor - segment.fromCursor,
+              ),
+              ...(segment.columns === null ? {} : { columns: segment.columns }),
+            });
+          parts.push({ data: resetSequence().repeat(boundary.count ?? 1) });
+          cursor = boundary.fromCursor;
+        }
+        if (cursor < end)
+          parts.push({
+            data: segment.data.slice(cursor - segment.fromCursor),
+            ...(segment.columns === null ? {} : { columns: segment.columns }),
+          });
+        return parts;
+      });
+      for (const boundary of boundaries.filter((item) => item.fromCursor === snapshot.toCursor)) {
+        segments.push({ data: resetSequence().repeat(boundary.count ?? 1) });
+      }
       const repliesOption =
         snapshot.repliesFromCursor === undefined
           ? {}
-          : { repliesFromOffset: snapshot.repliesFromCursor - snapshot.fromCursor };
-      if (segments.some((segment) => segment.columns !== undefined)) {
+          : { repliesFromOffset: snapshot.repliesFromCursor - replayFrom };
+      if (boundaries.length || segments.some((segment) => segment.columns !== undefined)) {
         replayGate.beginSegments(segments, {
-          before: resetTerminal,
+          ...(pending ? {} : { before: resetTerminal }),
           complete,
           ...repliesOption,
         });
       } else {
-        replayGate.begin(snapshot.data, {
-          before: resetTerminal,
+        replayGate.begin(replayData, {
+          ...(pending ? {} : { before: resetTerminal }),
           complete,
           ...repliesOption,
         });
@@ -1197,6 +1271,7 @@ export const XTermSurface = forwardRef<
         onSnapshot: handleSnapshot,
         onWatchError: handleWatchError,
         onDisconnected: () => inputQueue.stop(false),
+        onGenerationBoundary: handleGenerationBoundary,
       } satisfies TerminalFeedListener;
       const subscribeOutput = () => {
         unsubscribe = outputSource(outputListener);
@@ -1220,7 +1295,11 @@ export const XTermSurface = forwardRef<
           onSnapshot: handleSnapshot,
           onWatchError: handleWatchError,
           onDisconnected: () => inputQueue.stop(false),
-          onResync: () => hydrateScrollback(true),
+          onGenerationBoundary: handleGenerationBoundary,
+          onResync: () => {
+            inputQueue.reset();
+            hydrateScrollback(true);
+          },
         },
         outputOwner,
       );

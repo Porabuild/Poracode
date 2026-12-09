@@ -8,6 +8,7 @@ import type {
   SessionConfigOptions,
   SessionRef,
   TerminalSize,
+  TerminalGenerationBoundary,
   ThreadAttention,
   ThreadConfig,
   ThreadPresentationMode,
@@ -248,6 +249,7 @@ export interface SessionRuntime {
     | undefined;
   workingSilenceTimer?: ReturnType<typeof setTimeout> | undefined;
   outputTranscript?: TranscriptBuffer | undefined;
+  generationBoundaries?: TerminalGenerationBoundary[] | undefined;
   /**
    * True when `PORACODE_HOOK_URL` (and related vars) were injected into the
    * agent PTY at spawn (L1 path: host or WSL bridge → HookIngress). Used so the

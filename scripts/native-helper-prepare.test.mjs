@@ -1,28 +1,34 @@
-// Driver tests for scripts/lib/native-helper-prepare.mjs and the two spec
-// scripts. Nothing here invokes cargo: argument parsing, target selection,
-// the unsupported-arch fallback, and the --hello handshake / manifest verify
-// run against a stub executable and temporary staging dirs.
+// Driver tests for argument parsing, freshness, target selection, and handshakes.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   NATIVE_HELPER_TARGETS,
   UnsupportedArchError,
   cargoBuildEnv,
+  cargoTargetDirectory,
+  isCurrent,
+  nativeSourceFingerprint,
   parseArgs,
+  prepareWindowsOrLinux,
   readHello,
+  recordFreshness,
   requestedTargets,
   runNativeHelperPrepare,
   verifyRequested,
@@ -47,6 +53,203 @@ function stubHello(dir, payload) {
   chmodSync(path, 0o755);
   return path;
 }
+
+void describe("workspace helper freshness", () => {
+  void it("invalidates artifacts for workspace input and binary changes, even with old mtimes", () => {
+    const root = tempDir();
+    const workspace = join(root, "native");
+    const target = join(workspace, "target");
+    const paths = [
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      "rustfmt.toml",
+      "git-helper/Cargo.toml",
+      "git-helper/.cargo/config.toml",
+      "git-helper/src/lib.rs",
+      "crates/poracode-terminal/src/lib.rs",
+    ];
+    for (const path of paths) {
+      const file = join(workspace, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, path);
+    }
+    const binary = join(root, "resources", "helper");
+    mkdirSync(dirname(binary), { recursive: true });
+    writeFileSync(binary, "built helper");
+    const fingerprint = nativeSourceFingerprint(workspace);
+    assert.equal(isCurrent(binary, fingerprint, target, "release"), false);
+    recordFreshness(binary, fingerprint, target, "release");
+    assert.equal(nativeSourceFingerprint(workspace), fingerprint);
+    assert.equal(isCurrent(binary, fingerprint, target, "release"), true);
+    assert.equal(isCurrent(binary, fingerprint, target, "dev"), false);
+    for (const path of paths) {
+      const file = join(workspace, path);
+      const previous = readFileSync(file);
+      writeFileSync(file, "different");
+      utimesSync(file, 1, 1);
+      assert.equal(
+        isCurrent(binary, nativeSourceFingerprint(workspace), target, "release"),
+        false,
+        path,
+      );
+      writeFileSync(file, previous);
+    }
+    unlinkSync(join(workspace, "git-helper", ".cargo", "config.toml"));
+    assert.equal(isCurrent(binary, nativeSourceFingerprint(workspace), target, "release"), false);
+    writeFileSync(binary, "different helper");
+    assert.equal(isCurrent(binary, fingerprint, target, "release"), false);
+  });
+
+  void it("includes the shared driver and helper script in build freshness", () => {
+    const root = tempDir();
+    const workspace = join(root, "native");
+    const script = join(root, "prepare.mjs");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "Cargo.toml"), "[workspace]");
+    writeFileSync(script, "old build options");
+    const fingerprint = nativeSourceFingerprint(workspace, [script]);
+    writeFileSync(script, "new build options");
+    assert.notEqual(nativeSourceFingerprint(workspace, [script]), fingerprint);
+  });
+
+  void it("does not ignore real source directories named target", () => {
+    const root = tempDir();
+    mkdirSync(join(root, "src", "target"), { recursive: true });
+    writeFileSync(join(root, "Cargo.toml"), "[workspace]");
+    writeFileSync(join(root, "src", "target", "mod.rs"), "old");
+    const fingerprint = nativeSourceFingerprint(root);
+    writeFileSync(join(root, "src", "target", "mod.rs"), "new");
+    assert.notEqual(nativeSourceFingerprint(root), fingerprint);
+  });
+
+  void it("excludes the resolved Cargo target directory regardless of its name", () => {
+    const root = tempDir();
+    const target = join(root, "nested", "cargo-output");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(join(root, "target"));
+    writeFileSync(join(root, "Cargo.toml"), "[workspace]");
+    writeFileSync(join(target, "artifact"), "first build");
+    writeFileSync(join(root, "target", "artifact"), "older build");
+    const fingerprint = nativeSourceFingerprint(root, [], target);
+    writeFileSync(join(target, "artifact"), "second build");
+    writeFileSync(join(root, "target", "artifact"), "newer build");
+    assert.equal(nativeSourceFingerprint(root, [], target), fingerprint);
+  });
+
+  void it("rebuilds real Cargo output after a backdated source edit", () => {
+    const root = tempDir();
+    const workspace = join(root, "native");
+    const crate = join(workspace, "src");
+    const scripts = join(root, "scripts");
+    mkdirSync(crate, { recursive: true });
+    mkdirSync(join(workspace, "fixture-dep", "src"), { recursive: true });
+    mkdirSync(scripts);
+    writeFileSync(
+      join(workspace, "Cargo.toml"),
+      '[package]\nname = "fingerprint-regression"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfixture-dep = { path = "fixture-dep" }\n\n[build-dependencies]\nfixture-dep = { path = "fixture-dep" }\n',
+    );
+    writeFileSync(
+      join(workspace, "fixture-dep", "Cargo.toml"),
+      '[package]\nname = "fixture-dep"\nversion = "0.1.0"\nedition = "2021"\n',
+    );
+    const dependency = join(workspace, "fixture-dep", "src", "lib.rs");
+    writeFileSync(dependency, 'pub fn value() -> &\'static str { "one" }\n');
+    const source = join(crate, "main.rs");
+    writeFileSync(
+      source,
+      'fn main() { print!("old {} {}", fixture_dep::value(), env!("FIXTURE_BUILD")); }\n',
+    );
+    writeFileSync(
+      join(workspace, "build.rs"),
+      'fn main() { println!("cargo:rustc-env=FIXTURE_BUILD={}", fixture_dep::value()); }\n',
+    );
+    const script = join(scripts, "fixture.mjs");
+    writeFileSync(script, "fixture");
+    execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd: workspace });
+    const driver = new URL("./lib/native-helper-prepare.mjs", import.meta.url);
+    const previousTarget = process.env.CARGO_TARGET_DIR;
+    process.env.CARGO_TARGET_DIR = join(workspace, "custom-cargo-output");
+    try {
+      const triple = /host: ([^\r\n]+)/u.exec(
+        execFileSync("rustc", ["-vV"], { encoding: "utf8", cwd: workspace }),
+      )[1];
+      const target = {
+        arch: process.arch,
+        id: `${process.platform === "win32" ? "win32" : "linux"}-${process.arch}`,
+        triple,
+      };
+      const ctx = {
+        repoRoot: root,
+        crateRoot: workspace,
+        resourcesRoot: join(root, "resources"),
+        binaryName: "fingerprint-regression",
+        scriptName: "fixture",
+        profile: "dev",
+      };
+      const targetDirectory = cargoTargetDirectory(workspace);
+      const fingerprint = () =>
+        nativeSourceFingerprint(workspace, [fileURLToPath(driver), script], targetDirectory);
+      const first = fingerprint();
+      assert.equal(
+        prepareWindowsOrLinux(
+          ctx,
+          process.platform === "win32" ? "win" : "linux",
+          [target],
+          first,
+          false,
+          targetDirectory,
+        ),
+        true,
+      );
+      const binary = join(
+        ctx.resourcesRoot,
+        target.id,
+        process.platform === "win32" ? "fingerprint-regression.exe" : "fingerprint-regression",
+      );
+      assert.equal(execFileSync(binary, { encoding: "utf8" }), "old one one");
+      writeFileSync(
+        source,
+        'fn main() { print!("new {} {}", fixture_dep::value(), env!("FIXTURE_BUILD")); }\n',
+      );
+      utimesSync(source, 1, 1);
+      const second = fingerprint();
+      assert.notEqual(second, first);
+      assert.equal(
+        prepareWindowsOrLinux(
+          ctx,
+          process.platform === "win32" ? "win" : "linux",
+          [target],
+          second,
+          false,
+          targetDirectory,
+        ),
+        true,
+      );
+      assert.equal(execFileSync(binary, { encoding: "utf8" }), "new one one");
+      assert.equal(fingerprint(), second);
+      writeFileSync(dependency, 'pub fn value() -> &\'static str { "two" }\n');
+      utimesSync(dependency, 1, 1);
+      const third = fingerprint();
+      assert.notEqual(third, second);
+      assert.equal(
+        prepareWindowsOrLinux(
+          ctx,
+          process.platform === "win32" ? "win" : "linux",
+          [target],
+          third,
+          false,
+          targetDirectory,
+        ),
+        true,
+      );
+      assert.equal(execFileSync(binary, { encoding: "utf8" }), "new two two");
+    } finally {
+      if (previousTarget === undefined) delete process.env.CARGO_TARGET_DIR;
+      else process.env.CARGO_TARGET_DIR = previousTarget;
+    }
+  });
+});
 
 void describe("parseArgs", () => {
   void it("parses shared flags for the relay spec", () => {

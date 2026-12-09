@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -177,6 +178,205 @@ async function post(url: string, body: unknown): Promise<{ status: number; body:
   const parsed = text ? JSON.parse(text) : null;
   return { status: response.status, body: parsed };
 }
+
+describe.skipIf(process.platform === "win32")(
+  "bridge.mjs project-scope symlink containment",
+  () => {
+    let bridge: RunningBridge;
+    let projectRoot: string;
+    let outside: string;
+
+    beforeEach(async () => {
+      projectRoot = mkdtempSync(join(tmpdir(), "poracode-bridge-project-"));
+      outside = mkdtempSync(join(tmpdir(), "poracode-bridge-outside-"));
+      bridge = await startBridge();
+    });
+
+    afterEach(async () => {
+      await bridge.dispose();
+      rmSync(projectRoot, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    });
+
+    function linkOrSkip(target: string, path: string, type: "dir" | "file", skip: () => void) {
+      try {
+        symlinkSync(target, path, type);
+      } catch (error) {
+        if (
+          ["EACCES", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"].includes(
+            (error as NodeJS.ErrnoException).code ?? "",
+          )
+        ) {
+          skip();
+          return;
+        }
+        throw error;
+      }
+    }
+
+    it("rejects rename through symlinked source and destination paths", async ({ skip }) => {
+      const outsideDir = join(outside, "nested");
+      const outsideFile = join(outsideDir, "secret.txt");
+      const outsideLink = join(projectRoot, "outside-link");
+      const sourceLink = join(projectRoot, "source-link");
+      const destinationLink = join(projectRoot, "destination-link");
+      const localFile = join(projectRoot, "local.txt");
+      mkdirSync(outsideDir);
+      writeFileSync(outsideFile, "private");
+      writeFileSync(localFile, "local");
+      linkOrSkip(outside, outsideLink, "dir", skip);
+      linkOrSkip(outsideFile, sourceLink, "file", skip);
+      linkOrSkip(outsideFile, destinationLink, "file", skip);
+
+      for (const [from, to] of [
+        [join(outsideLink, "nested", "secret.txt"), join(projectRoot, "stolen.txt")],
+        [sourceLink, join(projectRoot, "moved-link")],
+        [localFile, join(outsideLink, "nested", "written.txt")],
+        [localFile, destinationLink],
+      ]) {
+        const response = await post(`${bridge.baseUrl}/v1/fs/rename`, { projectRoot, from, to });
+        expect(response.status).toBe(400);
+        expect(response.body).toMatchObject({ ok: false, code: "ELOOP" });
+      }
+
+      expect(readFileSync(outsideFile, "utf8")).toBe("private");
+      expect(readFileSync(localFile, "utf8")).toBe("local");
+      expect(existsSync(join(outsideDir, "written.txt"))).toBe(false);
+      expect(existsSync(join(projectRoot, "stolen.txt"))).toBe(false);
+      expect(lstatSync(sourceLink).isSymbolicLink()).toBe(true);
+      expect(lstatSync(destinationLink).isSymbolicLink()).toBe(true);
+
+      const destination = join(projectRoot, "destination.txt");
+      writeFileSync(destination, "old");
+      const allowed = await post(`${bridge.baseUrl}/v1/fs/rename`, {
+        projectRoot,
+        from: localFile,
+        to: destination,
+      });
+      expect(allowed.status).toBe(200);
+      expect(readFileSync(destination, "utf8")).toBe("local");
+      expect(existsSync(localFile)).toBe(false);
+
+      const missing = await post(`${bridge.baseUrl}/v1/fs/rename`, {
+        projectRoot,
+        from: localFile,
+        to: destination,
+      });
+      expect(missing.status).toBe(500);
+      expect(missing.body).toMatchObject({ ok: false, code: "ENOENT" });
+    });
+
+    it("refuses to rename or replace a project root, including a symlinked root", async ({
+      skip,
+    }) => {
+      const linkedRoot = join(outside, "project-link");
+      linkOrSkip(projectRoot, linkedRoot, "dir", skip);
+      writeFileSync(join(projectRoot, "source.txt"), "source");
+
+      for (const root of [projectRoot, linkedRoot]) {
+        for (const rootEndpoint of [root, `${root}/.`, `${root}/`]) {
+          for (const [from, to] of [
+            [rootEndpoint, join(root, "moved-root")],
+            [join(root, "source.txt"), rootEndpoint],
+          ]) {
+            const response = await post(`${bridge.baseUrl}/v1/fs/rename`, {
+              projectRoot: `${root}/.`,
+              from,
+              to,
+            });
+            expect(response.status).toBe(400);
+            expect(response.body).toMatchObject({
+              ok: false,
+              code: "ESCAPE",
+              message: "rename endpoints must stay within projectRoot",
+            });
+            expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
+            expect(readFileSync(join(root, "source.txt"), "utf8")).toBe("source");
+            expect(existsSync(join(root, "moved-root"))).toBe(false);
+          }
+        }
+      }
+
+      const allowed = await post(`${bridge.baseUrl}/v1/fs/rename`, {
+        projectRoot: linkedRoot,
+        from: join(linkedRoot, "source.txt"),
+        to: join(linkedRoot, "destination.txt"),
+      });
+      expect(allowed.status).toBe(200);
+      expect(lstatSync(linkedRoot).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(projectRoot, "destination.txt"), "utf8")).toBe("source");
+      expect(existsSync(join(projectRoot, "source.txt"))).toBe(false);
+    });
+
+    it("confines both find modes while allowing symlinks inside the project", async ({ skip }) => {
+      const insideDir = join(projectRoot, "inside");
+      const insideLink = join(projectRoot, "inside-link");
+      const outsideLink = join(projectRoot, "outside-link");
+      const danglingLink = join(projectRoot, "dangling-link");
+      const loopLink = join(projectRoot, "loop-link");
+      mkdirSync(join(outside, "nested"));
+      writeFileSync(join(outside, "nested", "secret.txt"), "private");
+      mkdirSync(join(insideDir, "nested"), { recursive: true });
+      writeFileSync(join(insideDir, "nested", "kept.txt"), "kept");
+      linkOrSkip(outside, outsideLink, "dir", skip);
+      linkOrSkip(insideDir, insideLink, "dir", skip);
+      linkOrSkip(outside, join(insideDir, "escape"), "dir", skip);
+      linkOrSkip(join(outside, "missing"), danglingLink, "dir", skip);
+      linkOrSkip(loopLink, loopLink, "dir", skip);
+
+      for (const newestFirst of [false, true]) {
+        for (const root of [
+          outside,
+          outsideLink,
+          join(outsideLink, "nested"),
+          join(insideLink, "escape"),
+        ]) {
+          const response = await post(`${bridge.baseUrl}/v1/fs/find`, {
+            projectRoot,
+            root,
+            newestFirst,
+          });
+          expect(response.status).toBe(400);
+          expect(response.body).toMatchObject({ ok: false, code: "ESCAPE" });
+        }
+
+        for (const [root, expected] of [
+          [projectRoot, "inside/nested/kept.txt"],
+          [insideLink, "nested/kept.txt"],
+          [join(insideLink, "nested"), "kept.txt"],
+        ]) {
+          const response = await post(`${bridge.baseUrl}/v1/fs/find`, {
+            projectRoot,
+            root,
+            newestFirst,
+          });
+          expect(response.status).toBe(200);
+          const data = (response.body as { data: { entries: { path: string }[] } }).data;
+          const paths = data.entries.map((entry) => entry.path);
+          expect(paths).toContain(expected);
+          expect(paths.some((path) => path.includes("escape") || path.includes("secret"))).toBe(
+            false,
+          );
+        }
+
+        for (const root of [
+          join(projectRoot, "missing"),
+          join(insideDir, "nested", "kept.txt", "child"),
+          danglingLink,
+          loopLink,
+        ]) {
+          const unresolved = await post(`${bridge.baseUrl}/v1/fs/find`, {
+            projectRoot,
+            root,
+            newestFirst,
+          });
+          expect(unresolved.status).toBe(200);
+          expect(unresolved.body).toMatchObject({ data: { entries: [], truncated: false } });
+        }
+      }
+    });
+  },
+);
 
 describe("bridge.mjs Browser MCP proxy", () => {
   let upstream: Server;

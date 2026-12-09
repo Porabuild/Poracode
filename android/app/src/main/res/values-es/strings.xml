@@ -199,4 +199,5 @@
     <string name="settings_memory_suggest_skills">Sugerir skills</string>
     <string name="settings_memory_prefer_poracode">Preferir la memoria de Poracode</string>
     <string name="settings_memory_sync_across_environments">Sincronizar entre entornos</string>
+    <string name="terminal_resync_banner">Terminal reconectado; puede faltar parte de la salida.</string>
 </resources>

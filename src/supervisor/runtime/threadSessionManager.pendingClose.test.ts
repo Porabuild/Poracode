@@ -106,7 +106,7 @@ function payload(agentKind = "fixture"): Omit<StartThreadPayload, "providerSwitc
 const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function prepareExecution(manager: ThreadSessionManager, threadId = "pending-close") {
-  const result = await manager.controlThreadExecution({ version: 1, action: "prepare", threadId });
+  const result = await manager.controlThreadExecution({ version: 2, action: "prepare", threadId });
   expect(result.state).toBe("prepared");
   return result.operationId;
 }
@@ -130,14 +130,14 @@ describe("controlled thread execution retirement", () => {
       },
     };
     await expect(
-      manager.controlThreadExecution({ version: 1, action: "start", operationId, launch }),
+      manager.controlThreadExecution({ version: 2, action: "start", operationId, launch }),
     ).resolves.toMatchObject({ state: "started" });
     expect(session.startTurn).toHaveBeenCalledTimes(1);
     expect(vi.mocked(session.startTurn).mock.calls[0]?.slice(0, 2)).toEqual([
       launch.prompt,
       launch.config,
     ]);
-    await manager.controlThreadExecution({ version: 1, action: "cancel", operationId });
+    await manager.controlThreadExecution({ version: 2, action: "cancel", operationId });
   });
 
   it("cancels a prepared operation before spawn and refuses delayed start", async () => {
@@ -145,14 +145,14 @@ describe("controlled thread execution retirement", () => {
       manager = managerFor([provider]);
     const operationId = await prepareExecution(manager);
     const cancelled = await manager.controlThreadExecution({
-      version: 1,
+      version: 2,
       action: "cancel",
       operationId,
     });
     expect(cancelled).toMatchObject({ state: "cancelled", confirmed: true });
     await expect(
       manager.controlThreadExecution({
-        version: 1,
+        version: 2,
         action: "start",
         operationId,
         launch: { ...payload(), threadId: "pending-close" },
@@ -196,7 +196,7 @@ describe("controlled thread execution retirement", () => {
       const manager = managerFor([provider]),
         operationId = await prepareExecution(manager);
       const start = manager.controlThreadExecution({
-        version: 1,
+        version: 2,
         action: "start",
         operationId,
         launch: { ...payload(), threadId: "pending-close" },
@@ -204,12 +204,12 @@ describe("controlled thread execution retirement", () => {
       await entered.promise;
       let joined = false;
       const cancel = manager
-        .controlThreadExecution({ version: 1, action: "cancel", operationId })
+        .controlThreadExecution({ version: 2, action: "cancel", operationId })
         .then((result) => {
           joined = true;
           return result;
         });
-      const repeat = manager.controlThreadExecution({ version: 1, action: "cancel", operationId });
+      const repeat = manager.controlThreadExecution({ version: 2, action: "cancel", operationId });
       try {
         await drain();
         expect(joined).toBe(false);
@@ -231,7 +231,7 @@ describe("controlled thread execution retirement", () => {
         await manager.startThread(payload());
         const replacement = manager.sessions.get("pending-close");
         await expect(
-          manager.controlThreadExecution({ version: 1, action: "cancel", operationId }),
+          manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
         ).resolves.toMatchObject({ confirmed: true });
         expect(manager.sessions.get("pending-close")).toBe(replacement);
         expect(session.dispose).toHaveBeenCalledTimes(1);
@@ -249,7 +249,7 @@ describe("controlled thread execution retirement", () => {
       operationId = await prepareExecution(manager);
     await expect(
       manager.controlThreadExecution({
-        version: 1,
+        version: 2,
         action: "start",
         operationId,
         launch: { ...payload(), threadId: "pending-close" },
@@ -288,7 +288,7 @@ describe("controlled thread execution retirement", () => {
     await expect(manager.startThread(payload())).rejects.toThrow(
       "Another client is running this thread",
     );
-    await manager.controlThreadExecution({ version: 1, action: "cancel", operationId });
+    await manager.controlThreadExecution({ version: 2, action: "cancel", operationId });
     await manager.startThread(payload());
     expect(manager.sessions.size).toBe(1);
   });
@@ -330,21 +330,21 @@ describe("controlled thread execution retirement", () => {
       manager = managerFor([adapter("fixture", session)]),
       operationId = await prepareExecution(manager);
     await manager.controlThreadExecution({
-      version: 1,
+      version: 2,
       action: "start",
       operationId,
       launch: { ...payload(), threadId: "pending-close" },
     });
     vi.mocked(session.dispose).mockRejectedValueOnce(new Error("Owned disposal failed"));
     await expect(
-      manager.controlThreadExecution({ version: 1, action: "cancel", operationId }),
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
     ).rejects.toThrow("Owned disposal failed");
     expect(manager.hostResourceAdmission.usage().total).toBe(1);
     await expect(manager.startThread(payload())).rejects.toThrow(
       "Another client is running this thread",
     );
     await expect(
-      manager.controlThreadExecution({ version: 1, action: "cancel", operationId }),
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
     ).resolves.toMatchObject({ confirmed: true });
     expect(manager.hostResourceAdmission.usage().total).toBe(0);
   });
@@ -368,7 +368,7 @@ describe("controlled thread execution retirement", () => {
       operationId = await prepareExecution(manager);
     await manager.startThread({ ...payload("other"), threadId: "other" });
     const start = manager.controlThreadExecution({
-      version: 1,
+      version: 2,
       action: "start",
       operationId,
       launch: { ...payload(), threadId: "pending-close" },

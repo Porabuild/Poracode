@@ -107,17 +107,33 @@ data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2DIt
 }
 
 @Serializable
+data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d(
+    @SerialName("count") val count: RemoteField<Long> = RemoteField.Missing,
+    @SerialName("fromCursor") val fromCursor: Long,
+    @SerialName("generation") val generation: String,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("count", "Long", false, false, null, 256.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("fromCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("generation", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
 enum class ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12 {
     @SerialName("running") RUNNING,
     @SerialName("exited") EXITED,
 }
 
 @Serializable
-data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313(
+data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1_affc443264(
     @SerialName("columnChanges") val columnChanges: RemoteField<List<ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DColumnChangesU2DItem_fc33becf88>> = RemoteField.Missing,
     @SerialName("data") val data: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
     @SerialName("fromCursor") val fromCursor: Long,
     @SerialName("generation") val generation: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>,
+    @SerialName("generationBoundaries") val generationBoundaries: RemoteField<List<ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d>> = RemoteField.Missing,
     @SerialName("processState") val processState: ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12,
     @SerialName("terminalSize") val terminalSize: RemoteField<ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09>,
     @SerialName("toCursor") val toCursor: Long,
@@ -128,6 +144,7 @@ data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313(
             RemoteFieldDescriptor("data", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("fromCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("generation", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, true, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("generationBoundaries", "List<ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DGenerationBoundariesU2DItem_fc7c6fe82d>", false, false, null, null, null, null, null, 256, null, null, listOf()),
             RemoteFieldDescriptor("processState", "ProcedurereadTerminalSnapshotResultU2DOptionU2D1U2DProcessState_f156a9bc12", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("terminalSize", "ProcedureensureThreadRunningRequestU2DInitialSize_55ee222c09", true, true, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("toCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
@@ -135,7 +152,7 @@ data class ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313(
     }
 }
 
-typealias ProcedurereadTerminalSnapshotResult_575ba25e2b = ProcedurereadTerminalSnapshotResultU2DOptionU2D1_95daca4313?
+typealias ProcedurereadTerminalSnapshotResult_979d193c97 = ProcedurereadTerminalSnapshotResultU2DOptionU2D1_affc443264?
 
 @Serializable
 enum class ProcedurereadThreadBackgroundTasksResultU2DItemU2DCategory_6d7393f750 {
