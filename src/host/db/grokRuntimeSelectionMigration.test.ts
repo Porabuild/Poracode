@@ -134,7 +134,7 @@ it("loads mixed automation lists after schema 80 migrates and after a saved edit
     initDatabase(path);
     expect(
       getSqlite().prepare("SELECT value FROM app_state WHERE key='schema_version'").get(),
-    ).toEqual({ value: "82" });
+    ).toEqual({ value: "83" });
     const schedules = dbGetSchedules();
     const watches = dbGetPrWatches();
     expect(schedules).toHaveLength(2);

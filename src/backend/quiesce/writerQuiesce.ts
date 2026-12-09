@@ -183,7 +183,6 @@ export class WriterQuiesceController {
     }
 
     this.port.closeDatabase();
-    this.admission.markQuiesced();
     assertDatabaseClosed();
 
     const sidecars = databaseSidecars(this.options.databasePath);
@@ -193,6 +192,7 @@ export class WriterQuiesceController {
         sidecars.join(", "),
       );
     }
+    this.admission.markQuiesced();
     const evidence: WriterQuiesceEvidence = {
       checkpointed: true,
       writersClosed: true,

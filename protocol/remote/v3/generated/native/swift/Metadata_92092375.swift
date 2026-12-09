@@ -8,8 +8,8 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:81dd95343b099bc24bc597873219d75547e6869ff18510b1d1bbf8c907c0f52e"
-  public static let manifestHash = "sha256:2884e70ffda82bf8263253be7d1cecb3384b5f9cbcfa8f0de29799b4bb2c11c0"
+  public static let sourceHash = "sha256:7c5a098b79ee665235f3ebc54694d45635fd60297286e4a2c6b939ca3862d952"
+  public static let manifestHash = "sha256:932101ea4269d5bbefd00c50d94a54c4fb036a0739db054791518f04ce344f59"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
   public static let portableTransformIds = ["agent-settings.strip-sensitive", "push.routing.client-connection-id.lowercase", "string.trim"]

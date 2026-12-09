@@ -192,6 +192,18 @@ fn refuses_a_database_that_sits_in_an_owned_host_root() {
 }
 
 #[test]
+fn refuses_a_fence_that_sits_in_an_owned_host_root() {
+    let fixture = Fixture::new(83);
+    let host_root = TempDir::new().unwrap();
+    std::fs::write(host_root.path().join("host-root.json"), "{}\n").unwrap();
+    let mut options = fixture.options(83);
+    options.fence = host_root.path().join("state.host-data.sqlite");
+    let error = run_probe(&options).unwrap_err();
+    assert_eq!(error.code, ProbeCode::CopyRequired);
+    assert!(!options.fence.exists());
+}
+
+#[test]
 fn refuses_bad_header() {
     let fixture = Fixture::new(83);
     let mut bytes = fs::read(fixture.database()).unwrap();

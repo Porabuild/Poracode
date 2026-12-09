@@ -12388,6 +12388,62 @@
         }
       },
       {
+        "id": "thread-scrollback-resync",
+        "batch": "thread-lifecycle",
+        "ios": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "note": "Remote terminal scrollback resync signal emitted when the durable stream ledger requires clients to reload terminal scrollback. Native adoption planned."
+      },
+      {
+        "id": "thread-stream-generation",
+        "batch": "thread-lifecycle",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Features/RichChat/RichChatSessionComposition.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/RichChat/RichChatSessionComposition.swift"],
+            "note": "Handled in RichChatSessionComposition.swift; no dedicated screen-registry journey yet."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/richchat/RichChatSessionRuntime.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/richchat/RichChatSessionRuntime.kt"
+            ],
+            "note": "Handled in RichChatSessionRuntime.kt; no dedicated screen-registry journey yet."
+          }
+        },
+        "note": "Remote terminal stream generation boundary event emitted on execution/stream continuity transitions."
+      },
+      {
         "id": "thread-exited",
         "batch": "thread-lifecycle",
         "ios": {

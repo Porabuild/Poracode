@@ -223,4 +223,23 @@ describe("WriterQuiesceController", () => {
     gate.markQuiesced();
     expect(() => gate.assertOpen("after drain")).toThrow(/host writer is quiesced/u);
   });
+
+  it("keeps admission status in closing when quiesce is refused after closeDatabase", async () => {
+    const controller = new WriterQuiesceController(
+      {
+        closeAdmission: () => undefined,
+        stopBackgroundServices: () => undefined,
+        retireProducers: () => undefined,
+        flushPersistence: () => undefined,
+        closeAsyncWriters: closeAsyncDatabaseWrites,
+        closeAsyncReaders: async () => undefined,
+        closeDatabase: () => {
+          // Intentionally leave SQLite open to trigger assertDatabaseClosed refusal.
+        },
+      },
+      { databasePath },
+    );
+    await expect(controller.quiesce()).rejects.toThrow(/SQLite still has an open handle/u);
+    expect(controller.admission.status).toBe("closing");
+  });
 });

@@ -453,14 +453,13 @@ fn validate_header(path: &Path) -> Result<(), ProbeError> {
     let mut header = [0_u8; SQLITE_HEADER_BYTES];
     let mut file = File::open(path)
         .map_err(|error| ProbeError::new(ProbeCode::Io, format!("opening header: {error}")))?;
-    let read = file
-        .read(&mut header)
-        .map_err(|error| ProbeError::new(ProbeCode::Io, format!("reading header: {error}")))?;
-    if read < SQLITE_HEADER_BYTES {
-        return Err(header_error(
-            "file is shorter than the 100-byte SQLite header",
-        ));
-    }
+    file.read_exact(&mut header).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            header_error("file is shorter than the 100-byte SQLite header")
+        } else {
+            ProbeError::new(ProbeCode::Io, format!("reading header: {error}"))
+        }
+    })?;
     if &header[0..16] != b"SQLite format 3\0" {
         return Err(header_error("bad SQLite magic"));
     }
@@ -688,6 +687,15 @@ fn validate_required_objects(connection: &Connection) -> Result<(), ProbeError> 
     Ok(())
 }
 
+fn is_inside_owned_host_root(path: &Path) -> bool {
+    let resolved = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .parent()
+        .is_some_and(|parent| parent.join("host-root.json").exists())
+}
+
 pub fn run_probe(options: &ProbeOptions) -> Result<ProbeReport, ProbeError> {
     if options.expected_schema_version != LATEST_SCHEMA_VERSION {
         return Err(ProbeError::new(
@@ -714,14 +722,10 @@ pub fn run_probe(options: &ProbeOptions) -> Result<ProbeReport, ProbeError> {
             ),
         ));
     }
-    if options
-        .database
-        .parent()
-        .is_some_and(|parent| parent.join("host-root.json").exists())
-    {
+    if is_inside_owned_host_root(&options.database) || is_inside_owned_host_root(&options.fence) {
         return Err(ProbeError::new(
             ProbeCode::CopyRequired,
-            "the database sits in an owned host root; pass a copy, never a live profile",
+            "the database or fence sits in an owned host root; pass a copy, never a live profile",
         ));
     }
 

@@ -123,11 +123,12 @@ byte-identical canonical bytes across the fixture corpus, including the
 crash-fixture proof that an uncheckpointed WAL yields committed-only rows.
 The plane is closed as evidence-producing infrastructure with the
 documented caveats: no production caller drives the exporter in slice 1
-(the comparison runs on demand against owner-side snapshots), musl
-packaging of the crate is unverified (no musl toolchain in the dev
-environment), and expansion beyond the terminal stream ledger is
-deferred — the ledger was selected as the continuity-critical read path
-and the comparator now exists for any future slice. The reviewer pass on
+(the comparison runs on demand against owner-side snapshots), and expansion
+beyond the terminal stream ledger is deferred — the ledger was selected as the
+continuity-critical read path and the comparator now exists for any future
+slice. Native `aarch64-unknown-linux-musl` compilation and three-way
+byte-exactness (aarch64-musl / x64-darwin / TS oracle) were subsequently
+verified on native ARM64 Linux hardware in SwiftVM. The reviewer pass on
 the Rust crate landed one spec clarification (field-by-field composite
 ordering); the TypeScript harness was self-reviewed against the spec for
 shared-misreading risk after both free-tier review models proved

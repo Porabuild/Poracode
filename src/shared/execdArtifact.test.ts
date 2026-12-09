@@ -34,8 +34,8 @@ function fixture() {
   const manifestPath = join(root, "manifest.json");
   const manifest = {
     formatVersion: 1,
-    protocolVersion: 3,
-    helperVersion: "0.3.0",
+    protocolVersion: 4,
+    helperVersion: "0.4.0",
     sourceSha256: "a".repeat(64),
     targets: {
       "win32-x64": {
@@ -93,8 +93,9 @@ it.each([
   { formatVersion: 2 },
   { protocolVersion: 1, helperVersion: "0.1.0" },
   { protocolVersion: 2, helperVersion: "0.2.0" },
+  { protocolVersion: 3, helperVersion: "0.3.0" },
   { protocolVersion: 1 },
-  { protocolVersion: 4 },
+  { protocolVersion: 5 },
   { helperVersion: "0.1.0" },
   { helperVersion: "2.0.0" },
   { sourceSha256: "bad" },

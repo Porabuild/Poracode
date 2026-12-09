@@ -13,6 +13,7 @@ use crate::protocol::FsRequest;
 
 pub struct WslfsService;
 
+#[derive(Debug)]
 pub struct VerbError {
     pub status: u16,
     pub code: &'static str,
@@ -53,7 +54,8 @@ fn map_error(err: ContainmentError) -> VerbError {
             Some(17) => VerbError::new(409, "EEXIST", err.to_string()),
             Some(20) => VerbError::new(400, "ENOTDIR", err.to_string()),
             Some(21) => VerbError::new(400, "EISDIR", err.to_string()),
-            Some(39) | Some(40) => VerbError::new(403, "ELOOP", err.to_string()),
+            Some(39) => VerbError::new(409, "ENOTEMPTY", err.to_string()),
+            Some(40) => VerbError::new(403, "ELOOP", err.to_string()),
             _ => VerbError::new(500, "EIO", err.to_string()),
         },
     }
@@ -103,10 +105,6 @@ fn decode_content(req: &FsRequest) -> Result<Vec<u8>, VerbError> {
         .map_err(|e| VerbError::new(400, "EINVAL", format!("invalid base64: {e}")))
 }
 
-fn io_err_raw(e: std::io::Error) -> std::io::Error {
-    e
-}
-
 fn io_err(e: std::io::Error) -> VerbError {
     map_error(ContainmentError::Io(e))
 }
@@ -142,17 +140,28 @@ impl WslfsService {
 
     fn read(&self, req: &FsRequest) -> Result<Value, VerbError> {
         let root = open_root(req)?;
-        let mut file = root
+        let file = root
             .open_file_follow_contained(rel(req)?)
             .map_err(map_error)?;
         let metadata = file.metadata().map_err(io_err)?;
         let size = metadata.len();
         if let Some(max) = req.max_bytes
-            && size > max {
-                return Ok(json!({ "tooLarge": true, "size": size }));
-            }
+            && size > max
+        {
+            return Ok(json!({ "tooLarge": true, "size": size }));
+        }
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf).map_err(io_err)?;
+        if let Some(max) = req.max_bytes {
+            file.take(max.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(io_err)?;
+            if buf.len() as u64 > max {
+                return Ok(json!({ "tooLarge": true, "size": buf.len() }));
+            }
+        } else {
+            let mut file = file;
+            file.read_to_end(&mut buf).map_err(io_err)?;
+        }
         use base64::Engine as _;
         Ok(json!({
             "contentBase64": base64::engine::general_purpose::STANDARD.encode(&buf),
@@ -224,14 +233,11 @@ impl WslfsService {
                     root.remove_dir(path).map_err(map_error)?;
                 }
             }
-            Err(dir_err) => match root.remove_file(path) {
+            Err(_) => match root.remove_file(path) {
                 Ok(()) => {}
                 Err(file_err) => {
                     if force && errno_of(&file_err) == Some(2) {
                         return Ok(json!({}));
-                    }
-                    if errno_of(&dir_err) == Some(2) && errno_of(&file_err) == Some(2) {
-                        return Err(map_error(file_err));
                     }
                     return Err(map_error(file_err));
                 }
@@ -338,14 +344,8 @@ impl WslfsService {
             if include_children && resolved_dir {
                 let has = dir
                     .open_child_dir(&entry.name, LinkPolicy::FollowContained)
-                    .and_then(|child| {
-                        child.entries().map_err(|e| {
-                            ContainmentError::Io(io_err_raw(e))
-                        })
-                    })
-                    .map(|children| {
-                        children.iter().any(|c| c.name != ".git")
-                    })
+                    .and_then(|child| child.entries().map_err(ContainmentError::Io))
+                    .map(|children| children.iter().any(|c| c.name != ".git"))
                     .unwrap_or(false);
                 item["hasChildren"] = json!(has);
             }
@@ -372,4 +372,84 @@ fn stat_value(md: &std::fs::Metadata, symlinked: bool) -> Value {
         "size": md.len(),
         "mtimeMs": mtime_ms(md),
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "poracode-wslfs-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp root");
+        dir
+    }
+
+    fn base_req(kind: &str, root: &Path, path: &str) -> FsRequest {
+        FsRequest {
+            protocol_version: crate::protocol::WSLFS_PROTOCOL_VERSION,
+            id: 1,
+            kind: kind.to_string(),
+            project_root: Some(root.to_string_lossy().into_owned()),
+            path: Some(path.to_string()),
+            from: None,
+            to: None,
+            content_base64: None,
+            expected_mtime_ms: None,
+            max_bytes: None,
+            recursive: None,
+            force: None,
+            follow: None,
+            include_child_count: None,
+        }
+    }
+
+    #[test]
+    fn map_error_distinguishes_enotempty_from_eloop() {
+        let enotempty = map_error(ContainmentError::Io(std::io::Error::from_raw_os_error(39)));
+        assert_eq!(enotempty.status, 409);
+        assert_eq!(enotempty.code, "ENOTEMPTY");
+
+        let eloop = map_error(ContainmentError::Io(std::io::Error::from_raw_os_error(40)));
+        assert_eq!(eloop.status, 403);
+        assert_eq!(eloop.code, "ELOOP");
+    }
+
+    #[test]
+    fn read_enforces_max_bytes_limit() {
+        let root = temp_root("max-bytes");
+        let payload = b"0123456789abcdef0123456789abcdef";
+        std::fs::write(root.join("sample.bin"), payload).expect("write fixture");
+
+        let service = WslfsService::new();
+
+        let mut too_large_req = base_req("read", &root, "sample.bin");
+        too_large_req.max_bytes = Some(16);
+        let too_large = service.handle(&too_large_req).expect("read tooLarge");
+        assert_eq!(too_large["tooLarge"], json!(true));
+        assert_eq!(too_large["size"], json!(payload.len() as u64));
+        assert!(too_large.get("contentBase64").is_none());
+
+        let mut exact_req = base_req("read", &root, "sample.bin");
+        exact_req.max_bytes = Some(payload.len() as u64);
+        let exact = service.handle(&exact_req).expect("read exact");
+        assert!(exact.get("tooLarge").is_none());
+        assert_eq!(exact["size"], json!(payload.len() as u64));
+        let b64 = exact["contentBase64"].as_str().expect("contentBase64");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("decode base64");
+        assert_eq!(decoded.as_slice(), payload);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

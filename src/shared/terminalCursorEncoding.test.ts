@@ -48,6 +48,16 @@ function makeStore() {
       data BLOB NOT NULL CHECK(length(data) = chars * 2),
       PRIMARY KEY(thread_id, seq)
     ) WITHOUT ROWID;
+    CREATE TABLE thread_terminal_stream_ledger (
+      execution_generation_id TEXT NOT NULL,
+      stream_generation_id TEXT NOT NULL,
+      scope_key TEXT NOT NULL,
+      root_id TEXT NOT NULL,
+      committed_high_water_byte INTEGER NOT NULL CHECK(committed_high_water_byte >= 0),
+      commit_seq INTEGER NOT NULL CHECK(commit_seq > 0),
+      committed_at TEXT NOT NULL,
+      PRIMARY KEY (execution_generation_id, stream_generation_id)
+    );
   `);
   return { sqlite, store: terminalScrollbackStore(sqlite) };
 }

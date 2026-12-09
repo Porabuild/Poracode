@@ -84,6 +84,8 @@ export const REMOTE_REPLAYABLE_EVENT_TYPES: readonly string[] = [
   "thread-pending-steer",
   "thread-follow-up-queue",
   "thread-reset",
+  "thread-scrollback-resync",
+  "thread-stream-generation",
   "thread-exited",
   "agent-status-updated",
   "windows-agent-statuses",
