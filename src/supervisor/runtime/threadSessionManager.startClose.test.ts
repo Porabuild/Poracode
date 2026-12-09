@@ -636,6 +636,58 @@ describe("retirement closes the turn locally first", () => {
     expect(settled).toBeGreaterThanOrEqual(0);
     expect(inactive).toBeGreaterThan(settled);
   });
+
+  it("settles crossagent runs cancelled by close while the session is still registered", async () => {
+    const structured = createStructuredSession(Promise.resolve());
+    const adapter = createAdapter("fixture", structured);
+    const events: SupervisorEvent[] = [];
+    let manager!: ReturnType<typeof createManager>;
+    const cancelAll = vi.fn<(threadId: string) => void>((threadId) => {
+      manager.appendSubagentRuntimeEvent(threadId, {
+        type: "item.completed",
+        threadId,
+        itemId: "sub:run-1",
+        payload: {
+          name: "Builder",
+          isCrossagent: true,
+          status: "error",
+          crossagentStatus: "cancelled",
+        },
+      });
+    });
+    manager = createManager("fixture", adapter, (event) => events.push(event), undefined, {
+      crossagentMcp: {
+        register: () => undefined,
+        registerProviderSession: () => undefined,
+        unregister: vi.fn<(threadId: string) => void>(),
+        interrupt: async () => undefined,
+        cancelAll,
+        resolveChildRequest: async () => false,
+      },
+    });
+    await manager.startThread({
+      threadId: "crossagent-settled-close",
+      agentKind: "fixture",
+      projectLocation: { kind: "posix", path: process.cwd() },
+      config: { model: "fixture/model" },
+      prompt: "Explain the code",
+      initialSize: { cols: 80, rows: 24 },
+      presentationMode: "gui",
+    });
+    await manager.closeThread({ threadId: "crossagent-settled-close" });
+    const settled = events.findIndex(
+      (event) =>
+        event.type === "thread-runtime-event" &&
+        event.event.type === "item.completed" &&
+        event.event.itemId === "sub:run-1",
+    );
+    const inactive = events.findIndex(
+      (event) => event.type === "thread-state" && event.status === "inactive",
+    );
+    expect(cancelAll).toHaveBeenCalledExactlyOnceWith("crossagent-settled-close");
+    expect(settled).toBeGreaterThanOrEqual(0);
+    expect(inactive).toBeGreaterThan(settled);
+  });
 });
 
 describe("ThreadSessionManager reopen", () => {
