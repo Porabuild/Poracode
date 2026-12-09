@@ -429,3 +429,35 @@ static command/flag candidates are valid for existing consumers.
 | Measurement samplers      | `tests/native-e2e/helpers/` `processMemorySampler.ts`, `hostLoadSampler.ts`, `processCpuSampler.ts` (`samplerVersion`) | Evidence comparisons                    | Compare evidence only within the same version. |
 
 Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in src/shared/contracts/hostProviderInventory.ts. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner and supervisor reuse the shared v67 saved-status codec; the cache shape/derivation is unchanged and renderer persistence remains independently v63. Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
+
+### Storage shadow projection
+
+`SHADOW_PROJECTION_VERSION = 1` in `src/host/db/shadow/canonicalFormat.ts`
+and `SHADOW_PROJECTION_VERSION` in `native/hostdb-shadow/src/format.rs` version
+the canonical comparison projection for the storage shadowing phase (the
+format is specified by `native/hostdb-shadow/README.md`). Snapshot directories
+also carry `shadowFormatVersion` 1 in `manifest.json`, validated with the exact
+v1 shape and the database SHA-256. The TypeScript oracle and the Rust reader
+must emit identical bytes for the same snapshot; the comparator refuses any
+divergence and treats a snapshot that changed during a read as a failure.
+These artifacts are comparison-only and never feed production reads or writes.
+Any byte change (header lines, field order, escaping, sorting, latest-row
+selection) requires a new projection version on both sides and a fresh parity
+fixture; unknown or future versions refuse rather than repair.
+
+### Writer probe validation contract
+
+`native/hostdb-shadow` also builds `poracode-hostdb-writer-probe`
+(`src/bin/writer_probe.rs`). Its result and refusal codes are format 1
+(`PROBE_FORMAT_VERSION = 1`, `REGISTRY_FORMAT_VERSION = 1`). It is a dev-only
+rehearsal artifact: it receives a database **copy** and a copy-local fence
+path, acquires that fence, validates the SQLite header before opening SQLite,
+opens `immutable=1` read-only, requires the exact schema version and the
+canonical registry digest (format 1 above), verifies the required table/column
+set, runs `quick_check`, and never writes a database statement. Stable refusal
+codes are `io`, `fence-held`, `fence-invalid`, `header-invalid`,
+`schema-invalid`, `schema-version-mismatch`, `future-schema`,
+`registry-digest-mismatch`, `required-object-missing`, `constraint-violation`,
+`quick-check-failed`, and `sidecar-present`. A future probe format or an
+unrecognized code must refuse rather than downgrade validation. This contract
+is registered beside the storage-shadow projection but is independent of it.
