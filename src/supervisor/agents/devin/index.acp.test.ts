@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -130,6 +130,26 @@ const guiInput = (config: Partial<ThreadConfig> & { model: string }) => ({
 
 const posixLocation = { kind: "posix" as const, path: "/project" };
 
+/** Stages the native `poracode-mcp-relay` binary + manifest in a helpers root. */
+async function stageNativeMcpRelay(helpers: string): Promise<void> {
+  const targetId =
+    process.platform === "darwin"
+      ? "darwin-universal"
+      : process.platform === "win32"
+        ? `win32-${process.arch}`
+        : `linux-${process.arch}`;
+  const relayDir = join(helpers, "mcp-relay", targetId);
+  await mkdir(relayDir, { recursive: true });
+  await writeFile(
+    join(relayDir, process.platform === "win32" ? "poracode-mcp-relay.exe" : "poracode-mcp-relay"),
+    "",
+  );
+  await writeFile(
+    join(helpers, "mcp-relay", "manifest.json"),
+    JSON.stringify({ helper: "poracode-mcp-relay", helperVersion: "0.3.0", relayConfigVersion: 1 }),
+  );
+}
+
 /** The PROVEN identity for one profile settings shape (stable user id included). */
 const provenIdentityFor = async (
   settings: Parameters<typeof resolveDevinExecutionContext>[0],
@@ -229,8 +249,7 @@ describe("Devin structured-session wiring", () => {
   it("hands session/new the same stdio relays as the disk overlay", async () => {
     const helpers = await mkdtemp(join(tmpdir(), "devin-mcp-helpers-"));
     try {
-      for (const name of ["mcp-filter.mjs", "mcp-relay.mjs", "mcp-stdio.mjs"])
-        await writeFile(join(helpers, name), "");
+      await stageNativeMcpRelay(helpers);
       vi.stubEnv("PORACODE_WSL_HELPERS_DIR", helpers);
       // A server wrapped by a launch helper keeps its marker through the
       // pipeline: the second pass must not wrap it again.
@@ -272,8 +291,7 @@ describe("Devin structured-session wiring", () => {
   it("connects hosted endpoints over HTTP in session/new and the disk overlay", async () => {
     const helpers = await mkdtemp(join(tmpdir(), "devin-mcp-helpers-"));
     try {
-      for (const name of ["mcp-filter.mjs", "mcp-relay.mjs", "mcp-stdio.mjs"])
-        await writeFile(join(helpers, name), "");
+      await stageNativeMcpRelay(helpers);
       vi.stubEnv("PORACODE_WSL_HELPERS_DIR", helpers);
       const route = {
         type: "http" as const,
@@ -330,8 +348,8 @@ describe("Devin structured-session wiring", () => {
       const wire = buildAcpMcpServers(input.mcpServers);
       for (const name of ["remote", "fs"]) {
         expect(wire.find((entry) => entry.name === name)).toMatchObject({
-          command: expect.any(String),
-          args: [expect.stringContaining("mcp-filter.mjs")],
+          command: expect.stringContaining("poracode-mcp-relay"),
+          args: [],
         });
       }
       // The shared-process overlay plans ONLY the relayed servers and
@@ -426,8 +444,7 @@ describe("Devin structured-session wiring", () => {
   it("keeps the shared prepare key stable across hosted route tokens and sensitive to the relayed set", async () => {
     const helpers = await mkdtemp(join(tmpdir(), "devin-mcp-helpers-"));
     try {
-      for (const name of ["mcp-filter.mjs", "mcp-relay.mjs", "mcp-stdio.mjs"])
-        await writeFile(join(helpers, name), "");
+      await stageNativeMcpRelay(helpers);
       vi.stubEnv("PORACODE_WSL_HELPERS_DIR", helpers);
       const hostedRoute = (token: string) => ({
         type: "http" as const,

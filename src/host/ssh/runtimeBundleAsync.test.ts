@@ -46,7 +46,7 @@ afterEach(() => {
   }
 });
 
-const runtimeDependencies = ["better-sqlite3", "node-pty", "ws", "yaml"] as const;
+const runtimeDependencies = ["better-sqlite3", "ws", "yaml"] as const;
 
 function writeRuntimeManifest(
   mainBundleDir: string,
@@ -212,8 +212,8 @@ describe("asynchronous SSH runtime bundle", () => {
       join(root, "manifest.json"),
       JSON.stringify({
         formatVersion: 1,
-        protocolVersion: 4,
-        helperVersion: "0.4.0",
+        protocolVersion: 5,
+        helperVersion: "0.5.0",
         sourceSha256: "a".repeat(64),
         targets,
       }),

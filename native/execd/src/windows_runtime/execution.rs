@@ -68,7 +68,7 @@ struct RuntimeState {
     output_fence: Arc<Mutex<()>>,
 }
 #[derive(Default)]
-pub(super) struct LaunchGate {
+pub(crate) struct LaunchGate {
     stopped: AtomicBool,
     connection: Option<(Arc<AtomicU64>, u64)>,
 }
@@ -533,7 +533,10 @@ fn run(
                                 let skip = (output.to - from) as usize;
                                 let mut budget =
                                     retention_budget.lock().unwrap_or_else(|e| e.into_inner());
-                                if output.append(output.to, &data[skip..], &mut budget).is_err() {
+                                if output
+                                    .append(output.to, &data[skip..], &mut budget)
+                                    .is_err()
+                                {
                                     failed = true;
                                     break;
                                 }

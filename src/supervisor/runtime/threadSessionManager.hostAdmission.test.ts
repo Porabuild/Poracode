@@ -17,8 +17,7 @@ import {
   type HostResourceBusyError,
 } from "./hostResourceAdmission";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
-import { registerManagedPty, type TerminalPtyFactory } from "../pty/managedPty";
-import type { IPty } from "node-pty";
+import { registerManagedPty, type IPty, type TerminalPtyFactory } from "../pty/managedPty";
 import { isUnsupportedThreadPresentationError } from "./threadSession/presentationSupport";
 import { STRUCTURED_INTERRUPT_FORCE_STOP_MS } from "./threadSession/userInterrupt";
 import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
@@ -72,8 +71,8 @@ function createFakePty(): FakePty {
   return pty;
 }
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => FakePty>(() => createFakePty()),
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => FakePty>(() => createFakePty()),
 }));
 vi.mock("@/shared/processTree", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/processTree")>()),

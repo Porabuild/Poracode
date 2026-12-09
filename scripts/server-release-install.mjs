@@ -114,7 +114,7 @@ export const RUNTIME_NPM_INSTALL_ARGS = [
 
 /**
  * The shared release install must never let a package's install script run: the
- * staged native overlay is the only source of bindings, and `node-pty`'s
+ * staged native overlay is the only source of bindings, and a package
  * install probe would fall back to `node-gyp rebuild` when it cannot find a
  * prebuild — a compiler the qualified host does not have. D4's upgrade path
  * keeps `RUNTIME_NPM_INSTALL_ARGS` unchanged (it applies the overlay before its
@@ -218,10 +218,9 @@ export function npmInstallRuntimeDependencies(releaseDir, options = {}) {
  *
  * Order matters (D3 clean-host contract): install with `--ignore-scripts`
  * first, then apply the verified native overlay. The stage ships
- * `node_modules`-less, and npm's reify deletes an overlay planted before it
- * (a staged `node_modules/node-pty/prebuilds/<target>` has no package.json),
- * so applying the overlay first loses the prebuild and makes node-pty fall
- * back to a compiler. Applying it after reify is the Dockerfile order, and it
+ * `node_modules`-less, and npm's reify deletes an overlay planted before it,
+ * so applying the overlay first loses staged bindings and makes installs
+ * fall back to a compiler. Applying it after reify is the Dockerfile order, and it
  * is the only order that survives npm 12 (install scripts blocked by default).
  */
 export function installServerRelease(options) {
@@ -249,7 +248,7 @@ export function installServerRelease(options) {
   }
   const overlayRoot = join(options.releaseDir, "native-overlay");
   let overlayApplied = false;
-  if (existsSync(join(overlayRoot, "node-pty", "overlay.json"))) {
+  if (existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))) {
     applyServerNativeOverlay({ prefix: options.releaseDir, overlayRoot });
     overlayApplied = true;
   }

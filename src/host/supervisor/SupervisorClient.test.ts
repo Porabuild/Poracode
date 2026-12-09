@@ -267,12 +267,12 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const executorInstanceId = (prepare.payload.provisioning as { executorInstanceId: string })
         .executorInstanceId,
       executorStoreId = options.storeId ?? expected?.executorStoreId ?? randomUUID();
-    const base = { v: 4, rootId: root.rootId };
+    const base = { v: 5, rootId: root.rootId };
     const ready = {
       ...base,
       type: "service-ready",
-      executorVersion: "0.4.0",
-      protocolVersion: 4,
+      executorVersion: "0.5.0",
+      protocolVersion: 5,
       platform: "win32",
       arch: process.arch,
       pid: expected?.pid ?? process.pid,
@@ -404,7 +404,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     second.reply(second.requests[3]!, {
       version: 2,
       readopted: {
-        v: 4,
+        v: 5,
         rootId: journal.authority.rootId,
         type: "readopted",
         operationId: readopt.operationId,
@@ -784,7 +784,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     f.reply(f.requests[7]!, {
       version: 2,
       readopted: {
-        v: 4,
+        v: 5,
         rootId: journal.authority.rootId,
         type: "readopted",
         operationId: readopt.operationId,
@@ -1107,7 +1107,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         .call("startThread", { ...launch, threadId: "unrelated" })
         .catch((error: unknown) => error);
       await vi.waitFor(() => expect(replacement.requests).toHaveLength(1));
-      const common = { v: 4, rootId: journal.authority.rootId };
+      const common = { v: 5, rootId: journal.authority.rootId };
       const prepare = replacement.requests[0]!;
       const provisioning = prepare.payload.provisioning as { executorInstanceId: string };
       const previous = prepare.payload.expected as {
@@ -1121,8 +1121,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         ready: {
           ...common,
           type: "service-ready",
-          executorVersion: "0.4.0",
-          protocolVersion: 4,
+          executorVersion: "0.5.0",
+          protocolVersion: 5,
           platform: "win32",
           arch: process.arch,
           executorInstanceId: provisioning.executorInstanceId,
@@ -1422,7 +1422,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     f.reply(f.requests[2]!, {
       version: 2,
       opened: {
-        v: 4,
+        v: 5,
         type: "opened",
         ...peer.offered,
       },
@@ -2563,7 +2563,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       operationId = randomUUID(),
       pending = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    const base = { v: 4, rootId: root.rootId };
+    const base = { v: 5, rootId: root.rootId };
     const executorInstanceId = (
       f.requests[0]!.payload.provisioning as { executorInstanceId: string }
     ).executorInstanceId;
@@ -2572,8 +2572,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       ready: {
         ...base,
         type: "service-ready",
-        executorVersion: "0.4.0",
-        protocolVersion: 4,
+        executorVersion: "0.5.0",
+        protocolVersion: 5,
         platform: "win32",
         arch: process.arch,
         pid: 123,

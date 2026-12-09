@@ -1,17 +1,42 @@
 //! Closed v3 provisioning, handshake and control messages.
 use super::{
-    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, dimension,
-    cursor, positive, take_number, take_string, text_valid, uuid,
+    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, cursor, dimension,
+    positive, take_number, take_string, text_valid, uuid,
 };
 use base64::Engine as _;
 
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
+#[cfg(windows)]
 pub const CAPABILITIES: [&str; 9] = [
     "windows-conpty-v2",
     "executor-inventory-v2",
     "epoch-barrier-v1",
     "named-job-custody-v1",
     "named-pipe-custody-v1",
+    "mutual-hmac-v1",
+    "lease-renewal-v1",
+    "execution-readoption-v1",
+    "stream-writeback-v1",
+];
+#[cfg(unix)]
+pub const CAPABILITIES: [&str; 9] = [
+    "posix-pty-v1",
+    "executor-inventory-v2",
+    "epoch-barrier-v1",
+    "process-group-custody-v1",
+    "unix-socket-custody-v1",
+    "mutual-hmac-v1",
+    "lease-renewal-v1",
+    "execution-readoption-v1",
+    "stream-writeback-v1",
+];
+#[cfg(not(any(windows, unix)))]
+pub const CAPABILITIES: [&str; 9] = [
+    "posix-pty-v1",
+    "executor-inventory-v2",
+    "epoch-barrier-v1",
+    "process-group-custody-v1",
+    "unix-socket-custody-v1",
     "mutual-hmac-v1",
     "lease-renewal-v1",
     "execution-readoption-v1",
@@ -66,10 +91,17 @@ impl Provisioning {
             "open" => false,
             _ => return Err(()),
         };
-        if !f.is_empty()
-            || version != VERSION
-            || endpoint != format!(r"\\.\pipe\poracode-execd-{root_id}-{executor_instance_id}")
-        {
+        #[cfg(windows)]
+        let endpoint_valid =
+            endpoint == format!(r"\\.\pipe\poracode-execd-{root_id}-{executor_instance_id}");
+        #[cfg(unix)]
+        let endpoint_valid = endpoint.len() <= 100
+            && endpoint.starts_with('/')
+            && endpoint.ends_with(".sock")
+            && !endpoint.contains('\0');
+        #[cfg(not(any(windows, unix)))]
+        let endpoint_valid = false;
+        if !f.is_empty() || version != VERSION || !endpoint_valid {
             return Err(());
         }
         Ok(Self {
@@ -338,18 +370,25 @@ mod tests {
 
     #[test]
     fn provisioning_binds_the_exact_endpoint_and_rejects_v2_or_duplicates() {
+        #[cfg(windows)]
         let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
+        #[cfg(not(windows))]
+        let endpoint = "/tmp/poracode-execd-test.sock".to_owned();
         let mut frame = json!({"rootId": ROOT, "executorInstanceId": INSTANCE,
             "pipeEndpoint": endpoint, "controlKey": "ab".repeat(32),
-            "protocolVersion": 4, "storeMode": "create"});
+            "protocolVersion": 5, "storeMode": "create"});
         let provision = Provisioning::parse(frame.to_string().as_bytes()).unwrap();
         assert_eq!(provision.control_key, [0xab; 32]);
         frame["pipeEndpoint"] = json!("\\\\.\\pipe\\wrong");
         assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
-        frame["pipeEndpoint"] = json!(format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}"));
+        if cfg!(windows) {
+            frame["pipeEndpoint"] = json!(format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}"));
+        } else {
+            frame["pipeEndpoint"] = json!("/tmp/poracode-execd-test.sock");
+        }
         frame["protocolVersion"] = json!(2);
         assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
-        frame["protocolVersion"] = json!(4);
+        frame["protocolVersion"] = json!(5);
         frame["rootId"] = json!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
         let duplicate = format!(r#"{{"rootId":"{ROOT}","rootId":"{ROOT}"}}"#);
@@ -370,7 +409,10 @@ mod tests {
             client_proof: [0; 32],
         };
         let challenge = br#"{ "type":"server-challenge", "pid":123 }"#;
+        #[cfg(windows)]
         let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
+        #[cfg(not(windows))]
+        let endpoint = "/tmp/poracode-execd-test.sock".to_owned();
         let expected = format!(
             "execd-v3\0{}\0{}\0{}\011\0{}\012\0{}\0",
             std::str::from_utf8(challenge).unwrap(),
@@ -391,7 +433,7 @@ mod tests {
             "executionGenerationId":INSTANCE,"leaseId":ROOT,"streamGenerationId":ROOT});
         let mut frame = execution;
         frame.as_object_mut().unwrap().extend(
-            json!({"v":4,"rootId":ROOT,"type":"renew"})
+            json!({"v":5,"rootId":ROOT,"type":"renew"})
                 .as_object()
                 .unwrap()
                 .clone(),
@@ -403,7 +445,7 @@ mod tests {
         frame["v"] = json!(2);
         frame["serviceNonce"] = json!("a".repeat(48));
         assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
-        frame["v"] = json!(4);
+        frame["v"] = json!(5);
         frame.as_object_mut().unwrap().remove("serviceNonce");
         frame["streamGenerationId"] = json!(1);
         assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());

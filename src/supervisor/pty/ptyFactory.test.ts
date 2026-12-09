@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn, type IPty } from "node-pty";
+import { spawnExecdPty as spawn } from "./execdPtySpawn";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   EXECD_SERVICE_HELPER_VERSION,
@@ -9,17 +9,29 @@ import {
 } from "@/shared/contracts/execd";
 import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./ptyFactory";
 import type { ExecdExecutorService } from "./execdExecutorService";
-import type { TerminalPtyFactory } from "./managedPty";
+import type { IPty, TerminalPtyFactory } from "./managedPty";
 
 const native = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 const execd = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
-vi.mock("node-pty", () => ({ spawn: vi.fn<typeof spawn>() }));
-vi.mock("./windowsPty", () => ({
-  WindowsPty: class {
-    constructor(...args: unknown[]) {
-      native(...args);
-    }
-  },
+vi.mock("./execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<typeof spawn>(),
+  execdTargetForHost: (platform: string = process.platform, arch: string = process.arch) =>
+    arch !== "x64" && arch !== "arm64"
+      ? undefined
+      : platform === "win32"
+        ? arch === "arm64"
+          ? "win32-arm64"
+          : "win32-x64"
+        : platform === "darwin"
+          ? arch === "arm64"
+            ? "darwin-arm64"
+            : "darwin-x64"
+          : platform === "linux"
+            ? arch === "arm64"
+              ? "linux-arm64"
+              : "linux-x64"
+            : undefined,
+  resolveExecdBinaryPath: () => undefined,
 }));
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const originalArch = Object.getOwnPropertyDescriptor(process, "arch")!;
@@ -146,13 +158,11 @@ it("keeps ordinary threads and shells on the existing direct spawn with no asset
   expect(native).not.toHaveBeenCalled();
 });
 
-it("uses the selected helper and broker only for a controlled native Windows execution", () => {
+it("refuses a controlled native Windows execution when the executor is not configured", () => {
   const f = fixture();
-  f.factory("selected-provider", ["selected-arg"], f.options, f.location, true);
-  expect(native).toHaveBeenCalledExactlyOnceWith("selected-provider", ["selected-arg"], f.options, {
-    helperPath: f.helperPath,
-    brokerPath: join(f.bundleDirectory, "ptyBroker.cjs"),
-  });
+  expect(() =>
+    f.factory("selected-provider", ["selected-arg"], f.options, f.location, true),
+  ).toThrow("not configured");
   expect(spawn).not.toHaveBeenCalled();
   expect(execd).not.toHaveBeenCalled();
 });
@@ -161,8 +171,7 @@ it("admits the explicit executor only with both opt-ins and samples each admissi
   const f = fixture();
   stageExecd(f);
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
-  f.factory("first", [], f.options, f.location, true);
-  expect(native).toHaveBeenCalledOnce();
+  expect(() => f.factory("first", [], f.options, f.location, true)).toThrow("not configured");
   expect(execd).not.toHaveBeenCalled();
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   f.factory("second", ["arg"], f.options, f.location, true);
@@ -170,10 +179,8 @@ it("admits the explicit executor only with both opt-ins and samples each admissi
     f.helperPath,
   );
   expect(execd).toHaveBeenCalledExactlyOnceWith("second", ["arg"], f.options, f.execution);
-  expect(native).toHaveBeenCalledOnce();
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
-  f.factory("third", [], f.options, f.location, true);
-  expect(native).toHaveBeenCalledTimes(2);
+  expect(() => f.factory("third", [], f.options, f.location, true)).toThrow("not configured");
 });
 
 it("refuses an executor without the supervisor-owned service and controlled identity", () => {
@@ -200,11 +207,7 @@ it.each([undefined, "", "0", "true", "1 "])(
     const f = fixture();
     stageExecd(f);
     vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", value);
-    f.factory("selected", [], f.options, f.location, true);
-    expect(native).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, {
-      helperPath: f.helperPath,
-      brokerPath: join(f.bundleDirectory, "ptyBroker.cjs"),
-    });
+    expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
     expect(execd).not.toHaveBeenCalled();
   },
 );
@@ -275,7 +278,7 @@ it.each([
   "newer helper",
   "future protocol",
   "missing target",
-])("falls back to the validated legacy path for a %s", (kind) => {
+])("refuses admission for an invalid staged execd: %s", (kind) => {
   const f = fixture();
   const staged = stageExecd(f, kind === "missing target" ? "arm64" : "x64");
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
@@ -326,15 +329,11 @@ it.each([
     case "future protocol":
       writeFileSync(
         staged.manifestPath,
-        JSON.stringify({ ...staged.manifest, protocolVersion: 5 }),
+        JSON.stringify({ ...staged.manifest, protocolVersion: 99 }),
       );
       break;
   }
-  f.factory("selected", [], f.options, f.location, true);
-  expect(native).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, {
-    helperPath: f.helperPath,
-    brokerPath: join(f.bundleDirectory, "ptyBroker.cjs"),
-  });
+  expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
   expect(execd).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
 });
@@ -359,26 +358,8 @@ it.each(["undeclared file", "partial publication", "corrupt other target"])(
       writeFileSync(cross.executorPath, "corrupt");
     }
     vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-    f.factory("selected", [], f.options, f.location, true);
+    expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
     expect(execd).not.toHaveBeenCalled();
-    expect(native).toHaveBeenCalledOnce();
-    expect(spawn).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["owner", "broker"])(
-  "still validates the legacy %s when staged execd preflight fails",
-  (missing) => {
-    const f = fixture();
-    const staged = stageExecd(f);
-    writeFileSync(staged.executorPath, "corrupt");
-    rmSync(missing === "owner" ? f.manifestPath : join(f.bundleDirectory, "ptyBroker.cjs"));
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-    expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow(
-      missing === "owner" ? "unavailable or incompatible" : "broker is missing",
-    );
-    expect(execd).not.toHaveBeenCalled();
-    expect(native).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
   },
 );
@@ -439,9 +420,8 @@ it.each(["missing", "directory", "empty"])(
       "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH",
       kind === "missing" ? join(f.root, "missing.exe") : kind === "directory" ? f.root : "",
     );
-    f.factory("selected", [], f.options, f.location, true);
+    expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
     expect(execd).not.toHaveBeenCalled();
-    expect(native).toHaveBeenCalledOnce();
   },
 );
 
@@ -520,7 +500,7 @@ it.each([{ formatVersion: 2 }, { protocolVersion: 2 }, { helperVersion: "2.0.0" 
     writeFileSync(f.manifestPath, JSON.stringify({ ...f.manifest, ...fields }));
     const before = readFileSync(f.manifestPath);
     expect(() => f.factory("selected-provider", [], f.options, f.location, true)).toThrow(
-      "unavailable or incompatible",
+      "not configured",
     );
     expect(readFileSync(f.manifestPath)).toEqual(before);
     expect(native).not.toHaveBeenCalled();
@@ -528,36 +508,19 @@ it.each([{ formatVersion: 2 }, { protocolVersion: 2 }, { helperVersion: "2.0.0" 
   },
 );
 
-it("refuses a missing broker and mismatched target without direct fallback", () => {
+it("refuses controlled execution without an executor instead of a direct fallback", () => {
   const f = fixture();
   expect(() =>
     createSupervisorPtyFactory({
       resourcesDirectory: f.resourcesDirectory,
       bundleDirectory: f.root,
     })("selected-provider", [], f.options, f.location, true),
-  ).toThrow("broker is missing");
+  ).toThrow("not configured");
   Object.defineProperty(process, "arch", { configurable: true, value: "arm64" });
   expect(() => f.factory("selected-provider", [], f.options, f.location, true)).toThrow(
-    "unavailable or incompatible",
+    "not configured",
   );
-  expect(native).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
-});
-
-it("uses only the unpacked packaged broker path", () => {
-  const f = fixture();
-  const directory = join(f.root, "app.asar", "dist", "main");
-  const unpacked = join(f.root, "app.asar.unpacked", "dist", "main");
-  mkdirSync(unpacked, { recursive: true });
-  writeFileSync(join(unpacked, "ptyBroker.cjs"), "// Admission fixture only.");
-  createSupervisorPtyFactory({
-    resourcesDirectory: f.resourcesDirectory,
-    bundleDirectory: directory,
-  })("selected-provider", [], f.options, f.location, true);
-  expect(native).toHaveBeenCalledWith("selected-provider", [], f.options, {
-    helperPath: f.helperPath,
-    brokerPath: join(unpacked, "ptyBroker.cjs"),
-  });
 });
 
 const wslLocation = {

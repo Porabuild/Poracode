@@ -1,4 +1,4 @@
-import type { IPty } from "node-pty";
+import type { IPty } from "../../pty/managedPty";
 import type { ProjectLocation, RuntimeEvent } from "@/shared/contracts";
 import type { SessionRuntime } from "../sessionTypes";
 import { isCompletedWithoutTurn, type StructuredTurnResult } from "../../agents/base";

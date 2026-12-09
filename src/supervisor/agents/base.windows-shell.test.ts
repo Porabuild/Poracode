@@ -172,7 +172,7 @@ describe.skipIf(process.platform !== "win32")("buildWindowsCommand", () => {
 
 describe.skipIf(process.platform !== "win32")("buildWindowsCmdCommand", () => {
   it("preserves the prompt as a single trailing arg for the cmd.exe path", () => {
-    // node-pty/Windows applies CommandLineToArgvW reverse quoting per arg, so
+    // the PTY bridge/Windows applies CommandLineToArgvW reverse quoting per arg, so
     // each arg here is what cmd.exe sees (one quoted token). `%var%` in the
     // prompt would still be expanded by cmd.exe; PowerShell paths above avoid
     // that, and cmd.exe is only reached when no PS is installed.

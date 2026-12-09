@@ -126,7 +126,7 @@ export class AcpTerminalManager {
 
     // ACP exposes output/wait/kill/release, with no terminal-input operation.
     // Pipes preserve that contract without spending a host PTY per command.
-    // In particular, node-pty 1.1.0 leaks an extra PTY master on macOS spawn,
+    // In particular, a PTY per command risks leaking PTY masters on macOS,
     // eventually exhausting the machine's PTY pool even after commands exit.
     // Interactive terminal presentation remains owned by the PTY runtime.
     const ownedProcessGroup = process.platform !== "win32";

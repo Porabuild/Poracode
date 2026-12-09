@@ -187,7 +187,7 @@ describe.skipIf(process.platform === "win32")("sentinel proof at the launch funn
   });
 
   describe("thread PTY funnel (SpawnPipeline.spawnThread)", () => {
-    it("refuses the launch before node-pty creates a process", () => {
+    it("refuses the launch before the PTY bridge creates a process", () => {
       mockSessionEnv();
       const { pipeline, attach } = stubPipeline();
       expect(() =>

@@ -25,7 +25,7 @@ export function describeSpawnFailure(
     const binaryDiagnosis = diagnoseShellBinary(cmd.command);
     if (binaryDiagnosis) return binaryDiagnosis;
   } else {
-    // node-pty surfaces a bare "posix_spawnp failed." for PATH-lookup misses.
+    // The PTY spawn surfaces a bare "posix_spawnp failed." for PATH-lookup misses.
     // Do the lookup ourselves against the env actually handed to the child so
     // the user sees whether the binary was missing vs found-but-unspawnable.
     const lookup = diagnoseRelativeBinary(cmd.command, env);

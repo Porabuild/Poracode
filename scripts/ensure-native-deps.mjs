@@ -75,18 +75,6 @@ function ensureElectronBinary() {
   );
 }
 
-function ensureNodePty() {
-  try {
-    require("node-pty");
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `[poracode] node-pty is unavailable: ${message}. Run 'bun install' with the repository's trusted native dependencies enabled.`,
-      { cause: error },
-    );
-  }
-}
-
 function ensureBetterSqlite3() {
   try {
     const Database = require("better-sqlite3");
@@ -107,7 +95,6 @@ function hashFile(path) {
 function electronNativeFingerprint() {
   const electronVersion = require("electron/package.json").version;
   const betterSqlite3Version = require("better-sqlite3/package.json").version;
-  const nodePtyVersion = require("node-pty/package.json").version;
   const platform =
     process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime
       ? "linuxmusl"
@@ -120,7 +107,6 @@ function electronNativeFingerprint() {
   return {
     electronVersion,
     betterSqlite3Version,
-    nodePtyVersion,
     platform: process.platform,
     arch: process.arch,
     bindingHash: existsSync(bindingPath) ? hashFile(bindingPath) : null,
@@ -137,7 +123,7 @@ function validateElectronNativeDependencies() {
     electronPath,
     [
       "-e",
-      "const Database=require('better-sqlite3');const db=new Database(':memory:');db.close();require('node-pty');",
+      "const Database=require('better-sqlite3');const db=new Database(':memory:');db.close();",
     ],
     {
       encoding: "utf8",
@@ -175,7 +161,6 @@ function ensureElectronNativeDependencies() {
 
 try {
   ensureElectronBinary();
-  ensureNodePty();
   ensureBetterSqlite3();
   if (process.argv.includes("--electron-native")) {
     ensureElectronNativeDependencies();

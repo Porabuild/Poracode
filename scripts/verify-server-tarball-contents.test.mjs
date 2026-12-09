@@ -38,8 +38,8 @@ void test("tarball verification follows host and cross-target overlay manifest p
   try {
     await Promise.all([
       mkdir(join(stage, "renderer"), { recursive: true }),
-      mkdir(join(overlay, "node-pty", "darwin-arm64"), { recursive: true }),
-      mkdir(join(overlay, "node-pty", "darwin-x64"), { recursive: true }),
+      mkdir(join(stage, "resources", "execd", "darwin-arm64"), { recursive: true }),
+      mkdir(join(stage, "resources", "execd", "darwin-x64"), { recursive: true }),
       mkdir(join(overlay, "better-sqlite3"), { recursive: true }),
     ]);
     await Promise.all([
@@ -47,21 +47,9 @@ void test("tarball verification follows host and cross-target overlay manifest p
       writeFile(join(stage, "renderer", "index.html"), "ok"),
       writeFile(join(overlay, "better_sqlite3.node"), "host"),
       writeFile(join(overlay, "better-sqlite3", "darwin-x64.node"), "cross"),
-      writeFile(join(overlay, "node-pty", "darwin-arm64", "pty.node"), "host"),
-      writeFile(join(overlay, "node-pty", "darwin-x64", "pty.node"), "cross"),
-      writeFile(
-        join(overlay, "node-pty", "overlay.json"),
-        JSON.stringify({
-          formatVersion: 2,
-          targets: ["darwin-arm64", "darwin-x64"].map((dir) => ({
-            platform: "darwin",
-            arch: dir.endsWith("arm64") ? "arm64" : "x64",
-            dir,
-            overlayTarget: `node_modules/node-pty/prebuilds/${dir}`,
-            stagedSha256: { "pty.node": "test" },
-          })),
-        }),
-      ),
+      writeFile(join(stage, "resources", "execd", "manifest.json"), "{}"),
+      writeFile(join(stage, "resources", "execd", "darwin-arm64", "execd-v1"), "host"),
+      writeFile(join(stage, "resources", "execd", "darwin-x64", "execd-v1"), "cross"),
       writeFile(
         join(overlay, "better-sqlite3", "overlay.json"),
         JSON.stringify({
@@ -102,27 +90,7 @@ void test("tarball verification follows host and cross-target overlay manifest p
 void test("required members include nested Windows overlay names as /-separated paths", async () => {
   const overlay = await mkdtemp(join(tmpdir(), "poracode-tarball-win-members-"));
   try {
-    await mkdir(join(overlay, "node-pty"), { recursive: true });
     await mkdir(join(overlay, "better-sqlite3"), { recursive: true });
-    await writeFile(
-      join(overlay, "node-pty", "overlay.json"),
-      JSON.stringify({
-        formatVersion: 2,
-        targets: [
-          {
-            platform: "win32",
-            arch: "x64",
-            dir: "win32-x64",
-            overlayTarget: "node_modules/node-pty/prebuilds/win32-x64",
-            stagedSha256: {
-              "conpty.node": "a",
-              "conpty/conpty.dll": "b",
-              "conpty/OpenConsole.exe": "c",
-            },
-          },
-        ],
-      }),
-    );
     await writeFile(
       join(overlay, "better-sqlite3", "overlay.json"),
       JSON.stringify({
@@ -132,9 +100,6 @@ void test("required members include nested Windows overlay names as /-separated 
     );
     const required = requiredServerTarballMembers(overlay, ["win32-x64"]);
     for (const member of [
-      "native-overlay/node-pty/win32-x64/conpty.node",
-      "native-overlay/node-pty/win32-x64/conpty/conpty.dll",
-      "native-overlay/node-pty/win32-x64/conpty/OpenConsole.exe",
       "native-overlay/better-sqlite3/win32-x64.node",
       "resources/service-launcher/manifest.json",
       "resources/service-launcher/win32-x64/service-launcher-v1.exe",

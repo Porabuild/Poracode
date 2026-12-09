@@ -297,7 +297,7 @@ function pushShell(
 /**
  * Detect every supported Windows shell in automatic preference order. PATH
  * resolution is tried first; Store/MSIX aliases and installer layouts are
- * then resolved to a real pwsh.exe so node-pty can spawn it.
+ * then resolved to a real pwsh.exe so the PTY bridge can spawn it.
  */
 export async function detectWindowsShells(
   resolveExecutable: (name: string) => string | undefined | Promise<string | undefined>,

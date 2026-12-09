@@ -7,7 +7,7 @@
 
 use crate::config::{FilterConfig, UpstreamTransportConfig};
 use crate::framing::{
-    Framing, HttpPeer, LATEST_PROTOCOL_VERSION, ManagedChild, SUPPORTED_PROTOCOL_VERSIONS,
+    Framing, HttpPeer, LATEST_PROTOCOL_VERSION, ManagedChild, SUPPORTED_PROTOCOL_VERSIONS, SsePeer,
     mcp_filtered_stdio_environment, read_framed_stream, write_framed_message,
 };
 use crate::messages::{IdKey, id_key, is_mcp_tool_visible_to_model};
@@ -33,6 +33,7 @@ enum UpstreamBackend {
         pending: Mutex<HashMap<u64, PendingSlot>>,
     },
     Http(Arc<HttpPeer>),
+    Sse(Arc<SsePeer>),
     /// Isolation-only state: the upstream never started or already ended.
     Unavailable,
 }
@@ -167,6 +168,9 @@ impl FilterProxyCtx {
             UpstreamBackend::Http(http) => {
                 http.close();
             }
+            UpstreamBackend::Sse(sse) => {
+                sse.close();
+            }
             UpstreamBackend::Unavailable => {}
         }
     }
@@ -262,6 +266,37 @@ impl FilterProxyCtx {
         cv.notify_all();
     }
 
+    /// Server-initiated SSE frames (responses are routed to pending callers
+    /// inside `SsePeer`, so only requests/notifications arrive here). Mirrors
+    /// the method branch of `handle_upstream_stdio_frame`.
+    fn handle_upstream_sse_frame(&self, message: Value) {
+        let has_method = message
+            .as_object()
+            .is_some_and(|obj| obj.contains_key("method"));
+        if !has_method {
+            return;
+        }
+        let method = message.get("method").and_then(Value::as_str);
+        if method == Some("notifications/tools/list_changed") {
+            self.invalidate_tool_cache();
+            return;
+        }
+        if let Some(req_id) = message.get("id").cloned()
+            && let UpstreamBackend::Sse(sse) = &self.backend
+        {
+            let reply = if method == Some("ping") {
+                json!({ "jsonrpc": "2.0", "id": req_id, "result": {} })
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": -32601, "message": "Method not found" }
+                })
+            };
+            let _ = sse.send_message(&reply, self.timeout);
+        }
+    }
+
     fn send_upstream_notification(
         &self,
         method: &str,
@@ -281,6 +316,17 @@ impl FilterProxyCtx {
             }
             UpstreamBackend::Http(http) => {
                 let replies = http.post_json(&notif, self.timeout)?;
+                for reply in replies {
+                    if reply.get("method").and_then(Value::as_str)
+                        == Some("notifications/tools/list_changed")
+                    {
+                        self.invalidate_tool_cache();
+                    }
+                }
+                Ok(())
+            }
+            UpstreamBackend::Sse(sse) => {
+                let replies = sse.send_message(&notif, self.timeout)?;
                 for reply in replies {
                     if reply.get("method").and_then(Value::as_str)
                         == Some("notifications/tools/list_changed")
@@ -393,6 +439,30 @@ impl FilterProxyCtx {
                     Err(json!({ "code": -32000, "message": "Missing MCP HTTP response" }))
                 })
             }
+            UpstreamBackend::Sse(sse) => {
+                let replies = sse
+                    .post_json(&req, timeout)
+                    .map_err(|e| json!({ "code": -32000, "message": e }))?;
+                let mut matched: Option<Result<Value, Value>> = None;
+                for reply in replies {
+                    if reply.get("method").and_then(Value::as_str)
+                        == Some("notifications/tools/list_changed")
+                    {
+                        self.invalidate_tool_cache();
+                        continue;
+                    }
+                    if reply.get("id").and_then(Value::as_u64) == Some(req_id) {
+                        if let Some(err) = reply.get("error") {
+                            matched = Some(Err(err.clone()));
+                        } else {
+                            matched = Some(Ok(reply.get("result").cloned().unwrap_or(Value::Null)));
+                        }
+                    }
+                }
+                matched.unwrap_or_else(|| {
+                    Err(json!({ "code": -32000, "message": "Missing MCP SSE response" }))
+                })
+            }
             UpstreamBackend::Unavailable => {
                 Err(json!({ "code": -32000, "message": "MCP upstream is unavailable" }))
             }
@@ -428,8 +498,10 @@ impl FilterProxyCtx {
             .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
             .ok_or_else(|| "Unsupported MCP protocolVersion from upstream".to_string())?;
 
-        if let UpstreamBackend::Http(http) = &self.backend {
-            http.set_protocol_version(pv.to_string());
+        match &self.backend {
+            UpstreamBackend::Http(http) => http.set_protocol_version(pv.to_string()),
+            UpstreamBackend::Sse(sse) => sse.set_protocol_version(pv.to_string()),
+            UpstreamBackend::Stdio { .. } | UpstreamBackend::Unavailable => {}
         }
 
         let has_tools = init_res
@@ -855,6 +927,7 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         UpstreamTransportConfig::Http(http) => {
             (UpstreamBackend::Http(Arc::new(HttpPeer::new(http))), None)
         }
+        UpstreamTransportConfig::Sse(sse) => (UpstreamBackend::Sse(SsePeer::new(sse)), None),
     };
 
     let ctx = Arc::new(FilterProxyCtx {
@@ -883,6 +956,13 @@ pub fn run_filter_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         stdin_eof: AtomicBool::new(false),
         upstream_unavailable: AtomicBool::new(false),
     });
+
+    if let UpstreamBackend::Sse(sse) = &ctx.backend {
+        let sink_ctx = Arc::clone(&ctx);
+        sse.set_sink(Arc::new(move |message| {
+            sink_ctx.handle_upstream_sse_frame(message);
+        }));
+    }
 
     #[cfg(unix)]
     {

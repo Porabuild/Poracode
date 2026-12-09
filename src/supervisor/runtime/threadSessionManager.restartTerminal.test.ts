@@ -34,7 +34,7 @@ const harness = vi.hoisted(() => {
   return { spawn, proofEnabled: true };
 });
 
-vi.mock("node-pty", () => ({ spawn: harness.spawn }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: harness.spawn }));
 vi.mock("../agents/appControlsMcp/deviceProof", () => ({
   withDeviceProof: (identity: { threadId?: string } | undefined) =>
     harness.proofEnabled && identity?.threadId

@@ -2,11 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  overlayTargets,
-  readBetterSqlite3Overlay,
-  readNodePtyOverlay,
-} from "./server-native-overlay.mjs";
+import { readBetterSqlite3Overlay } from "./server-native-overlay.mjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 
 function memberPath(path) {
@@ -21,7 +17,6 @@ function memberPath(path) {
 }
 
 export function requiredServerTarballMembers(overlayRoot, targets) {
-  const nodePty = overlayTargets(readNodePtyOverlay(overlayRoot));
   const sqlite = readBetterSqlite3Overlay(overlayRoot);
   if (!sqlite || !Array.isArray(sqlite.targets)) {
     throw new Error("better-sqlite3 overlay.json carries no staged targets.");
@@ -30,7 +25,6 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
   const required = new Set([
     "npm-shrinkwrap.json",
     "renderer/index.html",
-    "native-overlay/node-pty/overlay.json",
     "native-overlay/better-sqlite3/overlay.json",
   ]);
   for (const target of targets) {
@@ -39,14 +33,9 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       required.add(`resources/service-launcher/${target}/service-launcher-v1.exe`);
       required.add("resources/pty-job-owner/manifest.json");
       required.add(`resources/pty-job-owner/${target}/pty-job-owner-v1.exe`);
-      required.add("resources/execd/manifest.json");
-      required.add(`resources/execd/${target}/execd-v1.exe`);
     }
-    const pty = nodePty.find((candidate) => candidate.dir === target);
-    if (!pty) throw new Error(`node-pty overlay does not advertise ${target}`);
-    for (const name of Object.keys(pty.stagedSha256)) {
-      required.add(`native-overlay/node-pty/${memberPath(pty.dir)}/${memberPath(name)}`);
-    }
+    required.add("resources/execd/manifest.json");
+    required.add(`resources/execd/${target}/execd-v1${target.startsWith("win32-") ? ".exe" : ""}`);
 
     const binding = sqlite.targets.find((candidate) => candidate.dir === target);
     if (!binding) throw new Error(`better-sqlite3 overlay does not advertise ${target}`);

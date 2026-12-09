@@ -20,8 +20,8 @@ vi.mock("../agents/base", async (importActual) => {
 import { ThreadSessionManager } from "./threadSessionManager";
 import { STRUCTURED_INTERRUPT_FORCE_STOP_MS } from "./threadSession/userInterrupt";
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => unknown>(() => ({
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => unknown>(() => ({
     pid: 123,
     kill: vi.fn<() => void>(),
     onData: vi.fn<() => void>(),

@@ -20,6 +20,12 @@ allow = [
   "BSD-3-Clause",
   "Zlib",
   "Unicode-3.0",
+  # rustls / ring / webpki-roots (ureq `rustls` + `platform-verifier`):
+  "ISC",
+  "CDLA-Permissive-2.0",
+  "BSL-1.0",
+  "OpenSSL",
+  "MPL-2.0",
 ]
 
 [advisories]

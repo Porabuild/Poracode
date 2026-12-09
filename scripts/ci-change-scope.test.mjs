@@ -561,7 +561,6 @@ void test("Bun preserves the workspace install policy and bootstraps the pinned 
     "electron",
     "electron-winstaller",
     "esbuild",
-    "node-pty",
     "sharp",
   ]);
   const require = createRequire(import.meta.url);

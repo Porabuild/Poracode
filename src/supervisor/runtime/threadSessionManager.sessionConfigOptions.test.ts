@@ -28,8 +28,8 @@ vi.mock("../agents/base", async (importActual) => {
   };
 });
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => never>(() => {
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => never>(() => {
     throw new Error("no PTY expected in snapshot tests");
   }),
 }));

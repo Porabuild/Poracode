@@ -196,7 +196,7 @@ function posixWellKnownBinaryDirs(binary: string): string[] {
 
 /**
  * True when `path` is a regular file with at least one execute bit set — i.e.
- * something node-pty / spawn can actually launch. Returns false (rather than
+ * something the PTY bridge / spawn can actually launch. Returns false (rather than
  * throwing) when the path is missing, so callers can probe candidates directly.
  */
 export function isExecutableRegularFile(path: string): boolean {

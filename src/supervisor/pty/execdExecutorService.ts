@@ -3,7 +3,6 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
-import type { IWindowsPtyForkOptions } from "node-pty";
 import {
   EXECD_FRAME_MAX_BYTES,
   EXECD_SERVICE_PROTOCOL_VERSION,
@@ -15,13 +14,26 @@ import {
   type ExecdServiceReply,
   type ExecdServiceRequest,
 } from "@/shared/contracts/execd";
-import { ptyBootstrapEnvironment } from "./windowsPtyJob";
+/** Bootstrap-only environment for the executor child (no provider secrets). */
+function ptyBootstrapEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      typeof value === "string" &&
+      /^(?:path|systemroot|windir|comspec|pathext|temp|tmp|processor_architecture|number_of_processors|programfiles(?:\(x86\))?|programw6432|commonprogramfiles|os|userprofile|home|appdata|localappdata)$/iu.test(
+        key,
+      )
+    )
+      env[key] = value;
+  }
+  return env;
+}
 import { ExecdWindowsPty } from "./execdWindowsPty";
 import {
   ExecdFinalRecordCollector,
   type FinalRecordCollectorInput,
 } from "./execdFinalRecordCollector";
-import type { ControlledPtyExecution } from "./managedPty";
+import type { ControlledPtyExecution, IWindowsPtyForkOptions } from "./managedPty";
 
 type Ready = Extract<ExecdServiceReply, { type: "service-ready" }>;
 type Challenge = Extract<ExecdServiceReply, { type: "server-challenge" }>;
@@ -277,7 +289,8 @@ export class ExecdExecutorService {
       type: "service-ready",
       executorVersion: challenge.executorVersion,
       protocolVersion: challenge.protocolVersion,
-      platform: "win32",
+      platform:
+        process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux",
       arch: process.arch === "arm64" ? "arm64" : "x64",
       executorInstanceId: challenge.executorInstanceId,
       executorStoreId: challenge.executorStoreId,

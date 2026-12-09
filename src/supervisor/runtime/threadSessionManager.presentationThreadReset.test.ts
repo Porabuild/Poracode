@@ -16,7 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 const ptySpawnMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 
-vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: ptySpawnMock }));
 
 vi.mock("../agents/binaryResolver", async (importActual) => {
   const actual = await importActual<typeof import("../agents/binaryResolver")>();

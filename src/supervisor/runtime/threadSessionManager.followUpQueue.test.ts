@@ -3,7 +3,7 @@ import type { StructuredSessionHandle } from "../agents/base";
 import type { SessionRuntime } from "./sessionTypes";
 import { createFollowUpQueueHarness as createHarness } from "./threadSessionManager.followUpQueueTestHarness";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 it("keeps a newer steer config when a queued provider turn resolves late", async () => {
   const { manager, session, startTurn, steerTurn, finish, completion } = createHarness();

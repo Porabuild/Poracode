@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -47,7 +47,29 @@ const servers: McpServer[] = [
 describe("Muse launch MCP translation", () => {
   it("preserves cwd-only stdio servers through preparation in both presentations", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-muse-mcp-"));
-    writeFileSync(join(root, "mcp-stdio.mjs"), "");
+    const targetId =
+      process.platform === "darwin"
+        ? "darwin-universal"
+        : process.platform === "win32"
+          ? `win32-${process.arch}`
+          : `linux-${process.arch}`;
+    const relayDir = join(root, "mcp-relay", targetId);
+    mkdirSync(relayDir, { recursive: true });
+    writeFileSync(
+      join(
+        relayDir,
+        process.platform === "win32" ? "poracode-mcp-relay.exe" : "poracode-mcp-relay",
+      ),
+      "",
+    );
+    writeFileSync(
+      join(root, "mcp-relay", "manifest.json"),
+      JSON.stringify({
+        helper: "poracode-mcp-relay",
+        helperVersion: "0.3.0",
+        relayConfigVersion: 1,
+      }),
+    );
     vi.stubEnv("PORACODE_WSL_HELPERS_DIR", root);
     try {
       const prepared = await prepareMcpToolFilters(

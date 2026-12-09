@@ -48,7 +48,7 @@ describe("isUserInterruptKeystroke", () => {
 
 /**
  * End-to-end simulation of the fallback: we don't spin up a full
- * `ThreadSessionManager` (it pulls node-pty + settings I/O); instead we
+ * `ThreadSessionManager` (it pulls the PTY bridge + settings I/O); instead we
  * wire a real `ThreadOutputPipeline` with a stubbed emit and reproduce the
  * exact arm/expire shape that `maybeArmUserInterruptRecovery` implements.
  */

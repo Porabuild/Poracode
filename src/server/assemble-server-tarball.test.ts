@@ -73,33 +73,9 @@ function writeOverlay(
   options: {
     targets: string[];
     withSqlite: boolean;
-    nodePtyVersion?: string;
     betterSqlite3Version?: string;
   },
 ) {
-  const binding = Buffer.from("arm64-binding");
-  const targets = options.targets.map((dir) => ({
-    platform: dir.split("-")[0],
-    arch: dir.split("-")[1],
-    dir,
-    overlayTarget: `node_modules/node-pty/prebuilds/${dir}`,
-    stagedSha256: { "pty.node": sha(binding) },
-  }));
-  mkdirSync(join(overlaySource, "node-pty"), { recursive: true });
-  for (const target of options.targets) {
-    const stagedDir = join(overlaySource, "node-pty", target);
-    mkdirSync(stagedDir, { recursive: true });
-    writeFileSync(join(stagedDir, "pty.node"), binding);
-  }
-  writeFileSync(
-    join(overlaySource, "node-pty", "overlay.json"),
-    `${JSON.stringify({
-      formatVersion: 2,
-      package: "node-pty",
-      version: options.nodePtyVersion ?? "1.1.0",
-      targets,
-    })}\n`,
-  );
   if (options.withSqlite) {
     const sqliteTargets = options.targets.map((dir) => ({
       platform: dir.split("-")[0],
@@ -462,7 +438,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
 
     const bundleBytes = Buffer.from("module.exports = {};\n");
     writeFileSync(join(mainBundleDir, "server.cjs"), bundleBytes);
-    writeServerManifest(mainBundleDir, ["node-pty"]);
+    writeServerManifest(mainBundleDir, ["better-sqlite3"]);
     writeOverlay(overlaySource, { targets: ["linux-x64", "linux-arm64"], withSqlite: true });
 
     const result = assembleServerTarball({
@@ -480,7 +456,10 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "resources/pty-job-owner"))).toBe(false);
 
     const shippedOverlay = JSON.parse(
-      readFileSync(join(result.stageDir, "native-overlay", "node-pty", "overlay.json"), "utf8"),
+      readFileSync(
+        join(result.stageDir, "native-overlay", "better-sqlite3", "overlay.json"),
+        "utf8",
+      ),
     );
     expect(shippedOverlay.targets.map((target: { dir: string }) => target.dir)).toEqual([
       "linux-x64",
@@ -502,7 +481,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "npm-shrinkwrap.json"))).toBe(true);
     expect(existsSync(join(result.stageDir, "package-lock.json"))).toBe(false);
     const shippedPackage = JSON.parse(readFileSync(join(result.stageDir, "package.json"), "utf8"));
-    expect(shippedPackage.dependencies["node-pty"]).toBe(installedVersion("node-pty"));
+    expect(shippedPackage.dependencies["better-sqlite3"]).toBe(installedVersion("better-sqlite3"));
     for (const script of [
       "server-native-overlay.mjs",
       "server-release-install.mjs",
@@ -554,7 +533,6 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(metadata.sourceRevision).toBe("test-revision");
     expect(metadata.webClient).toMatchObject({ present: true, buildVersion: "web-build-1" });
     expect(metadata.runtime.overlayTargets).toEqual({
-      nodePty: ["linux-x64", "linux-arm64"],
       betterSqlite3: ["linux-x64", "linux-arm64"],
     });
     for (const shippedPath of [
@@ -625,7 +603,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     ).toThrow(/not Windows-portable[\s\S]*resources\/skills\/aux\.md/u);
   });
 
-  it("requires every advertised target in both native modules", () => {
+  it("requires every advertised target in the native module", () => {
     const overlaySource = tempDir("poracode-tarball-coverage-");
     writeOverlay(overlaySource, { targets: ["linux-x64"], withSqlite: true });
     expect(() => assertTargetCoverage(overlaySource, ["linux-x64", "linux-arm64"])).toThrow(
@@ -687,7 +665,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     expect(existsSync(join(result.stageDir, "native-overlay", "build"))).toBe(false);
 
     // A link inside the layout the installers consume is a hard failure.
-    symlinkSync("pty.node", join(overlaySource, "node-pty", target, "pty-link.node"));
+    symlinkSync(`${target}.node`, join(overlaySource, "better-sqlite3", `${target}-link.node`));
     expect(() =>
       assembleServerTarball({
         outDir: tempDir("poracode-tarball-links-out-"),
@@ -713,7 +691,6 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     writeOverlay(overlaySource, {
       targets: [target],
       withSqlite: true,
-      nodePtyVersion: installedVersion("node-pty"),
       betterSqlite3Version: installedVersion("better-sqlite3"),
     });
     declareExecdForWindowsHost(mainBundleDir, resourceRoot);
@@ -773,9 +750,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     ).toBe(true);
     expect(existsSync(join(prefix, "current", "scripts", "install-server-prefix.mjs"))).toBe(true);
     expect(
-      existsSync(
-        join(prefix, "current", "node_modules", "node-pty", "prebuilds", target, "pty.node"),
-      ),
+      existsSync(join(prefix, "current", "native-overlay", "better-sqlite3", "overlay.json")),
     ).toBe(true);
   });
 
@@ -790,7 +765,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
         version: "1.8.1",
         targets: ["linux-x64"],
         tarball: { name: "x.tar.gz", sha256: "a".repeat(64), bytes: 1 },
-        runtime: { nodePty: "1.1.0", betterSqlite3: "13.0.3" },
+        runtime: { betterSqlite3: "13.0.3" },
       })}\n`,
     );
     expect(() => readServerArtifactMetadata(path)).toThrow(/unsupported formatVersion/u);

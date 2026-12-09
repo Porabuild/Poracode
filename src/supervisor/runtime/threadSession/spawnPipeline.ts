@@ -4,7 +4,7 @@ import {
 } from "@/shared/providerRuntimeSelection";
 import { CROSSAGENT_MCP_TIMEOUT_MS } from "@/supervisor/crossagentMcp/waitTiming";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node-pty";
+import { spawnExecdPty } from "../../pty/execdPtySpawn";
 import {
   managedPtyCustody,
   type ControlledPtyExecution,
@@ -88,7 +88,6 @@ import {
   StructuredSessionUnavailableError,
 } from "../../agents/base";
 import { captureSupervisorException } from "../../diagnostics/sentry";
-import { ensureNodePtySpawnHelperExecutable } from "../../nodePty";
 import {
   acquireOrHandoff,
   type HostResourceAdmission,
@@ -2203,7 +2202,6 @@ export class SpawnPipeline {
       // CLI — their sandboxed HOME/mock keychain do not extend to spawned
       // processes. See `agentLaunchGuard`.
       assertAgentLaunchAllowed("thread-pty");
-      ensureNodePtySpawnHelperExecutable();
       const ptyEnv = {
         ...sanitizedProcessEnv,
         ...(command.env ?? {}),
@@ -2212,7 +2210,7 @@ export class SpawnPipeline {
       };
       try {
         const createPty: TerminalPtyFactory =
-          ctx.options.createPty ?? ((file, args, options) => spawn(file, args, options));
+          ctx.options.createPty ?? ((file, args, options) => spawnExecdPty(file, args, options));
         const controlled = ctx.isExecutionControlled(input.threadId);
         const execution = controlled ? ctx.getControlledPtyExecution(input.threadId) : undefined;
         if (controlled) ctx.markExecutorStartAttempted(input.threadId);

@@ -9,8 +9,8 @@
 
 use crate::config::{FilterConfig, UpstreamTransportConfig};
 use crate::framing::{
-    Framing, HttpPeer, ManagedChild, SUPPORTED_PROTOCOL_VERSIONS, mcp_owned_stdio_environment,
-    read_framed_stream, write_framed_message,
+    Framing, HttpPeer, ManagedChild, SUPPORTED_PROTOCOL_VERSIONS, SsePeer,
+    mcp_owned_stdio_environment, read_framed_stream, write_framed_message,
 };
 use crate::messages::{IdKey, id_key};
 use crate::schema::{limit_tool_schema_depth, omit_invalid_schema_patterns};
@@ -25,6 +25,7 @@ use std::time::Duration;
 enum UpstreamHandle {
     Stdio(Arc<ManagedChild>),
     Http(Arc<HttpPeer>),
+    Sse(Arc<SsePeer>),
 }
 
 impl UpstreamHandle {
@@ -32,6 +33,7 @@ impl UpstreamHandle {
         match self {
             Self::Stdio(child) => child.close(),
             Self::Http(http) => http.close(),
+            Self::Sse(sse) => sse.close(),
         }
     }
 }
@@ -140,8 +142,10 @@ impl SchemaProxyCtx {
                     self.shutdown();
                     return;
                 };
-                if let UpstreamHandle::Http(http) = &self.upstream {
-                    http.set_protocol_version(pv.to_string());
+                match &self.upstream {
+                    UpstreamHandle::Http(http) => http.set_protocol_version(pv.to_string()),
+                    UpstreamHandle::Sse(sse) => sse.set_protocol_version(pv.to_string()),
+                    UpstreamHandle::Stdio(_) => {}
                 }
             }
 
@@ -302,6 +306,22 @@ impl SchemaProxyCtx {
                     }
                 });
             }
+            UpstreamHandle::Sse(sse) => {
+                let ctx = Arc::clone(self);
+                let sse = Arc::clone(sse);
+                self.track_worker(move || match sse.post_json(&message, ctx.timeout) {
+                    Ok(replies) => {
+                        ctx.finish_initialized(true);
+                        for reply in replies {
+                            ctx.handle_upstream_message(reply);
+                        }
+                    }
+                    Err(_) => {
+                        ctx.finish_initialized(false);
+                        ctx.shutdown();
+                    }
+                });
+            }
         }
     }
 
@@ -344,6 +364,20 @@ impl SchemaProxyCtx {
                 let ctx = Arc::clone(self);
                 let http = Arc::clone(http);
                 self.track_worker(move || match http.post_json(&message, ctx.timeout) {
+                    Ok(replies) => {
+                        for reply in replies {
+                            ctx.handle_upstream_message(reply);
+                        }
+                    }
+                    Err(_) => {
+                        ctx.shutdown();
+                    }
+                });
+            }
+            UpstreamHandle::Sse(sse) => {
+                let ctx = Arc::clone(self);
+                let sse = Arc::clone(sse);
+                self.track_worker(move || match sse.post_json(&message, ctx.timeout) {
                     Ok(replies) => {
                         for reply in replies {
                             ctx.handle_upstream_message(reply);
@@ -415,6 +449,7 @@ pub fn run_schema_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         UpstreamTransportConfig::Http(http) => {
             (UpstreamHandle::Http(Arc::new(HttpPeer::new(http))), None)
         }
+        UpstreamTransportConfig::Sse(sse) => (UpstreamHandle::Sse(SsePeer::new(sse)), None),
     };
 
     let ctx = Arc::new(SchemaProxyCtx {
@@ -436,6 +471,15 @@ pub fn run_schema_proxy(config: FilterConfig, #[cfg(unix)] signal_set: libc::sig
         idle_cv: Condvar::new(),
         stdin_eof: AtomicBool::new(false),
     });
+
+    // Server-initiated SSE messages (notifications and reverse requests) enter
+    // through the same handler as POST replies.
+    if let UpstreamHandle::Sse(sse) = &ctx.upstream {
+        let sink_ctx = Arc::clone(&ctx);
+        sse.set_sink(Arc::new(move |message| {
+            sink_ctx.handle_upstream_message(message);
+        }));
+    }
 
     #[cfg(unix)]
     {

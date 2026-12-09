@@ -34,11 +34,11 @@ export const spec = {
   cargoProfile: () => "release",
   resourcesRoot: () => join(repoRoot, "resources", "wsl-helpers", "mcp-relay"),
   missingToolMessage: () =>
-    "Rust cargo/rustup is unavailable; MCP HTTP endpoints will use the JavaScript relay",
+    "Rust cargo/rustup is unavailable; MCP launch helpers will fail closed (poracode-mcp-relay is required)",
   allowMissing: () => /^(1|true|yes)$/i.test(process.env.PORACODE_ALLOW_MISSING_MCP_RELAY ?? ""),
   expectedVersion: () => expectedConfigVersion,
   // A host with no target for --host-only (e.g. linux-riscv64) warns and
-  // exits 0 so endpoints keep using the JavaScript relay.
+  // exits 0; launching MCP helpers there then fails closed at runtime.
   unsupportedHostArch: "warn",
   validateHello(parsed, path, expectedVersion) {
     if (

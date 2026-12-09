@@ -31,10 +31,11 @@ import type {
 } from "@/shared/contracts/liveVoice";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { spawn, type IPty } from "node-pty";
+import { spawnExecdPty } from "../pty/execdPtySpawn";
 import {
   managedPtyCustody,
   type ControlledPtyExecution,
+  type IPty,
   type TerminalPtyFactory,
 } from "../pty/managedPty";
 import type { ExecdRecoverySession } from "@/shared/execdControl";
@@ -96,7 +97,6 @@ import {
   type StartTurnOptions,
   type StructuredTurnResult,
 } from "../agents/base";
-import { ensureNodePtySpawnHelperExecutable } from "../nodePty";
 import { BufferedLogWriter } from "./bufferedLogWriter";
 import { countOtherWorkingSessions, CrewLeadEditMonitor } from "./crewLeadEditMonitor";
 import {
@@ -2708,7 +2708,6 @@ export class ThreadSessionManager {
 
   async startShell(payload: StartShellPayload): Promise<void> {
     this.executionControl.assertUnowned(payload.shellId);
-    ensureNodePtySpawnHelperExecutable();
     this.recentlyRemovedThreadIds.delete(payload.shellId);
     // Id reuse must not append old retained bytes to a new generation.
     this.clearRetainedShellSnapshot(payload.shellId);
@@ -2759,7 +2758,7 @@ export class ThreadSessionManager {
     const terminalEnv = await resolveTerminalColorEnvAsync(payload.projectLocation);
     this.options.emit({ type: "thread-reset", threadId: payload.shellId });
 
-    // node-pty's C binding expects every env value to be a string. process.env
+    // The PTY bridge expects every env value to be a string. process.env
     // is typed `Record<string, string | undefined>` and spreading can carry
     // undefined holes that surface as opaque "posix_spawnp failed" errors.
     const shellEnv: Record<string, string> = {
@@ -2798,7 +2797,7 @@ export class ThreadSessionManager {
     let pty;
     try {
       const createPty: TerminalPtyFactory =
-        this.options.createPty ?? ((file, args, options) => spawn(file, args, options));
+        this.options.createPty ?? ((file, args, options) => spawnExecdPty(file, args, options));
       pty = createPty(
         shellCommand.command,
         shellCommand.args,

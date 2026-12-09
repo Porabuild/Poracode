@@ -122,7 +122,37 @@ fn missing_config_fails_closed() {
 }
 
 #[test]
-fn unsupported_config_versions_and_https_fail_closed() {
+fn https_relay_config_is_accepted_and_fails_as_transport_error() {
+    // https endpoints are served natively (rustls): an unreachable https
+    // endpoint yields a JSON-RPC internal error, not a config rejection.
+    let mut relay = RelayProcess::spawn(
+        Some(&common::relay_config_with(
+            "https://127.0.0.1:9/mcp",
+            "{}",
+            "1500",
+            "[]",
+        )),
+        &[],
+    );
+    relay.send(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+        })
+        .to_string(),
+    );
+    let line = relay.recv(Duration::from_secs(5)).expect("error reply");
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["error"]["code"], -32603);
+    relay.close_stdin();
+    relay.wait_exit(Duration::from_secs(3));
+}
+
+#[test]
+fn unsupported_config_versions_and_schemes_fail_closed() {
     for config in [
         // version 2
         {
@@ -131,11 +161,11 @@ fn unsupported_config_versions_and_https_fail_closed() {
                 r#"{"version":2,"url":"http://127.0.0.1:9/","headers":{},"timeoutMs":5000,"disabledTools":[]}"#,
             )
         },
-        // https is unsupported natively
+        // non-http(s) scheme
         {
             use base64::Engine;
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-                r#"{"version":1,"url":"https://example.test/mcp","headers":{},"timeoutMs":5000,"disabledTools":[]}"#,
+                r#"{"version":1,"url":"ftp://example.test/mcp","headers":{},"timeoutMs":5000,"disabledTools":[]}"#,
             )
         },
         // garbage

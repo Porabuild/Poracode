@@ -1,0 +1,30 @@
+[package]
+name = "poracode-hostdb-writer"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Poracode child-process state.sqlite migration engine and writer"
+
+[lib]
+name = "poracode_hostdb_writer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "poracode-hostdb-writer"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

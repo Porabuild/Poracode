@@ -42,7 +42,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   );
   return { ...actual, ...blocked, default: { ...actual, ...blocked } };
 });
-vi.mock("node-pty", () => ({ spawn: () => nativeDispatch("node-pty.spawn") }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: () => nativeDispatch("execdPty.spawn") }));
 vi.mock("../native/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../native/runtime")>()),
   resolveNativeNode: () => nativeDispatch("resolveNativeNode"),

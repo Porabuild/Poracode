@@ -1,9 +1,10 @@
 import { basename, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { IPty, IWindowsPtyForkOptions } from "node-pty";
 import {
   registerManagedPty,
   type ControlledPtyExecution,
+  type IPty,
+  type IWindowsPtyForkOptions,
   type ManagedPtyCustody,
 } from "../../pty/managedPty";
 import {

@@ -1,6 +1,5 @@
 import { spawn as spawnChild } from "node:child_process";
 import { tmpdir } from "node:os";
-import { spawn as spawnPty } from "node-pty";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
 import type { ProjectLocation } from "@/shared/contracts";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
@@ -9,10 +8,9 @@ import {
   prepareAgentLocationEnvironment,
   type CommandSpec,
 } from "./agents/base";
-import { ensureNodePtySpawnHelperExecutable } from "./nodePty";
 import { markOneShotOutput, stripOneShotBanner } from "./oneShotOutputMarker";
 import { processEnvRecord } from "./processEnv";
-import { disposeNodePtyAfterExit, terminateNodePty } from "./pty/nodePtyTeardown";
+import { spawnExecdPty } from "./pty/execdPtySpawn";
 
 export interface OneShotSpecOptions {
   /**
@@ -168,11 +166,9 @@ export function spawnAgentPty(
     // Mock-QA enforcement: see the child_process lane above.
     assertAgentLaunchAllowed("one-shot");
 
-    ensureNodePtySpawnHelperExecutable();
-
     let pty;
     try {
-      pty = spawnPty(spec.command, spec.args, {
+      pty = spawnExecdPty(spec.command, spec.args, {
         cols: 120,
         rows: 30,
         ...(spec.cwd ? { cwd: spec.cwd } : {}),
@@ -187,7 +183,11 @@ export function spawnAgentPty(
     let timedOut = false;
 
     const killPty = () => {
-      terminateNodePty(pty);
+      try {
+        pty.kill();
+      } catch {
+        // PTY may already be gone.
+      }
     };
     const onAbort = () => {
       killPty();
@@ -206,7 +206,6 @@ export function spawnAgentPty(
       signal?.removeEventListener("abort", onAbort);
       dataDisposable.dispose();
       exitDisposable.dispose();
-      disposeNodePtyAfterExit(pty);
 
       const text = stripOneShotBanner(stripAnsiPreservingLayout(output)).trim();
       if (signal?.aborted) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { ExecdServiceReply } from "@/shared/contracts/execd";
+import { EXECD_SERVICE_PROTOCOL_VERSION, type ExecdServiceReply } from "@/shared/contracts/execd";
 import type { ExecdExecutorService } from "./execdExecutorService";
 import { ExecdFinalRecordCollector } from "./execdFinalRecordCollector";
 
@@ -44,7 +44,7 @@ function harness(startByte: number, finalToByte: number, exitCode = 3) {
 
 function outputFrame(fromByte: number, bytes: Buffer): OutputFrame {
   return {
-    v: 4,
+    v: EXECD_SERVICE_PROTOCOL_VERSION,
     rootId,
     operationId,
     operationSeq: 4,

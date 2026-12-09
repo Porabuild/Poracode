@@ -36,7 +36,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-pub(super) struct Owned(pub(super) HANDLE);
+pub(crate) struct Owned(pub(crate) HANDLE);
 // Kernel handles can be moved to another thread; each Owned has one owner.
 unsafe impl Send for Owned {}
 impl Drop for Owned {
@@ -47,13 +47,13 @@ impl Drop for Owned {
     }
 }
 impl Owned {
-    pub(super) fn into_file(self) -> File {
+    pub(crate) fn into_file(self) -> File {
         let this = ManuallyDrop::new(self);
         // The non-inheritable pipe handle is transferred exactly once to File.
         unsafe { File::from_raw_handle(this.0.0) }
     }
 }
-pub(super) struct Pseudo(pub(super) Option<HPCON>);
+pub(crate) struct Pseudo(pub(crate) Option<HPCON>);
 impl Drop for Pseudo {
     fn drop(&mut self) {
         if let Some(h) = self.0.take() {
@@ -197,7 +197,7 @@ fn environment(start: &Start) -> Vec<u16> {
     block
 }
 
-pub(super) fn coord(cols: u16, rows: u16) -> COORD {
+pub(crate) fn coord(cols: u16, rows: u16) -> COORD {
     COORD {
         X: cols as i16,
         Y: rows as i16,
@@ -330,24 +330,24 @@ pub(super) fn process_identity_live(pid: u32, creation: &str) -> Result<bool, ()
     }
     Ok(process_exit(process.0)?.is_none())
 }
-pub(super) struct Running {
-    pub(super) job: Owned,
-    pub(super) pseudo: Pseudo,
-    pub(super) process: Owned,
-    pub(super) pid: u32,
-    pub(super) creation: Option<String>,
-    pub(super) input: Option<File>,
-    pub(super) output: Option<File>,
-    pub(super) cols: u16,
-    pub(super) rows: u16,
+pub(crate) struct Running {
+    pub(crate) job: Owned,
+    pub(crate) pseudo: Pseudo,
+    pub(crate) process: Owned,
+    pub(crate) pid: u32,
+    pub(crate) creation: Option<String>,
+    pub(crate) input: Option<File>,
+    pub(crate) output: Option<File>,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
 }
-pub(super) enum LaunchFailure {
+pub(crate) enum LaunchFailure {
     ConfirmedRetired,
     Unconfirmed,
 }
 
 /// A durable starting record may only be committed after this succeeds.
-pub(super) fn create_job(job_name: &str) -> Result<Owned, ()> {
+pub(crate) fn create_job(job_name: &str) -> Result<Owned, ()> {
     let name = wide(job_name);
     unsafe {
         SetLastError(WIN32_ERROR(0));
@@ -360,7 +360,7 @@ pub(super) fn create_job(job_name: &str) -> Result<Owned, ()> {
     Ok(job)
 }
 
-pub(super) fn launch(
+pub(crate) fn launch(
     start: Start,
     job: Owned,
     gate: &LaunchGate,
@@ -609,11 +609,11 @@ fn job_process_ids(job: HANDLE) -> Result<Vec<u32>, ()> {
     }
 }
 
-pub(super) struct Termination {
+pub(crate) struct Termination {
     processes: Vec<Owned>,
 }
 impl Termination {
-    pub(super) fn complete(&self, job: HANDLE) -> Result<bool, ()> {
+    pub(crate) fn complete(&self, job: HANDLE) -> Result<bool, ()> {
         for process in &self.processes {
             match unsafe { WaitForSingleObject(process.0, 0) } {
                 WAIT_OBJECT_0 => (),
@@ -634,7 +634,7 @@ impl Termination {
     }
 }
 
-pub(super) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result<Termination, ()> {
+pub(crate) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result<Termination, ()> {
     let capture = (|| {
         let ids = job_process_ids(job)?;
         let mut processes = Vec::with_capacity(ids.len() + usize::from(known.is_some()));
@@ -680,7 +680,7 @@ pub(super) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result
     unsafe { TerminateJobObject(job, 1).map_err(|_| ())? };
     capture
 }
-pub(super) fn process_exit(process: HANDLE) -> Result<Option<u32>, ()> {
+pub(crate) fn process_exit(process: HANDLE) -> Result<Option<u32>, ()> {
     let status = unsafe { WaitForSingleObject(process, 0) };
     if status != WAIT_OBJECT_0 {
         return if status.0 == 258 { Ok(None) } else { Err(()) };

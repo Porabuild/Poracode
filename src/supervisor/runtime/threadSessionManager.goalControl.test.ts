@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { StructuredInterruptWatchdog } from "./threadSession/structuredInterruptWatchdog";
 import { createFollowUpQueueHarness } from "./threadSessionManager.followUpQueueTestHarness";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 it("routes a working goal pause to the structured turn interrupt", async () => {
   const { manager, session, startTurn } = createFollowUpQueueHarness();

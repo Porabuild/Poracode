@@ -5,7 +5,7 @@ import type { ThreadSessionManager } from "./threadSessionManager";
 import type { FollowUpQueueCoordinator } from "./threadSession/followUpQueueCoordinator";
 import { createFollowUpQueueHarness as createHarness } from "./threadSessionManager.followUpQueueTestHarness";
 
-vi.mock("node-pty", () => ({ spawn: vi.fn<() => never>() }));
+vi.mock("../pty/execdPtySpawn", () => ({ spawnExecdPty: vi.fn<() => never>() }));
 
 function followUpQueueFor(manager: ThreadSessionManager): FollowUpQueueCoordinator {
   return (manager as unknown as { followUpQueue: FollowUpQueueCoordinator }).followUpQueue;

@@ -1,7 +1,10 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(unix)]
+mod posix_runtime;
 mod protocol;
+mod pty_bridge;
 mod store;
 #[cfg(windows)]
 mod windows_runtime;
@@ -37,6 +40,9 @@ fn run() -> bool {
     if args.len() == 1 && args[0] == "--hello" {
         return writeln!(io::stdout().lock(), "{}", hello()).is_ok();
     }
+    if args.len() == 1 && args[0] == "--pty" {
+        return pty_bridge::run();
+    }
     if args.len() != 2 || args[0] != "--serve" {
         let _ = writeln!(io::stderr(), "executor: invalid arguments");
         return false;
@@ -71,9 +77,13 @@ fn close_bootstrap_input() {}
 fn serve(provisioning: Provisioning, path: PathBuf) -> bool {
     windows_runtime::serve(provisioning, path)
 }
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn serve(provisioning: Provisioning, path: PathBuf) -> bool {
+    posix_runtime::serve(provisioning, path)
+}
+#[cfg(not(any(windows, unix)))]
 fn serve(provisioning: Provisioning, _path: PathBuf) -> bool {
-    let response = json!({"v":3,"rootId":provisioning.root_id,"type":"error", "code":"unsupported", "detail":"Windows ConPTY is required"});
+    let response = json!({"v":5,"rootId":provisioning.root_id,"type":"error", "code":"unsupported", "detail":"Windows ConPTY is required"});
     let _ = writeln!(io::stdout().lock(), "{response}");
     false
 }
@@ -90,6 +100,6 @@ mod tests {
     use super::*;
     #[test]
     fn hello_contract_is_exact() {
-        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.4.0", "protocolVersion":4, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
+        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.5.0", "protocolVersion":5, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
     }
 }

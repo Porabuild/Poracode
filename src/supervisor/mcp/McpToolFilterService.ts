@@ -1,11 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpTransport, ProjectLocation, ResolvedMcpServer } from "@/shared/contracts";
-import {
-  markDistroBinaryExecutable,
-  resolveDistroArch,
-  resolveNodeForDistro,
-} from "../wsl/runtime";
+import { markDistroBinaryExecutable, resolveDistroArch } from "../wsl/runtime";
 import { deployFilesToWslTempBase, resolveWslHelpersDir } from "../wsl/wslDeploy";
 import {
   MCP_FILTER_CONFIG_ENV,
@@ -26,13 +22,14 @@ interface FilterOptions {
   maxSchemaDepth?: number;
 }
 
-type McpLaunchHelper =
-  | {
-      kind: "js";
-      name: "mcp-filter.mjs" | "mcp-relay.mjs" | "mcp-stdio.mjs";
-      env: Record<string, string>;
-    }
-  | { kind: "native"; path: string; env: Record<string, string> };
+/**
+ * Every spawned MCP proxy/relay/filter/stdio helper is the native
+ * `poracode-mcp-relay` binary; there is no JavaScript fallback.
+ */
+interface McpLaunchHelper {
+  path: string;
+  env: Record<string, string>;
+}
 
 function requiresFiltering(server: ResolvedMcpServer, options: FilterOptions): boolean {
   return (
@@ -172,25 +169,19 @@ function relayHelperVersionAtLeast(
 }
 
 /**
- * Multi-mode `poracode-mcp-relay` (`MCP_FILTER_CONFIG*` and `MCP_STDIO_CONFIG`)
- * landed in `0.2.0`. Pre-`0.2.0` staged binaries or unmanifested fixtures stay
- * eligible for `MCP_HTTP_RELAY_CONFIG` while falling back to `.mjs` elsewhere.
+ * `https:` streamable-HTTP and legacy `sse` upstream transports (plus every
+ * earlier mode: stdio launcher, HTTP relay, tool filtering, schema proxying,
+ * and `isolateConnectionFailures`) require native `poracode-mcp-relay`
+ * `>= 0.3.0`. Older or unmanifested staged binaries are never eligible.
  */
-export function nativeRelaySupportsExtendedModes(helpersDir: string | undefined): boolean {
-  return relayHelperVersionAtLeast(helpersDir, [0, 2, 0]);
-}
-
-/** `isolateConnectionFailures` semantics landed in native `0.2.2`. */
-export function nativeRelaySupportsConnectionIsolation(helpersDir: string | undefined): boolean {
-  return relayHelperVersionAtLeast(helpersDir, [0, 2, 2]);
+export function nativeRelaySupportsAllTransports(helpersDir: string | undefined): boolean {
+  return relayHelperVersionAtLeast(helpersDir, [0, 3, 0]);
 }
 
 function launchHelper(
   server: ResolvedMcpServer,
   options: FilterOptions,
-  nativeRelay?: string,
-  nativeExtended = false,
-  nativeIsolation = false,
+  nativeRelay: string,
 ): McpLaunchHelper {
   const transport = server.transport;
   if (
@@ -209,11 +200,8 @@ function launchHelper(
         disabledTools: [...(server.disabledTools ?? [])],
       }),
     };
-    // The native relay speaks plain HTTP only; HTTPS keeps the JS relay.
-    if (nativeRelay && transport.url.startsWith("http:")) {
-      return { kind: "native", path: nativeRelay, env };
-    }
-    return { kind: "js", name: "mcp-relay.mjs", env };
+    // The native relay serves `http:` and `https:` endpoints alike.
+    return { path: nativeRelay, env };
   }
   if (
     options.omitInvalidSchemaPatterns === true ||
@@ -229,41 +217,14 @@ function launchHelper(
             ? MCP_FILTER_CONFIG_V1_ENV
             : MCP_FILTER_CONFIG_ENV]: filterConfig(server, options),
     };
-    const canUseNativeFilter =
-      Boolean(nativeRelay) &&
-      nativeExtended &&
-      // Failure isolation needs the 0.2.2 diagnostic mode.
-      (options.isolateConnectionFailures !== true || nativeIsolation) &&
-      (transport.type === "stdio" ||
-        (transport.type === "http" && transport.url.startsWith("http:")));
-    if (canUseNativeFilter) {
-      return { kind: "native", path: nativeRelay!, env };
-    }
-    return { kind: "js", name: "mcp-filter.mjs", env };
+    return { path: nativeRelay, env };
   }
   const env = {
     [MCP_STDIO_CONFIG_ENV]: Buffer.from(
       JSON.stringify({ version: MCP_STDIO_CONFIG_VERSION, server }),
     ).toString("base64url"),
   };
-  if (nativeRelay && nativeExtended && transport.type === "stdio") {
-    return { kind: "native", path: nativeRelay, env };
-  }
-  return { kind: "js", name: "mcp-stdio.mjs", env };
-}
-
-function resolveJsHelperSources(
-  helpers: readonly McpLaunchHelper[],
-  helpersDir: string | undefined,
-): { name: string; path: string }[] {
-  const names = [
-    ...new Set(helpers.flatMap((helper) => (helper.kind === "js" ? [helper.name] : []))),
-  ];
-  const sources = names.map((name) => ({ name, path: helpersDir ? join(helpersDir, name) : "" }));
-  if (sources.some((source) => !source.path || !existsSync(source.path))) {
-    throw new Error("Poracode MCP launch helper is unavailable.");
-  }
-  return sources;
+  return { path: nativeRelay, env };
 }
 
 export async function prepareMcpToolFilters<T extends ResolvedMcpServer>(
@@ -290,89 +251,53 @@ export async function prepareMcpToolFilters<T extends ResolvedMcpServer>(
   if (proxiedServers.length === 0) return [...servers];
 
   const helpersDir = resolveWslHelpersDir();
-  // Selection trusts only the staged helperVersion; every helper revalidates
-  // its envelope version before connecting, so a mismatched manifest/binary
-  // pair fails closed instead of running an unknown protocol.
-  const nativeExtended = nativeRelaySupportsExtendedModes(helpersDir);
-  const nativeIsolation = nativeRelaySupportsConnectionIsolation(helpersDir);
+  // Selection trusts only the staged helperVersion; the native helper
+  // revalidates its envelope versions before connecting, so a mismatched
+  // manifest/binary pair fails closed instead of running an unknown protocol.
+  // There is no JavaScript fallback: a missing or < 0.3.0 binary is fatal.
+  if (!nativeRelaySupportsAllTransports(helpersDir)) {
+    throw new Error("Poracode MCP launch helper is unavailable.");
+  }
   const helperByServer = new Map<T, McpLaunchHelper>();
-  const assignHelpers = (nativeRelay?: string): McpLaunchHelper[] => {
+  const assignHelpers = (nativeRelay: string): void => {
     helperByServer.clear();
-    return proxiedServers.map((server) => {
-      const helper = launchHelper(server, options, nativeRelay, nativeExtended, nativeIsolation);
-      helperByServer.set(server, helper);
-      return helper;
-    });
+    for (const server of proxiedServers) {
+      helperByServer.set(server, launchHelper(server, options, nativeRelay));
+    }
   };
 
-  let command = process.execPath;
-  let workerDirectory = helpersDir!;
-  const baseEnv = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
   if (location.kind === "wsl") {
     // WSL2 runs the host architecture; a missing probe or an unstaged binary
-    // for that arch keeps the JS helper instead of executing the wrong ELF.
+    // for that arch fails closed instead of executing the wrong ELF.
     const distroArch = await resolveDistroArch(location.distro);
     const wslNativeSrc = wslNativeMcpRelayBinaryPath(helpersDir, distroArch);
-    const wslCanTryNative = Boolean(wslNativeSrc);
+    if (!wslNativeSrc) {
+      throw new Error("Poracode MCP launch helper is unavailable.");
+    }
     const wslNativeRel = "mcp-filter/poracode-mcp-relay";
-    let stagedWithNative = false;
-    if (wslCanTryNative && wslNativeSrc) {
-      const tentative = assignHelpers(wslNativeRel);
-      if (tentative.some((helper) => helper.kind === "native")) {
-        const jsSources = resolveJsHelperSources(tentative, helpersDir);
-        const deployed = await deployFilesToWslTempBase(
-          location.distro,
-          `poracode-mcp-filter-${process.pid}`,
-          [
-            { src: wslNativeSrc, relDest: wslNativeRel },
-            ...jsSources.map((source) => ({
-              src: source.path,
-              relDest: `mcp-filter/${source.name}`,
-            })),
-          ],
-        );
-        // A failed deploy falls through to the JavaScript helper below, like
-        // every other native-path failure.
-        if (deployed) {
-          const linuxNativePath = `${deployed.linuxBaseDir}/${wslNativeRel}`;
-          if (
-            await markDistroBinaryExecutable(
-              location.distro,
-              linuxNativePath,
-              ...((deployed.filesWritten ?? 0) > 0 ? [{ force: true }] : []),
-            )
-          ) {
-            for (const [srv, helper] of helperByServer) {
-              if (helper.kind === "native") {
-                helperByServer.set(srv, { ...helper, path: linuxNativePath });
-              }
-            }
-            if (jsSources.length > 0) {
-              const node = await resolveNodeForDistro(location.distro);
-              command = node.nodePath;
-            }
-            workerDirectory = `${deployed.linuxBaseDir}/mcp-filter`;
-            stagedWithNative = true;
-          }
-        }
-      }
-    }
-    if (!stagedWithNative) {
-      const fallbackHelpers = assignHelpers(undefined);
-      const jsSources = resolveJsHelperSources(fallbackHelpers, helpersDir);
-      const node = await resolveNodeForDistro(location.distro);
-      const deployed = await deployFilesToWslTempBase(
+    const deployed = await deployFilesToWslTempBase(
+      location.distro,
+      `poracode-mcp-filter-${process.pid}`,
+      [{ src: wslNativeSrc, relDest: wslNativeRel }],
+    );
+    if (!deployed) throw new Error("Poracode MCP launch helper could not be deployed to WSL.");
+    const linuxNativePath = `${deployed.linuxBaseDir}/${wslNativeRel}`;
+    if (
+      !(await markDistroBinaryExecutable(
         location.distro,
-        `poracode-mcp-filter-${process.pid}`,
-        jsSources.map((source) => ({ src: source.path, relDest: `mcp-filter/${source.name}` })),
-      );
-      if (!deployed) throw new Error("Poracode MCP launch helper could not be deployed to WSL.");
-      command = node.nodePath;
-      workerDirectory = `${deployed.linuxBaseDir}/mcp-filter`;
+        linuxNativePath,
+        ...((deployed.filesWritten ?? 0) > 0 ? [{ force: true }] : []),
+      ))
+    ) {
+      throw new Error("Poracode MCP launch helper could not be deployed to WSL.");
     }
+    assignHelpers(linuxNativePath);
   } else {
-    const helpers = assignHelpers(nativeRelayPath(helpersDir));
-    resolveJsHelperSources(helpers, helpersDir);
+    const nativeRelay = nativeRelayPath(helpersDir);
+    if (!nativeRelay) {
+      throw new Error("Poracode MCP launch helper is unavailable.");
+    }
+    assignHelpers(nativeRelay);
   }
 
   return servers.map((server) => {
@@ -387,42 +312,15 @@ export async function prepareMcpToolFilters<T extends ResolvedMcpServer>(
       server.transport.type === "stdio"
         ? server.transport.env
         : {};
-    if (helper.kind === "native") {
-      const transport: McpTransport = {
-        type: "stdio",
-        command: helper.path,
-        args: [] as string[],
-        env: {
-          ...inheritedServerStdioEnv,
-          ...helper.env,
-        },
-        cwd: location.kind === "wsl" ? location.linuxPath : location.path,
-      };
-      helperRelayTransports.add(transport);
-      return {
-        ...relayed,
-        ...(directTransport &&
-        options.omitInvalidSchemaPatterns !== true &&
-        options.maxSchemaDepth === undefined
-          ? { directTransport }
-          : {}),
-        transport,
-      } as T;
-    }
     const transport: McpTransport = {
       type: "stdio",
-      command,
-      args: [
-        location.kind === "wsl"
-          ? `${workerDirectory}/${helper.name}`
-          : join(workerDirectory, helper.name),
-      ],
+      command: helper.path,
+      args: [] as string[],
       env: {
         ...inheritedServerStdioEnv,
-        ...baseEnv,
         ...helper.env,
       },
-      ...(location.kind === "wsl" ? { cwd: location.linuxPath } : { cwd: location.path }),
+      cwd: location.kind === "wsl" ? location.linuxPath : location.path,
     };
     helperRelayTransports.add(transport);
     return {

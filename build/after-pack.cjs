@@ -1,10 +1,5 @@
-// electron-builder afterPack hook.
-//
-// node-pty ships a `spawn-helper` binary that posix_spawn invokes to set up
-// the pty. Keep only the target platform/architecture prebuild in each thin
-// package, then restore +x because electron-builder's asar-unpack copy can
-// strip the execute bit and make posix_spawnp fail with the opaque
-// "posix_spawnp failed." error.
+// electron-builder afterPack hook: keep only the target architecture's
+// native prebuilds in each thin package and verify required binaries exist.
 
 const {
   existsSync,
@@ -20,7 +15,7 @@ const { spawnSync } = require("node:child_process");
 const { join } = require("node:path");
 
 // electron-builder's Arch enum is numeric: ia32=0, x64=1, armv7l=2, arm64=3,
-// universal=4. Map to the node-pty prebuilds/<plat>-<arch> directory names.
+// universal=4. Map to the <plat>-<arch> directory names.
 const ARCH_NAME = { 0: "ia32", 1: "x64", 2: "arm", 3: "arm64", 4: "universal" };
 
 function ensureExecutable(path) {
@@ -63,19 +58,12 @@ function platformTag(electronPlatformName) {
   return "linux";
 }
 
-// npm installs every node-pty prebuild from its package tarball. electron-builder
-// preserves all of them under app.asar.unpacked, including the Intel-only macOS
-// spawn-helper in an arm64 app. macOS treats that nested helper as an Intel-based
-// component and displays its end-of-support warning even though Poracode itself
-// and the helper it actually loads are arm64. Remove all foreign prebuilds from
-// each thin package before signing. SQLite 13 also ships one N-API prebuild per target.
+// electron-builder preserves every prebuild under app.asar.unpacked,
+// including foreign architectures. Remove all foreign prebuilds from each
+// thin package before signing. SQLite 13 ships one N-API prebuild per target.
 function pruneForeignNativePrebuilds(resourcesDir, electronPlatformName, archName) {
   const expectedPrefix = `${platformTag(electronPlatformName)}-${archName}`;
   const roots = [
-    {
-      path: join(resourcesDir, "app.asar.unpacked", "node_modules", "node-pty", "prebuilds"),
-      keep: (entry) => entry === expectedPrefix,
-    },
     {
       path: join(resourcesDir, "app.asar.unpacked", "node_modules", "better-sqlite3", "prebuilds"),
       keep: (entry) => entry === `${expectedPrefix}.node`,
@@ -149,39 +137,9 @@ function assertNativeBinaries(resourcesDir, electronPlatformName, arch) {
     }
   }
 
-  // 3. node-pty loads conpty.node on Windows and pty.node on POSIX, from
-  //    build/Release or the target platform/architecture prebuild directory.
-  const ptyBinaryName = platTag === "win32" ? "conpty.node" : "pty.node";
-  const ptyCandidates = [
-    join(unpacked, "node-pty", "build", "Release", ptyBinaryName),
-    join(unpacked, "node-pty", "prebuilds", `${platTag}-${archName}`, ptyBinaryName),
-  ];
-  if (!ptyCandidates.some((p) => existsSync(p))) {
-    throw new Error(
-      `[afterPack] FATAL: node-pty native binary missing for ${platTag}-${archName} — refusing to publish:\n  ${ptyCandidates.join("\n  ")}`,
-    );
-  }
-
   console.log(
-    `[afterPack] verified native binaries for ${platTag}-${archName}: better-sqlite3 (unpacked) + node-pty`,
+    `[afterPack] verified native binaries for ${platTag}-${archName}: better-sqlite3 (unpacked)`,
   );
-}
-
-function chmodNodePtyHelpers(resourcesDir) {
-  const prebuildsRoot = join(
-    resourcesDir,
-    "app.asar.unpacked",
-    "node_modules",
-    "node-pty",
-    "prebuilds",
-  );
-  if (!existsSync(prebuildsRoot)) return [];
-  const fixed = [];
-  for (const platformDir of readdirSync(prebuildsRoot)) {
-    const helper = join(prebuildsRoot, platformDir, "spawn-helper");
-    if (ensureExecutable(helper)) fixed.push(helper);
-  }
-  return fixed;
 }
 
 function computerUseTarget(electronPlatformName, archName) {
@@ -336,9 +294,5 @@ module.exports = async function afterPack(context) {
     );
   } else {
     assertComputerUseHelper(resourcesDir, context.electronPlatformName, archName);
-  }
-  const fixed = chmodNodePtyHelpers(resourcesDir);
-  for (const path of fixed) {
-    console.log(`[afterPack] chmod +x ${path}`);
   }
 };

@@ -6,9 +6,9 @@ import type { ServerDoctorCheck } from "./serverDoctorTypes";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";
 
 /**
- * Windows-only doctor checks: owner-only profile ACL, the ConPTY runtime
- * files, and the MAX_PATH preflight. Every OS seam is injectable so the win32
- * branches run under unit tests on any platform.
+ * Windows-only doctor checks: owner-only profile ACL and the MAX_PATH
+ * preflight. Every OS seam is injectable so the win32 branches run under
+ * unit tests on any platform.
  */
 
 const DOCTOR_EXEC_TIMEOUT_MS = 10_000;
@@ -16,7 +16,6 @@ const DOCTOR_EXEC_TIMEOUT_MS = 10_000;
 export const WIN32_PATH_LENGTH_THRESHOLD = 240;
 const LONG_PATHS_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem";
 const ARTIFACT_METADATA_FILE = "server-artifact.json";
-const CONPTY_REQUIRED_FILES: readonly string[] = ["conpty.node", "conpty/OpenConsole.exe"];
 
 export interface Win32DoctorInput {
   /** Owned profile root whose ACL is audited. */
@@ -92,24 +91,6 @@ function checkOwnerAcl(input: Win32DoctorInput, exec: OwnerAclExec): ServerDocto
       "backups under it are readable by other local users. Restrict it with " +
       `\`icacls "${input.profileRoot}" /inheritance:r /grant:r "%USERNAME%":(OI)(CI)(F)\`.`,
   };
-}
-
-function checkConpty(
-  input: Win32DoctorInput,
-  layout: ServerInstallLayout,
-  exists: (path: string) => boolean,
-): ServerDoctorCheck {
-  const dir = join(layout.root, "node_modules", "node-pty", "prebuilds", `win32-${input.arch}`);
-  const missing = CONPTY_REQUIRED_FILES.filter((file) => !exists(join(dir, ...file.split("/"))));
-  return missing.length === 0
-    ? { name: "conpty", status: "ok", detail: `ConPTY runtime present at ${dir}.` }
-    : {
-        name: "conpty",
-        status: "error",
-        detail:
-          `ConPTY runtime file(s) missing from ${dir}: ${missing.join(", ")}. Terminal sessions ` +
-          "cannot start; reinstall the release so the native overlay is applied.",
-      };
 }
 
 function readLongPathsEnabled(exec: OwnerAclExec): boolean | null {
@@ -190,7 +171,6 @@ export function buildWin32Checks(
   const checks: ServerDoctorCheck[] = [];
   if ((input.exists ?? existsSync)(input.profileRoot)) checks.push(checkOwnerAcl(resolved, exec));
   if (!("error" in layout)) {
-    checks.push(checkConpty(resolved, layout, input.exists ?? existsSync));
     checks.push(
       checkPathLength(resolved, layout, exec, input.readText ?? ((p) => readFileSync(p, "utf8"))),
     );

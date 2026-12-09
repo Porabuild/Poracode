@@ -49,7 +49,7 @@ export function resolveAgentBinaryPath(
   // posix: piggy-back on the shared exec-path cache populated by
   // primeExecutablePathCache during agent detection. The cached path may come
   // from a temporary login shell (e.g. fnm multishell) that has since been
-  // cleaned up — verify the file still exists so node-pty doesn't get a stale
+  // cleaned up — verify the file still exists so the PTY spawn doesn't get a stale
   // absolute path and fail with opaque "posix_spawnp failed".
   const cached = getCachedExecutablePath(binary);
   if (cached !== undefined && isExecutableRegularFile(cached)) return cached;

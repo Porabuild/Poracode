@@ -6,8 +6,8 @@ import type { StartThreadPayload } from "@/shared/contracts";
 import type { AgentAdapter, StructuredSessionHandle } from "../agents/base";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
 
-vi.mock("node-pty", () => ({
-  spawn: vi.fn<() => never>(() => {
+vi.mock("../pty/execdPtySpawn", () => ({
+  spawnExecdPty: vi.fn<() => never>(() => {
     throw new Error("Unexpected PTY spawn");
   }),
 }));

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -21,6 +22,7 @@ import {
   EXECD_FILENAME,
   EXECD_MANIFEST_VERSION,
   EXECD_MAX_BYTES,
+  EXECD_POSIX_FILENAME,
   execdManifestSchema,
 } from "../src/shared/contracts/execdArtifact.ts";
 import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile.ts";
@@ -33,9 +35,22 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const targets = [
   { target: "win32-x64", triple: "x86_64-pc-windows-msvc" },
   { target: "win32-arm64", triple: "aarch64-pc-windows-msvc" },
+  { target: "darwin-x64", triple: "x86_64-apple-darwin" },
+  { target: "darwin-arm64", triple: "aarch64-apple-darwin" },
+  { target: "linux-x64", triple: "x86_64-unknown-linux-gnu" },
+  { target: "linux-arm64", triple: "aarch64-unknown-linux-gnu" },
 ];
+const targetFilename = (target) =>
+  target.startsWith("win32-") ? EXECD_FILENAME : EXECD_POSIX_FILENAME;
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const pendingArtifact = (root, target) => join(root, target, `${EXECD_FILENAME}.pending.exe`);
+const pendingArtifact = (root, target) =>
+  join(
+    root,
+    target,
+    target.startsWith("win32-")
+      ? `${EXECD_FILENAME}.pending.exe`
+      : `${EXECD_POSIX_FILENAME}.pending`,
+  );
 
 // This historical contract authorizes replacement only, never runtime use.
 const legacyDigest = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -115,7 +130,7 @@ function assertOutputCustody(path) {
   if (!same) throw new Error("Invalid execd output directory custody.");
 }
 
-function hello(run, executable, arch) {
+function hello(run, executable, arch, platform = "win32") {
   let value;
   try {
     value = JSON.parse(
@@ -128,18 +143,32 @@ function hello(run, executable, arch) {
     helper: "poracode-execd",
     helperVersion: EXECD_SERVICE_HELPER_VERSION,
     protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
-    platform: "win32",
+    platform,
     arch,
-    capabilities: [
-      "windows-conpty-v2",
-      "executor-inventory-v2",
-      "epoch-barrier-v1",
-      "named-job-custody-v1",
-      "named-pipe-custody-v1",
-      "mutual-hmac-v1",
-      "lease-renewal-v1",
-      "execution-readoption-v1",
-    ],
+    capabilities:
+      platform === "win32"
+        ? [
+            "windows-conpty-v2",
+            "executor-inventory-v2",
+            "epoch-barrier-v1",
+            "named-job-custody-v1",
+            "named-pipe-custody-v1",
+            "mutual-hmac-v1",
+            "lease-renewal-v1",
+            "execution-readoption-v1",
+            "stream-writeback-v1",
+          ]
+        : [
+            "posix-pty-v1",
+            "executor-inventory-v2",
+            "epoch-barrier-v1",
+            "process-group-custody-v1",
+            "unix-socket-custody-v1",
+            "mutual-hmac-v1",
+            "lease-renewal-v1",
+            "execution-readoption-v1",
+            "stream-writeback-v1",
+          ],
   };
   if (
     !value ||
@@ -180,15 +209,16 @@ export function prepareExecd({
   sourceRoot = repoRoot,
   rename = renameSync,
 } = {}) {
-  if (ifSupported && hostPlatform !== "win32") return null;
-  if (hostPlatform !== "win32" || !["x64", "arm64"].includes(hostArch))
+  const supportedPlatforms = ["win32", "darwin", "linux"];
+  if (ifSupported && !supportedPlatforms.includes(hostPlatform)) return null;
+  if (!supportedPlatforms.includes(hostPlatform) || !["x64", "arm64"].includes(hostArch))
     throw new Error(
-      "Build execd on native Windows for x64 or arm64; no target is downloaded implicitly.",
+      "Build execd on a native Windows, macOS, or Linux host for x64 or arm64; no target is downloaded implicitly.",
     );
   const root = resolve(outDir);
   const workspace = join(sourceRoot, "native");
   const sourceSha256 = nativeLauncherSourceFingerprint(sourceRoot, "execd");
-  const hostTarget = `win32-${hostArch}`;
+  const hostTarget = `${hostPlatform}-${hostArch}`;
   const ordered = [...targets].sort(
     (a, b) => Number(b.target === hostTarget) - Number(a.target === hostTarget),
   );
@@ -205,7 +235,8 @@ export function prepareExecd({
       files.some(
         (file) =>
           file.path === "manifest.json.pending" ||
-          file.path.endsWith(`/${EXECD_FILENAME}.pending.exe`),
+          file.path.endsWith(`/${EXECD_FILENAME}.pending.exe`) ||
+          file.path.endsWith(`/${EXECD_POSIX_FILENAME}.pending`),
       )
     )
       throw new Error("A partial execd publication exists; preserve and inspect it.");
@@ -238,7 +269,7 @@ export function prepareExecd({
     ({ target }) => (!hostOnly || target === hostTarget) && !preserved[target],
   );
   if (sameSource && previous.targets[hostTarget])
-    hello(run, readExecdArtifact(root, hostTarget).path, hostArch);
+    hello(run, readExecdArtifact(root, hostTarget).path, hostArch, hostPlatform);
   if (!rebuild.length) {
     if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
       throw new Error("Execd inputs changed during preparation; rerun.");
@@ -248,7 +279,12 @@ export function prepareExecd({
     const built = {};
     for (const { target, triple } of rebuild) {
       try {
-        const compiled = join(buildDirectory, triple, "launcher", "poracode-execd.exe");
+        const compiled = join(
+          buildDirectory,
+          triple,
+          "launcher",
+          target.startsWith("win32-") ? "poracode-execd.exe" : "poracode-execd",
+        );
         run(
           "cargo",
           [
@@ -277,16 +313,18 @@ export function prepareExecd({
             // Cargo gives encoded flags precedence over inherited RUSTFLAGS and
             // target config, including for dependencies. The workspace cwd does
             // not discover the crate-local .cargo/config.toml.
-            env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" },
+            env: target.startsWith("win32-")
+              ? { ...process.env, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" }
+              : process.env,
           },
         );
         if (!hasExecdFileCustody(compiled)) throw new Error("Invalid compiler output custody.");
         const bytes = readBoundedRuntimeFileSync(compiled, EXECD_MAX_BYTES);
-        if (!isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES))
+        if (target.startsWith("win32-") && !isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES))
           throw new Error("Compiler output is not the selected native GUI executable.");
         // A cross target can only be checked structurally here; its declared
         // versions are not evidence of a native handshake on that target.
-        if (target === hostTarget) hello(run, compiled, hostArch);
+        if (target === hostTarget) hello(run, compiled, hostArch, target.split("-")[0]);
         built[target] = bytes;
       } catch (error) {
         // A prior target may never be silently orphaned by a new generation.
@@ -307,7 +345,7 @@ export function prepareExecd({
           Object.entries(built).map(([target, bytes]) => [
             target,
             {
-              relativePath: `${target}/${EXECD_FILENAME}`,
+              relativePath: `${target}/${targetFilename(target)}`,
               bytes: bytes.length,
               sha256: hash(bytes),
             },
@@ -337,9 +375,10 @@ export function prepareExecd({
       mkdirSync(directory, { recursive: true });
       assertOutputCustody(directory);
       writeFileSync(pendingArtifact(root, target), bytes, { flag: "wx" });
+      if (!target.startsWith("win32-")) chmodSync(pendingArtifact(root, target), 0o755);
     }
     for (const target of Object.keys(built))
-      rename(pendingArtifact(root, target), join(root, target, EXECD_FILENAME));
+      rename(pendingArtifact(root, target), join(root, target, targetFilename(target)));
     rename(pendingManifest, manifestPath);
     return manifest;
   });
