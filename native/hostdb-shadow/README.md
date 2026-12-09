@@ -319,6 +319,28 @@ with raw-byte text fields and typed integers. `Manifest::read`,
 encoders are public for comparator and oracle embedding. The crate never
 creates or writes a file.
 
+## Writer probe (`poracode-hostdb-writer-probe`)
+
+The same crate builds a dev-only phase-5 rehearsal binary:
+
+```text
+poracode-hostdb-writer-probe --database <copy> --fence <copy-fence> \
+  --schema-version 83 --registry-digest <64 hex>
+poracode-hostdb-writer-probe --print-registry
+poracode-hostdb-writer-probe --version
+```
+
+It acquires the copy-local data fence, validates the SQLite header before
+opening SQLite, opens the copy with `immutable=1` read-only, checks
+`app_state.schema_version`, the canonical registry text/digest (format 1),
+required tables/columns and `quick_check`, and writes no database statement.
+Success is JSON `{"status":"ok",...}` on stdout; refusals are typed JSON with
+`status:"refused"` and a stable `code` (see `.agents/docs/versioning.md`).
+`--print-registry` emits the exact canonical text and digest the TypeScript
+registry must match. The probe refuses a database whose directory contains
+`host-root.json` (`copy-required`), so an accidental live-root path fails
+closed. The probe is never packaged and must only receive copies.
+
 ## Build and test
 
 Windows host (the workspace root is `native/`):

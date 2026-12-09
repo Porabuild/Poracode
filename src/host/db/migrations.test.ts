@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   assertMigrationRollbackClassifications,
+  BASE_SCHEMA_DDL_SHA256,
+  computeDatabaseRegistryDigest,
   DATABASE_MIGRATIONS,
+  DATABASE_REGISTRY_DIGEST_FORMAT_VERSION,
+  databaseRegistryDigestText,
   describeMigrationRollbackPolicy,
   LATEST_SCHEMA_VERSION,
   MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM,
@@ -159,5 +166,74 @@ describe("database migration registry", () => {
         { version: 48, name: "classified", rollback: "forward-only" },
       ]),
     ).not.toThrow();
+  });
+
+  it("pins the phase-5 registry digest and its canonical text", () => {
+    expect(DATABASE_REGISTRY_DIGEST_FORMAT_VERSION).toBe(1);
+    expect(() => validateMigrationRegistry()).not.toThrow();
+    expect(databaseRegistryDigestText().split("\n").slice(0, 5)).toEqual([
+      "poracode-database-registry/v1",
+      "formatVersion\t1",
+      `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
+      "latestSchemaVersion\t83",
+      "migrations\t80",
+    ]);
+    expect(
+      databaseRegistryDigestText()
+        .split("\n")
+        .filter((line) => line.startsWith("migration\t")).length,
+    ).toBe(DATABASE_MIGRATIONS.length);
+    expect(computeDatabaseRegistryDigest()).toBe(
+      "88754d9ede1aa6ae08b8deb7b4656782e7103cc2f209b521e3a022b063c26c8d",
+    );
+  });
+
+  it("re-extracts the schema-1 DDL and proves the base-DDL hash is current", () => {
+    const source = readFileSync(join(import.meta.dirname, "connection.ts"), "utf8");
+    const start = source.indexOf("sqlite.exec(`");
+    expect(start).toBeGreaterThan(0);
+    const end = source.indexOf("`);", start);
+    expect(end).toBeGreaterThan(start);
+    const ddl = source
+      .slice(start + "sqlite.exec(`".length, end)
+      .replace(/\r\n/gu, "\n")
+      .trim();
+    expect(createHash("sha256").update(ddl, "utf8").digest("hex")).toBe(BASE_SCHEMA_DDL_SHA256);
+  });
+
+  it("detects registry drift in the digest while append-only validation stays intact", () => {
+    const original = DATABASE_MIGRATIONS.map((entry) => ({
+      version: entry.version,
+      name: entry.name,
+      rollback: "rollback" in entry ? entry.rollback : ("rollback-compatible" as const),
+    }));
+    const originalDigest = computeDatabaseRegistryDigest(original);
+    expect(() =>
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 83 ? { ...entry, name: `${entry.name} (renamed)` } : entry,
+        ),
+      ),
+    ).not.toThrow();
+    expect(
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 83 ? { ...entry, name: `${entry.name} (renamed)` } : entry,
+        ),
+      ),
+    ).not.toBe(originalDigest);
+    expect(() =>
+      computeDatabaseRegistryDigest(
+        original.map((entry) =>
+          entry.version === 47 ? { ...entry, rollback: "rollback-compatible" as const } : entry,
+        ),
+      ),
+    ).not.toThrow();
+    expect(
+      computeDatabaseRegistryDigest([
+        ...original,
+        { version: 84, name: "future migration", rollback: "rollback-compatible" },
+      ]),
+    ).not.toBe(originalDigest);
   });
 });

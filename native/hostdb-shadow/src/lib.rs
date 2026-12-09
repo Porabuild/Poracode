@@ -3,6 +3,7 @@
 mod error;
 pub mod format;
 mod manifest;
+pub mod probe;
 mod snapshot;
 
 pub use error::{ShadowError, ShadowErrorCode};

@@ -80,6 +80,7 @@ import { terminalStreamLedgerStore } from "@/host/db/terminalStreamLedgerStore";
 import { RuntimeUsageRecorder } from "@/host/profile/runtimeUsageRecorder";
 import { HostPersistenceProducerControl } from "@/backend/hostPersistenceProducerControl";
 import { HostCanonicalAdmissionControl } from "@/backend/HostCanonicalAdmissionControl";
+import { WriterQuiesceController, type WriterQuiesceResult } from "@/backend/quiesce/writerQuiesce";
 import { settleOrphanedDelegatedAgentRuns } from "@/backend/delegatedAgentBootSettle";
 import { DelegatedAgentSettlementRecovery } from "@/backend/delegatedAgentSettlementRecovery";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -214,6 +215,19 @@ export interface BackendHostCoreOptions {
    * `applied`, and a throwing hook never fails the acknowledgement.
    */
   onRuntimeGapAcknowledged?(threadId: string): void;
+}
+
+/**
+ * Phase-5 rehearsal composition hooks. They are additive: the normal dispose
+ * path still owns shutdown, and no production caller is required to use these.
+ */
+export interface BackendHostQuiesceOptions {
+  /** Stop command/remote admission before the asynchronous drain begins. */
+  closeAdmission?(): void | Promise<void>;
+  /** Stop timers, schedulers, pollers and background services owned by the composition. */
+  stopBackgroundServices?(): void | Promise<void>;
+  /** Additional producer joins after the supervisor has been disposed. */
+  retireProducers?(): void | Promise<void>;
 }
 
 /**
@@ -1300,6 +1314,44 @@ export class BackendHostCore {
       this.supervisorJoined = true;
     })();
     return this.supervisorDisposal;
+  }
+
+  /**
+   * Build the reusable source-side quiesce for this host. The rehearsal and a
+   * future handoff use the same controller; this method only wires the core's
+   * existing shutdown primitives into it and never changes normal disposal.
+   * Like `dispose()`, this is terminal for the in-process host; recovery after
+   * a handoff opens a new host rather than resuming this instance.
+   */
+  createWriterQuiesce(options: BackendHostQuiesceOptions = {}): WriterQuiesceController {
+    return new WriterQuiesceController(
+      {
+        closeAdmission: async () => {
+          this.closing = true;
+          await options.closeAdmission?.();
+        },
+        stopBackgroundServices: async () => {
+          await options.stopBackgroundServices?.();
+        },
+        retireProducers: async () => {
+          await this.disposeSupervisor();
+          await options.retireProducers?.();
+        },
+        flushPersistence: () => {
+          this.terminalScrollbackPersistence.flush();
+          this.runtimeUsageRecorder.flush();
+        },
+        closeAsyncWriters: closeAsyncDatabaseWrites,
+        closeAsyncReaders: closeAsyncDatabaseReads,
+        closeDatabase: () => this.closeDatabase(),
+      },
+      { databasePath: this.options.dbPath },
+    );
+  }
+
+  /** Convenience wrapper for compositions that only need one rehearsal. */
+  quiesceWrites(options: BackendHostQuiesceOptions = {}): Promise<WriterQuiesceResult> {
+    return this.createWriterQuiesce(options).quiesce();
   }
 
   closeDatabase(): void {

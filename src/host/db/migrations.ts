@@ -6,7 +6,7 @@ import {
 } from "./threadWorkspaceGrantsSchema56";
 import { migrateScheduleAutomation } from "./scheduleAutomationMigration";
 import { createConversationSearchSchema } from "./conversationSearchSchema";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import {
   isAntigravityAgentKind,
@@ -1503,6 +1503,88 @@ export const DATABASE_MIGRATIONS = [
 // Worktree link reconciliation refreshes existing path/branch columns from Git;
 // old rows remain valid and are repaired on observation, without a schema bump.
 export const LATEST_SCHEMA_VERSION = DATABASE_MIGRATIONS[DATABASE_MIGRATIONS.length - 1]!.version;
+
+/**
+ * Phase-5 rehearsal registry digest, format 1.
+ *
+ * The canonical text is a compatibility boundary. Any future writer (Rust or
+ * otherwise) must reproduce these exact bytes before it may serve writes:
+ *
+ * ```
+ * poracode-database-registry/v1
+ * formatVersion\t1
+ * baseDdlSha256\t<64 lowercase hex>
+ * latestSchemaVersion\t<integer>
+ * migrations\t<count>
+ * migration\t<version>\t<name>\t<rollback>
+ * ...
+ * ```
+ *
+ * The migration lines are in registry order, `rollback` is the resolved class
+ * (`rollback-compatible` when a pre-floor migration omits it), and the text
+ * ends with one LF. The digest is the lowercase SHA-256 of the UTF-8 bytes.
+ *
+ * `BASE_SCHEMA_DDL_SHA256` is the SHA-256 of the schema-1 DDL text from
+ * `connection.ts:134-326` after CRLF normalization and outer whitespace
+ * trimming. The schema-1 DDL is not in `DATABASE_MIGRATIONS`; hashing it makes
+ * that gap visible and pinned. `migrations.test.ts` re-extracts the source text
+ * and verifies this constant, so a base-DDL edit cannot silently leave the
+ * digest stale.
+ */
+export const DATABASE_REGISTRY_DIGEST_FORMAT_VERSION = 1 as const;
+export const DATABASE_REGISTRY_DIGEST_MAGIC = "poracode-database-registry/v1";
+export const BASE_SCHEMA_DDL_SHA256 =
+  "978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe";
+
+export interface DatabaseRegistryDigestEntry {
+  readonly version: number;
+  readonly name: string;
+  readonly rollback: DatabaseMigrationRollbackClass;
+}
+
+/**
+ * Canonical digest input. Names are registry identifiers, so a tab/newline in
+ * one cannot be represented unambiguously in the line format; refuse instead
+ * of producing a digest another implementation would parse differently.
+ */
+export function databaseRegistryDigestText(
+  migrations: readonly Pick<
+    DatabaseMigration,
+    "version" | "name" | "rollback"
+  >[] = DATABASE_MIGRATIONS,
+): string {
+  assertMigrationRollbackClassifications(migrations);
+  if (migrations.length === 0) throw new Error("Cannot digest an empty migration registry.");
+  const lines = [
+    DATABASE_REGISTRY_DIGEST_MAGIC,
+    `formatVersion\t${DATABASE_REGISTRY_DIGEST_FORMAT_VERSION}`,
+    `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
+    `latestSchemaVersion\t${migrations[migrations.length - 1]!.version}`,
+    `migrations\t${migrations.length}`,
+  ];
+  for (const migration of migrations) {
+    if (!migration.name || /[\t\r\n]/u.test(migration.name)) {
+      throw new Error(
+        `Migration ${migration.version} has a name that cannot be represented in the registry digest.`,
+      );
+    }
+    lines.push(
+      `migration\t${migration.version}\t${migration.name}\t${
+        migration.rollback ?? "rollback-compatible"
+      }`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function computeDatabaseRegistryDigest(
+  migrations: readonly Pick<
+    DatabaseMigration,
+    "version" | "name" | "rollback"
+  >[] = DATABASE_MIGRATIONS,
+): string {
+  return createHash("sha256").update(databaseRegistryDigestText(migrations), "utf8").digest("hex");
+}
 
 export interface MigrationRollbackPolicyEntry {
   readonly version: number;
