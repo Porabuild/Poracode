@@ -29,6 +29,10 @@ export class ThreadLiveReadState {
   private readonly removingThreadIds = new Set<string>();
   private readonly queues = new Map<string, ThreadFollowUpQueueState | null>();
   private readonly runtimeLevels = new Map<string, RuntimeLevel>();
+  private readonly crossHostReadEligibility = new Map<
+    string,
+    { agentKind: string; available: boolean }
+  >();
   private readonly revisions = new Map<string, { queue: number; tasks: number; runtime: number }>();
   private generation = 0;
 
@@ -62,15 +66,31 @@ export class ThreadLiveReadState {
 
   projectSnapshotRuntime(
     thread: Thread,
-  ): Pick<RemoteThreadSnapshot, "thread" | "runtimeStateCurrent"> {
+  ): Pick<
+    RemoteThreadSnapshot,
+    "thread" | "runtimeStateCurrent" | "crossHostThreadReadsAvailable"
+  > {
     thread = projectPendingThreadRemoval(thread, this.pendingRemovalIds);
     const runtimeThread = this.runtimeThreadFor(thread);
+    const eligibility = this.crossHostReadEligibility.get(thread.id);
+    if (eligibility && eligibility.agentKind !== thread.agentKind) {
+      this.touch(thread.id, "runtime");
+      this.crossHostReadEligibility.delete(thread.id);
+    }
+    const crossHostThreadReadsAvailable =
+      eligibility?.agentKind === thread.agentKind ? eligibility.available : undefined;
+    const readEligibility =
+      crossHostThreadReadsAvailable === undefined ? {} : { crossHostThreadReadsAvailable };
     return runtimeThread
       ? {
           thread: withPendingThreadActivity(withPendingInterruptedTurn(runtimeThread)),
           runtimeStateCurrent: true,
+          ...readEligibility,
         }
-      : { thread: withPendingThreadActivity(withPendingInterruptedTurn(thread)) };
+      : {
+          thread: withPendingThreadActivity(withPendingInterruptedTurn(thread)),
+          ...readEligibility,
+        };
   }
 
   retainThreads(ids: ReadonlySet<string>): void {
@@ -78,6 +98,12 @@ export class ThreadLiveReadState {
       if (!ids.has(id)) {
         this.touch(id, "runtime");
         this.runtimeLevels.delete(id);
+      }
+    }
+    for (const id of this.crossHostReadEligibility.keys()) {
+      if (!ids.has(id)) {
+        this.touch(id, "runtime");
+        this.crossHostReadEligibility.delete(id);
       }
     }
   }
@@ -103,6 +129,15 @@ export class ThreadLiveReadState {
     if (event.type === "thread-state") {
       const thread = dbGetThread(event.threadId);
       if (!thread || event.agentKind === undefined || event.agentKind !== thread.agentKind) return;
+      const eligibility = this.crossHostReadEligibility.get(event.threadId);
+      if (eligibility && eligibility.agentKind !== thread.agentKind)
+        this.crossHostReadEligibility.delete(event.threadId);
+      if (event.crossHostThreadReadsAvailable !== undefined) {
+        this.crossHostReadEligibility.set(event.threadId, {
+          agentKind: thread.agentKind,
+          available: event.crossHostThreadReadsAvailable,
+        });
+      }
       const previous = this.runtimeThreadFor(thread) ?? thread;
       const errorMessage =
         event.status === "error"
@@ -132,6 +167,7 @@ export class ThreadLiveReadState {
       this.touch(event.threadId, "queue");
       this.touch(event.threadId, "tasks");
       this.touch(event.threadId, "runtime");
+      this.crossHostReadEligibility.delete(event.threadId);
       // A settled owner-tagged level still certifies a completed receipt
       // replay after process exit. An active level cannot survive an exit.
       const level = this.runtimeLevels.get(event.threadId);
@@ -184,6 +220,7 @@ export class ThreadLiveReadState {
     this.generation++;
     this.queues.clear();
     this.runtimeLevels.clear();
+    this.crossHostReadEligibility.clear();
     this.revisions.clear();
   }
 
@@ -223,7 +260,10 @@ export async function seedThreadLiveReadState(
   for (const snapshot of snapshots) {
     const entry = ctx.sessionConfigInventory.entryFor(snapshot.threadId);
     const thread = seeded && dbGetThread(snapshot.threadId);
-    if (entry && thread && entry.agentKind === thread.agentKind) {
+    const eligibility = thread
+      ? ctx.threadLiveReadState.projectSnapshotRuntime(thread).crossHostThreadReadsAvailable
+      : undefined;
+    if (thread && ((entry && entry.agentKind === thread.agentKind) || eligibility !== undefined)) {
       const runtimeThread = ctx.threadLiveReadState.runtimeThreadFor(thread) ?? thread;
       publish({
         type: "thread-state",
@@ -232,7 +272,8 @@ export async function seedThreadLiveReadState(
         attention: runtimeThread.attention,
         canResumeWithConfig: thread.canResumeWithConfig,
         agentKind: thread.agentKind,
-        sessionConfigOptions: entry.options,
+        ...(entry?.agentKind === thread.agentKind ? { sessionConfigOptions: entry.options } : {}),
+        ...(eligibility !== undefined ? { crossHostThreadReadsAvailable: eligibility } : {}),
         ...(runtimeThread.errorMessage ? { errorMessage: runtimeThread.errorMessage } : {}),
       });
     }

@@ -281,23 +281,17 @@ export function closeAllPanels(): void {
   usePanelStore.getState().closeAllPanels();
 }
 
-/** Show one subagent as a temporary right-panel tab beside its parent thread. */
+/** Show one subagent inside the Thread Info slot of the right panel. */
 export function showSubAgentPanel(
   threadId: string,
   parentItemId: string,
   projectLocation?: ProjectLocation,
-  source: "chat" | "thread-info" = "chat",
 ): void {
   const panelStore = usePanelStore.getState();
   panelStore.setSubAgentPanelContext({
     threadId,
     parentItemId,
     ...(projectLocation ? { projectLocation } : {}),
-    // The row identifies the visible page; the requested tab can be stale
-    // when Thread Info is the fallback after switching parent threads.
-    ...(source === "thread-info" && panelStore.threadDocksPanelOpen
-      ? { returnToThreadInfo: true as const }
-      : {}),
   });
   // Compact has no right panel: the same context opens a full page whose
   // Back/Forward history is owned by mobilePageHistory.

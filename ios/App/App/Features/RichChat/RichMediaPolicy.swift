@@ -143,13 +143,23 @@ struct RichAttachmentDecision: Sendable, Equatable {
 }
 
 enum RichAttachmentPolicy {
+  /// Legacy single-request cap. Photos and files at or under this size keep that path.
   static let maximumBytes: Int64 = 20 * 1_024 * 1_024
   /// Matches JavaScript/Zod string length semantics used by the wire boundary.
   static let maximumNameUTF16Units = 255
 
-  static func evaluate(name: String, byteCount: Int64) -> RichAttachmentDecision {
+  /// File-picker cap: the legacy 20 MiB unless the host advertises chunked upload v1.
+  static func maximumFileBytes(_ capability: ChunkedAttachmentUploadCapability?) -> Int64 {
+    guard let capability, capability.isV1 else { return maximumBytes }
+    return capability.maxBytes
+  }
+
+  static func evaluate(
+    name: String, byteCount: Int64, fileLimit: Int64? = nil
+  ) -> RichAttachmentDecision {
+    let limit = fileLimit ?? maximumBytes
     let queryValid = !name.isEmpty && name.utf16.count <= maximumNameUTF16Units
-    let bodyWithinLimit = (0...maximumBytes).contains(byteCount)
+    let bodyWithinLimit = (0...limit).contains(byteCount)
     let accepted = queryValid && bodyWithinLimit && byteCount > 0
     let error: RichAttachmentError?
     if accepted {

@@ -10,7 +10,7 @@ export interface ProviderUpdateTarget {
   /** Management host that runs the update; separates the same kind across machines. */
   hostKey: string;
   agent: AgentStatus;
-  /** Undefined when the provider has several independently versioned runtimes. */
+  /** Undefined when independent runtimes target different versions or the target is unknown. */
   targetVersion: string | undefined;
 }
 

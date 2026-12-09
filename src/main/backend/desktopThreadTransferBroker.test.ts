@@ -3,7 +3,11 @@ import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import { requestDesktopThreadTransfer } from "./desktopThreadTransferBroker";
-import { requestDesktopExperiment, requestDesktopMemorySync } from "./desktopActionBroker";
+import {
+  requestDesktopCrossHostThreadRead,
+  requestDesktopExperiment,
+  requestDesktopMemorySync,
+} from "./desktopActionBroker";
 
 const ports = vi.hoisted(() => ({
   host: undefined as (EventEmitter & { start(): void; close(): void }) | undefined,
@@ -95,6 +99,21 @@ it("admits a memory sync on its own port and returns only the result summary", a
     data: { version: 1, type: "result", result: { syncedHosts: 2, changed: true } },
   });
   await expect(pending).resolves.toEqual({ syncedHosts: 2, changed: true });
+});
+
+it("mediates a cross-host read on its dedicated validated port", async () => {
+  const { window, postMessage } = mainWindow();
+  const readRequest = { version: 1, threadId: "remote:mac:thread:source" } as const;
+  const pending = requestDesktopCrossHostThreadRead(window, readRequest);
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith(
+    IPC_EVENT_CHANNELS.appCrossHostThreadRead,
+    readRequest,
+    [ports.renderer],
+  );
+  ports.host?.emit("message", { data: { version: 1, type: "accepted" } });
+  const readResult = { threadId: readRequest.threadId, messageCount: 0, items: [] };
+  ports.host?.emit("message", { data: { version: 1, type: "result", result: readResult } });
+  await expect(pending).resolves.toEqual(readResult);
 });
 
 it("refuses a missing memory sync desktop and times out an older renderer before admission", async () => {

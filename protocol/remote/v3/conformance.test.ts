@@ -432,9 +432,8 @@ describe("language-neutral remote protocol v3 contract", () => {
     expect(manifest.wireFormat.commandIdHeader).toBe(REMOTE_COMMAND_ID_HEADER);
     expect(sorted(manifest.scopes)).toEqual(sorted(REMOTE_STANDARD_SCOPES));
 
-    const protocolSource = readProtocolSource();
     expect(sorted(manifest.webSocket.clientMessages)).toEqual(
-      sorted(literalTypesInSchema(protocolSource, "remoteWebSocketClientMessageSchema")),
+      sorted(remoteWebSocketClientMessageSchema.options.map((option) => option.shape.type.value)),
     );
     expect(sorted(manifest.webSocket.serverMessages)).toEqual(
       sorted(remoteWebSocketServerMessageSchema.options.map((option) => option.shape.type.value)),

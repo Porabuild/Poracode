@@ -61,6 +61,11 @@ export interface AppControlsMcpIngressDeps {
   handoffThread?: NonNullable<AppControlsToolContext["handoffThread"]>;
   transferThread?: NonNullable<AppControlsToolContext["transferThread"]>;
   syncMemory?: NonNullable<AppControlsToolContext["syncMemory"]>;
+  readCrossHostThread?: NonNullable<AppControlsToolContext["readCrossHostThread"]>;
+  hasCrossHostThreadReadGrant?: NonNullable<AppControlsToolContext["hasCrossHostThreadReadGrant"]>;
+  waitForCrossHostThreadReadGrant?: NonNullable<
+    AppControlsToolContext["waitForCrossHostThreadReadGrant"]
+  >;
   localPorts?: NonNullable<AppControlsToolContext["localPorts"]>;
   openProviderLogin?: NonNullable<AppControlsToolContext["openProviderLogin"]>;
   /** Per-call launch admission options stay host-only and ephemeral. */
@@ -103,8 +108,10 @@ export class AppControlsMcpIngress {
       instructions: APP_CONTROLS_MCP_INSTRUCTIONS,
       tools: TOOLS,
       isKnownToolName,
-      buildContext: (identity) =>
-        this.disposed ? null : { ...deps, identity, threadStates: this.threadStates },
+      buildContext: (identity, requestSignal) =>
+        this.disposed
+          ? null
+          : { ...deps, identity, requestSignal, threadStates: this.threadStates },
       dispatchTool: (name, args, context) => this.dispatch(() => dispatchTool(name, args, context)),
       formatToolResult,
     });

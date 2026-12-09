@@ -27,6 +27,7 @@ import {
   placeholders,
   projectSavedCrossagentRoute,
   selectRuntimePageRows,
+  TOP_LEVEL_CONVERSATION_PREDICATE,
   type RuntimeTimelineItemRow,
   type RuntimeTimelineKind,
 } from "./runtimeTimelineReads";
@@ -125,6 +126,8 @@ export interface HistoryPageRowMeta {
 export interface DbHistoryPagePhase1Query {
   /** Presentation reads may omit completed command streams before size probes. */
   readonly compactDetails?: boolean;
+  /** Select the same top-level message rows as the local conversation reader. */
+  readonly conversationOnly?: boolean;
   readonly beforePosition?: number;
   /** Raw-row window size; mirrors the legacy reader's `limit` (1–500). */
   readonly limit: number;
@@ -216,16 +219,19 @@ class HistoryTimelineClassifier {
     private readonly sqlite: InstanceType<typeof Database>,
     private readonly threadId: string,
     private readonly compactDetails = false,
+    conversationOnly = false,
   ) {
-    this.childParentIds = new Set(
-      (
-        sqlite
-          .prepare(
-            "SELECT DISTINCT parent_item_id FROM thread_runtime_items WHERE thread_id = ? AND parent_item_id IS NOT NULL",
-          )
-          .all(threadId) as Array<{ parent_item_id: string }>
-      ).map((row) => row.parent_item_id),
-    );
+    this.childParentIds = conversationOnly
+      ? new Set()
+      : new Set(
+          (
+            sqlite
+              .prepare(
+                "SELECT DISTINCT parent_item_id FROM thread_runtime_items WHERE thread_id = ? AND parent_item_id IS NOT NULL",
+              )
+              .all(threadId) as Array<{ parent_item_id: string }>
+          ).map((row) => row.parent_item_id),
+        );
   }
 
   metadata(row: HistoryMetadataSqlRow): HistoryPageRowMeta {
@@ -556,18 +562,26 @@ function readHistoryPhase1InSnapshot(
   threadId: string,
   query: DbHistoryPagePhase1Query,
 ): DbHistoryPagePhase1 {
-  const classifier = new HistoryTimelineClassifier(sqlite, threadId, query.compactDetails);
+  const classifier = new HistoryTimelineClassifier(
+    sqlite,
+    threadId,
+    query.compactDetails,
+    query.conversationOnly,
+  );
+  const conversationPredicate = query.conversationOnly
+    ? ` AND ${TOP_LEVEL_CONVERSATION_PREDICATE}`
+    : "";
   const readTailRows = sqlite.prepare(
     `SELECT ${historyMetadataColumns(query.compactDetails === true)}
      FROM thread_runtime_items
-     WHERE thread_id = ?
+     WHERE thread_id = ?${conversationPredicate}
      ORDER BY position DESC
      LIMIT ?`,
   );
   const readOlderRows = sqlite.prepare(
     `SELECT ${historyMetadataColumns(query.compactDetails === true)}
      FROM thread_runtime_items
-     WHERE thread_id = ? AND position < ?
+     WHERE thread_id = ? AND position < ?${conversationPredicate}
      ORDER BY position DESC
      LIMIT ?`,
   );
@@ -580,6 +594,16 @@ function readHistoryPhase1InSnapshot(
     classifier.ensureClassification(rows);
     return rows;
   };
+
+  if (query.conversationOnly) {
+    const candidates = readRows(query.beforePosition, query.limit + 1);
+    const rows = candidates.slice(0, query.limit);
+    classifier.ensureSizes(rows);
+    return {
+      rows: rows.map((row) => classifier.metadata(row)),
+      moreBeyondWindow: candidates.length > query.limit,
+    };
+  }
 
   const selection = selectRuntimePageRows({
     readRows,

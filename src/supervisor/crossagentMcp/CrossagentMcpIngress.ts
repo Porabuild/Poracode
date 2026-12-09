@@ -5,7 +5,7 @@ import type { CrossagentMcpHttpConfig } from "@/supervisor/agents/crossagentMcp"
 import type { CrossagentRoutingOverride } from "@/shared/settings";
 import type { ThreadCrewBinding } from "@/shared/crew";
 import type { SubagentRunManager } from "./SubagentRunManager";
-import { crewSetBriefText, crewToolDescriptionNote } from "./crewBrief";
+import { crewMcpBriefText, crewToolDescriptionNote } from "./crewBrief";
 import { buildSubagentInstructions, dispatchTool, isKnownToolName, TOOLS } from "./toolRegistry";
 import { errorResult, waitTimeoutDescription, workflowTimeoutDescription } from "./toolResult";
 import { keepJsonResponseAlive } from "./jsonResponseKeepalive";
@@ -41,7 +41,9 @@ export interface CrossagentMcpIngressDeps {
 }
 
 const MAX_BODY = 1024 * 1024;
-// Metadata normalization is additive; legacy calls retain this MCP wire version.
+// Conservative ceiling for the assembled MCP initialize instructions.
+const MCP_INSTRUCTIONS_MAX_LENGTH = 4096;
+// Metadata normalization is additive; instruction text keeps the same initialize shape.
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const CROSSAGENT_PROVIDER_SESSION_ID_ARG = "__poracode_provider_session_id";
 const TOOL_PERMISSION_ALIASES = new Map([
@@ -377,9 +379,61 @@ export class CrossagentMcpIngress {
     try {
       if (method === "initialize") {
         const crew = auth.mode === "thread" ? this.deps.getThreadCrew?.(auth.threadId) : undefined;
-        const instructions = buildSubagentInstructions(this.deps.getRoutingGuide?.(), {
+        // Provider-session connections are shared, so their disabled set is not
+        // applied in discovery; this matches tools/list below.
+        const disabled =
+          auth.mode === "thread" ? this.disabledToolsByThread.get(auth.threadId) : undefined;
+        const crewInstructionsEnabled = !disabled?.has("crew_instructions");
+        const base = buildSubagentInstructions(undefined, {
           crew: crew !== undefined,
+          crewInstructions: crewInstructionsEnabled,
         });
+        let crewInstructions = crew
+          ? crewMcpBriefText(
+              crew,
+              MCP_INSTRUCTIONS_MAX_LENGTH - base.length - 2,
+              crewInstructionsEnabled,
+            )
+          : "";
+        let instructions = crewInstructions ? `${base}\n\n${crewInstructions}` : base;
+        const guide = this.deps.getRoutingGuide?.()?.trim();
+        if (guide) {
+          const marker = "[Routing guide truncated.]";
+          let available = MCP_INSTRUCTIONS_MAX_LENGTH - instructions.length - 2;
+          if (guide.length <= available) {
+            instructions += `\n\n${guide}`;
+          } else {
+            if (available < marker.length && crew) {
+              // Reserve only the notice when the crew already fills the budget.
+              crewInstructions = crewMcpBriefText(
+                crew,
+                MCP_INSTRUCTIONS_MAX_LENGTH - base.length - marker.length - 4,
+                crewInstructionsEnabled,
+              );
+              instructions = crewInstructions ? `${base}\n\n${crewInstructions}` : base;
+              available = MCP_INSTRUCTIONS_MAX_LENGTH - instructions.length - 2;
+            }
+            const prefixBudget = Math.max(0, available - marker.length - 1);
+            let boundary =
+              prefixBudget > 0
+                ? Math.max(
+                    guide.lastIndexOf("\n", prefixBudget - 1) + 1,
+                    guide.lastIndexOf("\r", prefixBudget - 1) + 1,
+                  )
+                : 0;
+            if (boundary === 0 && prefixBudget > 0) {
+              // No line boundary: cut at the last space or tab so words, URLs
+              // and abbreviations are never split mid-token.
+              boundary = Math.max(
+                0,
+                guide.lastIndexOf(" ", prefixBudget - 1),
+                guide.lastIndexOf("\t", prefixBudget - 1),
+              );
+            }
+            const prefix = guide.slice(0, boundary).trimEnd();
+            instructions += `\n\n${prefix ? `${prefix}\n` : ""}${marker}`;
+          }
+        }
         return {
           jsonrpc: "2.0",
           id,
@@ -387,7 +441,7 @@ export class CrossagentMcpIngress {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: { tools: {} },
             serverInfo: { name: "crossagents", version: pluginManifest.version },
-            instructions: crew ? `${instructions}\n\n${crewSetBriefText(crew)}` : instructions,
+            instructions,
           },
         };
       }

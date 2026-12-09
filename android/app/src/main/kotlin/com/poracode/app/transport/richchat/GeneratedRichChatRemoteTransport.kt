@@ -279,6 +279,73 @@ class GeneratedRichChatRemoteTransport(
         return (response["path"] as JsonPrimitive).content
     }
 
+    override suspend fun createChunkedAttachmentUpload(
+        threadId: String,
+        name: String,
+        size: Long,
+    ): ChunkedAttachmentUploadCreated {
+        val body = prepare {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentCreateBody(threadId, name, size)
+        }
+        val raw = executeRichChatOperation("createChunkedAttachmentUpload", mutating = true) {
+            http.requestText(CHUNKED_ATTACHMENT_UPLOADS_PATH, method = "POST", jsonBody = body)
+        }
+        val created = try {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentCreateResponse(raw)
+        } catch (_: RemoteClientException) {
+            throw RichChatMutationOutcomeUnknownException("createChunkedAttachmentUpload")
+        }
+        return ChunkedAttachmentUploadCreated(created.uploadId, created.chunkBytes)
+    }
+
+    override suspend fun uploadAttachmentChunk(
+        uploadId: String,
+        offset: Long,
+        body: AttachmentUploadBody,
+    ): ChunkedAttachmentChunkResult {
+        val executor = rawUpload ?: throw RichChatRawTransportUnavailableException()
+        val route = prepare {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentChunk(uploadId, offset)
+        }
+        val plan = AttachmentUploadPlan(
+            method = "POST",
+            path = "$CHUNKED_ATTACHMENT_UPLOADS_PATH/${encode(route.pathValues.getValue("uploadId"))}/chunk",
+            query = route.query,
+            authKind = RichChatAuthKind.BEARER,
+            bodyKind = RichChatBodyKind.RAW_UPLOAD,
+            contentLength = body.contentLength,
+            contentType = CHUNK_CONTENT_TYPE,
+            expectedStatus = 200,
+        )
+        val raw = executeRichChatOperation("uploadAttachmentChunk", mutating = true) {
+            executor.execute(plan, body)
+        }
+        val received = try {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentChunkResponse(raw)
+        } catch (_: RemoteClientException) {
+            throw RichChatMutationOutcomeUnknownException("uploadAttachmentChunk")
+        }
+        return ChunkedAttachmentChunkResult(received.received, received.path)
+    }
+
+    override suspend fun cancelChunkedAttachmentUpload(uploadId: String) {
+        val id = prepare {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentChunk(uploadId, 0).pathValues.getValue("uploadId")
+        }
+        val raw = executeRichChatOperation("cancelChunkedAttachmentUpload", mutating = true) {
+            http.requestText(
+                "$CHUNKED_ATTACHMENT_UPLOADS_PATH/${encode(id)}/cancel",
+                method = "POST",
+                jsonBody = "{}",
+            )
+        }
+        try {
+            GeneratedRemoteV3RichChatContract.chunkedAttachmentCancelResponse(raw)
+        } catch (_: RemoteClientException) {
+            throw RichChatMutationOutcomeUnknownException("cancelChunkedAttachmentUpload")
+        }
+    }
+
     override fun localImageRequest(path: String, variant: String?): BinaryRequestPlan {
         val route = prepare { GeneratedRemoteV3RichChatContract.localImage(path, variant) }
         val metadata = wireMetadata("local-image", "empty", "binary")
@@ -458,5 +525,7 @@ class GeneratedRichChatRemoteTransport(
         const val PROCEDURE_PATH = "/api/git/call"
         const val THREAD_COMMAND_PATH = "/api/threads/{threadId}/command"
         const val CHECKPOINT_REVERT_PATH = "/api/threads/{threadId}/checkpoint-revert"
+        const val CHUNKED_ATTACHMENT_UPLOADS_PATH = "/api/files/attachment-uploads"
+        const val CHUNK_CONTENT_TYPE = "application/octet-stream"
     }
 }

@@ -408,6 +408,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
       // No model sync here: `switchModel` takes effect at a turn boundary and
       // the queued config applies when this turn settles.
       await submitOpenCodePrompt(acquired.client, sessionID, payload, this.slashCommands, "steer");
+      options?.onPromptSubmitted?.();
     } catch (cause) {
       this.removePendingUserMessage(userMessageItemId);
       throw new Error(this.classifyError(cause, "session.steer"), { cause });

@@ -1,17 +1,37 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Bot, Check, CornerDownRight, GitBranch, X } from "lucide-react";
+import {
+  Bot,
+  Check,
+  CircleAlert,
+  CirclePause,
+  CircleSlash,
+  CornerDownRight,
+  GitBranch,
+  X,
+} from "lucide-react";
 import { useShallow } from "zustand/shallow";
 import { useAppStore } from "@/renderer/state/appStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { useThreadRuntimeItem } from "@/renderer/state/useThreadRuntimeItem";
 import { showSubAgentPanel } from "@/renderer/actions/panelActions";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadLiveWorkflowStore } from "@/renderer/state/threadLiveWorkflowStore";
 import { useWorkflowRun } from "@/renderer/state/useWorkflowRun";
-import { selectActiveSubAgentParentItemIds } from "@/renderer/state/subAgentSelectors";
+import { useHostAgentStatuses } from "@/renderer/hooks/useHostAgentStatuses";
+import {
+  selectActiveSubAgentParentItemIds,
+  selectTerminalSubAgentParentItemsInView,
+} from "@/renderer/state/subAgentSelectors";
+import { useThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndex";
+import { selectFocusedThreadId } from "@/renderer/hooks/uiSelectors";
 import { getChildItemIdsStoreSelector, getRuntimeItemStoreSelector } from "../../chatPaneSelectors";
+import { loadRuntimeItemThroughHistory } from "../../loadRuntimeItemThroughHistory";
 import { getRuntimeItemPayload } from "@/renderer/state/slices/runtimeEventSlice";
 import {
+  extractAcpGenericInstanceId,
+  extractAgentProfileInstanceId,
   isWorkflowRunLive,
   type ProjectLocation,
   type Thread,
@@ -26,17 +46,20 @@ import {
   isCrossagentTool,
   isWorkflowTool,
   readSubAgentType,
+  settledAgentToolStatus,
 } from "./toolDisplay";
 import { AnimatedFraction } from "@/renderer/components/common/AnimatedNumber";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
+import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { formatTokenCount } from "@/renderer/components/thread/formatTokenCount";
 import {
   ThreadDockActionRow,
   ThreadDockCollapseButton,
   ThreadDockCountBadge,
   ThreadDockHeader,
-  ThreadDockIconButton,
   ThreadDockList,
+  ThreadDockOlderRows,
   ThreadDockSection,
   ThreadDockSortableScope,
 } from "../../../ThreadDockUI";
@@ -50,7 +73,54 @@ import {
   splitAgentTitleMeta,
 } from "./subAgentProgressMeta";
 
+const EMPTY_VISIBLE_IDS = Object.freeze([]) as readonly string[];
+const EMPTY_VISIBLE_KINDS = Object.freeze([]) as readonly TerminalAgentKind[];
+const EMPTY_VISIBLE_FAILED = Object.freeze([]) as readonly boolean[];
+
+// Latest dock-row open request. A pending history hydration only opens the
+// panel while it is still the newest click, so last intent wins when two
+// Older rows race their paging.
+let latestAgentRowOpenRequest = 0;
+
 export type ActiveAgentKind = "subagent" | "crossagent" | "workflow";
+type TerminalAgentKind = Exclude<ActiveAgentKind, "workflow">;
+
+/**
+ * Visible (non-dismissed) settled agent rows with their dock kind. Scans the
+ * merged runtime view — hydrated window plus the loaded history index — so
+ * sessions older than the window still surface under "Older".
+ */
+function useVisibleTerminalAgents(threadId: string): {
+  visibleIds: readonly string[];
+  kinds: readonly TerminalAgentKind[];
+  /** Parallel to `visibleIds`: settled-run failure flags from the merged view. */
+  failed: readonly boolean[];
+} {
+  const entry = useThreadHistoryIndexEntry(threadId);
+  const dismissed = useThreadSubAgentDockStore((s) => s.dismissedByThread[threadId]);
+  const selection = useAppStore((s) =>
+    selectTerminalSubAgentParentItemsInView(
+      threadId,
+      s.runtimeItemIdsByThread[threadId],
+      s.runtimeItemsByIdByThread[threadId],
+      s.runtimeStructuralVersionByThread?.[threadId] ?? 0,
+      entry,
+    ),
+  );
+  if (!dismissed) {
+    return { visibleIds: selection.itemIds, kinds: selection.kinds, failed: selection.failed };
+  }
+  const visibleIds: string[] = [];
+  const kinds: TerminalAgentKind[] = [];
+  const failed: boolean[] = [];
+  selection.itemIds.forEach((id, index) => {
+    if (dismissed[id]) return;
+    visibleIds.push(id);
+    kinds.push(selection.kinds[index]!);
+    failed.push(selection.failed[index]!);
+  });
+  return { visibleIds, kinds, failed };
+}
 
 /** Visible (non-dismissed) active agent item ids with their dock kind. */
 function useVisibleActiveAgents(threadId: string): {
@@ -107,11 +177,16 @@ export function ActiveSubAgentTile({
   placement = "composer",
   showPlacementToggle = false,
 }: ActiveSubAgentTileProps) {
-  const dismissMany = useThreadSubAgentDockStore((s) => s.dismissMany);
   const { visibleIds, kinds } = useVisibleActiveAgents(threadId);
+  const terminalAgents = useVisibleTerminalAgents(threadId);
 
   const showCrewDock = placement === "right" && crewBinding !== undefined && thread !== undefined;
-  if (visibleIds.length === 0 && !showCrewDock) return null;
+  // Settled runs only resurface in the right-panel dock; the composer strip
+  // stays active-only.
+  const olderIds = placement === "right" ? terminalAgents.visibleIds : EMPTY_VISIBLE_IDS;
+  const olderKinds = placement === "right" ? terminalAgents.kinds : EMPTY_VISIBLE_KINDS;
+  const olderFailed = placement === "right" ? terminalAgents.failed : EMPTY_VISIBLE_FAILED;
+  if (visibleIds.length === 0 && olderIds.length === 0 && !showCrewDock) return null;
 
   if (registrationOnly) {
     return visibleIds.map((id) => (
@@ -131,13 +206,21 @@ export function ActiveSubAgentTile({
   const sectionKinds = sectionOrder.filter(
     (kind) =>
       (!kindFilter || kindFilter.includes(kind)) &&
-      (kinds.some((activeKind) => activeKind === kind) || (kind === "crossagent" && showCrewDock)),
+      (kinds.some((activeKind) => activeKind === kind) ||
+        olderKinds.some((olderKind) => olderKind === kind) ||
+        (kind === "crossagent" && showCrewDock)),
   );
 
   return (
     <>
       {sectionKinds.map((kind, index) => {
         const sectionIds = visibleIds.filter((_, itemIndex) => kinds[itemIndex] === kind);
+        const sectionOlderIds = olderIds.filter((_, itemIndex) => olderKinds[itemIndex] === kind);
+        const sectionOlderFailedCount = olderFailed.reduce(
+          (count, failed, itemIndex) =>
+            olderKinds[itemIndex] === kind && failed ? count + 1 : count,
+          0,
+        );
         const section =
           kind === "crossagent" && showCrewDock && thread && crewBinding ? (
             <CrewDockSection
@@ -146,6 +229,8 @@ export function ActiveSubAgentTile({
               thread={thread}
               binding={crewBinding}
               runIds={sectionIds}
+              {...(sectionOlderIds.length > 0 ? { olderRunIds: sectionOlderIds } : {})}
+              olderFailedCount={sectionOlderFailedCount}
               showPlacementToggle={showPlacementToggle && index === 0}
               renderRun={(id, taskOnly) => (
                 <ActiveSubAgentRow
@@ -154,6 +239,7 @@ export function ActiveSubAgentTile({
                   itemId={id}
                   placement="right"
                   taskOnly={taskOnly}
+                  alignWithCrewRows
                   {...(projectLocation ? { projectLocation } : {})}
                 />
               )}
@@ -164,8 +250,9 @@ export function ActiveSubAgentTile({
               kind={kind}
               threadId={threadId}
               ids={sectionIds}
+              olderIds={sectionOlderIds}
+              olderFailedCount={sectionOlderFailedCount}
               {...(crewBinding ? { crewBinding } : {})}
-              dismissMany={dismissMany}
               placement={placement}
               showPlacementToggle={showPlacementToggle && index === 0}
               {...(projectLocation ? { projectLocation } : {})}
@@ -187,8 +274,9 @@ function ActiveAgentSection({
   kind,
   threadId,
   ids,
+  olderIds,
+  olderFailedCount,
   crewBinding,
-  dismissMany,
   placement,
   showPlacementToggle,
   projectLocation,
@@ -196,8 +284,11 @@ function ActiveAgentSection({
   kind: "subagent" | "crossagent" | "workflow";
   threadId: string;
   ids: readonly string[];
+  /** Settled runs kept under the collapsed "Older" disclosure (right panel). */
+  olderIds: readonly string[];
+  /** Failed settled runs within `olderIds`, resolved by the merged-view selection. */
+  olderFailedCount: number;
   crewBinding?: ThreadCrewBinding;
-  dismissMany: (threadId: string, itemIds: readonly string[]) => void;
   placement: ThreadDocksPlacement;
   showPlacementToggle: boolean;
   projectLocation?: ProjectLocation;
@@ -223,19 +314,14 @@ function ActiveAgentSection({
           ? (crewBinding.name ?? t`Crew`)
           : t`Crossagents`
         : t`Subagents`;
-  const closePanelLabel =
-    kind === "workflow"
-      ? t`Close workflows panel`
-      : kind === "crossagent"
-        ? t`Close Crossagents panel`
-        : t`Close subagents panel`;
-  const closeLabel =
-    kind === "workflow"
-      ? t`Close workflows`
-      : kind === "crossagent"
-        ? t`Close Crossagents`
-        : t`Close subagents`;
-  const countFraction = <AnimatedFraction value={completedCount} total={ids.length} />;
+  // The fraction tracks live rows only; with nothing active the badge falls
+  // back to the settled-row count so an Older-only section still shows a total.
+  const countContent =
+    ids.length > 0 ? (
+      <AnimatedFraction value={completedCount} total={ids.length} />
+    ) : (
+      olderIds.length
+    );
 
   return (
     <ThreadDockSection placement={placement} collapsed={isCollapsed}>
@@ -244,18 +330,10 @@ function ActiveAgentSection({
         title={label}
         {...(isRightCard
           ? { collapse: { collapsed: isCollapsed, onToggle: () => setCollapsed(!collapsed) } }
-          : { countLabel: countFraction })}
+          : { countLabel: countContent })}
         actions={
           <>
             {showPlacementToggle ? <ThreadDocksPlacementToggle placement="composer" /> : null}
-            <ThreadDockIconButton
-              label={closePanelLabel}
-              tooltip={closeLabel}
-              danger
-              onPress={() => dismissMany(threadId, ids)}
-            >
-              <X className="size-3.5" />
-            </ThreadDockIconButton>
             {isRightCard ? (
               <ThreadDockCollapseButton
                 collapsed={isCollapsed}
@@ -266,21 +344,39 @@ function ActiveAgentSection({
           </>
         }
       >
-        {isRightCard ? <ThreadDockCountBadge>{countFraction}</ThreadDockCountBadge> : null}
+        {isRightCard ? <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge> : null}
       </ThreadDockHeader>
       {!isCollapsed ? (
-        <ThreadDockList placement={placement} collapsed={false} gap="1">
-          {ids.map((id) => (
-            <ActiveSubAgentRow
-              key={id}
-              threadId={threadId}
-              itemId={id}
-              placement={placement}
-              {...(crewBinding ? { crewBinding } : {})}
-              {...(projectLocation ? { projectLocation } : {})}
-            />
-          ))}
-        </ThreadDockList>
+        <>
+          {ids.length > 0 ? (
+            <ThreadDockList placement={placement} collapsed={false} gap="1">
+              {ids.map((id) => (
+                <ActiveSubAgentRow
+                  key={id}
+                  threadId={threadId}
+                  itemId={id}
+                  placement={placement}
+                  {...(crewBinding ? { crewBinding } : {})}
+                  {...(projectLocation ? { projectLocation } : {})}
+                />
+              ))}
+            </ThreadDockList>
+          ) : null}
+          {olderIds.length > 0 ? (
+            <ThreadDockOlderRows count={olderIds.length} failedCount={olderFailedCount}>
+              {olderIds.map((id) => (
+                <ActiveSubAgentRow
+                  key={id}
+                  threadId={threadId}
+                  itemId={id}
+                  placement={placement}
+                  {...(crewBinding ? { crewBinding } : {})}
+                  {...(projectLocation ? { projectLocation } : {})}
+                />
+              ))}
+            </ThreadDockOlderRows>
+          ) : null}
+        </>
       ) : null}
     </ThreadDockSection>
   );
@@ -293,6 +389,7 @@ export function ActiveSubAgentRow({
   registrationOnly = false,
   placement = "composer",
   taskOnly = false,
+  alignWithCrewRows = false,
   crewBinding,
 }: {
   threadId: string;
@@ -302,9 +399,16 @@ export function ActiveSubAgentRow({
   placement?: ThreadDocksPlacement;
   /** Selection metadata is already shown by the containing crew member. */
   taskOnly?: boolean;
+  /**
+   * Opt into the crew dock's aligned leading slot — an 8px spacer, then the
+   * delegated provider's icon — so "Other agents" runs line up with crew
+   * member rows. Only the CrewDockSection renderRun path sets this; plain
+   * right-panel Crossagents sections keep the legacy status glyph.
+   */
+  alignWithCrewRows?: boolean;
   crewBinding?: ThreadCrewBinding;
 }) {
-  const { t } = useLingui();
+  const { t, i18n } = useLingui();
   const item = useThreadRuntimeItem(threadId, itemId);
   const childCount = useAppStore(getChildItemIdsStoreSelector(threadId, itemId)).length;
   const openSubAgent = useAppStore((s) => s.openSubAgent);
@@ -385,6 +489,17 @@ export function ActiveSubAgentRow({
   ]);
 
   const isRunning = item?.state !== "completed" || payload?.status === "running" || workflowIsLive;
+  // Crew-dock "Other agents" rows reuse the crew member row's leading geometry —
+  // an 8px spacer, then the 14px icon slot — so runs align with crew rows
+  // instead of sitting under a fake indent. Only those opted-in rows resolve
+  // the delegated provider's host status; every other row passes no location,
+  // which keeps the hook unconditional while returning no statuses.
+  const crewRowLeading =
+    alignWithCrewRows && placement === "right" && !taskOnly && isCrossagentTool(payload);
+  const agentStatuses = useHostAgentStatuses(
+    projectLocation?.remoteServerId,
+    crewRowLeading ? projectLocation : undefined,
+  );
   if (registrationOnly || !item || !payload?.name) return null;
   const isFollowUp = isCrossagentTool(payload) && payload.isSubAgentResume === true;
 
@@ -435,29 +550,190 @@ export function ActiveSubAgentRow({
         })
       : undefined;
   const metaLine = twoLineText?.meta;
+  // Terminal semantics live in settledAgentToolStatus: the payload's
+  // crossagent status wins; rows persisted before it existed fall back to the
+  // tool-call status, with native subAgentStatus read first so cancelled and
+  // paused runs keep their own outcome.
+  const iconStatus = isRunning ? "running" : settledAgentToolStatus(payload);
+  const iconStatusLabel =
+    iconStatus === "running"
+      ? t`running`
+      : iconStatus === "completed"
+        ? t`completed`
+        : iconStatus === "failed"
+          ? t`failed`
+          : iconStatus === "paused"
+            ? t`paused`
+            : t`cancelled`;
+  const iconStatusTone =
+    iconStatus === "running"
+      ? "working"
+      : iconStatus === "completed"
+        ? "done"
+        : iconStatus === "failed"
+          ? "error"
+          : "inactive";
+  const providerStatus = payload.crossagentProvider
+    ? agentStatuses.find((status) => status.kind === payload.crossagentProvider)
+    : undefined;
+  // The delegated provider joins the accessible name — the icon alone is
+  // aria-hidden to the button — unless a route segment already carries that
+  // provider. Segment matching avoids hiding "Zed" inside words like
+  // "optimized"; instance ids are the closest fallback when host detection is
+  // unavailable (`acp-generic:zed` reads as "zed", not a second identity).
+  const providerKind = payload.crossagentProvider;
+  const providerManifestLabel = providerKind ? getProviderManifest(providerKind)?.label : undefined;
+  const localizedProviderLabel = providerManifestLabel ? i18n._(providerManifestLabel) : undefined;
+  const profileInstanceId = providerKind ? extractAgentProfileInstanceId(providerKind) : undefined;
+  const fallbackProviderLabel = providerKind
+    ? profileInstanceId !== undefined
+      ? `${localizedProviderLabel ?? providerKind.split(":", 1)[0]} ${profileInstanceId}`
+      : (extractAcpGenericInstanceId(providerKind) ?? localizedProviderLabel ?? providerKind)
+    : undefined;
+  const providerLabel = providerStatus?.label ?? fallbackProviderLabel;
+  const normalizedProvider = providerLabel?.trim().toLocaleLowerCase();
+  const providerInText = (text: string | undefined) =>
+    normalizedProvider !== undefined &&
+    text !== undefined &&
+    text.split(/[·—]/).some((segment) => segment.trim().toLocaleLowerCase() === normalizedProvider);
+  const ariaProvider =
+    normalizedProvider !== undefined && !providerInText(taskTitle) && !providerInText(metaLine)
+      ? providerLabel
+      : undefined;
+  const rowAriaLabel = [
+    taskTitle,
+    ...(ariaProvider ? [ariaProvider] : []),
+    ...(metaLine ? [metaLine] : []),
+    iconStatusLabel,
+  ].join(" · ");
+  // A paired host's poracode-local:// icon points into the remote filesystem,
+  // which the client browser's CSS mask cannot load; drop it so ProviderIcon
+  // falls back to its generic/profile badge. Local managed-host icons stay.
+  const providerIconSrc =
+    projectLocation?.remoteServerId !== undefined &&
+    providerStatus?.icon?.startsWith("poracode-local://") === true
+      ? undefined
+      : providerStatus?.icon;
+
+  // Settled rows only reach the dock through the "Older" disclosure (active
+  // ids never include completed items), so extending the composed name to
+  // them cannot change any active row's accessible name. Workflow rows keep
+  // their transient auto-dismiss rendering untouched.
+  const settledRowAriaLabel = isDone && !workflow;
+
+  // Status-distinct leading glyph shared by the legacy slot and the
+  // crew-aligned no-provider fallback (pre-upgrade rows persisted before
+  // crossagentProvider existed): failed → danger alert, cancelled/paused →
+  // soft slash/pause, completed → soft check, running → loader.
+  const statusGlyph = isDone ? (
+    iconStatus === "failed" ? (
+      <CircleAlert aria-label={iconStatusLabel} className="size-3.5 shrink-0 text-danger" />
+    ) : iconStatus === "cancelled" ? (
+      <CircleSlash
+        aria-label={iconStatusLabel}
+        className="size-3.5 shrink-0 text-[color:var(--dock-settled-glyph-soft)]"
+      />
+    ) : iconStatus === "paused" ? (
+      <CirclePause
+        aria-label={iconStatusLabel}
+        className="size-3.5 shrink-0 text-[color:var(--dock-settled-glyph-soft)]"
+      />
+    ) : (
+      <Check
+        aria-label={iconStatusLabel}
+        className="size-3.5 shrink-0 text-[color:var(--dock-settled-glyph)]"
+      />
+    )
+  ) : (
+    <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+      <PixelLoader size="xxs" className="text-foreground" />
+    </span>
+  );
 
   return (
     <ThreadDockActionRow
       title={dockTitle}
+      {...(crewRowLeading || settledRowAriaLabel ? { ariaLabel: rowAriaLabel } : {})}
       onClick={() => {
-        if (placement === "right") {
-          showSubAgentPanel(threadId, item.id, projectLocation, "thread-info");
-        } else {
-          openSubAgent(threadId, item.id);
+        const requestId = ++latestAgentRowOpenRequest;
+        // Last click wins, and only while this row's thread is still the
+        // focused one — the same thread the panel gate compares against. A
+        // pending hydration also aborts its paging once the user navigates
+        // away, and a superseded click must not open or complain.
+        const isCurrent = () =>
+          latestAgentRowOpenRequest === requestId &&
+          selectFocusedThreadId(useAppStore.getState()) === threadId;
+        const open = () => {
+          if (placement === "right") {
+            showSubAgentPanel(threadId, item.id, projectLocation);
+          } else {
+            openSubAgent(threadId, item.id);
+          }
+        };
+        // Older rows can reference index-only items that never hydrated into
+        // the bounded window; the panel gate and the overlay's child reads
+        // both need the parent in the window, so page history until it lands.
+        // In-window rows skip paging entirely.
+        if (useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[item.id] !== undefined) {
+          open();
+          return;
         }
+        void loadRuntimeItemThroughHistory(threadId, item.id, isCurrent)
+          .catch(() => false)
+          .then((loaded) => {
+            if (!isCurrent()) return;
+            if (!loaded) {
+              // History exhausted before the parent landed (deep sessions can
+              // out-paging the 2MB protected window) — the panel gate would
+              // reject the open anyway, so report instead of failing silently.
+              toast.danger(t`Failed to load earlier messages.`);
+              return;
+            }
+            if (placement === "right") {
+              // Hydration can take seconds; the user's latest intent wins. A
+              // tab switch or panel close during the wait means the docks
+              // surface that owned this click is gone — abort silently rather
+              // than yanking them into the subagent.
+              const panel = usePanelStore.getState();
+              const docksStillShowing =
+                panel.threadDocksPanelOpen &&
+                (panel.rightPanelTab === "docks" || panel.rightPanelSplit?.tab === "docks");
+              if (!docksStillShowing) return;
+            }
+            open();
+          });
       }}
-      className={`${isDone ? "opacity-60" : ""} ${!isDone && placement === "composer" ? "bg-accent/10" : ""}`}
+      className={`${!isDone && placement === "composer" ? "bg-accent/10" : ""}`}
       action={<X className="size-3" />}
       actionLabel={t`Remove ${rowTitle} from panel`}
       actionTitle={t`Remove from panel`}
       onAction={() => dismiss(threadId, itemId)}
     >
-      {isDone ? (
-        <Check aria-label={t`completed`} className="size-3.5 shrink-0 text-foreground-muted" />
-      ) : (
-        <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
-          <PixelLoader size="xxs" className="text-foreground" />
+      {crewRowLeading ? (
+        // One flex item so the row's gap-2/px-2 reproduce CrewMemberRow's
+        // 8px + 8px + 14px leading tracks exactly (text lands on the same x).
+        <span className="inline-flex shrink-0 items-center">
+          <span aria-hidden="true" className="w-2" />
+          {payload.crossagentProvider ? (
+            <span
+              role="img"
+              aria-label={iconStatusLabel}
+              className="inline-flex size-3.5 items-center justify-center"
+            >
+              <ProviderIcon
+                kind={payload.crossagentProvider}
+                tone={iconStatusTone}
+                className="size-3.5 shrink-0"
+                {...(providerIconSrc ? { icon: providerIconSrc } : {})}
+                {...(providerStatus ? { fallbackLabel: providerStatus.label } : {})}
+              />
+            </span>
+          ) : (
+            statusGlyph
+          )}
         </span>
+      ) : (
+        statusGlyph
       )}
       {isFollowUp ? (
         <span
@@ -472,15 +748,19 @@ export function ActiveSubAgentRow({
       {metaLine && twoLineText ? (
         <span className="flex min-w-0 flex-1 flex-col justify-center">
           <span
-            className={`truncate leading-tight ${isDone ? "text-foreground-muted" : "text-foreground"}`}
+            className={`truncate leading-tight ${isDone ? "text-[color:var(--dock-settled-title)]" : "text-foreground"}`}
           >
             {description || payload.title?.trim() || twoLineText.title}
           </span>
-          <span className="truncate text-[0.6875rem] leading-tight text-muted">{metaLine}</span>
+          <span
+            className={`truncate text-[0.6875rem] leading-tight ${isDone ? "text-[color:var(--dock-settled-meta)]" : "text-muted"}`}
+          >
+            {metaLine}
+          </span>
         </span>
       ) : (
         <span
-          className={`min-w-0 flex-1 truncate leading-5 ${isDone ? "text-foreground-muted" : "text-foreground"}`}
+          className={`min-w-0 flex-1 truncate leading-5 ${isDone ? "text-[color:var(--dock-settled-title)]" : "text-foreground"}`}
         >
           {dockTitle}
         </span>
@@ -503,7 +783,7 @@ export function ActiveSubAgentRow({
       ) : hasSubAgentProgressMeta(progress) ? (
         <SubAgentProgressMeta
           progress={progress}
-          className="max-w-[45%] shrink-0 text-foreground-muted opacity-80"
+          className={`max-w-[45%] shrink-0 ${isDone ? "text-[color:var(--dock-settled-meta)]" : "text-foreground-muted opacity-80"}`}
         />
       ) : null}
     </ThreadDockActionRow>

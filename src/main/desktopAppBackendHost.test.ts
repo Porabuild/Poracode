@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import type { RemoteThreadCommand } from "@/shared/contracts";
@@ -19,6 +20,10 @@ const hoisted = vi.hoisted(() => ({
   })),
   showUserNotificationFallback: vi.fn<(...args: unknown[]) => boolean>(() => true),
   requestDesktopMemorySync: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
+    type: "not-started",
+    message: "unavailable",
+  })),
+  requestDesktopCrossHostThreadRead: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
     type: "not-started",
     message: "unavailable",
   })),
@@ -76,6 +81,7 @@ vi.mock("./backend/desktopBackendInitialize", () => ({
 vi.mock("./backend/desktopActionBroker", () => ({
   requestDesktopExperiment: vi.fn<() => Promise<unknown>>(async () => null),
   requestDesktopMemorySync: hoisted.requestDesktopMemorySync,
+  requestDesktopCrossHostThreadRead: hoisted.requestDesktopCrossHostThreadRead,
   requestDesktopProviderLogin: hoisted.requestDesktopProviderLogin,
 }));
 
@@ -289,6 +295,11 @@ describe("zero-window fallback behavior", () => {
     expect(hoisted.ensureReadyMainWindowForDesktopAction).toHaveBeenCalledWith({ show: false });
     expect(hoisted.requestDesktopMemorySync).toHaveBeenCalledWith(fakeWindow, { version: 1 });
 
+    const readRequest = { version: 1, threadId: foreignThreadReference() } as const;
+    await nativeRequest({ operation: "cross-host-thread-read", payload: readRequest });
+    expect(hoisted.ensureReadyMainWindowForDesktopAction).toHaveBeenCalledWith({ show: false });
+    expect(hoisted.requestDesktopCrossHostThreadRead).toHaveBeenCalledWith(fakeWindow, readRequest);
+
     await nativeRequest({
       operation: "provider-login",
       payload: { version: 1, provider: "claude" } as never,
@@ -307,3 +318,11 @@ describe("zero-window fallback behavior", () => {
     expect(hoisted.syncRendererWindowPresence).toHaveBeenCalledOnce();
   });
 });
+
+function foreignThreadReference(): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId: "mac",
+    sourceThreadId: "source",
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

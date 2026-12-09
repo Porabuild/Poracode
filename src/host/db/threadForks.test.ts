@@ -25,7 +25,13 @@ import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import * as attachmentStorage from "@/host/attachments/attachmentStorage";
 import * as persistence from "./runtimePersistenceRuntime";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { assertRequiredDatabaseSchema } from "./migrations";
+import {
+  dbActivateCrossHostThreadReads,
+  dbGrantCrossHostThreadReads,
+  dbHasCrossHostThreadReadGrant,
+} from "./crossHostThreadGrants";
 
 describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
   let dir: string;
@@ -133,6 +139,19 @@ describe.skipIf(!sqliteAvailable)("independent thread forks", () => {
     expect(dbGetThreadCompletedTurns("fork")).toEqual([turns[0]]);
     expect(readThreadForkInitialInstructions("fork")).toContain("First answer");
     expect(readThreadForkInitialInstructions("fork")).not.toContain("Later answer");
+  });
+
+  it("does not inherit a source thread's foreign read grants", async () => {
+    const ref = encodePortableCrossHostThreadReference({
+      sourceHostId: "mac",
+      sourceThreadId: "source",
+      grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+    });
+    dbGrantCrossHostThreadReads("thread-1", [ref], "u1", "grant-1");
+    dbActivateCrossHostThreadReads("thread-1", "grant-1");
+    await dbForkThread(command);
+    expect(dbHasCrossHostThreadReadGrant("thread-1", ref)).toBe(true);
+    expect(dbHasCrossHostThreadReadGrant("fork", ref)).toBe(false);
   });
 
   it("keeps history and first-turn context after deleting the source and restarting", async () => {

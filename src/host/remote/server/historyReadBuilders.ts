@@ -272,6 +272,7 @@ export interface BoundedHistoryItemsInput {
   readonly beforePosition?: number;
   readonly limit: number;
   readonly targetTimelineEntryCount?: number;
+  readonly conversationOnly?: boolean;
 }
 
 /** Bounded `thread-history-items`: older items pages stay position-cursored and

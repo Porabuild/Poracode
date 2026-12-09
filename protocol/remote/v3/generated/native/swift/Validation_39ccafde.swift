@@ -33,6 +33,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_2beb1d8864ef54e7 = RemoteSchema(type: "string", literals: [.string("relay"), .string("managed")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_2c0b30d69cd8870d = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_75aa7b06238db739, RemoteSchemas.schema_41ffeb2050e1e71c, RemoteSchemas.schema_8906d017ba691d6f, RemoteSchemas.schema_9e169df36e4e41f6], unknownPolicy: .strip)
 }
 
@@ -281,6 +285,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_32dc4013a1e62ab2 = RemoteSchema(type: "object", required: Set(["chunkBytes", "uploadId"]), properties: ["chunkBytes": RemoteSchemas.schema_f58a8b771657d037, "uploadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_32e268a4ad7c1c3d = RemoteSchema(type: "object", required: Set(["forwardId"]), properties: ["forwardId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -350,6 +358,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_3512bd687eb85e90 = RemoteSchema(type: "string", literals: [.string("before"), .string("after")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_353203909a7d0420 = RemoteSchema(type: "object", required: Set(["items", "messageCount", "threadId"]), properties: ["items": RemoteSchemas.schema_92a6994c889049fd, "messageCount": RemoteSchemas.schema_56aa0e45cbdce0d0, "nextCursor": RemoteSchemas.schema_56aa0e45cbdce0d0, "threadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: false, unknownPolicy: .reject)
 }
 
 public extension RemoteSchemas {

@@ -8,8 +8,11 @@ import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.model.ProjectLocation
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.protocol.BackgroundTask
+import com.poracode.app.model.RemoteEnvironmentDescriptor
 import com.poracode.app.transport.richchat.AttachmentUploadBody
 import com.poracode.app.transport.richchat.BinaryRequestPlan
+import com.poracode.app.transport.richchat.ChunkedAttachmentChunkResult
+import com.poracode.app.transport.richchat.ChunkedAttachmentUploadCreated
 import com.poracode.app.transport.richchat.RequestResolution
 import com.poracode.app.transport.richchat.RuntimeImagePathSegment
 import com.poracode.app.transport.richchat.TerminalStartInput
@@ -39,6 +42,8 @@ data class RichChatHostLease(
     val terminalCursorSyncV2Supported: Boolean = false,
     /** Verified host `desktopId` for cache namespace isolation. */
     val desktopId: String = "",
+    /** Live descriptor advertised chunked attachment upload version 1. */
+    val chunkedAttachmentUpload: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload? = null,
 ) {
     val key: RichChatHostKey get() = RichChatHostKey(connectionId, generation)
 }
@@ -365,6 +370,26 @@ interface RichChatSessionGateway : RichChatDelegatedWatchGateway {
         contentType: String,
         body: AttachmentUploadBody,
     ): String
+
+    suspend fun createChunkedAttachmentUpload(
+        lease: RichChatHostLease,
+        threadId: String,
+        name: String,
+        size: Long,
+    ): ChunkedAttachmentUploadCreated =
+        throw RichChatGatewayException(501, "chunked_attachment_upload", false)
+
+    suspend fun uploadAttachmentChunk(
+        lease: RichChatHostLease,
+        uploadId: String,
+        offset: Long,
+        body: AttachmentUploadBody,
+    ): ChunkedAttachmentChunkResult =
+        throw RichChatGatewayException(501, "chunked_attachment_upload", false)
+
+    suspend fun cancelChunkedAttachmentUpload(lease: RichChatHostLease, uploadId: String) {
+        throw RichChatGatewayException(501, "chunked_attachment_upload", false)
+    }
 
     suspend fun localImagePlan(lease: RichChatHostLease, path: String): BinaryRequestPlan
     suspend fun runtimeImagePlan(

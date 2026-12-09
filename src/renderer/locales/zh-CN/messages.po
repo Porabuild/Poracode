@@ -26,6 +26,15 @@ msgstr "— 表示自动填充或无效颜色。"
 msgid "…"
 msgstr "…"
 
+#: src/renderer/actions/attachmentUploadErrors.ts
+#: src/renderer/state/composerDrafts/persistenceError.ts
+msgid "\"{name}\" is larger than 2 GB, the most you can attach."
+msgstr "“{name}”超过 2 GB，这是可附加的最大大小。"
+
+#: src/renderer/actions/attachmentUploadErrors.ts
+msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
+msgstr "“{name}”超过 20 MB，这是此主机接受的最大大小。请更新主机上的 Poracode 以发送更大的文件。"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "(Draft)"
 msgstr "（草案）"
@@ -324,11 +333,6 @@ msgstr "{0} MB 下载"
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "{0} memories · {1} waiting · {2} skill suggestions"
 msgstr "{0} 条记忆 · {1} 条等待 · {2} 个技能建议"
-
-#. placeholder {0}: capabilities.models.length
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "{0} models"
-#~ msgstr "{0} 个模型"
 
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
@@ -831,14 +835,6 @@ msgstr "{targetLabel} 上未设置 {sourceAgentLabel}，也没有其他可用的
 msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that continues there."
 msgstr "{targetLabel} 上未设置 {sourceAgentLabel}。请选择在那里继续的智能体。"
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} comes along."
-#~ msgstr "{sourceCrewName} 会一同带上。"
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-#~ msgstr "{sourceCrewName} 将留在原处：{targetProviderLabel} 无法领导团队。"
-
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
 msgstr "{stepCount, plural, other {# 步}}"
@@ -1085,10 +1081,6 @@ msgstr "7天"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "候选项已不在其实验分支上。"
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "A Cursor profile with this name already exists."
-#~ msgstr "已存在同名的 Cursor 配置文件。"
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
@@ -1308,14 +1300,6 @@ msgstr "ACP"
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP Agents"
 msgstr "ACP 代理"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP installed"
-#~ msgstr "ACP 已安装"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP not installed"
-#~ msgstr "ACP 未安装"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -2155,10 +2139,6 @@ msgstr "请回答此问题以继续"
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "Antigravity ACP"
-#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -3280,6 +3260,7 @@ msgstr "取消工作流"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "无法确认取消；模型下载可能仍在进行。"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -3756,10 +3737,6 @@ msgstr "选择录音方式以及语音转录位置。"
 msgid "Choose import destination"
 msgstr "选择导入目标"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Choose OpenCode, then the Ollama model for a Crew role."
-msgstr "为 Crew 角色先选择 OpenCode，再选择 Ollama 模型。"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "选择或输入模型 ID"
@@ -4080,12 +4057,12 @@ msgid "Close Crossagent"
 msgstr "关闭 Crossagent"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "关闭 Crossagents"
+#~ msgid "Close Crossagents"
+#~ msgstr "关闭 Crossagents"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "关闭 Crossagents 面板"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "关闭 Crossagents 面板"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4210,18 +4187,17 @@ msgstr "关闭侧边聊天"
 msgid "Close Split"
 msgstr "关闭分割"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "关闭子代理"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "关闭子代理"
+#~ msgid "Close subagents"
+#~ msgstr "关闭子代理"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "关闭子代理面板"
+#~ msgid "Close subagents panel"
+#~ msgstr "关闭子代理面板"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4253,12 +4229,12 @@ msgid "Close usage details"
 msgstr "关闭使用详情"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "关闭工作流"
+#~ msgid "Close workflows"
+#~ msgstr "关闭工作流"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "关闭工作流面板"
+#~ msgid "Close workflows panel"
+#~ msgstr "关闭工作流面板"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -4295,10 +4271,6 @@ msgstr "云端仓库列表"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Cloud sessions use their own workspace. Local files and local MCP processes are unavailable."
 msgstr "云端会话使用各自的工作区。本地文件和本地 MCP 进程不可用。"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Cloud-only tags are excluded from this list."
-msgstr "仅云标签不包含在此列表中。"
 
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Cmd+Enter"
@@ -5022,10 +4994,6 @@ msgstr "从上次停下的地方继续"
 msgid "Continue where you left off."
 msgstr "从上次停下的地方继续。"
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Continue with"
-#~ msgstr "继续使用"
-
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
 msgstr "继续查看不完整的历史记录"
@@ -5522,10 +5490,6 @@ msgstr "为候选 {0}（{label}）创建拉取请求"
 msgid "Create a schedule"
 msgstr "创建计划"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "使用独立的用户 API 密钥创建第二个 Cursor 账号。Cursor CLI 和 ACP 在本机共享一次登录，因此它们留在主 Cursor 卡片上。"
-
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
 msgstr "创建主题"
@@ -5537,10 +5501,6 @@ msgstr "一键创建实用例程，之后可随时调整。"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "创建工作区"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create another Grok Build SDK profile with its own User API key."
-#~ msgstr "使用单独的用户 API 密钥创建另一个 Grok Build SDK 配置。"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5871,73 +5831,6 @@ msgstr "当前连续天数"
 #: src/renderer/views/ProfileOverlay/parts/StatStrip.tsx
 msgid "Current streak"
 msgstr "当前连续天数"
-
-#: src/renderer/components/providers/cursor/manifest.ts
-#~ msgid "Cursor"
-#~ msgstr "Cursor"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-#~ msgstr "回合运行期间 Cursor 无法总结对话。请在回合结束后再次发送 /summarize。"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Cursor CLI (ACP)"
-#~ msgstr "Cursor CLI (ACP)"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-#~ msgstr "Cursor 无法总结对话，因此对话保持不变。"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-#~ msgstr "Cursor 无法生成摘要，因此保存了一份对话的精简副本。"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key"
-#~ msgstr "Cursor 配置文件 API 密钥"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key saved."
-#~ msgstr "已保存 Cursor 配置文件 API 密钥。"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile name"
-#~ msgstr "Cursor 配置文件名称"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile renamed."
-#~ msgstr "已重命名 Cursor 配置文件。"
-
-#: src/renderer/components/providers/cursor/index.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Cursor SDK"
-#~ msgstr "Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key"
-#~ msgstr "Cursor SDK API 密钥"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key removed."
-#~ msgstr "已移除 Cursor SDK API 密钥。"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key saved."
-#~ msgstr "已保存 Cursor SDK API 密钥。"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK is up to date."
-#~ msgstr "Cursor SDK 已是最新版本。"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK update targets"
-#~ msgstr "Cursor SDK 更新目标"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK updated to v{nextVersion}."
-#~ msgstr "Cursor SDK 已更新到 v{nextVersion}。"
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6778,10 +6671,6 @@ msgstr "发现"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Discover skills and MCP servers from your marketplace sources."
 msgstr "从你的市场来源中发现技能和 MCP 服务器。"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Discovered routes"
-msgstr "已发现的路由"
 
 #: src/renderer/components/thread/AgentDiscoveryOverlay.tsx
 msgid "Discovering agents…"
@@ -7959,6 +7848,7 @@ msgstr "眼睛"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7996,6 +7886,7 @@ msgstr "无法创建拉取请求：{detail}"
 msgid "Failed to load"
 msgstr "加载失败"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "无法加载之前的消息。"
@@ -8354,10 +8245,6 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "使用 Poracode 的本机运行时实现一流的 Command Code CLI 集成。"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
-#~ msgstr "使用 ACP 或公共 SDK 运行时的一流 Cursor 集成。"
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
 msgstr "使用 Poracode ACP 运行时的一流 Factory Droid 集成。"
 
@@ -8368,10 +8255,6 @@ msgstr "使用 Poracode 原生运行时的一流 Gemini CLI 集成。"
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class GitHub Copilot CLI integration using Poracode's native runtime."
 msgstr "使用 Poracode 原生运行时的一流 GitHub Copilot CLI 集成。"
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-#~ msgstr "使用 Poracode 的本机运行时进行一流的 Grok Build CLI 集成。"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8528,10 +8411,6 @@ msgstr "字体和滚动"
 #: src/renderer/utils/projectIcons.ts
 msgid "Food & drink"
 msgstr "美食与饮品"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "For GUI chats, install Antigravity ACP."
-#~ msgstr "要使用图形界面聊天，请安装 Antigravity ACP。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9048,10 +8927,6 @@ msgstr "按项目分组"
 msgid "GUI chat font size"
 msgstr "GUI聊天字体大小"
 
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "GUI runtime"
-#~ msgstr "GUI 运行时"
-
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
 msgstr "指南"
@@ -9083,14 +8958,6 @@ msgstr "移交负责人？"
 #: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Hand off thread"
 msgstr "移交线程"
-
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
-#~ msgid "Hand off to {targetLabel}?"
-#~ msgstr "移交给 {targetLabel}？"
-
-#: src/renderer/components/crew/CrewMemberRow.tsx
-#~ msgid "Hand off to another lead…"
-#~ msgstr "移交给其他负责人…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9239,10 +9106,6 @@ msgstr "全部隐藏"
 msgid "Hide browser"
 msgstr "隐藏浏览器"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Hide canonical runtime item inspector"
-#~ msgstr "隐藏规范运行时项目检查器"
-
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Hide context usage details"
@@ -9301,10 +9164,6 @@ msgstr "隐藏来自 {0} 的技能"
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 msgid "Hide tasks; they keep running"
 msgstr "隐藏任务；任务将继续运行"
-
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-#~ msgid "Hide terminal"
-#~ msgstr "隐藏终端"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -9865,10 +9724,6 @@ msgstr "在此项目内"
 msgid "Inspect"
 msgstr "检查"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Inspect canonical runtime items"
-#~ msgstr "检查规范运行时项目"
-
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
 msgstr "查看线程和终端面板，并操作 git、拉取请求和计划任务。"
@@ -9909,23 +9764,6 @@ msgstr "安装{0}。"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Install {badge}"
 msgstr "安装 {badge}"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP"
-#~ msgstr "安装 ACP"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK"
-#~ msgstr "安装 ACP + SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK in {environment}"
-#~ msgstr "在 {environment} 中安装 ACP + SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP in {environment}"
-#~ msgstr "在 {environment} 中安装 ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -9976,23 +9814,6 @@ msgstr "在 {environment} 中安装 CLI / ACP"
 msgid "Install CLI hooks"
 msgstr "安装 CLI 挂钩"
 
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP)"
-#~ msgstr "安装 Cursor Agent (ACP)"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP) in {environment}"
-#~ msgstr "在 {environment} 中安装 Cursor Agent (ACP)"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Install Cursor SDK"
-#~ msgstr "安装 Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor SDK in {environment}"
-#~ msgstr "在 {environment} 中安装 Cursor SDK"
-
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "在 {executionHost} 上安装 GitHub CLI (gh)，然后重试。"
@@ -10018,14 +9839,6 @@ msgstr "请在此主机上安装 Meta idb 和 idb_companion，以支持 iOS 输�
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Install native providers first; use ACP for additional protocol agents."
 msgstr "首先安装原生提供程序；使用 ACP 作为附加协议代理。"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install Ollama on this host from <0>ollama.com/download</0>, then keep it running with <1>ollama serve</1>."
-msgstr "从 <0>ollama.com/download</0> 在此主机上安装 Ollama，然后用 <1>ollama serve</1> 保持运行。"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install OpenCode for this host to detect Ollama models."
-msgstr "为此主机安装 OpenCode 以检测 Ollama 模型。"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10353,10 +10166,6 @@ msgstr "横向右侧"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language"
 msgstr "语言"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Language and sidebar shortcuts"
-#~ msgstr "语言和侧边栏快捷方式"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -11215,10 +11024,6 @@ msgstr "标记为未读"
 msgid "Mark as viewed"
 msgstr "标为已查看"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Mark done"
-#~ msgstr "标记完成"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
@@ -11852,10 +11657,6 @@ msgstr "模型"
 msgid "Models available on the connected host for the selected language."
 msgstr "已连接主机上适用于所选语言的模型。"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Models OpenCode discovered from this host's configured Ollama endpoint."
-msgstr "OpenCode 从此主机配置的 Ollama 端点发现的模型。"
-
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Modes"
@@ -12258,10 +12059,6 @@ msgstr "新 Codex 配置文件主目录"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "New crew"
 msgstr "新建 Crew"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "New Cursor profile API key"
-#~ msgstr "新 Cursor 配置文件 API 密钥"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12803,10 +12600,6 @@ msgstr "{agent} 没有可用的模型。请在设置中检查该代理。"
 msgid "No models found"
 msgstr "未找到模型"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "No Ollama models detected. Pull a model, then Refresh."
-msgstr "未检测到 Ollama 模型。拉取模型后刷新。"
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "No online paired hosts to sync with."
 msgstr "没有可同步的在线配对主机。"
@@ -13081,10 +12874,6 @@ msgstr "不是 git 存储库"
 msgid "Not a Git repository"
 msgstr "不是 Git 存储库"
 
-#: src/renderer/components/thread/MoveThreadDialog.tsx
-#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
-#~ msgstr "在 {targetLabel} 上不可用：{crewRoleNames}。它们仍保留在 Crew 中，但无法在那里运行。"
-
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "尚未在此设备上检测到。"
@@ -13147,10 +12936,6 @@ msgstr "不支持"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "未同步"
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Note for {targetProviderLabel} (optional)"
-#~ msgstr "给 {targetProviderLabel} 的备注（可选）"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -13255,6 +13040,18 @@ msgstr "离线快照，只读。"
 msgid "Old side"
 msgstr "旧侧"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "更早"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "更早, {count, plural, one {# 次} other {# 次}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更早, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13283,10 +13080,6 @@ msgstr "无法连接所选主机上的 Ollama。请在该主机上启动 Ollama�
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "Ollama model download progress"
 msgstr "Ollama 模型下载进度"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Ollama models"
-msgstr "Ollama 模型"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Ollama on {machineHostLabel}"
@@ -13613,10 +13406,6 @@ msgstr "在浏览器中打开"
 msgid "Open in editor"
 msgstr "在编辑器中打开"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Open in new window"
-#~ msgstr "在新窗口中打开"
-
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "在新窗口中打开"
@@ -13865,10 +13654,6 @@ msgstr "操作员"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Optional"
 msgstr "可选"
-
-#: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-#~ msgstr "可选且默认关闭。除非你在此处或“设置 → 隐私”中开启，Poracode 不会发送任何遥测数据。"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"
@@ -14228,11 +14013,6 @@ msgstr "粘贴 API 密钥"
 msgid "Paste as plain text"
 msgstr "粘贴为纯文本"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Paste Cursor API key"
-#~ msgstr "粘贴 Cursor API 密钥"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
 msgstr "粘贴具名服务器对象，或以 mcpServers 键封装的对象。"
@@ -14276,6 +14056,10 @@ msgstr "暂停目标"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "暂停新闻"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "已暂停"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -14389,10 +14173,6 @@ msgstr "从列表中选择一项，即可阅读、审查其更改或合并它。
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Pick the profile whose login to share"
 msgstr "选择要共享其登录的配置文件"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-#~ msgstr "选择用于新建 Cursor GUI 聊天的运行时。每个运行时单独安装并单独进行身份验证；已打开的聊天会保留启动时使用的运行时。"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -15263,10 +15043,6 @@ msgstr "拉 ({behind})"
 msgid "Pull ↓{behind}"
 msgstr "拉 ↓{behind}"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Pull a model in a terminal with <0>ollama pull <model></0>, then Refresh."
-msgstr "在终端中使用 <0>ollama pull <model></0> 拉取模型，然后刷新。"
-
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull did not complete. Your local changes remain in a Poracode stash."
 msgstr "拉取未完成。您的本地更改仍保留在 Poracode 贮藏区中。"
@@ -15681,7 +15457,6 @@ msgid "Reference"
 msgstr "引用"
 
 #. Button: re-fetch provider usage now
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
@@ -15770,6 +15545,10 @@ msgstr "正在刷新{env}{0}身份验证状态。"
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualDiagram.tsx
 msgid "Relationship diagram"
 msgstr "关系图"
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "中继注册返回了不同的来源。"
 
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
@@ -15938,10 +15717,6 @@ msgstr "删除连接"
 msgid "Remove connection and environments"
 msgstr "移除连接和环境"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Remove Cursor SDK API key"
-#~ msgstr "移除 Cursor SDK API 密钥"
-
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
 msgstr "拆下发动机"
@@ -16078,10 +15853,6 @@ msgstr "删除工作树？"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "移除此设备保存的连接和凭据。不会停止主机，也不会撤销其他设备的访问权限。"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-#~ msgstr "移除 {profileName} 会删除其保存的 API 密钥。使用该配置文件的线程将再也找不到其代理。"
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -17009,10 +16780,6 @@ msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOK
 msgstr "在 {executionHost} 上的终端中运行 gh auth login，然后重试。如果设置了 GH_TOKEN 或 GITHUB_TOKEN，请在该主机上更新或移除无效令牌。"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "Run Grok Build chats using the public SDK."
-#~ msgstr "使用公开 SDK 运行 Grok Build 对话。"
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "Run Grok Build in a terminal or use ACP for chat."
 msgstr "在终端运行 Grok Build，或使用 ACP 进行对话。"
 
@@ -17073,6 +16840,7 @@ msgstr "通过沙盒化的 TypeScript 程序（run_code）调用工具而非直�
 msgid "Run workflow"
 msgstr "运行工作流"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"
@@ -17227,18 +16995,6 @@ msgstr "保存 Claude 配置文件"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Save Codex profile"
 msgstr "保存 Codex 配置文件"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor profile API key"
-#~ msgstr "保存 Cursor 配置文件 API 密钥"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Save Cursor profile name"
-#~ msgstr "保存 Cursor 配置文件名称"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor SDK API key"
-#~ msgstr "保存 Cursor SDK API 密钥"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -18278,6 +18034,7 @@ msgstr "在文件夹中显示"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show less"
 msgstr "显示较少"
@@ -18303,6 +18060,7 @@ msgstr "显示模型建议"
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show more"
 msgstr "显示更多"
@@ -18829,6 +18587,14 @@ msgstr "源代码管理命令 {command} 失败。请检查其安装情况和平�
 msgid "Source host {host} returned HTTP {status}."
 msgstr "源托管平台 {host} 返回了 HTTP {status}。"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "源主机的身份与已配对主机不匹配。"
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "源主机的身份不可用。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "无法读取源托管平台的登录配置。"
@@ -19256,10 +19022,6 @@ msgstr "存储在所选主机上，并在其会话间共享。"
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "存储在此设备上；桌面端保留自己的设置值。"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Structured runtime"
-#~ msgstr "结构化运行时"
 
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
@@ -20145,6 +19907,10 @@ msgstr "主机拒绝了该请求。"
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "主机返回了无效的环境配对端点。"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "主机返回了其他线程的历史记录。"
+
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."
 msgstr "主机将使用内置运行时停止并重启此环境的所有者。不会改动子级的数据目录。"
@@ -20622,14 +20388,6 @@ msgstr "此智能体不支持所选模型选项。请选择其他选项后重试
 msgid "This agent is not installed."
 msgstr "未安装此代理。"
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
-#~ msgstr "此 API 密钥用于验证该配置文件的 SDK 对话及其用量卡片。"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-#~ msgstr "此 API 密钥用于验证该配置文件的 SDK 对话及其用量卡片。它不会更改主 Cursor CLI 登录。"
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
 msgstr "此分支已在工作树中检出"
@@ -20882,10 +20640,6 @@ msgstr "此配置文件无法使用当前登录和配置启动。请检查配置
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "This profile launches its own OpenCode server on the selected host. The model endpoint is not shared with the base OpenCode agent."
 msgstr "此配置会在所选主机上启动自己的 OpenCode 服务器。模型端点不与基础 OpenCode 代理共享。"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "此配置文件在 Cursor SDK 上运行。Cursor CLI 和 ACP 在本机共享一次登录，因此它们留在主 Cursor 卡片上。"
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -21924,10 +21678,6 @@ msgstr "无法更新{agentLabel}。"
 msgid "Unable to update {updateLabel}."
 msgstr "无法更新{updateLabel}。"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Unable to update Cursor SDK."
-#~ msgstr "无法更新 Cursor SDK。"
-
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Unable to update Grok Build SDK."
@@ -22095,10 +21845,6 @@ msgstr "卸载线程"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Unlock panel from the open thread"
 msgstr "解除面板与打开线程的锁定"
-
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Unmark done"
-#~ msgstr "取消标记完成"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -22271,19 +22017,6 @@ msgstr "更新分支"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update checks are not available in development mode."
 msgstr "开发模式下无法检查更新。"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK"
-#~ msgstr "更新 Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Update Cursor SDK in {environment}"
-#~ msgstr "更新 {environment} 中的 Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK to v{availableVersion}"
-#~ msgstr "将 Cursor SDK 更新到 v{availableVersion}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"

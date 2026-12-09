@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
 import {
@@ -30,6 +31,7 @@ import {
 } from "@/host/remote/portForward/forwardOriginIdentity";
 import { readOrCreateForwardOriginSecret } from "@/host/remote/portForward/forwardOriginSecret";
 import { createRemoteAuditLog } from "@/host/remote/server/auditLog";
+import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 import {
   setImageCardVariantGenerator,
   setImageCardVariantStoreDir,
@@ -564,7 +566,10 @@ export async function composeHeadlessRemoteHost(
       },
     });
 
+    const crossHostReadRelay = new CrossHostThreadReadRelay();
     durableServices = new BackendDurableServices({
+      readCrossHostThread: (request, receivingThreadId, signal) =>
+        crossHostReadRelay.read(receivingThreadId, request, signal),
       editCatalog: async (command, operationKey) => {
         if (!serverRef) throw new Error("The owning host is not ready to edit its catalog.");
         return serverRef.editAppCatalog(command, operationKey);
@@ -691,6 +696,9 @@ export async function composeHeadlessRemoteHost(
       options.reportError?.(error);
     });
 
+    const attachmentUploads = new AttachmentUploadSessions({
+      attachmentsDir: paths.attachmentsDir,
+    });
     const server: RemoteAccessServer = new RemoteAccessServer({
       deviceWorkspace: durableServices.deviceWorkspace,
       readAgentVision: (threadId, preview, streaming) =>
@@ -733,6 +741,7 @@ export async function composeHeadlessRemoteHost(
       // B1: the durable gap/notice store is this composition's own backend
       // host, so the capability is advertised and the routes serve real state.
       runtimeHistoryGap: createRuntimeHistoryGapPort(backendHost),
+      crossHostReadRelay,
       runThreadMutation: (threadId, operation) =>
         supervisorClient.runThreadMutation(threadId, operation),
       captureThreadControlState: (threadId, expectedControls) =>
@@ -761,6 +770,7 @@ export async function composeHeadlessRemoteHost(
       settings: settings.remoteSettingsGateway(settings.mcpSettings),
       attachments: {
         save: (input) => saveUploadedAttachmentFile(paths, input),
+        uploads: attachmentUploads,
       },
       // `ScheduleService`'s public methods already match the gateway interface,
       // so pass it directly instead of re-wrapping each method.

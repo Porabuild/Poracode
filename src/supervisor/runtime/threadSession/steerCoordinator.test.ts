@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+
 import { describe, expect, it, vi } from "vitest";
 import type {
   AgentAdapter,
@@ -10,13 +12,18 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import { msg } from "@/shared/messages";
 import { crewFingerprint, threadCrewBinding, type ThreadCrewBinding } from "@/shared/crew";
 import type { QueuedStructuredTurn, SessionRuntime } from "../sessionTypes";
-import { SteerCoordinator } from "./steerCoordinator";
+import { SteerCoordinator, type SteerCoordinatorContext } from "./steerCoordinator";
 
 function createHarness(
   options: {
     preparationFails?: boolean;
     preparationHangs?: boolean;
     preparationPromise?: Promise<void>;
+    grantCrossHostThreadReads?: NonNullable<SteerCoordinatorContext["grantCrossHostThreadReads"]>;
+    activateCrossHostThreadReads?: NonNullable<
+      SteerCoordinatorContext["activateCrossHostThreadReads"]
+    >;
+    revokeCrossHostThreadReads?: NonNullable<SteerCoordinatorContext["revokeCrossHostThreadReads"]>;
   } = {},
 ) {
   const order: string[] = [];
@@ -96,6 +103,15 @@ function createHarness(
   );
   const coordinator = new SteerCoordinator({
     emit: (event) => events.push(event),
+    ...(options.grantCrossHostThreadReads
+      ? { grantCrossHostThreadReads: options.grantCrossHostThreadReads }
+      : {}),
+    ...(options.activateCrossHostThreadReads
+      ? { activateCrossHostThreadReads: options.activateCrossHostThreadReads }
+      : {}),
+    ...(options.revokeCrossHostThreadReads
+      ? { revokeCrossHostThreadReads: options.revokeCrossHostThreadReads }
+      : {}),
     sessions,
     interruptStructuredTurn,
     startStructuredTurn,
@@ -136,6 +152,127 @@ function createHarness(
 }
 
 describe("SteerCoordinator interrupt-backed steering", () => {
+  it("does not activate a steer grant when the provider resolves before submission", async () => {
+    const activate = vi.fn<NonNullable<SteerCoordinatorContext["activateCrossHostThreadReads"]>>();
+    const h = createHarness({
+      grantCrossHostThreadReads: async () => {},
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: async () => {},
+    });
+    let submitted: (() => void) | undefined;
+    h.session.structuredSession!.steerTurn = async (_prompt, _config, _segments, options) => {
+      submitted = options?.onPromptSubmitted;
+    };
+    const pending = h.coordinator.steerStructuredTurn(h.session, {
+      ...h.turn,
+      trustedUserPrompt: true,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    expect(activate).not.toHaveBeenCalled();
+    submitted?.();
+    submitted?.();
+    await pending;
+    expect(activate).toHaveBeenCalledOnce();
+  });
+  it("revokes a rejected fallback steer without activating its grant", async () => {
+    const grant = vi.fn<NonNullable<SteerCoordinatorContext["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate = vi.fn<NonNullable<SteerCoordinatorContext["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<SteerCoordinatorContext["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const h = createHarness({
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    h.session.structuredSession!.steerTurn = async () => {
+      throw new Error("provider rejected prompt");
+    };
+    await expect(
+      h.coordinator.steerStructuredTurn(h.session, {
+        ...h.turn,
+        trustedUserPrompt: true,
+        displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      }),
+    ).rejects.toThrow("provider rejected prompt");
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(h.session.threadId, grant.mock.calls[0]![3]);
+  });
+  it("revokes an unadmitted native steer on Stop and ignores a late callback", async () => {
+    const grant = vi.fn<NonNullable<SteerCoordinatorContext["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate = vi.fn<NonNullable<SteerCoordinatorContext["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<SteerCoordinatorContext["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const h = createHarness({
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const completion = Promise.withResolvers<void>();
+    let submitted: (() => void) | undefined;
+    h.session.structuredSession!.steerTurn = (_prompt, _config, _segments, options) => {
+      submitted = options?.onPromptSubmitted;
+      return completion.promise;
+    };
+    const pending = h.coordinator.steerStructuredTurn(h.session, {
+      ...h.turn,
+      trustedUserPrompt: true,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    })!;
+    const rejected = pending.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(submitted).toBeDefined());
+    h.session.stopGeneration = (h.session.stopGeneration ?? 0) + 1;
+    for (const admission of h.session.pendingPromptAdmissions ?? []) admission.cancel();
+    submitted?.();
+    completion.resolve();
+    expect(await rejected).toEqual(expect.any(Error));
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(h.session.threadId, grant.mock.calls[0]![3]);
+  });
+  it("grants a trusted mention only when a native steer is delivered", async () => {
+    let confirm!: () => void;
+    const confirmation = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const grant = vi.fn<NonNullable<SteerCoordinatorContext["grantCrossHostThreadReads"]>>(
+      async () => confirmation,
+    );
+    const activate = vi.fn<NonNullable<SteerCoordinatorContext["activateCrossHostThreadReads"]>>();
+    const harness = createHarness({
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: vi.fn<
+        NonNullable<SteerCoordinatorContext["revokeCrossHostThreadReads"]>
+      >(async () => {}),
+    });
+    const steer = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(
+      async (_prompt, _config, _segments, options) => options?.onPromptSubmitted?.(),
+    );
+    harness.session.structuredSession!.steerTurn = steer;
+    const turn: QueuedStructuredTurn = {
+      ...harness.turn,
+      displaySegments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      trustedUserPrompt: true,
+    };
+    const pending = harness.coordinator.steerStructuredTurn(harness.session, turn);
+    expect(grant).toHaveBeenCalledOnce();
+    expect(steer).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    confirm();
+    await pending;
+    expect(steer).toHaveBeenCalledOnce();
+    expect(activate).toHaveBeenCalledExactlyOnceWith(
+      harness.session.threadId,
+      grant.mock.calls[0]![3],
+    );
+  });
+
   it("prepares, interrupts, then drains the replacement as a fresh turn", async () => {
     const harness = createHarness();
 
@@ -666,3 +803,11 @@ describe("SteerCoordinator interrupt-backed steering", () => {
     expect(harness.startStructuredTurn).not.toHaveBeenCalled();
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

@@ -55,6 +55,8 @@ describe("native parity wire-lab control", () => {
         "browser-state-out-of-band",
         "browser-frame-out-of-band",
         "browser-status-out-of-band",
+        "cross-host-request-out-of-band",
+        "cross-host-cancel-out-of-band",
         "terminal-output-out-of-band",
         "terminal-watch-out-of-band",
       ]) {

@@ -10,6 +10,8 @@ import type {
   StructuredSessionListener,
 } from "../agents/base";
 import type { SessionRuntime } from "./sessionTypes";
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import * as terminalEnv from "./threadSession/terminalEnv";
 
 vi.mock("node-pty", () => ({
   spawn: vi.fn<() => unknown>(() => ({
@@ -21,7 +23,7 @@ vi.mock("node-pty", () => ({
   })),
 }));
 
-import { ThreadSessionManager } from "./threadSessionManager";
+import { ThreadSessionManager, type ThreadSessionManagerOptions } from "./threadSessionManager";
 import { observeRestartErrors } from "./threadSessionManager.restartTestHelpers";
 
 const AGENT_KIND: AgentKind = "fixture-agent";
@@ -43,6 +45,8 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function createAdapter(): AgentAdapter {
@@ -67,7 +71,16 @@ function createAdapter(): AgentAdapter {
   } as unknown as AgentAdapter;
 }
 
-function createManager(emit: (event: SupervisorEvent) => void): ThreadSessionManager {
+function createManager(
+  emit: (event: SupervisorEvent) => void,
+  overrides: Pick<
+    ThreadSessionManagerOptions,
+    | "prepareSkillsForLaunch"
+    | "grantCrossHostThreadReads"
+    | "activateCrossHostThreadReads"
+    | "revokeCrossHostThreadReads"
+  > = {},
+): ThreadSessionManager {
   const tempDir = mkdtempSync(join(tmpdir(), "poracode-restart-admission-"));
   tempDirs.push(tempDir);
   const manager = new ThreadSessionManager({
@@ -77,6 +90,7 @@ function createManager(emit: (event: SupervisorEvent) => void): ThreadSessionMan
     settingsPath: join(tempDir, "settings.json"),
     readDisableCliHookPlugin: () => false,
     adapters: new Map([[AGENT_KIND, createAdapter()]]),
+    ...overrides,
     resolveWindowsShell: () => ({
       shell: "powershell.exe",
       kind: "powershell",
@@ -114,6 +128,195 @@ function createSession(adapter: AgentAdapter): SessionRuntime {
 }
 
 describe("ThreadSessionManager restart admission", () => {
+  it("keeps a granted restart pending until the provider explicitly admits it", async () => {
+    let submitted: (() => void) | undefined;
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async (_prompt, _config, _segments, options) => {
+        submitted = options?.onPromptSubmitted;
+      },
+    );
+    const replacement: StructuredSessionHandle = {
+      launchOptions: {},
+      openThread: async () => "provider-thread",
+      startTurn,
+      setListener: () => {},
+      dispose: async () => {},
+    };
+    const adapter = createAdapter();
+    adapter.createStructuredSession = async () => replacement;
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const manager = createManager(() => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: async () => {},
+    });
+    const session = createSession(adapter);
+    session.status = "inactive";
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    const reference = encodePortableCrossHostThreadReference({
+      sourceHostId: "source-host",
+      sourceThreadId: "source-thread",
+      grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+    });
+    let settled = false;
+    const send = manager
+      .sendThreadInput(
+        {
+          threadId: THREAD_ID,
+          prompt: "look",
+          config: { model: "fixture-model" },
+          segments: [{ kind: "thread", threadId: reference, title: "Source" }],
+        },
+        true,
+      )
+      .then(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(activate).not.toHaveBeenCalled();
+    submitted?.();
+    await send;
+    expect(activate).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  });
+
+  it("rejects a stopped granted restart even if its provider promise remains pending", async () => {
+    const completion = Promise.withResolvers<void>();
+    let submitted: (() => void) | undefined;
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      (_prompt, _config, _segments, options) => {
+        submitted = options?.onPromptSubmitted;
+        return completion.promise;
+      },
+    );
+    const adapter = createAdapter();
+    adapter.createStructuredSession = async () => ({
+      launchOptions: {},
+      openThread: async () => "provider-thread",
+      startTurn,
+      setListener: () => {},
+      dispose: async () => {},
+    });
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(() => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const session = createSession(adapter);
+    session.status = "inactive";
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    const reference = encodePortableCrossHostThreadReference({
+      sourceHostId: "source-host",
+      sourceThreadId: "source-thread",
+      grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+    });
+    const send = manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: { model: "fixture-model" },
+        segments: [{ kind: "thread", threadId: reference, title: "Source" }],
+      },
+      true,
+    );
+    const rejected = send.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
+    await manager.interruptThread({ threadId: THREAD_ID });
+    expect(await rejected).toMatchObject({
+      message: "Thread was stopped before the prompt was delivered.",
+    });
+    submitted?.();
+    completion.resolve();
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  });
+
+  it("does not start a replacement when Stop lands during restart preparation", async () => {
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const adapter = createAdapter();
+    const factory = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(async () => {
+      throw new Error("must not start");
+    });
+    adapter.createStructuredSession = factory;
+    const manager = createManager(() => {}, {
+      prepareSkillsForLaunch: async () => {
+        ready.resolve();
+        await release.promise;
+      },
+    });
+    const session = createSession(adapter);
+    manager.sessions.set(THREAD_ID, session);
+    const send = manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "cancelled",
+      config: { model: "fixture-model" },
+    });
+    const rejected = send.catch((error: unknown) => error);
+    await ready.promise;
+    await manager.interruptThread({ threadId: THREAD_ID });
+    release.resolve();
+    expect(await rejected).toMatchObject({
+      message: "Thread was stopped before the prompt was delivered.",
+    });
+    expect(factory).not.toHaveBeenCalled();
+    expect(manager.sessions.get(THREAD_ID)).toBe(session);
+  });
+
+  it("does not publish a GUI replacement stopped during its terminal environment probe", async () => {
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(terminalEnv, "resolveTerminalColorEnvAsync").mockImplementation(async () => {
+      ready.resolve();
+      await release.promise;
+      return { TERM: "xterm-256color", COLORTERM: "truecolor" };
+    });
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => {});
+    const dispose = vi.fn<StructuredSessionHandle["dispose"]>(async () => {});
+    const adapter = createAdapter();
+    adapter.createStructuredSession = async () => ({
+      launchOptions: {},
+      openThread: async () => "provider-thread",
+      startTurn,
+      setListener: () => {},
+      dispose,
+    });
+    const manager = createManager(() => {});
+    const session = createSession(adapter);
+    manager.sessions.set(THREAD_ID, session);
+    const send = manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "cancelled",
+      config: { model: "fixture-model" },
+    });
+    const rejected = send.catch((error: unknown) => error);
+    await ready.promise;
+    await manager.interruptThread({ threadId: THREAD_ID });
+    release.resolve();
+    expect(await rejected).toMatchObject({
+      message: "Thread was stopped before the prompt was delivered.",
+    });
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(manager.sessions.get(THREAD_ID)).toBe(session);
+  });
   it("resolves a restarted direct submit once the provider accepts the prompt, before the turn completes", async () => {
     const turnDone = Promise.withResolvers<void>();
     let listener: StructuredSessionListener | undefined;

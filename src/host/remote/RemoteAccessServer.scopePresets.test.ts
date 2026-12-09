@@ -216,7 +216,9 @@ function splitBearerRoutes() {
 // Memory catalog management and sync both require operator scope.
 // Agent profile commands are operator-only; the profiles read is session:read.
 // Runtime-specific thread starts and commands both require session:operate.
-const EXPECTED_MUTATING_ROUTE_COUNT = 67;
+// Chunked attachment create, chunk, and cancel are operator-only writes.
+// Relay registration requires the operator scope and current writer generation.
+const EXPECTED_MUTATING_ROUTE_COUNT = 71;
 // 21 pre-B4 + the three additive B4 read routes (project-list,
 // catalog-membership, thread-turns) + B1 thread-runtime-gap + the experiment
 // state read, plus file-media mint/release/renew (owned read grants only), all
@@ -224,7 +226,8 @@ const EXPECTED_MUTATING_ROUTE_COUNT = 67;
 // Device leases, inspection and previews add fourteen viewing routes.
 // Advisory item headings add one display-only, session:read POST.
 // The agent-profiles read is session:read.
-const EXPECTED_VIEWER_READABLE_ROUTE_COUNT = 53;
+// Bounded thread conversation reads are available to viewer sessions.
+const EXPECTED_VIEWER_READABLE_ROUTE_COUNT = 54;
 
 /** The split must be an exact, disjoint partition of the bearer registry:
  * the partition itself is derived, so a route can only ever land in one

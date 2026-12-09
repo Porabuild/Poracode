@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isThreadReadUnavailableRefusal } from "@/shared/threadLaunchRefusal";
 import { normalizeAgentRuntimeStart } from "../agents/registry";
 import {
   WORKSPACE_TERMINAL_READ_LIMIT,
@@ -156,6 +157,7 @@ import {
   type SpawnThreadInput,
 } from "./threadSession/spawnPipeline";
 import { StructuredTurnQueue } from "./threadSession/structuredTurnQueue";
+import { grantCrossHostPrompt } from "./threadSession/crossHostPromptGrant";
 import { StructuredFailureReporter } from "./threadSession/structuredFailureReporter";
 import {
   SessionRetirement,
@@ -306,6 +308,8 @@ export class ThreadSessionManager {
    */
   private readonly exitedShellSnapshots = new Map<string, RetainedShellSnapshot>();
   private readonly startLocks = new Map<string, Promise<void>>();
+  private readonly directInputAdmissions = new Map<string, Promise<void>>();
+  private readonly inputStopGenerations = new Map<string, { generation: number; active: number }>();
   private readonly workspaceStarts = new Map<string, StartThreadRuntimeInput>();
   private readonly pendingStartInterrupts = new Set<string>();
   private readonly pendingStartAborts = new Set<string>();
@@ -404,8 +408,21 @@ export class ThreadSessionManager {
       onOverflow: (info) => this.handleCanonicalBufferOverflow(info),
       ...(options.canonicalCapacity ? { canonicalCapacity: options.canonicalCapacity } : {}),
     });
+    const crossHostGrantCallbacks = {
+      ...(options.grantCrossHostThreadReads
+        ? { grantCrossHostThreadReads: options.grantCrossHostThreadReads }
+        : {}),
+      ...(options.activateCrossHostThreadReads
+        ? { activateCrossHostThreadReads: options.activateCrossHostThreadReads }
+        : {}),
+      ...(options.revokeCrossHostThreadReads
+        ? { revokeCrossHostThreadReads: options.revokeCrossHostThreadReads }
+        : {}),
+    };
     this.outputPipeline = new ThreadOutputPipeline({
       emit: options.emit,
+      ...crossHostGrantCallbacks,
+      isCurrentSession: (session) => this.isCurrentSession(session),
       isDev: options.isDev,
       logWriter: this.logWriter,
       resolveLogPath: (threadId) => this.resolveLogPath(threadId),
@@ -445,6 +462,7 @@ export class ThreadSessionManager {
     });
     this.structuredTurnQueue = new StructuredTurnQueue({
       emit: options.emit,
+      ...crossHostGrantCallbacks,
       emitTurnContinuation: (threadId, events) => {
         for (const event of events) this.enqueueRuntimeEvent(threadId, event);
         this.runtimeEventRouter.flushThread(threadId);
@@ -467,6 +485,7 @@ export class ThreadSessionManager {
     });
     this.steerCoordinator = new SteerCoordinator({
       emit: options.emit,
+      ...crossHostGrantCallbacks,
       sessions: this.sessions,
       interruptStructuredTurn: (session) =>
         this.structuredInterruptWatchdog.interruptStructuredTurn(session),
@@ -505,6 +524,10 @@ export class ThreadSessionManager {
         this.followUpQueue.hasPendingInput(threadId) ||
         this.steerCoordinator.hasPendingSteerAdmission(threadId),
       otherWorkingSessions: (session) => countOtherWorkingSessions(this.sessions.values(), session),
+      onReminder: (event) => {
+        if (!process.env.PORACODE_CREW_DEBUG) return;
+        console.error(`[crew-lead-reminder] ${JSON.stringify(event)}`);
+      },
       ...(memberRunActivity ? { memberRunActivity } : {}),
       ...(readDirtySetSnapshot ? { readDirtySetSnapshot } : {}),
     });
@@ -715,6 +738,7 @@ export class ThreadSessionManager {
         : {}),
       ...(session.launchConfig ? { launchConfig: session.launchConfig } : {}),
       threadMentionToolsAvailable: session.threadMentionToolsAvailable === true,
+      crossHostThreadReadsAvailable: session.crossHostThreadReadsAvailable === true,
       ...(session.sessionRef ? { sessionRef: session.sessionRef } : {}),
       ...(session.slashCommands ? { slashCommands: session.slashCommands } : {}),
       // `null` (retired / not yet negotiated) must survive the pull; only
@@ -1347,6 +1371,7 @@ export class ThreadSessionManager {
   private startDirectStructuredTurn(
     session: SessionRuntime,
     turn: QueuedStructuredTurn,
+    grantId?: string,
   ): Promise<void | StructuredTurnResult> | undefined {
     this.executionControl.assertUnowned(session.threadId);
     // Same snapshot rule as queued dispatch: steer/follow-up startTurn reads
@@ -1355,7 +1380,7 @@ export class ThreadSessionManager {
     assertWorkspaceLiveConfig(session, turn.config);
     session.config = turn.config;
     this.followUpQueue.noteDirectTurnSubmitted(session);
-    const start = this.structuredTurnQueue.start(session, turn);
+    const start = this.structuredTurnQueue.start(session, turn, grantId);
     if (start) {
       void start.then(
         (result) => {
@@ -1369,9 +1394,12 @@ export class ThreadSessionManager {
     return start;
   }
 
-  async queueThreadFollowUp(payload: SetPendingSteerPayload): Promise<void> {
+  async queueThreadFollowUp(
+    payload: SetPendingSteerPayload,
+    trustedUserPrompt = false,
+  ): Promise<void> {
     this.executionControl.assertUnowned(payload.threadId);
-    return this.followUpQueue.queueThreadFollowUp(payload);
+    return this.followUpQueue.queueThreadFollowUp(payload, trustedUserPrompt);
   }
 
   reorderQueuedThreadFollowUp(
@@ -1382,8 +1410,9 @@ export class ThreadSessionManager {
 
   editQueuedThreadFollowUp(
     input: Parameters<FollowUpQueueCoordinator["editQueuedThreadFollowUp"]>[0],
+    trustedUserPrompt = false,
   ) {
-    return this.followUpQueue.editQueuedThreadFollowUp(input);
+    return this.followUpQueue.editQueuedThreadFollowUp(input, trustedUserPrompt);
   }
 
   steerQueuedThreadFollowUp(input: { threadId: string; id: string }) {
@@ -1605,6 +1634,7 @@ export class ThreadSessionManager {
         this.options.adapters.get(payload.agentKind)?.capabilities.presentationMode;
       if (
         effectivePresentation === "gui" &&
+        !isThreadReadUnavailableRefusal(error) &&
         !this.sessions.has(targetThreadId) &&
         !this.recentlyRemovedThreadIds.has(targetThreadId)
       ) {
@@ -1683,10 +1713,24 @@ export class ThreadSessionManager {
     return false;
   }
 
-  async sendThreadInput(payload: SendThreadInputPayload): Promise<void> {
+  async sendThreadInput(payload: SendThreadInputPayload, trustedUserPrompt = false): Promise<void> {
     this.executionControl.assertUnowned(payload.threadId);
+    const stopFence = this.inputStopGenerations.get(payload.threadId) ?? {
+      generation: 0,
+      active: 0,
+    };
+    stopFence.active += 1;
+    this.inputStopGenerations.set(payload.threadId, stopFence);
+    const requestStopGeneration = stopFence.generation;
+    const previousAdmission = this.directInputAdmissions.get(payload.threadId);
+    const admission = Promise.withResolvers<void>();
+    this.directInputAdmissions.set(payload.threadId, admission.promise);
+    const initialSession = this.sessions.get(payload.threadId);
+    const initialStopGeneration = initialSession?.stopGeneration ?? 0;
     const directInput = this.followUpQueue.beginDirectInput(payload.threadId);
     try {
+      if (previousAdmission) await previousAdmission;
+      await this.waitForPendingStart(payload.threadId);
       // A queued dispatch can still leave the provider-reported status at idle
       // while its async admission is in flight. Wait for that admission edge
       // before deciding whether this direct submit is a fresh turn or a steer.
@@ -1706,6 +1750,13 @@ export class ThreadSessionManager {
         // paths and existing clients' message matchers.
         throw new ThreadSessionAbsenceRefusalError(`Unknown thread session: ${payload.threadId}`);
       }
+      await Promise.all([...(session.pendingPromptAdmissions ?? [])].map((item) => item.promise));
+      if (stopFence.generation !== requestStopGeneration)
+        throw new Error("Thread was stopped before the prompt was delivered.");
+      if (!this.isCurrentSession(session)) return this.sendThreadInput(payload, trustedUserPrompt);
+      if (initialSession === session && (session.stopGeneration ?? 0) !== initialStopGeneration)
+        throw new Error("Thread was stopped before the prompt was delivered.");
+      const admissionStopGeneration = session.stopGeneration ?? 0;
       const usesStructuredFlow =
         session.adapter.capabilities.liveInputMode === "server" ||
         session.presentationMode === "gui";
@@ -1751,9 +1802,13 @@ export class ThreadSessionManager {
       const turnContext = usesStructuredFlow
         ? formatTurnClientContext(payload.clientContext)
         : undefined;
+      if (stopFence.generation !== requestStopGeneration)
+        throw new Error("Thread was stopped before the prompt was delivered.");
       if (!this.isCurrentSession(session)) {
-        return this.sendThreadInput(payload);
+        return this.sendThreadInput(payload, trustedUserPrompt);
       }
+      if ((session.stopGeneration ?? 0) !== admissionStopGeneration)
+        throw new Error("Thread was stopped before the prompt was delivered.");
       this.executionControl.assertUnowned(payload.threadId);
       if (
         !session.sessionRef &&
@@ -1776,6 +1831,7 @@ export class ThreadSessionManager {
         config: effectiveConfig,
         ...(effectiveSegments ? { segments: effectiveSegments } : {}),
         ...(payload.segments ? { displaySegments: payload.segments } : {}),
+        ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
         ...(payload.userMessageItemId ? { userMessageItemId: payload.userMessageItemId } : {}),
         ...(payload.modelSwitchItemId ? { modelSwitchItemId: payload.modelSwitchItemId } : {}),
         ...(payload.questionAnswer ? { questionAnswer: payload.questionAnswer } : {}),
@@ -1846,7 +1902,36 @@ export class ThreadSessionManager {
           return;
         }
         directInput.markStarted(session);
-        void this.startDirectStructuredTurn(session, turn);
+        const grant = grantCrossHostPrompt(this.options, session.threadId, turn);
+        const staged = grant ? await grant : undefined;
+        if (
+          staged &&
+          (!this.isCurrentSession(session) ||
+            (session.stopGeneration ?? 0) !== admissionStopGeneration)
+        ) {
+          await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+          throw new Error("Thread was stopped before the prompt was delivered.");
+        }
+        if (staged) {
+          try {
+            this.executionControl.assertUnowned(session.threadId);
+            assertWorkspaceLiveConfig(session, staged.turn.config);
+            if (!session.structuredSession?.startTurn)
+              throw new Error("Thread session is unavailable.");
+          } catch (error) {
+            await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+            throw error;
+          }
+        }
+        void this.startDirectStructuredTurn(session, staged?.turn ?? turn, staged?.grantId);
+        const admissions = await Promise.all(
+          [...(session.pendingPromptAdmissions ?? [])].map((item) => item.promise),
+        );
+        if (admissions.some((accepted) => !accepted)) {
+          if ((session.stopGeneration ?? 0) !== admissionStopGeneration)
+            throw new Error("Thread was stopped before the prompt was delivered.");
+          throw new Error("Thread prompt was not admitted by the provider.");
+        }
         return;
       }
 
@@ -1864,16 +1949,40 @@ export class ThreadSessionManager {
           ? prompt
           : this.formatSegmentsForPrompt(session, ptySegments, payload.prompt);
       this.executionControl.assertUnowned(payload.threadId);
-      await writeSubmittedPrompt(
-        pty,
-        session.adapter.buildDirectInput?.(
-          ptyPrompt,
-          ptySegments,
-          session.config,
+      if ((session.stopGeneration ?? 0) !== admissionStopGeneration)
+        throw new Error("Thread was stopped before the prompt was delivered.");
+      const grant = grantCrossHostPrompt(this.options, session.threadId, turn);
+      const staged = grant ? await grant : undefined;
+      if (
+        staged &&
+        (!this.isCurrentSession(session) ||
+          (session.stopGeneration ?? 0) !== admissionStopGeneration)
+      ) {
+        await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+        throw new Error("Thread was stopped before the prompt was delivered.");
+      }
+      const isCurrentDelivery = () =>
+        this.isCurrentSession(session) &&
+        (session.stopGeneration ?? 0) === admissionStopGeneration &&
+        stopFence.generation === requestStopGeneration;
+      try {
+        await writeSubmittedPrompt(
+          pty,
+          session.adapter.buildDirectInput?.(
+            ptyPrompt,
+            ptySegments,
+            session.config,
+            session.projectLocation,
+          ) ?? [ptyPrompt, "\r"],
           session.projectLocation,
-        ) ?? [ptyPrompt, "\r"],
-        session.projectLocation,
-      );
+          isCurrentDelivery,
+        );
+      } catch (error) {
+        if (staged)
+          await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+        throw error;
+      }
+      if (staged) this.options.activateCrossHostThreadReads!(session.threadId, staged.grantId);
 
       // Optimistic working edge for CLI-hook agents with no turn-START event
       // (Command Code): show `working` the instant the prompt is sent. Gated on
@@ -1884,7 +1993,11 @@ export class ThreadSessionManager {
       }
 
       await sleep(300);
-      if (session.prevChunk.includes("[Pasted text")) {
+      if (
+        this.isCurrentSession(session) &&
+        (session.stopGeneration ?? 0) === admissionStopGeneration &&
+        session.prevChunk.includes("[Pasted text")
+      ) {
         pty.write("\r");
       }
     } catch (error) {
@@ -1892,10 +2005,18 @@ export class ThreadSessionManager {
       throw error;
     } finally {
       directInput.release();
+      admission.resolve();
+      if (this.directInputAdmissions.get(payload.threadId) === admission.promise)
+        this.directInputAdmissions.delete(payload.threadId);
+      stopFence.active -= 1;
+      if (stopFence.active === 0 && this.inputStopGenerations.get(payload.threadId) === stopFence)
+        this.inputStopGenerations.delete(payload.threadId);
     }
   }
 
   async interruptThread(payload: { threadId: string }): Promise<void> {
+    const stopFence = this.inputStopGenerations.get(payload.threadId);
+    if (stopFence) stopFence.generation += 1;
     // Stop is an explicit queue pause, not an implicit drain trigger. Set the
     // gate before looking up the session so a Stop racing startup or a queued
     // receipt cannot slip through.
@@ -1908,6 +2029,8 @@ export class ThreadSessionManager {
     // `cancelAll` path.
     const crossagentInterrupt = this.options.crossagentMcp?.interrupt(payload.threadId);
     const session = this.sessions.get(payload.threadId);
+    this.spawnPipeline.cancelPendingPromptAdmission(payload.threadId);
+    if (session) this.structuredTurnQueue.cancelPendingStarts(session);
     if (!session) {
       if (this.startLocks.has(payload.threadId)) {
         this.pendingStartInterrupts.add(payload.threadId);
@@ -2305,10 +2428,28 @@ export class ThreadSessionManager {
     options?: SteerSubmissionOptions,
   ): Promise<void> {
     this.executionControl.assertUnowned(payload.threadId);
+    const stopFence = this.inputStopGenerations.get(payload.threadId) ?? {
+      generation: 0,
+      active: 0,
+    };
+    stopFence.active += 1;
+    this.inputStopGenerations.set(payload.threadId, stopFence);
+    const requestStopGeneration = stopFence.generation;
+    const previousAdmission = this.directInputAdmissions.get(payload.threadId);
+    const admission = Promise.withResolvers<void>();
+    this.directInputAdmissions.set(payload.threadId, admission.promise);
+    const releaseAdmission = () => {
+      admission.resolve();
+      if (this.directInputAdmissions.get(payload.threadId) === admission.promise)
+        this.directInputAdmissions.delete(payload.threadId);
+    };
+    const initialSession = this.sessions.get(payload.threadId);
+    const initialStopGeneration = initialSession?.stopGeneration ?? 0;
     const directInput = this.followUpQueue.beginDirectInput(payload.threadId);
     let targetSession: SessionRuntime | undefined;
     let admittedSession: SessionRuntime | undefined;
     try {
+      if (previousAdmission) await previousAdmission;
       // A provider switch/reconnect can leave the old SessionRuntime in the
       // map while its replacement owns the serialized start lock. Wait before
       // preparing or admitting input so a late rejection cannot reset the new
@@ -2328,6 +2469,13 @@ export class ThreadSessionManager {
         throw new Error(`Unknown thread session: ${payload.threadId}`);
       }
       targetSession = session;
+      await Promise.all([...(session.pendingPromptAdmissions ?? [])].map((item) => item.promise));
+      if (stopFence.generation !== requestStopGeneration)
+        throw new Error("Thread was stopped before the steer was delivered.");
+      if (!this.isCurrentSession(session)) return this.setPendingSteer(payload, options);
+      if (initialSession === session && (session.stopGeneration ?? 0) !== initialStopGeneration)
+        throw new Error("Thread was stopped before the steer was delivered.");
+      const stopGeneration = session.stopGeneration ?? 0;
 
       let segments: PromptSegment[] | undefined;
       if (payload.segments !== undefined) {
@@ -2339,9 +2487,13 @@ export class ThreadSessionManager {
       // Preparation above may have crossed a provider replacement. Re-check
       // both the map identity and the lock before touching the old session.
       await this.waitForPendingStart(payload.threadId);
+      if (stopFence.generation !== requestStopGeneration)
+        throw new Error("Thread was stopped before the steer was delivered.");
       if (!this.isCurrentSession(session) || this.startLocks.has(payload.threadId)) {
         return this.setPendingSteer(payload, options);
       }
+      if ((session.stopGeneration ?? 0) !== stopGeneration)
+        throw new Error("Thread was stopped before the steer was delivered.");
       this.executionControl.assertUnowned(payload.threadId);
 
       const effectiveConfig = applyHomeScopePermissions(
@@ -2361,7 +2513,7 @@ export class ThreadSessionManager {
           ...(segments ? { segments } : {}),
           ...(payload.segments ? { displaySegments: payload.segments } : {}),
         },
-        options,
+        { ...options, onPendingSteerStaged: releaseAdmission },
       );
     } catch (error) {
       // An old session can reject after a replacement is already current.
@@ -2372,6 +2524,10 @@ export class ThreadSessionManager {
       throw error;
     } finally {
       directInput.release();
+      releaseAdmission();
+      stopFence.active -= 1;
+      if (stopFence.active === 0 && this.inputStopGenerations.get(payload.threadId) === stopFence)
+        this.inputStopGenerations.delete(payload.threadId);
     }
   }
 
@@ -2462,6 +2618,7 @@ export class ThreadSessionManager {
     payload: CloseThreadPayload,
     options: { replacement?: boolean } = {},
   ): Promise<CloseThreadConfirmedResult> {
+    this.options.emit({ type: "cross-host-thread-grants-retired", threadId: payload.threadId });
     const shell = this.shellSessions.get(payload.threadId);
     if (shell) {
       return { confirmed: await this.retireLiveShell(shell) };
@@ -2508,6 +2665,11 @@ export class ThreadSessionManager {
     // locally first — the close-out the Stop watchdog and a provider switch
     // apply — while its events are still admitted.
     existing.structuredSession?.forceCompleteTurn?.();
+    // Cancel delegated Crossagents runs while the session is still registered:
+    // their settle rows go through appendSubagentRuntimeEvent, which drops
+    // events for a thread without a session, so cancelling after the delete
+    // left every run (e.g. one abandoned by a lead handoff) running forever.
+    this.options.crossagentMcp?.cancelAll(payload.threadId);
     this.runtimeEventRouter.flush();
     fenceSessionForRetirement(existing, this.outputPipeline);
     this.rememberRemovedThread(payload.threadId);
@@ -2525,7 +2687,6 @@ export class ThreadSessionManager {
       this.sessionsBySessionId.delete(existing.sessionRef.providerSessionId);
     }
     this.runtimeEventRouter.clearAllForThread(payload.threadId);
-    this.options.crossagentMcp?.cancelAll(payload.threadId);
     this.options.crossagentMcp?.unregister(payload.threadId);
     if (this.options.mcpApps) await this.options.mcpApps.releaseThread(payload.threadId);
     const outcome = await this.sessionRetirement.retireAgentSession(existing);
@@ -2930,10 +3091,11 @@ export class ThreadSessionManager {
     turn: QueuedStructuredTurn,
     options: Pick<StartTurnOptions, "onPromptSubmitted"> = {},
   ): Promise<void | StructuredTurnResult> {
+    const stopGeneration = session.stopGeneration ?? 0;
     try {
       return await this.spawnPipeline.restartThread(session, turn, options);
     } catch (error) {
-      if (this.isCurrentSession(session)) {
+      if (this.isCurrentSession(session) && (session.stopGeneration ?? 0) === stopGeneration) {
         const message = error instanceof Error ? error.message : String(error);
         this.structuredFailureReporter.capture(session, error);
         this.enqueueRuntimeEvent(session.threadId, {
@@ -2954,10 +3116,15 @@ export class ThreadSessionManager {
     turn: QueuedStructuredTurn,
   ): Promise<void> {
     const admission = Promise.withResolvers<void>();
+    const stopGeneration = session.stopGeneration ?? 0;
     void this.restartThreadSettlingFailure(session, turn, {
       onPromptSubmitted: () => admission.resolve(),
     }).then(
-      () => admission.resolve(),
+      () => {
+        if ((session.stopGeneration ?? 0) !== stopGeneration)
+          admission.reject(new Error("Thread was stopped before the prompt was delivered."));
+        else admission.resolve();
+      },
       (error: unknown) => admission.reject(error),
     );
     return admission.promise;

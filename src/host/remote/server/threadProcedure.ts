@@ -199,10 +199,14 @@ export async function runRemoteProcedure(
                 ctx,
                 { ...startPayload, threadId: startPayload.threadId },
                 markDispatched,
+                undefined,
+                true,
               );
             }
             markDispatched();
-            return ctx.options.callSupervisor("startThread", startPayload);
+            return ctx.options.callSupervisor("startThread", startPayload, {
+              trustedUserPrompt: true,
+            });
           },
         });
       } catch (error) {
@@ -214,7 +218,12 @@ export async function runRemoteProcedure(
       // narrows `procedure`, keeping `name` paired with its payload below.
       raw = await runProjectWatchProcedure(ctx, req, procedure, parsedPayload);
     } else {
-      raw = await ctx.options.callSupervisor(name, parsedPayload);
+      const trustedPrompt = name === "queueThreadFollowUp" || name === "editQueuedThreadFollowUp";
+      raw = await ctx.options.callSupervisor(
+        name,
+        parsedPayload,
+        trustedPrompt ? { trustedUserPrompt: true } : undefined,
+      );
     }
     finishActivityTouch?.();
   } catch (error) {

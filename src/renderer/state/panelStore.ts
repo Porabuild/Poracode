@@ -55,8 +55,6 @@ export interface SubAgentPanelContext {
   threadId: string;
   parentItemId: string;
   projectLocation?: ProjectLocation;
-  /** This temporary page was opened from the selected Thread Info panel. */
-  returnToThreadInfo?: true;
 }
 
 export type RightPanelTab =
@@ -500,7 +498,6 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
           ctx !== null &&
           prev.threadId === ctx.threadId &&
           prev.parentItemId === ctx.parentItemId &&
-          prev.returnToThreadInfo === ctx.returnToThreadInfo &&
           projectLocationsEqual(prev.projectLocation, ctx.projectLocation))
       ) {
         return ctx && !state.subAgentPanelOpen ? { subAgentPanelOpen: true } : {};

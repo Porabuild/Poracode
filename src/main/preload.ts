@@ -5,6 +5,7 @@ import type { RemoteThreadCommand } from "@/shared/contracts";
 import { appThreadTransferRequestSchema } from "@/shared/contracts/appThreadTransfer";
 import { appDesktopActionStartSchema } from "@/shared/contracts/appDesktopAction";
 import { appMemorySyncRequestSchema } from "@/shared/contracts/appMemorySync";
+import { appCrossHostThreadReadRequestSchema } from "@/shared/contracts/appCrossHostThreadRead";
 import { appExperimentRequestSchema } from "@/shared/contracts/appExperiment";
 import { appProviderLoginRequestSchema } from "@/shared/contracts/appProviderAuth";
 import type { RemoteAccessPairingInfo } from "@/shared/remote";
@@ -324,6 +325,13 @@ const bridge: ElectronHostBridge = {
     return onDesktopAction(
       IPC_EVENT_CHANNELS.appMemorySync,
       (payload) => appMemorySyncRequestSchema.safeParse(payload),
+      listener,
+    );
+  },
+  onAppCrossHostThreadRead(listener) {
+    return onDesktopAction(
+      IPC_EVENT_CHANNELS.appCrossHostThreadRead,
+      (payload) => appCrossHostThreadReadRequestSchema.safeParse(payload),
       listener,
     );
   },

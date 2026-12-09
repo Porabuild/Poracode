@@ -85,7 +85,7 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   }
 
   it("projects the README example byte-for-byte, including a CESU-8 scope", () => {
-    const sqlite = openSnapshot(83, true);
+    const sqlite = openSnapshot(84, true);
     sqlite
       .prepare(
         `INSERT INTO thread_terminal_stream_ledger (
@@ -96,14 +96,14 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
       )
       .run();
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
 
     const projection = projectSnapshotWithOracle(snapshotDir);
-    expect(projection.schemaVersion).toBe(83);
+    expect(projection.schemaVersion).toBe(84);
     expect(canonicalProjectionBytes(projection).toString("utf8")).toBe(
       "hostdb-shadow/v1\n" +
         "shadowProjectionVersion\t1\n" +
-        "schemaVersion\t83\n" +
+        "schemaVersion\t84\n" +
         "ledger\tPRESENT\n" +
         "rows\t1\n" +
         "latest\t1\n" +
@@ -117,7 +117,7 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   });
 
   it("selects the greatest rowid per execution and sorts by primary key", () => {
-    const sqlite = openSnapshot(83, true);
+    const sqlite = openSnapshot(84, true);
     const insert = sqlite.prepare(
       `INSERT INTO thread_terminal_stream_ledger (
          execution_generation_id, stream_generation_id, scope_key, root_id,
@@ -130,7 +130,7 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
     insert.run("exec-b", "gen-1", 2);
     insert.run("exec-a", "gen-a", 3);
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
 
     const projection = projectSnapshotWithOracle(snapshotDir);
     if (projection.ledger.kind !== "present") throw new Error("expected a present ledger");
@@ -157,10 +157,10 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   });
 
   it("refuses additive schema drift on the ledger even at schema 83", () => {
-    const sqlite = openSnapshot(83, true);
+    const sqlite = openSnapshot(84, true);
     sqlite.exec("ALTER TABLE thread_terminal_stream_ledger ADD COLUMN drift TEXT");
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("schema-invalid");
   });
 
@@ -172,37 +172,37 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   });
 
   it("refuses app_state drift and a missing schema_version row", () => {
-    let sqlite = openSnapshot(83, true);
+    let sqlite = openSnapshot(84, true);
     sqlite.exec("ALTER TABLE app_state ADD COLUMN extra TEXT");
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("schema-invalid");
 
     rmSync(snapshotDir, { recursive: true, force: true });
-    sqlite = openSnapshot(83, true);
+    sqlite = openSnapshot(84, true);
     sqlite.exec("DELETE FROM app_state WHERE key = 'schema_version'");
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("sqlite");
   });
 
   it("refuses an unknown manifest field, a sidecar, and a hash mismatch", () => {
-    let sqlite = openSnapshot(83, true);
+    let sqlite = openSnapshot(84, true);
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     const manifestText = JSON.stringify({
-      ...manifestFor(snapshotDir, 83),
+      ...manifestFor(snapshotDir, 84),
       unexpected: true,
     });
     writeFileSync(join(snapshotDir, "manifest.json"), manifestText);
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("manifest-invalid");
 
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     writeFileSync(join(snapshotDir, "state.sqlite-wal"), Buffer.alloc(0));
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("sidecar-present");
 
     rmSync(join(snapshotDir, "state.sqlite-wal"));
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     sqlite = new Database(databasePath, resolveBetterSqliteNativeBindingOptions());
     sqlite.exec("PRAGMA journal_mode = DELETE");
     sqlite.exec("CREATE TABLE evidence (value TEXT)");
@@ -211,9 +211,9 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   });
 
   it("does not create sidecars or mutate the snapshot while projecting", () => {
-    const sqlite = openSnapshot(83, true);
+    const sqlite = openSnapshot(84, true);
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     const before = sha256File(databasePath);
     projectSnapshotWithOracle(snapshotDir);
     expect(sha256File(databasePath)).toBe(before);
@@ -221,9 +221,9 @@ describe.skipIf(!sqliteAvailable)("TypeScript shadow oracle", () => {
   });
 
   it("exposes typed refusals rather than raw SQLite errors", () => {
-    const sqlite = openSnapshot(83, true);
+    const sqlite = openSnapshot(84, true);
     sqlite.close();
-    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 83));
+    writeShadowManifest(snapshotDir, manifestFor(snapshotDir, 84));
     writeFileSync(join(snapshotDir, "state.sqlite-wal"), Buffer.alloc(0));
     expect(() => projectSnapshotWithOracle(snapshotDir)).toThrowError(ShadowRefusal);
     expect(refusalCode(() => projectSnapshotWithOracle(snapshotDir))).toBe("sidecar-present");

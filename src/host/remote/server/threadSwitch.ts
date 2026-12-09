@@ -6,7 +6,9 @@ import {
 import { isHostResourceAdmissionRefusal } from "@/shared/hostResourceAdmission";
 import {
   THREAD_LAUNCH_FAILED_REFUSAL_CODE,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
   isThreadLaunchFailedRefusal,
+  isThreadReadUnavailableRefusal,
 } from "@/shared/threadLaunchRefusal";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import type {
@@ -63,6 +65,7 @@ export async function applyRemoteThreadSwitch(
     admit: () => void;
     assertCheckoutCurrent: () => void;
   },
+  trustedUserPrompt = false,
 ): Promise<StartThreadResult> {
   const { threadId } = supervisorPayload;
   const run = async () => {
@@ -113,10 +116,15 @@ export async function applyRemoteThreadSwitch(
         result = await ctx.options.callSupervisor("startThread", launch, {
           skipThreadMutation: true,
           assertLaunchCurrent: admitLaunch,
+          ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
         });
       } else {
         admitLaunch();
-        result = await ctx.options.callSupervisor("startThread", launch);
+        result = await ctx.options.callSupervisor(
+          "startThread",
+          launch,
+          trustedUserPrompt ? { trustedUserPrompt: true } : undefined,
+        );
       }
     } catch (error) {
       // The MCP receipt must retain the target row when the supervisor could
@@ -327,10 +335,21 @@ export function retargetRemoteThreadForSwitch(
 }
 
 export function isPlainThreadStartPreEffectFailure(error: unknown): boolean {
-  return isHostResourceAdmissionRefusal(error) || isThreadLaunchFailedRefusal(error);
+  return (
+    isHostResourceAdmissionRefusal(error) ||
+    isThreadLaunchFailedRefusal(error) ||
+    isThreadReadUnavailableRefusal(error)
+  );
 }
 
 export function rethrowPlainThreadStartRefusal(error: unknown, providerSwitch: unknown): never {
+  if (!providerSwitch && isThreadReadUnavailableRefusal(error)) {
+    throw new RemoteHttpError(
+      THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
+      error instanceof Error ? error.message : "The thread read tool is unavailable.",
+      422,
+    );
+  }
   if (!providerSwitch && isThreadLaunchFailedRefusal(error)) {
     throw new RemoteHttpError(
       THREAD_LAUNCH_FAILED_REFUSAL_CODE,

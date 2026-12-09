@@ -39,8 +39,21 @@ export interface ReliableTerminalWatch {
   readonly epoch: number;
 }
 
+/** Baseline marker stored on a reliable registration once its snapshot has
+ * been handed to the client (see `markBaseline`). */
+interface StoredReliableWatch extends ReliableTerminalWatch {
+  baseline?: { generation: string | null; toCursor: number };
+  /**
+   * Farthest frame sent to this watcher after `setReliable` but before
+   * `markBaseline` (max `toCursor` per generation). The client applies such
+   * a frame live after installing the baseline, so `markBaseline` reports
+   * it back for delivered-through accounting.
+   */
+  preBaselineSent?: { generation: string; toCursor: number };
+}
+
 export class TerminalCursorSyncRegistry {
-  private readonly reliable = new Map<WebSocket, Map<string, ReliableTerminalWatch>>();
+  private readonly reliable = new Map<WebSocket, Map<string, StoredReliableWatch>>();
   private nextEpoch = 1;
 
   /**
@@ -102,6 +115,61 @@ export class TerminalCursorSyncRegistry {
   /** Whether any reliable watcher on this connection is interested in `terminalId`. */
   hasReliableWatcher(ws: WebSocket, terminalId: string): boolean {
     return this.reliable.get(ws)?.has(terminalId) === true;
+  }
+
+  /**
+   * Record the baseline handed to this registration. Only the current
+   * registration (matching watchId + epoch) may mark; the marker lives on
+   * the stored entry, so `setReliable` replacement, `clearReliable`,
+   * `clearConnection`, and `clearAll` all drop it with the registration.
+   */
+  markBaseline(
+    ws: WebSocket,
+    terminalId: string,
+    watchId: string,
+    epoch: number,
+    generation: string | null,
+    toCursor: number,
+  ): number | undefined {
+    if (!this.isCurrent(ws, terminalId, watchId, epoch)) return undefined;
+    const entry = this.reliable.get(ws)?.get(terminalId);
+    if (!entry) return undefined;
+    entry.baseline = { generation, toCursor };
+    const preBaselineSent = entry.preBaselineSent;
+    if (
+      preBaselineSent !== undefined &&
+      generation !== null &&
+      preBaselineSent.generation === generation &&
+      preBaselineSent.toCursor > toCursor
+    ) {
+      return preBaselineSent.toCursor;
+    }
+    return undefined;
+  }
+
+  /**
+   * Records that a reliable frame ending at `toCursor` was sent to this
+   * watcher. Returns true when the frame will be applied by the watcher as
+   * post-baseline live output (same generation, strictly past the recorded
+   * baseline) rather than deduped into the baseline. Before a baseline is
+   * marked the frame is instead remembered as `preBaselineSent` (max
+   * `toCursor` per generation) and false is returned.
+   */
+  recordSent(ws: WebSocket, terminalId: string, generation: string, toCursor: number): boolean {
+    const entry = this.reliable.get(ws)?.get(terminalId);
+    if (!entry) return false;
+    if (entry.baseline !== undefined) {
+      return entry.baseline.generation === generation && toCursor > entry.baseline.toCursor;
+    }
+    if (entry.preBaselineSent?.generation === generation) {
+      entry.preBaselineSent = {
+        generation,
+        toCursor: Math.max(entry.preBaselineSent.toCursor, toCursor),
+      };
+    } else {
+      entry.preBaselineSent = { generation, toCursor };
+    }
+    return false;
   }
 }
 
@@ -576,6 +644,9 @@ export function composeTerminalBaselineStream(input: {
     toCursor: largestCursor,
     processState: result.processState,
     terminalSize: result.terminalSize,
+    ...(result.repliesFromCursor !== undefined
+      ? { repliesFromCursor: result.repliesFromCursor }
+      : {}),
     resumeServed,
   };
   // Reserve the optional width scalar at its widest encoding only for runs
@@ -645,6 +716,9 @@ export function composeTerminalBaselineStream(input: {
     data: piece.data,
     processState: result.processState,
     terminalSize: result.terminalSize,
+    ...(result.repliesFromCursor !== undefined
+      ? { repliesFromCursor: result.repliesFromCursor }
+      : {}),
     resumeServed,
     ...(piece.columns === null ? {} : { terminalColumns: piece.columns }),
     ...(() => {

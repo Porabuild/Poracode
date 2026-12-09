@@ -136,6 +136,8 @@ export interface StartTurnOptions {
   questionAnswer?: QuestionAnswerItemPayload;
   /** Called after the provider accepts the prompt, including a retained follow-up. */
   onPromptSubmitted?: () => void;
+  /** Called when queued input is definitively discarded before provider admission. */
+  onPromptRejected?: (error: Error) => void;
   /**
    * Portable-skills fallback: inline SKILL.md instructions for invoked skills
    * the provider cannot load natively. Appended to the outgoing provider
@@ -408,12 +410,15 @@ export interface CreateStructuredSessionInput {
   readHostDiagnostics?: (signal: AbortSignal) => Promise<HostDiagnosticsSnapshot | undefined>;
   /**
    * The runtime may call `StructuredSessionHandle.steerContext` on this
-   * session. The shared launch pipeline sets it for a GUI crew lead whose crew
-   * has a role that may edit and whose launch attached Crossagents. A provider
-   * whose `steerContext` costs something on every turn (a hook the provider
-   * calls after each tool batch, say) installs it, and exposes `steerContext`,
-   * only when this is set; providers whose delivery costs nothing until used
-   * may ignore it.
+   * session. The shared launch pipeline sets it for every GUI launch with
+   * Crossagents attached, whether or not the crew currently has a role that may
+   * edit: the provider installs the hook once per session, so a crew that
+   * qualifies later must be steerable without a relaunch. Firing stays gated on
+   * the live crew state by the crew lead edit monitor. A provider whose
+   * `steerContext` costs something on every turn (a hook the provider calls
+   * after each tool batch, say) installs it, and exposes `steerContext`, only
+   * when this is set; providers whose delivery costs nothing until used may
+   * ignore it.
    */
   mayReceiveContextSteers?: boolean;
   loadSessionErrorRewriter?: (error: unknown, sessionId: string) => Error;

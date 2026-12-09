@@ -1,10 +1,16 @@
 // @vitest-environment node
+
+import {
+  encodePortableCrossHostThreadReference,
+  parsePortableCrossHostThreadReference,
+} from "@/shared/contracts/appCrossHostThreadRead";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, SetPendingSteerPayload, ThreadStatus } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { SessionRuntime, QueuedStructuredTurn } from "../sessionTypes";
 import type { SteerSubmissionOptions } from "./steerCoordinator";
 import { FollowUpQueueCoordinator } from "./followUpQueueCoordinator";
+import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -118,6 +124,91 @@ function harness(initial: ThreadStatus = "working") {
 }
 
 describe("follow-up queue lifecycle", () => {
+  it("keeps an expired queued reference unavailable for rebinding before dispatch", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const h = harness();
+    const relay = new CrossHostThreadReadRelay();
+    const firstNonce = "f23073ab-110d-4745-a574-219634e1b080";
+    const secondNonce = "12120d76-5adc-44e1-84a8-07aef423bcb9";
+    const parts = parsePortableCrossHostThreadReference(foreignThreadReference("source", "host"))!;
+    const registration = {
+      socketNonce: firstNonce,
+      targetThreadId: "thread",
+      ...parts,
+      responder: "relay" as const,
+      ttlMs: 1_000,
+    };
+    relay.connect("operator-a", firstNonce, () => true);
+    relay.connect("operator-b", secondNonce, () => true);
+    const reference = relay.register("operator-a", registration)!;
+    expect(reference).toBeDefined();
+    await h.queue.queueThreadFollowUp(
+      {
+        threadId: "thread",
+        prompt: "queued",
+        config: h.session.config,
+        segments: [{ kind: "thread", threadId: reference, title: "Source" }],
+      },
+      true,
+    );
+    expect(h.state()?.items[0]?.segments?.[0]).toMatchObject({ threadId: reference });
+    now += 1_001;
+    expect(
+      relay.register("operator-b", { ...registration, reference, socketNonce: secondNonce }),
+    ).toBeUndefined();
+    h.complete("initial");
+    await flush();
+    expect(h.start.mock.calls[0]?.[1].segments?.[0]).toMatchObject({ threadId: reference });
+    expect(relay.hasBinding("thread", reference)).toBe(false);
+    expect(relay.register("operator-a", { ...registration, reference })).toBe(reference);
+  });
+  it("retains trusted provenance only for the delivered, current queue content", async () => {
+    const h = harness();
+    const mention = {
+      kind: "thread" as const,
+      threadId: foreignThreadReference("source", "host"),
+      title: "Source",
+    };
+    await h.queue.queueThreadFollowUp(
+      { threadId: "thread", prompt: "first", config: h.session.config, segments: [mention] },
+      true,
+    );
+    const first = h.item();
+    await h.queue.editQueuedThreadFollowUp({ ...first, prompt: "agent edit", segments: [mention] });
+    h.complete("initial");
+    await flush();
+    expect(h.start).toHaveBeenCalledOnce();
+    expect(h.start.mock.calls[0]?.[1].trustedUserPrompt).toBeUndefined();
+  });
+
+  it("does not dispatch removed entries and carries trusted edits into a promoted steer", async () => {
+    const h = harness();
+    const mention = {
+      kind: "thread" as const,
+      threadId: foreignThreadReference("source", "host"),
+      title: "Source",
+    };
+    await h.queue.queueThreadFollowUp(
+      { threadId: "thread", prompt: "removed", config: h.session.config, segments: [mention] },
+      true,
+    );
+    await h.queue.removeQueuedThreadFollowUp(h.item());
+    await h.queue.queueThreadFollowUp({
+      threadId: "thread",
+      prompt: "agent",
+      config: h.session.config,
+    });
+    const entry = h.item();
+    await h.queue.editQueuedThreadFollowUp(
+      { ...entry, prompt: "user edit", segments: [mention] },
+      true,
+    );
+    await h.queue.steerQueuedThreadFollowUp(entry);
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.steer.mock.calls[0]?.[1]).toMatchObject({ trustedUserPrompt: true });
+    expect(h.start).not.toHaveBeenCalled();
+  });
   it("moves a pending message by ID without dropping concurrent additions or its metadata", async () => {
     const h = harness();
     await h.add("first");
@@ -706,3 +797,11 @@ describe("follow-up queue lifecycle", () => {
     expect(h.start.mock.calls[0]?.[0]).toBe(next);
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

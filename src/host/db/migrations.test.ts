@@ -95,10 +95,11 @@ describe("database migration registry", () => {
       [79, "adopt OpenCode provider"],
       [80, "terminal scrollback column history"],
       [81, "unify Grok Build runtime selections"],
-      [82, "terminal generation boundaries"],
-      [83, "terminal stream write-back ledger"],
+      [82, "cross-host thread read grants"],
+      [83, "terminal generation boundaries"],
+      [84, "terminal stream write-back ledger"],
     ]);
-    expect(LATEST_SCHEMA_VERSION).toBe(83);
+    expect(LATEST_SCHEMA_VERSION).toBe(84);
     expect(() => validateMigrationRegistry()).not.toThrow();
   });
 
@@ -136,16 +137,21 @@ describe("database migration registry", () => {
     // instead of silently defaulting to rollback-compatible.
     expect(MIGRATION_ROLLBACK_CLASSIFICATION_REQUIRED_FROM).toBe(48);
     expect(describeMigrationRollbackPolicy().at(-1)).toEqual({
-      version: 83,
+      version: 84,
       name: "terminal stream write-back ledger",
       rollback: "rollback-compatible",
     });
     expect(describeMigrationRollbackPolicy().at(-2)).toEqual({
-      version: 82,
+      version: 83,
       name: "terminal generation boundaries",
       rollback: "rollback-compatible",
     });
     expect(describeMigrationRollbackPolicy().at(-3)).toEqual({
+      version: 82,
+      name: "cross-host thread read grants",
+      rollback: "rollback-compatible",
+    });
+    expect(describeMigrationRollbackPolicy().at(-4)).toEqual({
       version: 81,
       name: "unify Grok Build runtime selections",
       rollback: "forward-only",
@@ -174,8 +180,8 @@ describe("database migration registry", () => {
       "poracode-database-registry/v1",
       "formatVersion\t1",
       `baseDdlSha256\t${BASE_SCHEMA_DDL_SHA256}`,
-      "latestSchemaVersion\t83",
-      "migrations\t80",
+      "latestSchemaVersion\t84",
+      "migrations\t81",
     ]);
     expect(
       databaseRegistryDigestText()
@@ -183,7 +189,7 @@ describe("database migration registry", () => {
         .filter((line) => line.startsWith("migration\t")).length,
     ).toBe(DATABASE_MIGRATIONS.length);
     expect(computeDatabaseRegistryDigest()).toBe(
-      "88754d9ede1aa6ae08b8deb7b4656782e7103cc2f209b521e3a022b063c26c8d",
+      "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096",
     );
   });
 

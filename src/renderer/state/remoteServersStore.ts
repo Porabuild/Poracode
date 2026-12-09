@@ -14,6 +14,7 @@ import {
   resetRemoteTerminalFeed,
   setRemoteTerminalSocketSender,
 } from "@/renderer/state/remoteTerminalFeed";
+import { localizeAttachmentUploadError } from "@/renderer/actions/attachmentUploadErrors";
 import { pickAndUploadBrowserFiles } from "@/renderer/utils/browserFilePicker";
 import {
   createTerminalFeedConnections,
@@ -425,7 +426,13 @@ export const useRemoteServersStore = create<RemoteServersState>()(
           return withClient(desktopId, (client) =>
             pickAndUploadBrowserFiles({
               attachmentThreadId,
-              upload: (input) => client.uploadAttachment(input),
+              upload: async (input) => {
+                try {
+                  return await client.uploadAttachmentBlob(input);
+                } catch (error) {
+                  throw localizeAttachmentUploadError(error);
+                }
+              },
             }),
           );
         },

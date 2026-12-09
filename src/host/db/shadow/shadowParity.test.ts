@@ -85,7 +85,7 @@ describe.skipIf(!sqliteAvailable)("storage shadow parity harness", () => {
       ownerGeneration: "owner-generation",
       ownerPhase: "active",
     });
-    expect(manifest.schemaVersion).toBe(83);
+    expect(manifest.schemaVersion).toBe(84);
 
     const comparison = compareShadowSnapshot(snapshotDir);
     expect(comparison.mismatches).toEqual([]);
@@ -103,7 +103,7 @@ describe.skipIf(!sqliteAvailable)("storage shadow parity harness", () => {
     expect(canonical.split("\n").slice(0, 6)).toEqual([
       "hostdb-shadow/v1",
       "shadowProjectionVersion\t1",
-      "schemaVersion\t83",
+      "schemaVersion\t84",
       "ledger\tPRESENT",
       "rows\t3",
       "latest\t3",
@@ -148,7 +148,7 @@ describe.skipIf(!sqliteAvailable)("storage shadow parity harness", () => {
       sourceKind: "old-release",
       createdAt: "2026-12-09T00:00:00.000Z",
     });
-    expect(manifest.schemaVersion).toBe(83);
+    expect(manifest.schemaVersion).toBe(84);
 
     const comparison = compareShadowSnapshot(snapshotDir);
     expect(comparison.mismatches).toEqual([]);

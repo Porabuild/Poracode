@@ -25,8 +25,8 @@ const transitionId = randomUUID();
 const source = {
   implementation: "typescript" as const,
   ownerGeneration: randomUUID(),
-  schemaVersion: 83,
-  registryDigest: "88754d9ede1aa6ae08b8deb7b4656782e7103cc2f209b521e3a022b063c26c8d",
+  schemaVersion: 84,
+  registryDigest: "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096",
 };
 const evidence: WriterHandoffEvidence = {
   checkpointed: true,

@@ -1961,4 +1961,293 @@ describe("RemoteAccessServer terminal cursor-sync", () => {
     await expect(next()).resolves.toMatchObject({ type: "pong", id: "after-barrier-reject" });
     ws.close();
   });
+
+  it("marks never-streamed baseline bytes repliesFromCursor and omits it once streamed live", async () => {
+    let snapshot = {
+      generation: "gen-live",
+      fromCursor: 0,
+      toCursor: 5,
+      data: "hello",
+      processState: "running" as const,
+      terminalSize: { cols: 80, rows: 24 },
+    };
+    const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async (name) => {
+      if (name === "readTerminalSnapshot") return snapshot as never;
+      return "" as never;
+    });
+    const server = createCursorSyncServer({ callSupervisor });
+    const info = await server.start();
+    const token = await issueAccessToken(info, ["terminal:read", "session:read"]);
+    const openSocket = async () => {
+      const ticket = await issueWebSocketTicket(info, token);
+      const url = new URL("/ws", info.wsBaseUrl);
+      url.searchParams.set("ticket", ticket);
+      const ws = new WebSocket(url);
+      const next = createWsReader(ws);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", resolve);
+        ws.once("error", reject);
+      });
+      await next(); // ready
+      return { ws, next };
+    };
+
+    // Output emitted for a running shell with no watcher: never streamed live,
+    // so the first reliable baseline may re-answer its queries from cursor 0.
+    server.publishSupervisorEvent({
+      type: "thread-output",
+      threadId: "term-live",
+      data: "hello",
+      outputLength: 5,
+      terminalInstanceId: "gen-live",
+    });
+    const first = await openSocket();
+    first.ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-live",
+        cursorSync: { version: 1, watchId: "watch-first" },
+      }),
+    );
+    const readyFirst = await first.next();
+    expect(remoteWebSocketServerMessageSchema.parse(readyFirst)).toEqual(readyFirst);
+    const resultFirst = (readyFirst as { cursorSync: { result: Record<string, unknown> } })
+      .cursorSync.result;
+    expect(resultFirst).toMatchObject({
+      status: "ready",
+      generation: "gen-live",
+      fromCursor: 0,
+      toCursor: 5,
+      data: "hello",
+    });
+    expect(resultFirst.repliesFromCursor).toBe(0);
+
+    // Post-baseline live output streamed to the first watcher is delivered.
+    server.publishSupervisorEvent({
+      type: "thread-output",
+      threadId: "term-live",
+      data: "more",
+      outputLength: 9,
+      terminalInstanceId: "gen-live",
+    });
+    await expect(first.next()).resolves.toMatchObject({
+      type: "terminal-output",
+      cursorSync: { generation: "gen-live", fromCursor: 5, toCursor: 9 },
+    });
+
+    // A second watch now baselines only already-delivered bytes: no marker.
+    snapshot = { ...snapshot, toCursor: 9, data: "hellomore" };
+    const second = await openSocket();
+    second.ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-live",
+        cursorSync: { version: 1, watchId: "watch-second" },
+      }),
+    );
+    const readySecond = await second.next();
+    expect(remoteWebSocketServerMessageSchema.parse(readySecond)).toEqual(readySecond);
+    const resultSecond = (readySecond as { cursorSync: { result: Record<string, unknown> } })
+      .cursorSync.result;
+    expect(resultSecond).toMatchObject({
+      status: "ready",
+      generation: "gen-live",
+      fromCursor: 0,
+      toCursor: 9,
+      data: "hellomore",
+    });
+    expect(resultSecond).not.toHaveProperty("repliesFromCursor");
+
+    first.ws.close();
+    second.ws.close();
+  });
+
+  it("does not re-answer baseline bytes on a second consecutive watch with no output between", async () => {
+    const snapshot = {
+      generation: "gen-repeat",
+      fromCursor: 0,
+      toCursor: 5,
+      data: "hello",
+      processState: "running" as const,
+      terminalSize: { cols: 80, rows: 24 },
+    };
+    const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async (name) => {
+      if (name === "readTerminalSnapshot") return snapshot as never;
+      return "" as never;
+    });
+    const server = createCursorSyncServer({ callSupervisor });
+    const info = await server.start();
+    const token = await issueAccessToken(info, ["terminal:read", "session:read"]);
+    const openSocket = async () => {
+      const ticket = await issueWebSocketTicket(info, token);
+      const url = new URL("/ws", info.wsBaseUrl);
+      url.searchParams.set("ticket", ticket);
+      const ws = new WebSocket(url);
+      const next = createWsReader(ws);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", resolve);
+        ws.once("error", reject);
+      });
+      await next(); // ready
+      return { ws, next };
+    };
+
+    // Never-streamed output with no watcher, then two watches back to back.
+    server.publishSupervisorEvent({
+      type: "thread-output",
+      threadId: "term-repeat",
+      data: "hello",
+      outputLength: 5,
+      terminalInstanceId: "gen-repeat",
+    });
+
+    const first = await openSocket();
+    first.ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-repeat",
+        cursorSync: { version: 1, watchId: "watch-repeat-first" },
+      }),
+    );
+    const readyFirst = await first.next();
+    expect(remoteWebSocketServerMessageSchema.parse(readyFirst)).toEqual(readyFirst);
+    const resultFirst = (readyFirst as { cursorSync: { result: Record<string, unknown> } })
+      .cursorSync.result;
+    expect(resultFirst).toMatchObject({
+      status: "ready",
+      generation: "gen-repeat",
+      fromCursor: 0,
+      toCursor: 5,
+      data: "hello",
+    });
+    expect(resultFirst.repliesFromCursor).toBe(0);
+
+    const second = await openSocket();
+    second.ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-repeat",
+        cursorSync: { version: 1, watchId: "watch-repeat-second" },
+      }),
+    );
+    const readySecond = await second.next();
+    expect(remoteWebSocketServerMessageSchema.parse(readySecond)).toEqual(readySecond);
+    const resultSecond = (readySecond as { cursorSync: { result: Record<string, unknown> } })
+      .cursorSync.result;
+    expect(resultSecond).toMatchObject({
+      status: "ready",
+      generation: "gen-repeat",
+      fromCursor: 0,
+      toCursor: 5,
+      data: "hello",
+    });
+    expect(resultSecond).not.toHaveProperty("repliesFromCursor");
+
+    first.ws.close();
+    second.ws.close();
+  });
+
+  it("keeps repliesFromCursor for the retry when a v2 baseline fails admission", async () => {
+    const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>(
+      async (name, params) => {
+        if (name === "readTerminalSnapshot") {
+          const threadId = (params as { threadId: string }).threadId;
+          if (threadId === "term-target") {
+            return {
+              generation: "gen-target",
+              fromCursor: 0,
+              toCursor: 10,
+              data: "0123456789",
+              processState: "running",
+              terminalSize: { cols: 80, rows: 24 },
+            } as never;
+          }
+          return {
+            generation: "gen-blocker",
+            fromCursor: 0,
+            toCursor: 5,
+            data: "hello",
+            processState: "running",
+            terminalSize: { cols: 80, rows: 24 },
+          } as never;
+        }
+        return "" as never;
+      },
+    );
+    // One retained v2 baseline stream per principal: a first (unacked)
+    // blocker baseline occupies the budget, so the target's first v2
+    // baseline fails tryAdmitBaseline with a retryable overload error.
+    const server = createCursorSyncServer({
+      callSupervisor,
+      maxBaselineStreamsPerPrincipal: 1,
+      maxTotalBaselineStreams: 4,
+    });
+    const info = await server.start();
+
+    // Never-streamed output with no watcher yet.
+    server.publishSupervisorEvent({
+      type: "thread-output",
+      threadId: "term-target",
+      data: "0123456789",
+      outputLength: 10,
+      terminalInstanceId: "gen-target",
+    });
+
+    const { ws, next } = await openTerminalWatchSocket(info);
+
+    // Occupy the single baseline-stream slot (never acked, so retained).
+    ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-blocker",
+        cursorSync: { version: 2, watchId: "w-blocker" },
+      }),
+    );
+    await expect(next()).resolves.toMatchObject({ type: "terminal-watch-baseline-chunk" });
+
+    // First target baseline fails admission...
+    ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-target",
+        cursorSync: { version: 2, watchId: "w-target-fail" },
+      }),
+    );
+    await expect(next()).resolves.toMatchObject({
+      type: "terminal-watch-result",
+      id: "term-target",
+      cursorSync: {
+        watchId: "w-target-fail",
+        result: {
+          status: "error",
+          code: "unavailable",
+          retryable: true,
+          reason: "principal-baseline-streams-capacity",
+        },
+      },
+    });
+
+    // ...so the retry (v1, no baseline admission) must still carry
+    // repliesFromCursor: the failed attempt handed nothing out.
+    ws.send(
+      JSON.stringify({
+        type: "terminal-watch",
+        id: "term-target",
+        cursorSync: { version: 1, watchId: "w-target-retry" },
+      }),
+    );
+    const ready = await next();
+    expect(remoteWebSocketServerMessageSchema.parse(ready)).toEqual(ready);
+    const result = (ready as { cursorSync: { result: Record<string, unknown> } }).cursorSync.result;
+    expect(result).toMatchObject({
+      status: "ready",
+      generation: "gen-target",
+      fromCursor: 0,
+      toCursor: 10,
+      data: "0123456789",
+    });
+    expect(result.repliesFromCursor).toBe(0);
+
+    ws.close();
+  });
 });

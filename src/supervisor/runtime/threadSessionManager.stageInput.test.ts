@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ vi.mock("node-pty", () => ({
   })),
 }));
 
-import { ThreadSessionManager } from "./threadSessionManager";
+import { ThreadSessionManager, type ThreadSessionManagerOptions } from "./threadSessionManager";
 
 /**
  * Covers `stageThreadInput`: typing a browser element-picker selection into a
@@ -68,7 +69,10 @@ function createAdapter(
   } as unknown as AgentAdapter;
 }
 
-function createManager(adapter: AgentAdapter): ThreadSessionManager {
+function createManager(
+  adapter: AgentAdapter,
+  extra: Partial<ThreadSessionManagerOptions> = {},
+): ThreadSessionManager {
   const tempDir = mkdtempSync(join(tmpdir(), "poracode-stage-input-"));
   tempDirs.push(tempDir);
   const manager = new ThreadSessionManager({
@@ -78,6 +82,7 @@ function createManager(adapter: AgentAdapter): ThreadSessionManager {
     settingsPath: join(tempDir, "settings.json"),
     readDisableCliHookPlugin: () => false,
     adapters: new Map([[AGENT_KIND, adapter]]),
+    ...extra,
     resolveWindowsShell: () => ({
       shell: "powershell.exe",
       kind: "powershell",
@@ -115,6 +120,214 @@ function createSession(
 }
 
 describe("ThreadSessionManager.stageThreadInput", () => {
+  it("rejects foreign reads when a session has local read_thread but no caller proof", async () => {
+    const adapter = createAdapter("terminal");
+    const manager = createManager(adapter);
+    const session = createSession(adapter, vi.fn());
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = false;
+    manager.sessions.set(THREAD_ID, session);
+    await expect(
+      manager.sendThreadInput(
+        {
+          threadId: THREAD_ID,
+          prompt: "look",
+          config: session.config,
+          segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+        },
+        true,
+      ),
+    ).rejects.toThrow("Thread mentions require");
+  });
+  it("activates a direct terminal grant only after the prompt was written", async () => {
+    const adapter = createAdapter("terminal");
+    const write = vi.fn<(data: string) => void>();
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate = vi.fn<
+      NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>
+    >(() => {
+      expect(write).toHaveBeenCalled();
+    });
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const session = createSession(adapter, write);
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    await manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: session.config,
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      true,
+    );
+    expect(activate).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("revokes a direct terminal prompt if its session stops while grant staging is pending", async () => {
+    const adapter = createAdapter("terminal");
+    let confirm!: () => void;
+    const confirmation = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      () => confirmation,
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const write = vi.fn<(data: string) => void>();
+    const session = createSession(adapter, write);
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    const pending = manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: session.config,
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      true,
+    );
+    await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+    await manager.interruptThread({ threadId: THREAD_ID });
+    confirm();
+    await expect(pending).rejects.toThrow("Thread was stopped before the prompt was delivered.");
+    expect(write).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  });
+  it("revokes a direct terminal grant when Stop lands between text and Enter", async () => {
+    const adapter = createAdapter("terminal");
+    adapter.buildDirectInput = () => ["partial text", "\r"];
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    let stop: Promise<void> | undefined;
+    const write = vi.fn<(data: string) => void>(() => {
+      stop = manager.interruptThread({ threadId: THREAD_ID });
+    });
+    const session = createSession(adapter, write);
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    await expect(
+      manager.sendThreadInput(
+        {
+          threadId: THREAD_ID,
+          prompt: "look",
+          config: session.config,
+          segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+        },
+        true,
+      ),
+    ).rejects.toThrow("Thread was stopped before the prompt was delivered.");
+    await stop;
+    expect(write.mock.calls).toEqual([["partial text"]]);
+    expect(activate).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  });
+  it("keeps a direct terminal grant when Stop follows the Enter write", async () => {
+    const adapter = createAdapter("terminal");
+    adapter.buildDirectInput = () => ["partial text", "\r"];
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    let stop: Promise<void> | undefined;
+    const write = vi.fn<(data: string) => void>((data) => {
+      if (data === "\r") stop = manager.interruptThread({ threadId: THREAD_ID });
+    });
+    const session = createSession(adapter, write);
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    manager.sessions.set(THREAD_ID, session);
+    await expect(
+      manager.sendThreadInput(
+        {
+          threadId: THREAD_ID,
+          prompt: "look",
+          config: session.config,
+          segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+        },
+        true,
+      ),
+    ).resolves.toBeUndefined();
+    await stop;
+    expect(write.mock.calls).toEqual([["partial text"], ["\r"]]);
+    expect(activate).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+  it("does not write the trailing paste confirmation after Stop", async () => {
+    const adapter = createAdapter("terminal");
+    adapter.buildDirectInput = () => ["partial text", "\r"];
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    let stop: Promise<void> | undefined;
+    const manager = createManager(adapter, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: () => {
+        stop = manager.interruptThread({ threadId: THREAD_ID });
+      },
+      revokeCrossHostThreadReads: async () => {},
+    });
+    const write = vi.fn<(data: string) => void>();
+    const session = createSession(adapter, write);
+    session.threadMentionToolsAvailable = true;
+    session.crossHostThreadReadsAvailable = true;
+    session.prevChunk = "[Pasted text";
+    manager.sessions.set(THREAD_ID, session);
+    await manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: session.config,
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      true,
+    );
+    await stop;
+    expect(write.mock.calls).toEqual([["partial text"], ["\r"]]);
+  });
   it("types a single-line selection with an @path screenshot into the PTY (no submit)", async () => {
     const adapter = createAdapter("terminal");
     const manager = createManager(adapter);
@@ -193,3 +406,11 @@ describe("ThreadSessionManager.stageThreadInput", () => {
     expect(written).not.toContain(outsideDir);
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

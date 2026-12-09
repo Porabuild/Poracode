@@ -15,7 +15,10 @@ import {
   RemoteClientError,
   RemoteDesktopClient,
 } from "@/shared/remote/client";
-import { ThreadLaunchFailedRefusalError } from "@/shared/threadLaunchRefusal";
+import {
+  ThreadLaunchFailedRefusalError,
+  ThreadReadUnavailableRefusalError,
+} from "@/shared/threadLaunchRefusal";
 import { ThreadSessionAbsenceRefusalError } from "@/shared/threadSessionRefusal";
 import { isUnknownThreadSessionError } from "@/shared/threadRelaunch";
 import {
@@ -268,6 +271,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "sidebar-chat", presentationMode: "gui" }),
+      { trustedUserPrompt: true },
     );
     expect(dispatchThreadCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -325,14 +329,17 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "ctx-chat", clientContext }),
+      { trustedUserPrompt: true },
     );
     expect(callSupervisor).toHaveBeenCalledWith(
       "sendThreadInput",
       expect.objectContaining({ threadId: "t1", clientContext }),
+      { trustedUserPrompt: true },
     );
     expect(callSupervisor).toHaveBeenCalledWith(
       "setPendingSteer",
       expect.objectContaining({ threadId: "t1", clientContext }),
+      { trustedUserPrompt: true },
     );
     expect(dispatchThreadCommand.mock.calls[0]?.[0]).not.toHaveProperty("clientContext");
     expect(JSON.stringify(dbGetThread("ctx-chat"))).not.toContain("mail.test");
@@ -413,6 +420,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(callSupervisor).toHaveBeenLastCalledWith(
       "startThread",
       expect.objectContaining({ config: { model: "fixture" } }),
+      { trustedUserPrompt: true },
     );
     for (const [index, attempt] of attempts.entries()) {
       const response = await post(attempt.current, `explicit-${index}`, attempt.explicit);
@@ -420,6 +428,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
       expect(callSupervisor).toHaveBeenLastCalledWith(
         "startThread",
         expect.objectContaining({ config: expect.objectContaining({ runtimeVariant: "sdk" }) }),
+        { trustedUserPrompt: true },
       );
     }
     expect(dbGetThread("new")?.config.runtimeVariant).toBe("sdk");
@@ -475,6 +484,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
         config: expect.objectContaining({ runtimeVariant: "acp" }),
         sessionRef: expect.objectContaining({ providerSessionId: "original-grok-acp" }),
       }),
+      { trustedUserPrompt: true },
     );
   });
 
@@ -534,6 +544,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
         projectLocation: { kind: "posix", path: "/tmp/wt/one" },
         initialSize: { cols: 132, rows: 43 },
       }),
+      { trustedUserPrompt: true },
     );
   });
 
@@ -835,6 +846,66 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(callSupervisor).toHaveBeenCalledTimes(1);
     expect(receiptRow("send-legacy-1")?.state).toBe("uncertain");
   });
+
+  it.each(["existing", "create"] as const)(
+    "records a retry-safe read refusal for a %s start",
+    async (kind) => {
+      dbUpsertProject(
+        {
+          id: "p1",
+          name: "Managed",
+          location: { kind: "posix", path: "/tmp/p1" },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        0,
+      );
+      if (kind === "existing") dbUpsertThread({ ...testThread(), id: "t1", projectId: "p1" }, 0);
+      callSupervisor.mockImplementation(async (procedure) => {
+        if (procedure === "startThread") throw new ThreadReadUnavailableRefusalError();
+        return "" as never;
+      });
+      const client = new RemoteDesktopClient(info.httpBaseUrl, token);
+      const common = {
+        threadId: "t1",
+        agentKind: "claude",
+        config: { model: "sonnet" },
+        prompt: "look",
+        segments: [
+          { kind: "thread" as const, threadId: "remote:mac:thread:source", title: "Source" },
+        ],
+      };
+      const error = await (
+        kind === "existing"
+          ? client.startThread(
+              {
+                ...common,
+                projectLocation: { kind: "posix", path: "/tmp/p1" },
+                initialSize: { cols: 80, rows: 24 },
+              },
+              { commandId: "read-refusal" },
+            )
+          : client.startNewThread(
+              { ...common, projectId: "p1", title: "Thread" },
+              { commandId: "read-refusal" },
+            )
+      ).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ status: 422, code: "thread_read_unavailable" });
+      expect(remoteMutationMayHaveCommitted(error)).toBe(false);
+      expect(receiptRow("read-refusal")?.state).toBe("failed");
+      expect(dbGetThread("t1")?.projectId).toBe("p1");
+      callSupervisor.mockImplementation(async () => ({ threadId: "t1" }) as never);
+      await client.startThread(
+        {
+          ...common,
+          segments: [{ kind: "text", content: "snapshot" }],
+          projectLocation: { kind: "posix", path: "/tmp/p1" },
+          initialSize: { cols: 80, rows: 24 },
+        },
+        { commandId: "read-retry" },
+      );
+      expect(receiptRow("read-retry")?.state).toBe("completed");
+    },
+  );
 
   it("answers a confirmed pre-runtime launch failure on existing-thread start with a definite 422 and records failed", async () => {
     dbUpsertProject(

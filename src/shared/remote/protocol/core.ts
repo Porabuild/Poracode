@@ -241,6 +241,22 @@ export const TERMINAL_CURSOR_SYNC_V2_VERSION = 2 as const;
 /** Positive capability version integers; unknown future versions are accepted. */
 export const remoteCapabilityVersionsSchema = z.array(z.number().int().positive()).min(1);
 
+/** Desktop-mediated foreign conversation reads; absent on standalone owners. */
+export const REMOTE_CROSS_HOST_THREAD_READS_VERSION = 1 as const;
+export function hostSupportsCrossHostThreadReads(
+  capability: { readonly versions: readonly number[] } | undefined,
+): boolean {
+  return capability?.versions.includes(REMOTE_CROSS_HOST_THREAD_READS_VERSION) === true;
+}
+
+/** Additive route and capability: old hosts and clients remain valid on protocol v16. */
+export const REMOTE_THREAD_CONVERSATION_READS_VERSION = 1 as const;
+export function hostSupportsThreadConversationReads(
+  capability: { readonly versions: readonly number[] } | undefined,
+): boolean {
+  return capability?.versions.includes(REMOTE_THREAD_CONVERSATION_READS_VERSION) === true;
+}
+
 export const remoteTerminalCursorSyncCapabilitySchema = z.object({
   versions: remoteCapabilityVersionsSchema,
 });
@@ -431,6 +447,9 @@ export function hostSupportsBulkThreadRemoval(
 }
 
 export const remoteEnvironmentCapabilitiesSchema = z.object({
+  crossHostThreadReads: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
+  crossHostReadRelay: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
+  threadConversationReads: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   /** Device workspace v1. Optional so pre-feature readers strip it safely. */
   deviceWorkspace: z
     .object({
@@ -469,6 +488,18 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
     })
     .optional(),
   terminalCursorSync: remoteTerminalCursorSyncCapabilitySchema.optional(),
+  /**
+   * Chunked attachment uploads. Optional and additive on protocol 16: an older
+   * host omits it and clients keep the single-request 20 MiB route. `maxBytes`
+   * and `chunkBytes` are that host's version-1 limits.
+   */
+  chunkedAttachmentUpload: z
+    .object({
+      versions: remoteCapabilityVersionsSchema,
+      maxBytes: z.number().int().min(1),
+      chunkBytes: z.number().int().min(1),
+    })
+    .optional(),
   pushRouting: remotePushRoutingCapabilitySchema.optional(),
   browserForward: remoteBrowserForwardCapabilitySchema.optional(),
   sshEnvironments: remoteSshEnvironmentsCapabilitySchema.optional(),
@@ -548,6 +579,16 @@ export const remoteTerminalWatchResultReadySchema = z
     data: z.string(),
     processState: z.enum(["running", "exited"]),
     terminalSize: terminalSizeSchema.nullable(),
+    /**
+     * `repliesFromCursor` — optional absolute output cursor (same JS UTF-16
+     * code-unit space as fromCursor/toCursor). Baseline bytes at absolute
+     * cursor >= repliesFromCursor were never streamed live to any client and
+     * are recent, so the client parses them as live output (terminal query
+     * replies enabled). Bytes before it are historical (replies suppressed).
+     * Absent means legacy behavior: the whole baseline is historical. Clients
+     * must clamp it to [fromCursor, toCursor].
+     */
+    repliesFromCursor: remoteTerminalCursorSchema.optional(),
     /**
      * Additive width history copied from the supervisor snapshot: each entry
      * marks the columns in effect from its `fromCursor` until the next entry,
@@ -640,6 +681,16 @@ export const remoteTerminalWatchBaselineChunkSchema = z
     data: z.string(),
     processState: z.enum(["running", "exited"]),
     terminalSize: terminalSizeSchema.nullable(),
+    /**
+     * `repliesFromCursor` — optional absolute output cursor (same JS UTF-16
+     * code-unit space as fromCursor/toCursor). Baseline bytes at absolute
+     * cursor >= repliesFromCursor were never streamed live to any client and
+     * are recent, so the client parses them as live output (terminal query
+     * replies enabled). Bytes before it are historical (replies suppressed).
+     * Absent means legacy behavior: the whole baseline is historical. Clients
+     * must clamp it to [fromCursor, toCursor].
+     */
+    repliesFromCursor: remoteTerminalCursorSchema.optional(),
     /** True = delta from the client's resume cursor; false = full window. */
     resumeServed: z.boolean(),
     generationBoundaries: terminalSnapshotSchema.shape.generationBoundaries,

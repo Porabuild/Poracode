@@ -7,6 +7,7 @@ import { LabHttpError } from "./labAuth.ts";
 import { stripBasePath } from "./httpIo.ts";
 import type { LabConnection, LabRuntime } from "./labRuntime.ts";
 import { BROWSER_SERVER_FIXTURES, parseClientMessage } from "./wsFixtures.ts";
+import { crossHostReadRelayRegistrationSchema } from "../../../src/shared/contracts/appCrossHostThreadRead.ts";
 import {
   REMOTE_EVENT_EPOCH_DECLARATION,
   REMOTE_EVENT_EPOCH_WS_PARAM,
@@ -33,6 +34,10 @@ export async function handleLabUpgrade(
     const lastSeenSeq = parseLastSeenSeq(url.searchParams);
     const initialInterests = parseThreadItemInterests(url.searchParams);
     const desktopInternal = parseDesktopInternal(url.searchParams);
+    const declaration = url.searchParams.get("crossHostReadRelay");
+    const nonce = declaration?.startsWith("v1.")
+      ? crossHostReadRelayRegistrationSchema.shape.socketNonce.safeParse(declaration.slice(3))
+      : undefined;
     const lastSeenEpoch = parseLastSeenEpoch(url.searchParams);
     wss.handleUpgrade(req, socket, head, (ws) => {
       runtime.observationLedger.recordOperation("ws:connect", {
@@ -47,6 +52,7 @@ export async function handleLabUpgrade(
         initialInterests,
         desktopInternal,
         lastSeenEpoch,
+        nonce?.success ? nonce.data : undefined,
       );
     });
   } catch (error) {
@@ -72,6 +78,7 @@ export function handleLabConnection(
   initialInterests: ReadonlySet<string> | null,
   desktopInternal = false,
   lastSeenEpoch: string | null | undefined = undefined,
+  relayNonce?: string,
 ): void {
   const identity = runtime.allocateConnectionIdentity(session.sessionId);
   const connection: LabConnection = {
@@ -86,6 +93,7 @@ export function handleLabConnection(
     browserWatching: false,
     gitStateInterests: [],
     desktopInternal,
+    ...(relayNonce && session.scopes.includes("session:operate") ? { relayNonce } : {}),
   };
   runtime.connections.add(connection);
   ws.on("close", () => {
@@ -178,6 +186,14 @@ export function handleClientMessage(
   } catch {
     return;
   }
+  if (
+    parsed.type === "cross-host-read-result" &&
+    (!connection.relayRegistration ||
+      parsed.reference !== connection.relayRegistration.reference ||
+      parsed.targetThreadId !== connection.relayRegistration.targetThreadId ||
+      parsed.grantId !== connection.relayRegistration.grantId)
+  )
+    return;
   runtime.ledger.observeWebSocketClient(parsed.type, { frameType: parsed.type, source: "mock" });
   runtime.observationLedger.recordOperation(`ws-client:${parsed.type}`);
   if (parsed.type === "agent-vision-watch") {

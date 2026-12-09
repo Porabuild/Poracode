@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const LEDGER_TABLE: &str = "thread_terminal_stream_ledger";
 const LEDGER_SCOPE_INDEX: &str = "idx_stream_ledger_scope";
 const LEDGER_AUTOINDEX: &str = "sqlite_autoindex_thread_terminal_stream_ledger_1";
-const MIN_SCHEMA_WITH_LEDGER: i64 = 83;
+const MIN_SCHEMA_WITH_LEDGER: i64 = 84;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const SQLITE_HEADER_BYTES: usize = 100;
 

@@ -188,6 +188,35 @@ export async function handleBoundedThreadHistoryItems(call: HttpRouteCall): Prom
   );
 }
 
+/** Conversation-only pages use the same fence and byte admission as item pages. */
+export async function handleBoundedThreadConversation(call: HttpRouteCall): Promise<void> {
+  const { ctx, url } = call;
+  const threadId = requirePathParam(call.params, "threadId");
+  const negotiation = parseHistoryReadNegotiation(url);
+  if (!negotiation.declared) {
+    throw new RemoteHttpError(
+      "invalid_reads_capability",
+      `thread-history-conversation requires reads=${CATALOG_READS_CAPABILITY}.`,
+      400,
+    );
+  }
+  const runtimeNotice = readRuntimeHistoryNoticeForRead(ctx, threadId, negotiation.noticesDeclared);
+  const limit = parseItemsLimit(url);
+  const beforePosition = parseBeforePosition(url.searchParams.get("beforePosition"));
+  await writeBoundedHistoryResponse(call, () =>
+    buildBoundedThreadHistoryItems(
+      {
+        threadId,
+        limit,
+        conversationOnly: true,
+        ...(beforePosition !== undefined ? { beforePosition } : {}),
+      },
+      negotiation.caps,
+      runtimeNotice,
+    ),
+  );
+}
+
 /** Standalone handler for the new `thread-turns` route (wired by C0/C1).
  * Only declared clients learn the route, so an undeclared request is a
  * protocol error exactly like `project-list`. */

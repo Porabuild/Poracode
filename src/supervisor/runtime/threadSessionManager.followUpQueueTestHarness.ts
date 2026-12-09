@@ -25,13 +25,16 @@ export function createFollowUpQueueHarness(options: { canonicalCapacity?: () => 
   const completion = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(() => {
-    // Model the canonical provider working update, which releases startup
-    // suppression in SessionRuntimeLifecycle (this harness skips the listener).
-    session.suppressInitialStructuredIdle = undefined;
-    session.status = "working";
-    return completion;
-  });
+  const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+    (_prompt, _config, _segments, turnOptions) => {
+      // Model the canonical provider working update, which releases startup
+      // suppression in SessionRuntimeLifecycle (this harness skips the listener).
+      session.suppressInitialStructuredIdle = undefined;
+      session.status = "working";
+      turnOptions?.onPromptSubmitted?.();
+      return completion;
+    },
+  );
   const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
   const session = {
     threadId: "queue-config",

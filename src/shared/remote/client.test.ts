@@ -78,6 +78,24 @@ describe("RemoteDesktopClient", () => {
     vi.unstubAllGlobals();
   });
 
+  it("classifies a malformed relay registration success as an invalid response", async () => {
+    const client = new RemoteDesktopClient(
+      "http://127.0.0.1:38987/",
+      "lc_access_test",
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    await expect(
+      client.registerCrossHostReadRelay({
+        targetThreadId: "target",
+        sourceHostId: "source-host",
+        sourceThreadId: "source",
+        grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+        responder: "managed",
+        ttlMs: 1_000,
+      }),
+    ).rejects.toMatchObject({ status: 500, code: "invalid_response" });
+  });
+
   it("exchanges pairing credentials without requiring a browser navigator", async () => {
     vi.stubGlobal("navigator", undefined);
     let body: unknown;

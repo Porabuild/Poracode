@@ -113,7 +113,13 @@ import {
   type DeviceAttach,
   type DeviceHumanAction,
 } from "../deviceWorkspace";
+import {
+  CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  RemoteAttachmentTooLargeError,
+  SINGLE_REQUEST_ATTACHMENT_BYTES,
+} from "@/shared/attachmentUpload";
 import { RemoteClientError } from "./clientErrors";
+import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 import { parseExactOptionalResponse, parseResponse } from "./clientParse";
 import {
   projectNotesReadResultSchema,
@@ -123,6 +129,14 @@ import {
 const settingsResponseSchema = z.object({ settings: remoteSettingsSchema });
 const browserStateResponseSchema = z.object({ state: remoteBrowserStateSchema });
 const attachmentUploadResponseSchema = z.object({ path: z.string().min(1) });
+const attachmentUploadCreateResponseSchema = z.object({
+  uploadId: z.string().min(1),
+  chunkBytes: z.number().int().positive(),
+});
+const attachmentUploadChunkResponseSchema = z.object({
+  received: z.number().int().nonnegative(),
+  path: z.string().min(1).optional(),
+});
 const prWatchResponseSchema = z.object({ watch: prWatchSchema.nullable() });
 
 export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
@@ -600,6 +614,7 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
     readonly threadId: string;
     readonly fileName: string;
     readonly data: Uint8Array;
+    readonly timeoutMs?: number;
   }): Promise<string> {
     const url = new URL("/api/files/attachment", "http://poracode.invalid");
     url.searchParams.set("threadId", input.threadId);
@@ -610,10 +625,122 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         rawBody: input.data,
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       }),
       "attachment upload",
     );
     return result.path;
+  }
+
+  async createAttachmentUpload(input: {
+    readonly threadId: string;
+    readonly name: string;
+    readonly size: number;
+  }): Promise<{ uploadId: string; chunkBytes: number }> {
+    return parseResponse(
+      attachmentUploadCreateResponseSchema,
+      await this.requestJson("/api/files/attachment-uploads", { method: "POST", body: input }),
+      "attachment upload",
+    );
+  }
+
+  async uploadAttachmentChunk(input: {
+    readonly uploadId: string;
+    readonly offset: number;
+    readonly data: Uint8Array;
+    readonly timeoutMs?: number;
+  }): Promise<{ received: number; path?: string }> {
+    const url = new URL(
+      `/api/files/attachment-uploads/${encodeURIComponent(input.uploadId)}/chunk`,
+      "http://poracode.invalid",
+    );
+    url.searchParams.set("offset", String(input.offset));
+    const result = parseResponse(
+      attachmentUploadChunkResponseSchema,
+      await this.requestJson(`${url.pathname}${url.search}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        rawBody: input.data,
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      }),
+      "attachment upload",
+    );
+    return {
+      received: result.received,
+      ...(result.path !== undefined ? { path: result.path } : {}),
+    };
+  }
+
+  async cancelAttachmentUpload(uploadId: string): Promise<void> {
+    await this.requestJson(`/api/files/attachment-uploads/${encodeURIComponent(uploadId)}/cancel`, {
+      method: "POST",
+    });
+  }
+
+  async uploadAttachmentBlob(input: {
+    readonly threadId: string;
+    readonly fileName: string;
+    readonly blob: Blob;
+  }): Promise<string> {
+    if (input.blob.size <= SINGLE_REQUEST_ATTACHMENT_BYTES) {
+      return this.uploadAttachment({
+        threadId: input.threadId,
+        fileName: input.fileName,
+        data: new Uint8Array(await input.blob.arrayBuffer()),
+        timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS,
+      });
+    }
+    const descriptor = await this.environment();
+    const capability = descriptor.capabilities?.chunkedAttachmentUpload;
+    const supported = capability?.versions.includes(CHUNKED_ATTACHMENT_UPLOAD_VERSION) === true;
+    if (!supported || !capability) {
+      throw new RemoteAttachmentTooLargeError(
+        input.fileName,
+        SINGLE_REQUEST_ATTACHMENT_BYTES,
+        "host-outdated",
+      );
+    }
+    if (input.blob.size > capability.maxBytes) {
+      throw new RemoteAttachmentTooLargeError(input.fileName, capability.maxBytes, "limit");
+    }
+    let uploadId: string | undefined;
+    try {
+      const created = await this.createAttachmentUpload({
+        threadId: input.threadId,
+        name: input.fileName,
+        size: input.blob.size,
+      });
+      uploadId = created.uploadId;
+      let offset = 0;
+      while (offset < input.blob.size) {
+        const bytes = new Uint8Array(
+          await input.blob.slice(offset, offset + created.chunkBytes).arrayBuffer(),
+        );
+        if (bytes.byteLength === 0) throw new Error("Attachment upload made no progress.");
+        const result = await this.uploadAttachmentChunk({
+          uploadId: created.uploadId,
+          offset,
+          data: bytes,
+          timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS,
+        });
+        if (result.received !== offset + bytes.byteLength) {
+          throw new Error("Attachment upload reported an unexpected size.");
+        }
+        if (result.received === input.blob.size) {
+          if (result.path === undefined) throw new Error("Attachment upload did not finish.");
+          return result.path;
+        }
+        if (result.path !== undefined) {
+          throw new Error("Attachment upload finished before every byte was received.");
+        }
+        offset = result.received;
+      }
+      throw new Error("Attachment upload did not finish.");
+    } catch (error) {
+      if (uploadId !== undefined)
+        await this.cancelAttachmentUpload(uploadId).catch(() => undefined);
+      throw error;
+    }
   }
 
   async schedules(): Promise<ScheduledTask[]> {

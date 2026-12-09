@@ -1,12 +1,14 @@
 import pluginManifest from "../../../resources/plugins/subagent-delegation/plugin.json";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThreadCrewBinding } from "@/shared/crew";
+import { threadCrewBinding, threadCrewBindingSchema, type ThreadCrewBinding } from "@/shared/crew";
+import { CREW_INSTRUCTIONS_ABSENT_TEXT, crewMcpBriefText, crewSetBriefText } from "./crewBrief";
 import { JSON_KEEPALIVE_INTERVAL_MS } from "./jsonResponseKeepalive";
 import { CROSSAGENT_PROVIDER_SESSION_ID_ARG, CrossagentMcpIngress } from "./CrossagentMcpIngress";
 import type { SubagentRunManager } from "./SubagentRunManager";
 import {
   CROSSAGENT_MCP_CREW_INSTRUCTIONS_BASE,
   CROSSAGENT_MCP_INSTRUCTIONS_BASE,
+  buildSubagentInstructions,
 } from "./toolRegistry";
 import type { SpawnableAgent, SpawnAgentRequest } from "./types";
 
@@ -107,6 +109,7 @@ describe("CrossagentMcpIngress", () => {
   let waitTimeouts: number[];
   let setWaitFor: ReturnType<typeof makeRunManager>["setWaitFor"];
   let crews: Map<string, ThreadCrewBinding>;
+  let routingGuide: string;
 
   beforeEach(async () => {
     const rm = makeRunManager();
@@ -114,12 +117,13 @@ describe("CrossagentMcpIngress", () => {
     waitTimeouts = rm.waitTimeouts;
     setWaitFor = rm.setWaitFor;
     crews = new Map();
+    routingGuide = "PREFER codex for search.";
     ingress = new CrossagentMcpIngress({
       runManager: rm.runManager,
       getSpawnableAgents: async () => AGENTS,
       getThreadCrew: (threadId) => crews.get(threadId),
       resolveProviderSessionThreadId: (sessionId) => PROVIDER_SESSION_THREADS[sessionId],
-      getRoutingGuide: () => "PREFER codex for search.",
+      getRoutingGuide: () => routingGuide,
     });
     await ingress.start();
     const config = ingress.registerThread("thread-1");
@@ -370,8 +374,10 @@ describe("CrossagentMcpIngress", () => {
       name: "crossagents",
       version: pluginManifest.version,
     });
-    expect(body.result.instructions).toContain(CROSSAGENT_MCP_INSTRUCTIONS_BASE);
-    expect(body.result.instructions).toContain("PREFER codex for search.");
+    expect(body.result.protocolVersion).toBe("2025-03-26");
+    expect(body.result.instructions).toBe(
+      `${CROSSAGENT_MCP_INSTRUCTIONS_BASE}\n\nPREFER codex for search.`,
+    );
   });
 
   it("adds the crew brief and role note only on a crew thread's own connection", async () => {
@@ -394,7 +400,7 @@ describe("CrossagentMcpIngress", () => {
     expect(init.result.instructions).toContain(
       '[crew] The user gave this thread a Poracode crew named "Night shift" (Crew only).',
     );
-    expect(init.result.instructions).toContain("- builder (Builder): codex/gpt-5.5.");
+    expect(init.result.instructions).toContain("- builder (Builder; may edit; up to 1 at once).");
     const list = await (await rpc("tools/list")).json();
     const descriptionOf = (name: string) =>
       (list.result.tools as Array<{ name: string; description: string }>).find(
@@ -416,6 +422,352 @@ describe("CrossagentMcpIngress", () => {
     ).not.toContain("This thread has a crew");
   });
 
+  it("initializes a four-role crew with the compact playbook below the MCP instruction budget", async () => {
+    const binding: ThreadCrewBinding = {
+      version: 1,
+      name: "Product engineering crew",
+      policy: "crew-only",
+      roles: [
+        {
+          id: "builder",
+          label: "Implementation lead",
+          brief: "Implement scoped changes, run targeted checks, and report exact evidence.",
+          parallel: 2,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+        {
+          id: "reviewer",
+          label: "Quality reviewer",
+          brief: "Review the entire diff for correctness, regressions, and missed requirements.",
+          noEdits: true,
+          parallel: 2,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+        {
+          id: "scout",
+          label: "Codebase explorer",
+          brief: "Find the relevant code paths and return specific file and line evidence.",
+          noEdits: true,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+        {
+          id: "tester",
+          label: "Test engineer",
+          brief: "Run the requested tests and return results, failures, and artifact paths.",
+          parallel: 3,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+      ],
+    };
+    crews.set("thread-1", binding);
+    const init = await (await rpc("initialize")).json();
+    const instructions = init.result.instructions as string;
+    const base = buildSubagentInstructions(undefined, { crew: true });
+
+    expect(instructions).toBe(
+      `${base}\n\n${crewMcpBriefText(binding, 4096 - base.length - 2)}\n\n${routingGuide}`,
+    );
+    expect(instructions.length).toBeLessThan(4096);
+    expect(instructions).toContain("give a review role the full diff");
+    expect(instructions).toContain("- scout (Codebase explorer; no edits; up to 1 at once).");
+    for (const role of binding.roles) expect(instructions).toContain(role.brief);
+    expect(instructions).not.toContain(crewSetBriefText(binding));
+    expect(instructions).not.toContain("A helper turn costs a fraction of yours");
+  });
+
+  it("keeps critical instructions and a complete overflow notice for 64 short roles", async () => {
+    const binding: ThreadCrewBinding = {
+      version: 3,
+      policy: "crew-only",
+      roles: Array.from({ length: 64 }, (_, index) => ({
+        id: index === 63 ? "reviewer" : `role-${String(index).padStart(2, "0")}`,
+        label: index === 63 ? "Reviewer" : `Engineer ${String(index).padStart(2, "0")}`,
+        selection: { agentKind: "codex", model: "gpt-5.5" },
+        ...(index === 63 ? { noEdits: true as const } : {}),
+      })),
+    };
+    expect(threadCrewBindingSchema.safeParse(binding).success).toBe(true);
+    expect(threadCrewBinding({ crew: binding })?.roles).toHaveLength(64);
+    crews.set("thread-1", binding);
+    const instructions = (await (await rpc("initialize")).json()).result.instructions as string;
+    const repeated = (await (await rpc("initialize")).json()).result.instructions as string;
+    const overflow = instructions.match(/^- \+(\d+) more; call list_agents\.$/mu);
+    const displayed = instructions.match(/^- role-\d\d \(/gmu) ?? [];
+
+    expect(instructions).toBe(repeated);
+    expect(instructions.length).toBeLessThanOrEqual(4096);
+    expect(overflow).not.toBeNull();
+    expect(displayed.length + Number(overflow?.[1])).toBe(64);
+    expect(instructions).toContain(
+      "Delegate implementation and verification to editing roles by default",
+    );
+    expect(instructions).toContain("Scope tasks and request proof");
+    expect(instructions).toContain("wait_for_agent instead of polling");
+    // The reviewer role is the last of 64 and falls in the overflow, so the
+    // compact brief omits the reviewer gate rather than referencing a role the
+    // lead cannot see; the overflow directive points at the roster tools.
+    expect(instructions.slice(0, 4096)).not.toContain(
+      "give a review role the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict.",
+    );
+  });
+
+  it("prioritizes full reviewer briefs over a 512-character routing guide", async () => {
+    const binding: ThreadCrewBinding = {
+      version: 3,
+      policy: "crew-only",
+      roles: Array.from({ length: 64 }, (_, index) => ({
+        id: `review-${String(index).padStart(2, "0")}-${"r".repeat(22)}`,
+        label: `Review ${String(index).padStart(2, "0")} ${"x".repeat(14)}`,
+        brief: `${"Review assigned work and return evidence. ".padEnd(159, "x")}.`,
+        noEdits: true,
+        selection: { agentKind: "codex", model: "gpt-5.5" },
+      })),
+    };
+    routingGuide = `Review routed work. ${"x".repeat(512 - "Review routed work. ".length)}`;
+    expect(routingGuide).toHaveLength(512);
+    expect(binding.roles[0]?.id).toHaveLength(32);
+    expect(binding.roles[0]?.label).toHaveLength(24);
+    expect(binding.roles[0]?.brief).toHaveLength(160);
+    expect(threadCrewBindingSchema.safeParse(binding).success).toBe(true);
+    expect(threadCrewBinding({ crew: binding })?.roles).toHaveLength(64);
+    crews.set("thread-1", binding);
+    const instructions = (await (await rpc("initialize")).json()).result.instructions as string;
+    const base = buildSubagentInstructions(undefined, { crew: true });
+
+    expect(instructions.startsWith(`${base}\n\n`)).toBe(true);
+    expect(instructions.length).toBeLessThanOrEqual(4096);
+    expect(instructions.slice(0, 4096)).toContain(
+      "give a review role the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict.",
+    );
+    expect(instructions).toMatch(/^- \+\d+ more; call list_agents\.$/mu);
+    expect(instructions).toContain(binding.roles[0]!.brief);
+    expect(instructions).toContain("[Routing guide truncated.]");
+  });
+
+  it.each([false, true])("bounds routing guidance with crew=%s", async (withCrew) => {
+    if (withCrew) {
+      crews.set("thread-1", {
+        version: 1,
+        policy: "crew-only",
+        roles: [
+          { id: "reviewer", label: "Reviewer", selection: { agentKind: "codex", model: "m" } },
+        ],
+      });
+    }
+    routingGuide = "";
+    const initial = (await (await rpc("initialize")).json()).result.instructions as string;
+    const capacity = 4096 - initial.length - 2;
+    routingGuide = "x".repeat(capacity);
+    const exact = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(exact).toBe(`${initial}\n\n${routingGuide}`);
+    expect(exact).toHaveLength(4096);
+
+    routingGuide = `First complete sentence. Second complete line\n${"unfinished".repeat(10_000)}`;
+    const byNewline = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(byNewline).toBe(
+      `${initial}\n\nFirst complete sentence. Second complete line\n[Routing guide truncated.]`,
+    );
+    expect(byNewline.length).toBeLessThanOrEqual(4096);
+
+    routingGuide = `First complete sentence. ${"Unfinished".repeat(10_000)}`;
+    const bySentence = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(bySentence).toBe(`${initial}\n\nFirst complete sentence.\n[Routing guide truncated.]`);
+
+    routingGuide = `If the work affects e.g. ${"unfinished".repeat(10_000)}`;
+    const abbreviation = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(abbreviation).toBe(`${initial}\n\nIf the work affects e.g.\n[Routing guide truncated.]`);
+
+    routingGuide = `Use the docs.\nhttps://example.com/${"path".repeat(10_000)}`;
+    const withUrl = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(withUrl).toBe(`${initial}\n\nUse the docs.\n[Routing guide truncated.]`);
+    expect(withUrl).not.toContain("example.com");
+
+    routingGuide = "unbroken".repeat(20_000);
+    const noBoundary = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(noBoundary).toBe(`${initial}\n\n[Routing guide truncated.]`);
+    expect(noBoundary.length).toBeLessThanOrEqual(4096);
+    expect(noBoundary.includes("give a review role the full diff")).toBe(withCrew);
+  });
+
+  it("reserves a truncation notice when a large roster leaves no room for one", async () => {
+    const base = buildSubagentInstructions(undefined, { crew: true });
+    let binding: ThreadCrewBinding | undefined;
+    for (let padding = 0; padding <= 160; padding++) {
+      const candidate: ThreadCrewBinding = {
+        version: 3,
+        policy: "crew-only",
+        roles: Array.from({ length: 64 }, (_, index) => ({
+          id: `role-${String(index).padStart(2, "0")}`,
+          label: `Engineer ${String(index).padStart(2, "0")}`,
+          ...(index === 0 && padding > 0 ? { brief: "x".repeat(padding) } : {}),
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        })),
+      };
+      const crewText = crewMcpBriefText(candidate, 4096 - base.length - 2);
+      if (4096 - base.length - 2 - crewText.length < "\n\n[Routing guide truncated.]".length) {
+        binding = candidate;
+        break;
+      }
+    }
+    expect(binding).toBeDefined();
+    crews.set("thread-1", binding!);
+    routingGuide = "unfinished".repeat(10_000);
+    const instructions = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(instructions.length).toBeLessThanOrEqual(4096);
+    expect(instructions).toContain("[crew]");
+    expect(instructions).toMatch(/^- \+\d+ more; call list_agents\.$/mu);
+    expect(instructions).toContain("[Routing guide truncated.]");
+  });
+
+  it("uses the current crew for later initialize and tool discovery requests", async () => {
+    const binding: ThreadCrewBinding = {
+      version: 1,
+      policy: "crew-only",
+      roles: [{ id: "builder", label: "Builder", selection: { agentKind: "codex", model: "m" } }],
+    };
+    crews.set("thread-1", binding);
+    expect((await (await rpc("initialize")).json()).result.instructions).toContain("builder");
+
+    crews.set("thread-1", {
+      ...binding,
+      roles: [{ id: "reviewer", label: "Reviewer", selection: { agentKind: "codex", model: "m" } }],
+    });
+    const changed = await (await rpc("initialize")).json();
+    expect(changed.result.instructions).toContain("give a review role the full diff");
+    expect(changed.result.instructions).toContain("- reviewer (Reviewer;");
+    expect(changed.result.instructions).not.toContain("- builder (");
+    const changedTools = await (await rpc("tools/list")).json();
+    expect(
+      (changedTools.result.tools as Array<{ name: string; description: string }>).find(
+        (tool) => tool.name === "spawn_agent",
+      )?.description,
+    ).toContain("pass role=<id> (reviewer)");
+
+    crews.delete("thread-1");
+    const removed = await (await rpc("initialize")).json();
+    expect(removed.result.instructions).not.toContain("[crew]");
+    const removedTools = await (await rpc("tools/list")).json();
+    expect(
+      (removedTools.result.tools as Array<{ name: string; description: string }>).every(
+        (tool) => !tool.description.includes("This thread has a crew"),
+      ),
+    ).toBe(true);
+  });
+
+  it("always advertises crew_instructions and answers from the crew at call time", async () => {
+    const toolNames = async () =>
+      ((await (await rpc("tools/list")).json()).result.tools as Array<{ name: string }>).map(
+        (tool) => tool.name,
+      );
+    expect(await toolNames()).toContain("crew_instructions");
+    const noCrew = await (
+      await rpc("tools/call", { name: "crew_instructions", arguments: {} })
+    ).json();
+    expect(noCrew.result).toEqual({
+      content: [{ type: "text", text: CREW_INSTRUCTIONS_ABSENT_TEXT }],
+    });
+
+    const first: ThreadCrewBinding = {
+      version: 1,
+      name: "Night shift",
+      policy: "crew-only",
+      roles: [
+        { id: "builder", label: "Builder", selection: { agentKind: "codex", model: "gpt-5.5" } },
+      ],
+    };
+    crews.set("thread-1", first);
+    // No reconnect or re-initialize: the same advertised list, resolved fresh.
+    expect(await toolNames()).toContain("crew_instructions");
+    const firstCall = await (
+      await rpc("tools/call", { name: "crew_instructions", arguments: {} })
+    ).json();
+    expect(firstCall.result.content[0].text).toBe(crewSetBriefText(first));
+
+    crews.set("thread-1", {
+      ...first,
+      roles: [
+        ...first.roles,
+        {
+          id: "reviewer",
+          label: "Reviewer",
+          noEdits: true,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+      ],
+    });
+    const changed = crews.get("thread-1")!;
+    const secondCall = await (
+      await rpc("tools/call", { name: "crew_instructions", arguments: {} })
+    ).json();
+    expect(secondCall.result.content[0].text).toBe(crewSetBriefText(changed));
+    expect(secondCall.result.content[0].text).toContain("- reviewer (Reviewer):");
+    expect(secondCall.result.content[0].text).not.toBe(firstCall.result.content[0].text);
+  });
+
+  it("answers crew_instructions on a provider-session connection with the no-crew text", async () => {
+    // Provider-session connections have no crew-scoped initialize; a call with
+    // no resolvable crew gets the same short answer as a crew-less thread.
+    const response = await providerRpc("tools/call", {
+      name: "crew_instructions",
+      arguments: { [CROSSAGENT_PROVIDER_SESSION_ID_ARG]: "session-1" },
+    });
+    expect((await response.json()).result).toEqual({
+      content: [{ type: "text", text: CREW_INSTRUCTIONS_ABSENT_TEXT }],
+    });
+  });
+
+  it("resolves each provider session's own crew for crew_instructions", async () => {
+    ingress.registerProviderSessionThread("thread-2");
+    crews.set("thread-1", {
+      version: 1,
+      policy: "crew-only",
+      roles: [
+        { id: "builder", label: "Builder", selection: { agentKind: "codex", model: "gpt-5.5" } },
+      ],
+    });
+    crews.set("thread-2", {
+      version: 1,
+      policy: "crew-first",
+      roles: [
+        {
+          id: "reviewer",
+          label: "Reviewer",
+          noEdits: true,
+          selection: { agentKind: "codex", model: "gpt-5.5" },
+        },
+      ],
+    });
+    const call = async (sessionId: string, name = "crew_instructions") =>
+      (
+        await providerRpc("tools/call", {
+          name,
+          arguments: { [CROSSAGENT_PROVIDER_SESSION_ID_ARG]: sessionId },
+        })
+      ).json();
+
+    const first = await call("session-1");
+    expect(first.result.content[0].text).toBe(crewSetBriefText(crews.get("thread-1")!));
+    const second = await call("session-2");
+    expect(second.result.content[0].text).toBe(crewSetBriefText(crews.get("thread-2")!));
+    expect(second.result.content[0].text).toContain("- reviewer (Reviewer):");
+    expect(second.result.content[0].text).not.toBe(first.result.content[0].text);
+
+    // Same identity boundary as list_agents: unknown and unregistered sessions fail closed.
+    const forged = await call("forged-session");
+    expect(forged.result).toMatchObject({ isError: true });
+    expect(forged.result.content[0].text).toBe(
+      "Unable to route Crossagents call to a live parent thread.",
+    );
+    expect((await call("forged-session", "list_agents")).result).toEqual(forged.result);
+
+    ingress.unregisterThread("thread-2");
+    const stale = await call("session-2");
+    expect(stale.result).toMatchObject({ isError: true });
+    expect(stale.result.content[0].text).toBe(
+      "Unable to route Crossagents call to a live parent thread.",
+    );
+  });
+
   it("leaves crew-less threads unchanged", async () => {
     const init = await (await rpc("initialize")).json();
     expect(init.result.instructions).not.toContain("[crew]");
@@ -433,6 +785,7 @@ describe("CrossagentMcpIngress", () => {
     const names = (body.result.tools as Array<{ name: string }>).map((t) => t.name).sort();
     expect(names).toEqual([
       "cancel",
+      "crew_instructions",
       "get_agent",
       "get_status",
       "list_agents",
@@ -473,6 +826,40 @@ describe("CrossagentMcpIngress", () => {
     });
     const batchCall = await rpc("tools/call", { name: "spawn_agents", arguments: {} });
     expect((await batchCall.json()).result).toMatchObject({ isError: true });
+  });
+
+  it("omits the crew_instructions pointer and tool when the connection disables it", async () => {
+    ingress.registerThread("thread-1", ["crew_instructions"]);
+    crews.set("thread-1", {
+      version: 1,
+      policy: "crew-only",
+      roles: [
+        { id: "builder", label: "Builder", selection: { agentKind: "codex", model: "gpt-5.5" } },
+      ],
+    });
+    const init = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(init).not.toContain("crew_instructions");
+    // The crew brief itself still ships, just without the pointer to the disabled tool.
+    expect(init).toContain("[crew]");
+    expect(init).toContain("- builder (Builder; may edit; up to 1 at once).");
+
+    const listed = (
+      (await (await rpc("tools/list")).json()).result.tools as Array<{ name: string }>
+    ).map((tool) => tool.name);
+    expect(listed).not.toContain("crew_instructions");
+    const call = await rpc("tools/call", { name: "crew_instructions", arguments: {} });
+    expect((await call.json()).result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "Tool disabled by Poracode: crew_instructions" }],
+    });
+
+    // Disabling an unrelated tool leaves the crew_instructions pointer in place.
+    ingress.registerThread("thread-1", ["spawn_agent"]);
+    const reinit = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(reinit).toContain("The full current rules are available by calling crew_instructions.");
+    crews.delete("thread-1");
+    const crewless = (await (await rpc("initialize")).json()).result.instructions as string;
+    expect(crewless).toContain("crew_instructions returns the current roster");
   });
 
   it("enforces disabled steering in discovery and calls", async () => {

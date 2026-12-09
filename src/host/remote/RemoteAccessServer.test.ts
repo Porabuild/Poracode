@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as httpRequestNode,
@@ -12,6 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  MAX_CHUNKED_ATTACHMENT_BYTES,
+} from "@/shared/attachmentUpload";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -2981,6 +2987,115 @@ describe("RemoteAccessServer", () => {
     });
   });
 
+  it("accepts chunked attachment uploads and advertises them only when uploads exist", async () => {
+    const dir = createTempDir();
+    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
+    const server = createTestServer({
+      truncateThreadRuntime: () => {},
+      appVersion: "1.0.0",
+      identity: { desktopId: "desktop-test", label: "Test Desktop" },
+      host: "127.0.0.1",
+      port: 0,
+      attachments: { save: async () => "/unused", uploads },
+      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+    });
+    servers.push(server);
+    const bare = createTestServer({
+      truncateThreadRuntime: () => {},
+      appVersion: "1.0.0",
+      identity: { desktopId: "desktop-test", label: "Test Desktop" },
+      host: "127.0.0.1",
+      port: 0,
+      attachments: { save: async () => "/unused" },
+      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+    });
+    servers.push(bare);
+    try {
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:operate"]);
+      const headers = {
+        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        authorization: `Bearer ${token}`,
+      };
+      const descriptor = (await (
+        await fetch(new URL("/.well-known/poracode/environment", info.httpBaseUrl))
+      ).json()) as {
+        capabilities?: { chunkedAttachmentUpload?: unknown };
+      };
+      expect(descriptor.capabilities?.chunkedAttachmentUpload).toEqual({
+        versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+        maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
+        chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      });
+
+      const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ threadId: "thread-1", name: "clip.mp4", size: 3 }),
+      });
+      expect(created.status).toBe(200);
+      const { uploadId, chunkBytes } = (await created.json()) as {
+        uploadId: string;
+        chunkBytes: number;
+      };
+      expect(chunkBytes).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES);
+
+      const firstUrl = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
+      firstUrl.searchParams.set("offset", "0");
+      const first = await fetch(firstUrl, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/octet-stream" },
+        body: new Uint8Array([1, 2]),
+      });
+      expect(first.status).toBe(200);
+      await expect(first.json()).resolves.toEqual({ received: 2 });
+
+      const secondUrl = new URL(
+        `/api/files/attachment-uploads/${uploadId}/chunk`,
+        info.httpBaseUrl,
+      );
+      secondUrl.searchParams.set("offset", "2");
+      const second = await fetch(secondUrl, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/octet-stream" },
+        body: new Uint8Array([3]),
+      });
+      expect(second.status).toBe(200);
+      const finished = (await second.json()) as { received: number; path: string };
+      expect(finished.received).toBe(3);
+      expect(readFileSync(finished.path)).toEqual(Buffer.from([1, 2, 3]));
+
+      const bareInfo = await bare.start();
+      const bareDescriptor = (await (
+        await fetch(new URL("/.well-known/poracode/environment", bareInfo.httpBaseUrl))
+      ).json()) as { capabilities?: { chunkedAttachmentUpload?: unknown } };
+      expect(bareDescriptor.capabilities?.chunkedAttachmentUpload).toBeUndefined();
+    } finally {
+      await uploads.dispose();
+    }
+  });
+
+  it("disposes chunked attachment uploads when the server stops, once", async () => {
+    const dir = createTempDir();
+    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
+    const disposeUploads = vi.spyOn(uploads, "dispose").mockRejectedValueOnce(new Error("cleanup"));
+    const server = createTestServer({
+      truncateThreadRuntime: () => {},
+      appVersion: "1.0.0",
+      identity: { desktopId: "desktop-test", label: "Test Desktop" },
+      host: "127.0.0.1",
+      port: 0,
+      attachments: { save: async () => "/unused", uploads },
+      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+    });
+    servers.push(server);
+    await server.start();
+    await expect(server.dispose()).resolves.toBeUndefined();
+    expect(disposeUploads).toHaveBeenCalledTimes(1);
+    await server.dispose();
+    expect(disposeUploads).toHaveBeenCalledTimes(1);
+  });
+
   it("drops websocket clients when outbound sends fail", async () => {
     const server = createTestServer({
       truncateThreadRuntime: () => {},
@@ -5070,6 +5185,7 @@ describe("RemoteAccessServer", () => {
         userMessageItemId: "user-optimistic",
         ...mcpSnapshot,
       }),
+      { trustedUserPrompt: true },
     );
     expect(dispatched).toEqual([
       expect.objectContaining({
@@ -5241,6 +5357,7 @@ describe("RemoteAccessServer", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "thread-worktree" }),
+      { trustedUserPrompt: true },
     );
     const startShellOrder =
       callSupervisor.mock.invocationCallOrder[
@@ -5331,6 +5448,7 @@ describe("RemoteAccessServer", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "thread-offline" }),
+      { trustedUserPrompt: true },
     );
   });
 
@@ -5552,14 +5670,18 @@ describe("RemoteAccessServer", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ threadId: "thread-1" });
     expect(callSupervisor).toHaveBeenCalledTimes(1);
-    expect(callSupervisor).toHaveBeenCalledWith("startThread", {
-      ...payload,
-      config: { ...payload.config, ...toolChoices },
-      disabledBuiltInMcpServerIds: [],
-      disabledBuiltInMcpTools: {},
-      mcpServers: [],
-      threadId: "thread-1",
-    });
+    expect(callSupervisor).toHaveBeenCalledWith(
+      "startThread",
+      {
+        ...payload,
+        config: { ...payload.config, ...toolChoices },
+        disabledBuiltInMcpServerIds: [],
+        disabledBuiltInMcpTools: {},
+        mcpServers: [],
+        threadId: "thread-1",
+      },
+      { trustedUserPrompt: true },
+    );
   });
 
   it("replays a completed remote start receipt without launching twice", async () => {

@@ -244,6 +244,9 @@ extension GeneratedRemoteV3Contract {
     // Optional observed width for this chunk's homogeneous span; the
     // assembler applies the usable-range check and ignores empty chunks.
     let terminalColumns = sync["terminalColumns"]?.exactInt64Value.map { Int($0) }
+    // Optional absolute cursor from which baseline bytes are live; only a
+    // non-negative integer counts, anything else decodes as absent.
+    let repliesFromCursor = sync["repliesFromCursor"]?.optionalNonNegativeInt64
     return TerminalBaselineChunk(
       terminalID: terminalID,
       watchID: watchID,
@@ -255,7 +258,8 @@ extension GeneratedRemoteV3Contract {
       data: data,
       resumeServed: resumeServed,
       terminalColumns: terminalColumns,
-      generationBoundaries: TerminalCursorFrameDecoder.decodeGenerationBoundaries(sync["generationBoundaries"])
+      generationBoundaries: TerminalCursorFrameDecoder.decodeGenerationBoundaries(sync["generationBoundaries"]),
+      repliesFromCursor: repliesFromCursor
     )
   }
 }

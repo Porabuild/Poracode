@@ -25,6 +25,7 @@ function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
     disposeWslCredentialProjectScope: dispose,
     routingOverridePersistence: { dispose },
     settingsWriter: { dispose },
+    crossHostGrantConfirmations: { dispose },
     usageService: { stop: dispose },
     mcpProbeService: { dispose },
     mcpOAuthService: { dispose: closeOAuth },

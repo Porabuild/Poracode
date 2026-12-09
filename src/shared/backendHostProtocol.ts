@@ -5,6 +5,7 @@ import {
 } from "./diagnostics/backendDiagnosticError";
 import { CLIENT_HOST_HOP_VERSION } from "./clientHostHop";
 import { appMemorySyncRequestSchema } from "./contracts/appMemorySync";
+import { appCrossHostThreadReadRequestSchema } from "./contracts/appCrossHostThreadRead";
 import { appExperimentRequestSchema } from "./contracts/appExperiment";
 import { appLocalPortsRequestSchema } from "./contracts/appLocalPorts";
 import { appProviderLoginRequestSchema } from "./contracts/appProviderAuth";
@@ -349,6 +350,10 @@ export type BackendServiceCall = {
 
 export type BackendNativeRequest =
   | {
+      operation: "cross-host-thread-read";
+      payload: import("./contracts/appCrossHostThreadRead").AppCrossHostThreadReadRequest;
+    }
+  | {
       operation: "agent-vision";
       payload: { threadId: string; preview: boolean; streaming?: boolean };
     }
@@ -675,6 +680,8 @@ export function isBackendHostOutboundMessage(
         return appExperimentRequestSchema.safeParse(payload).success;
       }
       if (operation === "memory-sync") return appMemorySyncRequestSchema.safeParse(payload).success;
+      if (operation === "cross-host-thread-read")
+        return appCrossHostThreadReadRequestSchema.safeParse(payload).success;
       if (operation === "local-ports") return appLocalPortsRequestSchema.safeParse(payload).success;
       if (operation === "provider-login")
         return appProviderLoginRequestSchema.safeParse(payload).success;

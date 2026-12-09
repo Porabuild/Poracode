@@ -24,7 +24,7 @@ type SqliteDatabase = InstanceType<typeof Database>;
 export const LEDGER_TABLE = "thread_terminal_stream_ledger";
 export const LEDGER_SCOPE_INDEX = "idx_stream_ledger_scope";
 export const LEDGER_AUTOINDEX = "sqlite_autoindex_thread_terminal_stream_ledger_1";
-export const MIN_SCHEMA_WITH_LEDGER = 83;
+export const MIN_SCHEMA_WITH_LEDGER = 84;
 const SQLITE_HEADER_BYTES = 100;
 const SIDECAR_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
 

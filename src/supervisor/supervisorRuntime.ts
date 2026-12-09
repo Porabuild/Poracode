@@ -94,6 +94,8 @@ import { CrossagentMcpIngress } from "./crossagentMcp/CrossagentMcpIngress";
 import { SubagentRunManager } from "./crossagentMcp/SubagentRunManager";
 import { RoutingOverridePersistence } from "./crossagentMcp/RoutingOverridePersistence";
 import { SupervisorSettingsEditsChannel } from "./runtime/supervisorSettingsWriter";
+import { OwnerConfirmations } from "./runtime/ownerConfirmations";
+import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import {
   defaultCrossagentRuntime,
   visibleCrossagentCapabilitiesForAdapter,
@@ -273,6 +275,11 @@ export class SupervisorRuntime {
   private readonly subagentRunManager: SubagentRunManager;
   private readonly routingOverridePersistence: RoutingOverridePersistence;
   private readonly settingsWriter: SupervisorSettingsEditsChannel;
+  private readonly crossHostGrantConfirmations = new OwnerConfirmations({
+    timeout: "Timed out while recording thread access",
+    refused: "The host refused thread access",
+    disposed: "Supervisor exited before recording thread access",
+  });
   private readonly disposeWslCredentialProjectScope: () => void;
   private readonly disposeNativeRuntime: () => Promise<void>;
   private readonly disposeWindowsPowerShellPreference: () => void;
@@ -660,6 +667,34 @@ export class SupervisorRuntime {
 
     this.threadSessionManager = new ThreadSessionManager({
       emit,
+      grantCrossHostThreadReads: (threadId, segments, sourceItemId, grantId) => {
+        const references = [
+          ...new Set(
+            segments.flatMap((segment) =>
+              segment.kind === "thread" && parseCrossHostThreadReference(segment.threadId)
+                ? [segment.threadId]
+                : [],
+            ),
+          ),
+        ];
+        if (references.length === 0) return Promise.resolve();
+        return this.crossHostGrantConfirmations.request((requestId) =>
+          emit({
+            type: "cross-host-thread-grants-requested",
+            requestId,
+            threadId,
+            sourceItemId,
+            grantId,
+            references,
+          }),
+        );
+      },
+      activateCrossHostThreadReads: (threadId, grantId) =>
+        emit({ type: "cross-host-thread-grants-activated", threadId, grantId }),
+      revokeCrossHostThreadReads: (threadId, grantId) =>
+        this.crossHostGrantConfirmations.request((requestId) =>
+          emit({ type: "cross-host-thread-grants-revoked", requestId, threadId, grantId }),
+        ),
       createPty: (...args) =>
         createSupervisorPtyFactory({}, this.executorService, this.wslexecClient)(...args),
       isDev: this.isDev,
@@ -1071,6 +1106,10 @@ export class SupervisorRuntime {
 
   confirmSupervisorSettingsEdits(payload: ConfirmSupervisorSettingsEditsPayload): void {
     this.settingsWriter.confirm(payload);
+  }
+
+  confirmCrossHostThreadGrants(payload: { requestId: string; ok: boolean }): void {
+    this.crossHostGrantConfirmations.confirm(payload);
   }
 
   /** Distinct WSL distros hosting a live session for `agentKind`. */
@@ -2009,6 +2048,9 @@ export class SupervisorRuntime {
           this.routingOverridePersistence.dispose(),
         );
         attemptSync("settings writer dispose failed", () => this.settingsWriter.dispose());
+        attemptSync("cross-host grant confirmations dispose failed", () =>
+          this.crossHostGrantConfirmations.dispose(),
+        );
         attemptSync("usage service stop failed", () => this.usageService.stop());
         attemptSync("MCP probe service dispose failed", () => this.mcpProbeService.dispose());
         attemptSync("LSP manager dispose failed", () => this.lspManager.dispose());

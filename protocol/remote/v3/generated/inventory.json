@@ -7,13 +7,13 @@
     "jsonProcedureResults": 128,
     "procedures": 195,
     "replayableEventTypes": 19,
-    "routes": 131,
+    "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
-    "webSocketClientMessages": 11,
-    "webSocketServerMessages": 12
+    "webSocketClientMessages": 12,
+    "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:932101ea4269d5bbefd00c50d94a54c4fb036a0739db054791518f04ce344f59",
+  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
   "protocolVersion": 17,
-  "sourceHash": "sha256:7c5a098b79ee665235f3ebc54694d45635fd60297286e4a2c6b939ca3862d952"
+  "sourceHash": "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2"
 }

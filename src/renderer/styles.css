@@ -1503,6 +1503,15 @@ html[data-compact-layout] .tabs__list-container.agent-profile-tablist {
     --overlay-muted: color-mix(in srgb, var(--muted) 75%, var(--foreground));
     --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
     --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
+    /* Settled ("Older") agent dock rows: stepped neutral text at full opacity
+       plus the recessed well behind the disclosure. The dark theme pins the
+       approved mockup values below; these mixes keep the same stepped contrast
+       on light surfaces. */
+    --dock-settled-title: color-mix(in oklab, var(--muted) 70%, var(--foreground));
+    --dock-settled-meta: color-mix(in oklab, var(--muted) 55%, var(--foreground));
+    --dock-settled-glyph: color-mix(in oklab, var(--muted) 62%, var(--foreground));
+    --dock-settled-glyph-soft: color-mix(in oklab, var(--muted) 48%, var(--foreground));
+    --dock-older-well: color-mix(in oklab, var(--content-surface-fill) 94%, var(--background));
     /* Desaturated accent-foreground wash for prompt/mention/slash/attachment
        chips: separates cleanly over both plain canvas and raised composer /
        user-message surfaces without competing with violet/colored chip icons. */
@@ -1625,6 +1634,12 @@ html[data-compact-layout] .tabs__list-container.agent-profile-tablist {
     --sidebar-glass-tint: color-mix(in oklab, var(--content-background) 65%, transparent);
     --window-header-background: var(--sidebar-background);
     --composer-surface: var(--content-surface-fill);
+    /* Approved "Hairline Well" mockup values (tmp/design-neon/mockups-v2.html). */
+    --dock-settled-title: #b6b9c4;
+    --dock-settled-meta: #7e8290;
+    --dock-settled-glyph: #8a8e9c;
+    --dock-settled-glyph-soft: #757987;
+    --dock-older-well: #15151a;
   }
 
   * {

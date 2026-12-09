@@ -35,6 +35,8 @@ export interface QueuedStructuredTurn {
   segments?: PromptSegment[];
   /** Original renderer segments used for the durable/optimistic user message. */
   displaySegments?: PromptSegment[];
+  /** Private host-origin provenance, never passed to a provider. */
+  trustedUserPrompt?: true;
   userMessageItemId?: string;
   /** Renderer-allocated `model_switch` divider id painted with this turn's prompt. */
   modelSwitchItemId?: string;
@@ -83,6 +85,10 @@ export interface PendingStructuredDisposal {
 
 export interface SessionRuntime {
   instanceId: string;
+  /** Incremented on user Stop to fence asynchronous prompt admission. */
+  stopGeneration?: number;
+  /** Private provider-admission fences; never included in client state. */
+  pendingPromptAdmissions?: Set<{ promise: Promise<boolean>; cancel(): void }>;
   threadId: string;
   agentKind: AgentKind;
   adapter: AgentAdapter;
@@ -109,6 +115,13 @@ export interface SessionRuntime {
    * restart's replacement session keeps it.
    */
   crewLeadEditedFiles?: boolean | undefined;
+  /**
+   * Monotonic count of the session's lead edits. A submitted prompt that
+   * carried the reminder from these files may clear the flag only while this
+   * token is unchanged, so an edit made while the prompt was in flight keeps
+   * the reminder for the next one.
+   */
+  crewLeadEditGeneration?: number | undefined;
   crossagentsMcpAttached?: boolean | undefined;
   crossagentsMcpAvailable?: boolean | undefined;
   /** Effective provider launch config with globally disabled MCP cleared. */
@@ -119,6 +132,7 @@ export interface SessionRuntime {
   mcpTitle?: string | undefined;
   /** True only when the resolved launch server set contains app-controls/read_thread. */
   threadMentionToolsAvailable?: boolean;
+  crossHostThreadReadsAvailable?: boolean;
   /** Provider-native plugin packages that replace matching Poracode contributions. */
   nativePlugins?: readonly AgentNativePlugin[];
   sessionRef?: SessionRef;
@@ -165,7 +179,15 @@ export interface SessionRuntime {
   pendingTerminalPreInputs?: string[][] | undefined;
   pendingTerminalWriteInFlight?: boolean | undefined;
   pendingTerminalPrompt?: string | undefined;
+  pendingTerminalAdmission?:
+    | {
+        promise: Promise<boolean>;
+        cancel(): void;
+        submitFinal(write: () => void, onWritten: () => void): void;
+      }
+    | undefined;
   pendingTerminalSegments?: PromptSegment[] | undefined;
+  pendingCrossHostTurn?: QueuedStructuredTurn | undefined;
   /**
    * Single staged steer message. Set when the user submits while the thread
    * is `working`; cleared when the in-flight turn resolves with `cancelled`

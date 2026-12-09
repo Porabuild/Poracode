@@ -13,7 +13,7 @@ function createSeedDir(): string {
   const db = new Database(join(dir, "state.sqlite"));
   db.exec(`
     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    INSERT INTO app_state (key, value) VALUES ('schema_version', '83');
+    INSERT INTO app_state (key, value) VALUES ('schema_version', '84');
     CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT NOT NULL, count INTEGER NOT NULL);
     INSERT INTO items (id, label, count) VALUES ('a', 'alpha', 1);
   `);
@@ -44,8 +44,8 @@ describe("runDualWriteParity", () => {
 
     expect(result.ok).toBe(true);
     expect(result.mismatches).toEqual([]);
-    expect(result.oracleSchemaVersion).toBe(83);
-    expect(result.candidateSchemaVersion).toBe(83);
+    expect(result.oracleSchemaVersion).toBe(84);
+    expect(result.candidateSchemaVersion).toBe(84);
     expect(result.tablesCompared).toEqual(["app_state", "items"]);
   });
 

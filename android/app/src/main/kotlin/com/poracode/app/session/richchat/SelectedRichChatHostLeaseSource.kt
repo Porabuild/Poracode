@@ -1,6 +1,7 @@
 package com.poracode.app.session.richchat
 
 import com.poracode.app.model.ClientConnectionId
+import com.poracode.app.model.RemoteEnvironmentDescriptor
 import com.poracode.app.session.AppSession
 import com.poracode.app.transport.RemoteWebSocketClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ class SelectedRichChatHostLeaseSource(initial: AppSession.UiState) {
         val scopes: Set<String>,
         val noticesSupported: Boolean,
         val terminalCursorSyncV2Supported: Boolean,
+        val chunkedAttachmentUpload: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?,
     )
 
     private val mutableState = MutableStateFlow<RichChatHostLease?>(null)
@@ -60,6 +62,9 @@ class SelectedRichChatHostLeaseSource(initial: AppSession.UiState) {
             terminalCursorSyncV2Supported = appState.liveTerminalCursorSyncVersions.contains(
                 com.poracode.app.model.RemoteEnvironmentDescriptor.TERMINAL_CURSOR_SYNC_V2,
             ),
+            chunkedAttachmentUpload = appState.liveChunkedAttachmentUpload?.takeIf {
+                it.supportsV1()
+            },
         )
         val ready = appState.phase == AppSession.Phase.Ready && !appState.sessionExpired
         val online = ready &&
@@ -84,6 +89,7 @@ class SelectedRichChatHostLeaseSource(initial: AppSession.UiState) {
             noticesSupported = nextBinding.noticesSupported,
             terminalCursorSyncV2Supported = nextBinding.terminalCursorSyncV2Supported,
             desktopId = nextBinding.desktopId,
+            chunkedAttachmentUpload = nextBinding.chunkedAttachmentUpload,
         )
     }
 }

@@ -44,6 +44,10 @@ enum TerminalCursorFrameDecoder {
       } else {
         throw RichDomainDecodeError.invalidTerminalFrame
       }
+      // Optional absolute cursor from which baseline bytes count as live
+      // (query replies enabled); absent or malformed decodes as nil, meaning
+      // the whole baseline is historical.
+      let repliesFromCursor = result["repliesFromCursor"]?.optionalNonNegativeInt64
       let frame = TerminalCursorFrame(
         kind: .baseline,
         terminalID: terminalID,
@@ -53,7 +57,8 @@ enum TerminalCursorFrameDecoder {
         toCursor: to,
         data: data,
         columnChanges: data.isEmpty ? [] : decodeColumnChanges(result["columnChanges"]),
-        generationBoundaries: decodeGenerationBoundaries(result["generationBoundaries"])
+        generationBoundaries: decodeGenerationBoundaries(result["generationBoundaries"]),
+        repliesFromCursor: repliesFromCursor
       )
       guard TerminalCursorReconciler.isValid(frame) else {
         throw RichDomainDecodeError.invalidTerminalFrame

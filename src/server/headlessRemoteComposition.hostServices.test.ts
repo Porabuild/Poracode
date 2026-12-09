@@ -90,6 +90,15 @@ const h = vi.hoisted(() => ({
   sharedSettings: {} as SharedSettings,
 }));
 
+vi.mock("@/host/db/crossHostThreadGrants", () => ({
+  dbActivateCrossHostThreadReads: vi.fn<() => void>(),
+  dbDiscardPendingCrossHostThreadReads: vi.fn<() => void>(),
+  dbGrantCrossHostThreadReads: vi.fn<() => void>(),
+  dbHasCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbHasPendingCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbRevokeCrossHostThreadReads: vi.fn<() => void>(),
+}));
+
 // The one deliberate mock for the host application database. The E1 import
 // migration collapsed two registrations onto the same specifier: a fixed
 // inert app-DB fixture and the `@/host/db` importOriginal proxy below. This

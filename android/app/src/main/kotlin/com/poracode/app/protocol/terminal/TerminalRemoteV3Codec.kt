@@ -212,6 +212,7 @@ object TerminalRemoteV3Codec {
             terminalColumns = (sync["terminalColumns"] as? JsonPrimitive)
                 ?.takeUnless(JsonPrimitive::isString)?.intOrNull,
             generationBoundaries = TerminalCursorFrameDecoder.decodeGenerationBoundaries(sync["generationBoundaries"]),
+            repliesFromCursor = sync.nonnegativeLong("repliesFromCursor"),
         )
         return TerminalServerFrame.BaselineChunk(chunk)
     }

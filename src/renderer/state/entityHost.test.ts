@@ -38,6 +38,10 @@ import { entityHost, hostHandle, isSameHost } from "./entityHost";
 import { remoteProjectId, remoteThreadId } from "./remoteProjection";
 import { bumpRemoteServerGeneration } from "./remoteServers/eventSocketRegistry";
 import { pairedRecentHistoryAuthority } from "@/renderer/browser/recentHistoryCache";
+import {
+  clearManagedParentAuthority,
+  publishManagedParentAuthority,
+} from "./remoteServers/managedLoopbackOwner";
 
 const original = useAppStore.getState();
 
@@ -75,6 +79,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearManagedParentAuthority();
   mocks.scheduleServerRefresh.mockReset();
   mocks.managedOwner.mockReset();
   mocks.storeListeners.length = 0;
@@ -158,6 +163,27 @@ describe("entityHost", () => {
     expect(segments[0]).toMatchObject({ kind: "thread", threadId: "t2" });
     expect(segments[1]).toMatchObject({ kind: "text" });
     expect(segments[2]).toEqual({ kind: "text", content: "plain" });
+  });
+
+  it("preserves a foreign mention only for a capable managed host", () => {
+    const segments = [
+      { kind: "thread", threadId: remoteThreadId("pc", "t2"), title: "Source" },
+    ] as const;
+    const managed = entityHost(thread("local"))!;
+    expect(managed.toHostSegments(segments)).toEqual([{ kind: "text", content: "@Source" }]);
+    publishManagedParentAuthority({
+      hostDesktopId: "local",
+      endpoint: "http://localhost",
+      sshEnvironments: false,
+      crossHostThreadReads: true,
+      scopes: [],
+      client: {} as never,
+      accessToken: () => undefined,
+    });
+    expect(managed.toHostSegments(segments)).toEqual(segments);
+    expect(entityHost(pairedRow("t1"))!.toHostSegments(segments)).toEqual([
+      { kind: "thread", threadId: "t2", title: "Source" },
+    ]);
   });
 
   it("resolves a host with no row, by connection key or the desktop's own", () => {

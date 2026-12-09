@@ -105,6 +105,10 @@ data class TerminalCursorFrame(
     /** Optional width markers; only nonempty spans carry width. */
     val columnChanges: List<TerminalCursorColumnChange> = emptyList(),
     val generationBoundaries: List<TerminalCursorGenerationBoundary> = emptyList(),
+    /** Optional absolute cursor from which baseline bytes are live (terminal
+     * query replies enabled); null means the whole baseline is historical.
+     * Clamp to [fromCursor, toCursor]. */
+    val repliesFromCursor: Long? = null,
 )
 
 data class TerminalCursorPosition(

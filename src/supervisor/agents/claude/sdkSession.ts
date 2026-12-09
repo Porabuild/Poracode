@@ -107,6 +107,7 @@ import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from 
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
 import { claudeSdkSettingsEnv } from "./sdkSettings";
 import { buildSdkUserMessage } from "./sdkPrompt";
+import { CLAUDE_GUI_SYSTEM_PROMPT } from "./sdkSystemPrompt";
 import {
   basePermissionModeForConfig,
   buildDenyMessage,
@@ -164,7 +165,14 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private listener: StructuredSessionListener | undefined;
   private mapperState: ClaudeMapperState;
   private promptQueue = new AsyncPromptQueue();
-  private pendingPromptAdmission: { generation: number; acknowledge: () => void } | undefined;
+  private pendingPromptAdmission:
+    | {
+        generation: number;
+        uuid: string | undefined;
+        acknowledge: (() => void) | undefined;
+        reject: ((error: Error) => void) | undefined;
+      }
+    | undefined;
   private queryRuntime: Query | undefined;
   private queryReady: Promise<Query> | undefined;
   // Query.close() initiates shutdown; captured children prove it has finished.
@@ -173,6 +181,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private readonly processTerminations = new Map<ChildProcess, Promise<void>>();
   private disposal: Promise<void> | undefined;
   private streamStarted = false;
+  private queryEnded = false;
   private disposed = false;
   private sessionId: string | undefined;
   private openedResumeSessionId: string | undefined;
@@ -421,7 +430,18 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         () => {},
       );
     }
+    if (this.queryEnded) throw new Error("Claude SDK stream has ended.");
+    this.rejectPendingPromptAdmission();
     const generation = ++this.submissionGeneration;
+    this.pendingPromptAdmission =
+      options?.onPromptSubmitted || options?.onPromptRejected
+        ? {
+            generation,
+            uuid: undefined,
+            acknowledge: options.onPromptSubmitted,
+            reject: options.onPromptRejected,
+          }
+        : undefined;
     this.steerError = undefined;
     this.beginTurn(prompt, config, segments, options);
 
@@ -464,10 +484,62 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       options?.turnContext,
     );
     if (this.disposed || generation !== this.submissionGeneration) return;
-    this.pendingPromptAdmission = options?.onPromptSubmitted
-      ? { generation, acknowledge: options.onPromptSubmitted }
-      : undefined;
-    this.promptQueue.push(message);
+    const uuid = randomUUID();
+    if (this.pendingPromptAdmission?.generation === generation)
+      this.pendingPromptAdmission.uuid = uuid;
+    this.promptQueue.push({ ...message, uuid });
+  }
+
+  private rejectPendingPromptAdmission(): void {
+    const admission = this.pendingPromptAdmission;
+    this.pendingPromptAdmission = undefined;
+    admission?.reject?.(new Error("Claude ended before the prompt was accepted."));
+  }
+
+  private acknowledgePendingPromptAdmission(message: SDKMessage): void {
+    const admission = this.pendingPromptAdmission;
+    if (
+      !admission?.uuid ||
+      admission.generation !== this.submissionGeneration ||
+      readParentToolUseId(message)
+    )
+      return;
+    const matches =
+      message.type === "user"
+        ? (!("agent_id" in message) || !message.agent_id) && message.uuid === admission.uuid
+        : (message.type === "assistant" ||
+            message.type === "stream_event" ||
+            message.type === "result") &&
+          (message.type !== "assistant" || !message.error) &&
+          (message.user_message_uuid === admission.uuid ||
+            message.user_message_uuids?.includes(admission.uuid));
+    if (!matches) return;
+    this.pendingPromptAdmission = undefined;
+    admission.acknowledge?.();
+  }
+
+  private discardPendingInputs(
+    message: string,
+    options: { retain?: "all" | "buffered" | "goals"; resetDelivery?: boolean } = {},
+  ): void {
+    const buffered = this.pendingSteers;
+    const native = this.steerDelivery.takePending();
+    const retained =
+      options.retain === "all"
+        ? [...native, ...buffered]
+        : options.retain === "buffered"
+          ? buffered
+          : options.retain === "goals"
+            ? this.steersSurvivingInterrupt(false)
+            : [];
+    this.pendingSteers = retained;
+    if (options.resetDelivery) this.steerDelivery.reset();
+    this.promptQueue.clear();
+    this.rejectPendingPromptAdmission();
+    const retainedSet = new Set(retained);
+    const error = new Error(message);
+    for (const steer of new Set([...native, ...buffered]))
+      if (!retainedSet.has(steer)) steer[3]?.onPromptRejected?.(error);
   }
 
   private beginTurn(
@@ -502,6 +574,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     options?: StartTurnOptions,
   ): Promise<void> {
     if (this.disposed) return;
+    if (this.queryEnded) throw new Error("Claude SDK stream has ended.");
     if (!this.currentTurnInFlight && !this.steerDelivery.hasPending) {
       return this.startTurn(prompt, config, segments, options);
     }
@@ -579,6 +652,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         if (this.disposed || generation !== this.submissionGeneration) return;
         // Keep an open question/permission callback intact until it is answered.
         const priority = this.pendingRequests.size > 0 ? "later" : "now";
+        this.steerDelivery.recordSubmitted(uuid);
         this.promptQueue.push({ ...message, uuid, priority });
         if (priority === "now" && foreground !== "blocked" && this.queryRuntime) {
           await this.steerDelivery.sendNow(
@@ -594,10 +668,8 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     } catch (error) {
       if (this.disposed || generation !== this.submissionGeneration) return;
       this.steerError = error instanceof Error ? error.message : String(error);
+      this.discardPendingInputs("Claude failed before the steer was accepted.");
       this.submissionGeneration++;
-      this.pendingSteers = [];
-      this.steerDelivery.clear();
-      this.promptQueue.clear();
       this.deferredCompletion.clear();
       this.clearDeferredFlushTimer();
       if (this.queryRuntime) {
@@ -619,9 +691,8 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
    */
   private interruptForGoalSteer(): void {
     if (this.interruptInFlight || !this.queryRuntime) return;
+    this.discardPendingInputs("Claude interrupted the prompt before admission.", { retain: "all" });
     this.submissionGeneration++;
-    this.pendingSteers = [...this.steerDelivery.takePending(), ...this.pendingSteers];
-    this.promptQueue.clear();
     this.interruptInFlight = true;
     this.goalSteerInterruptInFlight = true;
     const runtime = this.queryRuntime;
@@ -655,13 +726,29 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     if (!next) return false;
     // startTurn opens the next lifecycle synchronously, before any idle update
     // can release the supervisor's FIFO queue. It also applies all live config.
-    const submission = this.startTurn(...next);
+    const options = next[3];
+    let settled = false;
+    const startOptions = options?.onPromptRejected
+      ? {
+          ...options,
+          onPromptSubmitted: () => {
+            settled = true;
+            options.onPromptSubmitted?.();
+          },
+          onPromptRejected: (error: Error) => {
+            if (settled) return;
+            settled = true;
+            options.onPromptRejected?.(error);
+          },
+        }
+      : options;
+    const submission = this.startTurn(next[0], next[1], next[2], startOptions);
     const generation = this.submissionGeneration;
     void submission.catch((error: unknown) => {
       if (this.disposed || generation !== this.submissionGeneration) return;
-      this.pendingSteers = [];
-      this.steerDelivery.clear();
-      this.promptQueue.clear();
+      const rejection = new Error("Claude failed before the steer was accepted.");
+      this.discardPendingInputs(rejection.message);
+      startOptions?.onPromptRejected?.(rejection);
       const message = error instanceof Error ? error.message : String(error);
       this.reportError(message);
       this.emitRuntimeEvents([{ type: "error", threadId: this.input.threadId, message }]);
@@ -849,8 +936,11 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     );
     this.mapperState.activeSubAgentTaskToTool?.clear();
     this.mapperState.activeSubAgentToolToTask?.clear();
+    this.discardPendingInputs("Claude restarted before the steer was accepted.", {
+      retain: "buffered",
+      resetDelivery: true,
+    });
     this.submissionGeneration++;
-    this.steerDelivery.reset();
     this.contextSteer?.cancel("The Claude query restarted before the context reached it.");
     this.currentTurnAssistantUuid = undefined;
     this.currentTurnInFlight = false;
@@ -924,10 +1014,11 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     // A user Stop cancels ordinary follow-ups but not a queued goal set/clear
     // (see steersSurvivingInterrupt); the interrupted result delivers it.
     this.goalSteerInterruptInFlight = false;
-    this.pendingSteers = this.steersSurvivingInterrupt(false);
-    this.steerDelivery.reset();
+    this.discardPendingInputs("Claude stopped before the steer was accepted.", {
+      retain: "goals",
+      resetDelivery: true,
+    });
     this.contextSteer?.cancel("The Claude turn was stopped before the context reached it.");
-    this.promptQueue.clear();
     this.submissionGeneration++;
     this.interruptInFlight = true;
     this.cancelPendingRequests("User cancelled tool execution.");
@@ -953,10 +1044,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       runtime ? () => interruptClaudeQuery(runtime, true) : undefined,
     );
     this.backgroundTaskControls.reset();
-    this.pendingSteers = [];
-    this.steerDelivery.reset();
+    this.discardPendingInputs("Claude ended before the steer was accepted.", {
+      resetDelivery: true,
+    });
     this.contextSteer?.cancel("The Claude turn ended before the context reached it.");
-    this.promptQueue.clear();
     this.submissionGeneration++;
     this.deferredCompletion.clear();
     this.clearDeferredFlushTimer();
@@ -1270,10 +1361,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   }
 
   private closeSessionResources(): void {
-    this.pendingSteers = [];
-    this.steerDelivery.reset();
+    this.discardPendingInputs("Claude closed before the steer was accepted.", {
+      resetDelivery: true,
+    });
     this.contextSteer?.cancel("The Claude session closed before the context reached it.");
-    this.promptQueue.clear();
     this.submissionGeneration++;
     this.stopGoalTracking();
     this.flushDeferredCompletion();
@@ -1346,6 +1437,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   }
 
   private requireQuery(): Promise<Query> {
+    if (this.queryEnded) throw new Error("Claude SDK stream has ended.");
     if (!this.queryReady) throw new Error("ClaudeSdkSession.openThread has not completed.");
     return this.queryReady;
   }
@@ -1358,6 +1450,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     if (this.disposed) throw new Error("ClaudeSdkSession cannot open a disposed session.");
     if (this.streamStarted) return;
     this.streamStarted = true;
+    this.queryEnded = false;
     this.steerDelivery.supported = false;
     this.backgroundTaskControls.reset();
     this.activeResumeAt = resumeSessionAt;
@@ -1530,7 +1623,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       const options: ClaudeQueryOptions = {
         cwd: projectCwd(this.input.projectLocation),
         model,
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: CLAUDE_GUI_SYSTEM_PROMPT,
         settingSources: ["user", "project", "local"],
         permissionMode,
         // Like the terminal launch, allow the user to select Bypass later;
@@ -1601,10 +1694,11 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
             this.handleSdkMessage(message);
           }
           if (runtime !== this.queryRuntime) return;
+          this.queryEnded = true;
+          this.discardPendingInputs("Claude closed before the steer was accepted.", {
+            resetDelivery: true,
+          });
           this.submissionGeneration++;
-          this.pendingSteers = [];
-          this.steerDelivery.reset();
-          this.promptQueue.clear();
           if (!this.disposed) {
             if (this.currentTurnInFlight) {
               this.forceCompleteTurn();
@@ -1615,11 +1709,12 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
           }
         } catch (error) {
           if (runtime !== this.queryRuntime) return;
+          this.queryEnded = true;
+          this.discardPendingInputs("Claude failed before the steer was accepted.", {
+            resetDelivery: true,
+          });
           this.submissionGeneration++;
-          this.pendingSteers = [];
-          this.steerDelivery.reset();
           this.contextSteer?.cancel("The Claude query failed before the context reached it.");
-          this.promptQueue.clear();
           if (!this.disposed) {
             captureSupervisorException(error, {
               "poracode.feature_area": "provider-sdk",
@@ -1779,20 +1874,16 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       return;
     }
     if (this.backgroundTaskControls.shouldIgnore(message)) return;
-    // Locally queued input is not provider history: Stop can clear it before
-    // the SDK consumes it. A main-thread echo/reply confirms it was admitted.
+    // History and admission are separate: only a correlated main-thread
+    // replay or reply proves that the current prompt was consumed.
     if (
       (message.type === "user" || message.type === "assistant") &&
       !readParentToolUseId(message)
     ) {
       this.sessionHasHistory = true;
       this.activeResumeAt = undefined;
-      const admission = this.pendingPromptAdmission;
-      if (admission?.generation === this.submissionGeneration) {
-        this.pendingPromptAdmission = undefined;
-        admission.acknowledge();
-      }
     }
+    if (message.type !== "result") this.acknowledgePendingPromptAdmission(message);
     const sessionId =
       "session_id" in message && typeof message.session_id === "string"
         ? message.session_id
@@ -1809,6 +1900,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     }
 
     const consumedSteer = this.steerDelivery.observe(message);
+    consumedSteer?.[3].onPromptSubmitted?.();
     if (consumedSteer && !this.currentTurnInFlight) this.beginTurn(...consumedSteer);
     this.beginResumedTurnIfNeeded(message);
 
@@ -1863,6 +1955,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
 
     let wasInterrupted = false;
     let failed = false;
+    let interruptedSpecificSteer = false;
     let resultState: TurnState | undefined;
     if (message.type === "result") {
       wasInterrupted =
@@ -1887,8 +1980,31 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         this.steerError !== undefined ||
         (!wasInterrupted &&
           (apiErrored || (message.subtype !== "success" && remaining.length > 0)));
-      if (!failed) this.steerDelivery.settleResult(message, wasInterrupted);
-      if (!failed && !this.interruptInFlight && this.steerDelivery.hasPending) {
+      if (!failed) {
+        if (!wasInterrupted) this.acknowledgePendingPromptAdmission(message);
+        const resultUuids = new Set([
+          ...(message.user_message_uuids ?? []),
+          ...(message.user_message_uuid ? [message.user_message_uuid] : []),
+        ]);
+        const admissionUuid = this.pendingPromptAdmission?.uuid;
+        if (
+          admissionUuid &&
+          (resultUuids.size === 0 || (wasInterrupted && resultUuids.has(admissionUuid)))
+        )
+          this.rejectPendingPromptAdmission();
+        const settled = this.steerDelivery.settleResult(message, wasInterrupted);
+        for (const steer of settled.admitted) steer[3].onPromptSubmitted?.();
+        for (const steer of settled.rejected)
+          steer[3].onPromptRejected?.(new Error("Claude ended before the steer was accepted."));
+        interruptedSpecificSteer =
+          wasInterrupted && !this.interruptInFlight && settled.rejected.length > 0;
+      }
+      if (
+        !failed &&
+        !this.interruptInFlight &&
+        (this.steerDelivery.hasPending ||
+          (interruptedSpecificSteer && this.pendingPromptAdmission !== undefined))
+      ) {
         // `now` can end the old generation before the replacement is echoed,
         // or echo it before the old result arrives. Neither ends the user's
         // logical turn: preserve live tools, goals, and submission ownership.
@@ -1947,10 +2063,15 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       };
       if (failed || wasInterrupted) {
         const hadPendingDelivery = this.steerDelivery.hasPending;
+        this.discardPendingInputs(
+          failed
+            ? "Claude failed before the steer was accepted."
+            : "Claude interrupted the steer before admission.",
+          failed
+            ? {}
+            : { retain: goalSteerInterrupt || interruptedSpecificSteer ? "buffered" : "goals" },
+        );
         this.submissionGeneration++;
-        this.pendingSteers = failed ? [] : this.steersSurvivingInterrupt(goalSteerInterrupt);
-        this.steerDelivery.clear();
-        this.promptQueue.clear();
         if (failed && hadPendingDelivery && this.queryRuntime && this.steerDelivery.supported) {
           void interruptClaudeQuery(this.queryRuntime, true).catch(() => {});
         }

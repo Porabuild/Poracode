@@ -4,13 +4,15 @@ import {
   isValidElement,
   useContext,
   useId,
+  useState,
   type MouseEventHandler,
   type ReactElement,
   type ReactNode,
   type SVGProps,
 } from "react";
 import { Tooltip } from "@heroui/react";
-import { ChevronDown } from "lucide-react";
+import { plural } from "@lingui/core/macro";
+import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common";
 import {
@@ -193,7 +195,7 @@ export function ThreadDockCountBadge({
 }) {
   return (
     <span
-      className={`ml-auto shrink-0 rounded-2xl border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted${
+      className={`ml-auto shrink-0 rounded border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted${
         className ? ` ${className}` : ""
       }`}
     >
@@ -418,6 +420,71 @@ export function ThreadDockCollapseButton({
   );
 }
 
+/**
+ * Collapsed-by-default "Older" disclosure for settled agent rows kept in the
+ * right-panel docks. The whole group sits in a recessed well; the collapsed
+ * header matches the muted group-heading metrics used by the crew card's
+ * "Other agents" label and carries a right-aligned failure whisper (icon +
+ * count, announced in full by the button's accessible name). Expanded
+ * children are the same row elements the active list renders.
+ */
+export function ThreadDockOlderRows({
+  count,
+  failedCount = 0,
+  children,
+  contentClassName,
+}: {
+  count: number;
+  /** Settled rows whose outcome resolved to failed; drives the whisper. */
+  failedCount?: number;
+  children: ReactNode;
+  /** Classes for the expanded row list; callers inset it to match their rows. */
+  contentClassName?: string;
+}) {
+  const { t } = useLingui();
+  const [open, setOpen] = useState(false);
+  const contentId = useId();
+  return (
+    <div className="border-t border-[var(--hairline-soft)] bg-[var(--dock-older-well)]">
+      <button
+        type="button"
+        aria-expanded={open}
+        // The controlled list only mounts while open, so the relationship is
+        // omitted (not dangling) in the collapsed state.
+        {...(open ? { "aria-controls": contentId } : {})}
+        aria-label={
+          failedCount > 0
+            ? t`Older, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+            : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`
+        }
+        onClick={() => setOpen((value) => !value)}
+        className={`flex w-full cursor-pointer items-center gap-1 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted transition-colors outline-none hover:text-foreground focus-visible:focus-ring ${
+          open ? "border-b border-foreground/[0.035]" : ""
+        }`}
+      >
+        <ChevronRight
+          aria-hidden
+          className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+        />
+        <span>{t`Older`}</span>
+        <span aria-hidden="true">·</span>
+        <span className="tabular-nums">{count}</span>
+        {!open && failedCount > 0 ? (
+          <span className="ml-auto inline-flex items-center gap-1 font-medium text-danger/70">
+            <CircleAlert aria-hidden className="size-3" />
+            <span className="tabular-nums">{failedCount}</span>
+          </span>
+        ) : null}
+      </button>
+      {open ? (
+        <ul id={contentId} className={contentClassName ?? "space-y-0.5 px-1.5 pb-[7px] pt-[5px]"}>
+          {children}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function ThreadDockList({
   children,
   placement = "composer",
@@ -512,6 +579,7 @@ export const ThreadDockRow = forwardRef<
 export function ThreadDockActionRow({
   children,
   title,
+  ariaLabel,
   onClick,
   className = "",
   action,
@@ -522,6 +590,8 @@ export function ThreadDockActionRow({
 }: {
   children: ReactNode;
   title?: string;
+  /** Accessible name for the row button; the visible tooltip stays `title`. */
+  ariaLabel?: string;
   onClick?: () => void;
   className?: string;
   action: ReactNode;
@@ -539,7 +609,7 @@ export function ThreadDockActionRow({
           type="button"
           onClick={onClick}
           className={contentClass}
-          aria-label={title}
+          aria-label={ariaLabel ?? title}
           title={title}
         >
           {children}

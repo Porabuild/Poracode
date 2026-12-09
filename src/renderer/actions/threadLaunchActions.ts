@@ -16,7 +16,11 @@ import { withThreadConfigSubmission } from "./threadConfigSubmission";
 import { msg } from "@lingui/core/macro";
 import { toast } from "@heroui/react";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
-import { THREAD_LAUNCH_FAILED_REFUSAL_CODE } from "@/shared/threadLaunchRefusal";
+import { parsePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import {
+  THREAD_LAUNCH_FAILED_REFUSAL_CODE,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
+} from "@/shared/threadLaunchRefusal";
 import type {
   Project,
   ProjectLocation,
@@ -41,6 +45,7 @@ import {
 export { appendOptimisticInitialUserMessage } from "./optimisticThreadInput";
 import { captureThreadPromptSubmitted, captureThreadStarted } from "@/renderer/analytics/posthog";
 import { readBridge } from "@/renderer/bridge";
+import { getRemoteBridgeClient } from "@/renderer/browser/remoteBridge";
 import type {
   DraftStartInput,
   DraftStartOutcome,
@@ -139,6 +144,77 @@ export async function performInitialThreadLaunch(input: {
     throw error;
   } finally {
     releasePendingSwitch?.();
+  }
+}
+
+/** Retry one confirmed draft refusal using the already-created thread and checkout. */
+async function performDraftInitialThreadLaunch(
+  project: Project,
+  input: Parameters<typeof performInitialThreadLaunch>[0],
+): Promise<void> {
+  const bridgeClient = entityHost(input.thread) ? null : getRemoteBridgeClient();
+  try {
+    await performInitialThreadLaunch(input);
+  } catch (error) {
+    const host = entityHost(input.thread);
+    const pending = peekPendingThreadLaunch(input.thread.id);
+    const sourceSegments = pending?.replay?.segments ?? input.segments;
+    if (
+      !(error instanceof RemoteClientError) ||
+      error.status !== 422 ||
+      error.code !== THREAD_READ_UNAVAILABLE_REFUSAL_CODE ||
+      error.requestMayHaveCommitted === true ||
+      isRemoteCommandOutcomeUncertainError(error) ||
+      (host ? !pending?.metadataCreated : !bridgeClient || !!pending?.replay) ||
+      (!host && (input.thread.remoteServerId || getRemoteBridgeClient() !== bridgeClient)) ||
+      !sourceSegments?.some((segment) => segment.kind === "thread")
+    )
+      throw error;
+    if (pending?.removal && (await pending.removal)) throw error;
+    const isCurrent = () =>
+      (host
+        ? host.isCurrent()
+        : getRemoteBridgeClient() === bridgeClient && !entityHost(input.thread)) &&
+      useAppStore.getState().threads.some((row) => row.id === input.thread.id && !row.archived);
+    // Retained replay segments are in the target host's namespace; project
+    // same-host mentions back before asking the renderer for snapshots.
+    const snapshotSegments =
+      pending?.replay && host?.kind === "paired"
+        ? sourceSegments.map((segment) =>
+            segment.kind === "thread" && !parsePortableCrossHostThreadReference(segment.threadId)
+              ? { ...segment, threadId: host.projectThreadRow(segment.threadId).threadId }
+              : segment,
+          )
+        : sourceSegments;
+    const segments = await materializeDraftSegments(
+      project,
+      snapshotSegments,
+      host?.hostId ?? input.thread.id,
+      isCurrent,
+      { forceSnapshot: true },
+    );
+    if (peekPendingThreadLaunch(input.thread.id) !== pending || !isCurrent()) throw error;
+    if (pending?.replay && host) {
+      // The confirmed refusal resolves this exact retained operation. Replace
+      // its body only after the snapshot is ready, using a fresh command id.
+      retainPendingThreadLaunch(input.thread.id, {
+        ...pending,
+        commandId: crypto.randomUUID(),
+        replay: { ...pending.replay, segments: host.toHostSegments(segments) },
+      });
+    }
+    await performInitialThreadLaunch({
+      ...input,
+      ...(pending?.replay
+        ? {
+            prompt: pending.replay.prompt,
+            ...(pending.replay.userMessageItemId
+              ? { userMessageItemId: pending.replay.userMessageItemId }
+              : {}),
+          }
+        : {}),
+      segments,
+    });
   }
 }
 
@@ -584,7 +660,8 @@ async function startThreadFromDraftPending(
       })
     : undefined;
   const pendingUserMessageItemId = pendingThread
-    ? appendOptimisticInitialUserMessage(pendingThread, prompt, segments)
+    ? (peekPendingThreadLaunch(pendingThread.id)?.replay?.userMessageItemId ??
+      appendOptimisticInitialUserMessage(pendingThread, prompt, segments))
     : undefined;
   if (pendingThread) {
     try {
@@ -684,7 +761,7 @@ async function startThreadFromDraftPending(
           });
           return "cancelled";
         }
-        await performInitialThreadLaunch({
+        await performDraftInitialThreadLaunch(project, {
           thread: launchThread,
           projectLocation: resolveProjectLocation(project.location, worktreePath),
           prompt,
@@ -764,6 +841,7 @@ async function launchDraftThread(launch: ThreadLaunchRequest): Promise<"started"
   // worktree-provisioning path: a slow create round trip must not leave
   // the new pane empty while its first turn is already starting.
   const userMessageItemId =
+    peekPendingThreadLaunch(thread.id)?.replay?.userMessageItemId ??
     launch.userMessageItemId ??
     appendOptimisticInitialUserMessage(thread, launch.prompt, launch.segments);
   // Launch inline, never via the view-consumed launch queue — the launch
@@ -774,7 +852,7 @@ async function launchDraftThread(launch: ThreadLaunchRequest): Promise<"started"
     }
     const currentThread = useAppStore.getState().threads.find((row) => row.id === thread.id);
     if (!currentThread || currentThread.archived) return "cancelled";
-    await performInitialThreadLaunch({
+    await performDraftInitialThreadLaunch(launch.project, {
       thread: currentThread,
       projectLocation: resolveProjectLocation(launch.project.location, launch.worktreePath),
       prompt: launch.prompt,

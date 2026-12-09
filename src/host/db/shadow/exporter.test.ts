@@ -91,7 +91,7 @@ describe.skipIf(!sqliteAvailable)("shadow snapshot exporter", () => {
 
     expect(manifest).toEqual({
       shadowFormatVersion: 1,
-      schemaVersion: 83,
+      schemaVersion: 84,
       databaseSha256: sha256File(snapshotPath),
       sourceKind: "live",
       createdAt: "2026-12-09T12:00:00.000Z",

@@ -253,6 +253,10 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
 
   const dispatchParsed = (message: ReturnType<RemoteDesktopClient["parseSocketMessage"]>) => {
     try {
+      if (message.type === "cross-host-read-request" || message.type === "cross-host-read-cancel") {
+        entry.crossHostReadRelay?.receive(message);
+        return;
+      }
       if (message.type === "pong") {
         entry.health?.acceptPong(message.id);
         return;

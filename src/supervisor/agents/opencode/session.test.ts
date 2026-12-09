@@ -1997,9 +1997,12 @@ describe("OpenCodeSession", () => {
     await session.startTurn("working", config);
     events.length = 0;
 
+    const submitted = vi.fn<() => void>();
     await session.steerTurn("and the tests?", config, undefined, {
       userMessageItemId: "user-steer",
+      onPromptSubmitted: submitted,
     });
+    expect(submitted).toHaveBeenCalledOnce();
 
     expect(client.session.prompt).toHaveBeenLastCalledWith({
       sessionID: "ses_new",

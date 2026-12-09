@@ -48,6 +48,7 @@ import {
   __resetBoundedCatalogChangesCapabilityForTest,
 } from "@/renderer/state/remote/boundedCatalogChangesCapability";
 import { environmentAdvertisesBulkThreadRemoval } from "@/renderer/state/remote/bulkThreadRemovalCapability";
+import { hostSupportsCrossHostThreadReads } from "@/shared/remote/protocol/core";
 import { isBoundedCatalogControllerConfigured } from "@/renderer/state/remoteServers/catalog/boundedCatalogController";
 import {
   isPassthroughRemoteProcedure,
@@ -492,6 +493,9 @@ async function runManagedParentDescriptorResolution(
         endpoint: activation.endpoint,
         sshEnvironments: descriptor.capabilities?.sshEnvironments !== undefined,
         bulkThreadRemoval: environmentAdvertisesBulkThreadRemoval(descriptor),
+        crossHostThreadReads: hostSupportsCrossHostThreadReads(
+          descriptor.capabilities?.crossHostThreadReads,
+        ),
         scopes: [...REMOTE_OPERATOR_SCOPES],
         client: activation.client,
         accessToken: () => activation.intake.getAccessToken() ?? undefined,

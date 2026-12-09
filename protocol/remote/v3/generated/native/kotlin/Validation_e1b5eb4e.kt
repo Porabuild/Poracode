@@ -141,6 +141,10 @@ internal val schema_929ff57e1355048a: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("action"), properties = mapOf("action" to schema_8d030d3e3d2256ff), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_92a6994c889049fd: RemoteSchema by lazy {
+    RemoteSchema(type = "array", maxItems = 100, items = schema_4afb4354d1183334, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_93257696078720dd: RemoteSchema by lazy {
     RemoteSchema(type = "string", maxLength = 128, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -287,10 +291,6 @@ internal val schema_97a8dc6944322187: RemoteSchema by lazy {
 
 internal val schema_97d27c4efa52f52a: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_fb3dd6021c9a98a4, schema_9c44204b656290c2), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_97d44f3cfcd83b48: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("batches", "completedTurns", "contextUsage", "kind", "runtimeResumeCursor", "snapshotSeq", "thread"), properties = mapOf("backgroundTasks" to schema_f5906c75b7204bd5, "batches" to schema_8ab1999da3d8813e, "completedTurns" to schema_4c20b501501c0ba4, "completedTurnsNextCursor" to schema_df704162f3d15808, "contextUsage" to schema_e47ad2358cf0df53, "followUpQueue" to schema_91dcfb42aac98166, "kind" to schema_e1a91348d83820fb, "runtimeNotice" to schema_1468dfe9a2db9c9d, "runtimeResumeCursor" to schema_36fea325bf1aca70, "runtimeStateCurrent" to schema_feeb8bb50144d96d, "snapshotSeq" to schema_56aa0e45cbdce0d0, "thread" to schema_fd860bfa8441aa8c), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_97d85a5eaee82b97: RemoteSchema by lazy {

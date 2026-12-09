@@ -99,3 +99,19 @@ export function interruptDelegatedAgentToolPayload(
       : {}),
   };
 }
+
+/** Settled outcome of a delegated-agent tool call, shared by dock glyphs and counts. */
+export type SettledAgentToolStatus = "completed" | "failed" | "cancelled" | "paused";
+
+export function settledAgentToolStatus(payload: ToolCallPayload): SettledAgentToolStatus {
+  const crossagent = payload.crossagentStatus === "running" ? undefined : payload.crossagentStatus;
+  return (
+    crossagent ??
+    (payload.subAgentStatus === "cancelled"
+      ? "cancelled"
+      : payload.subAgentStatus === "paused"
+        ? "paused"
+        : undefined) ??
+    (payload.status === "success" ? "completed" : "failed")
+  );
+}

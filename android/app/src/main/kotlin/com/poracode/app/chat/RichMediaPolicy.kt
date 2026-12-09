@@ -1,5 +1,6 @@
 package com.poracode.app.chat
 
+import com.poracode.app.model.RemoteEnvironmentDescriptor
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -176,9 +177,32 @@ object RichAttachmentPolicy {
     const val MAX_BODY_BYTES: Long = 20L * 1024L * 1024L
     const val MAX_NAME_UTF16_UNITS: Int = 255
 
-    fun evaluate(name: String, byteCount: Long): RichAttachmentDecision {
+    /**
+     * Legacy single-request cap, raised to the host's advertised maximum when
+     * chunked attachment upload version 1 is supported.
+     */
+    fun limitFor(capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?): Long {
+        val advertised = capability?.takeIf { it.supportsV1() }?.maxBytes ?: return MAX_BODY_BYTES
+        return maxOf(MAX_BODY_BYTES, advertised)
+    }
+
+    /** Files above [MAX_BODY_BYTES] upload only when the capability accepts them. */
+    fun acceptsChunkedUpload(
+        name: String,
+        size: Long,
+        capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?,
+    ): Boolean {
+        if (size <= MAX_BODY_BYTES || capability?.supportsV1() != true) return false
+        return evaluate(name, size, limitFor(capability)).accepted
+    }
+
+    fun evaluate(
+        name: String,
+        byteCount: Long,
+        maxBodyBytes: Long = MAX_BODY_BYTES,
+    ): RichAttachmentDecision {
         val queryValid = name.isNotEmpty() && name.length <= MAX_NAME_UTF16_UNITS
-        val bodyWithinLimit = byteCount in 0..MAX_BODY_BYTES
+        val bodyWithinLimit = byteCount in 0..maxBodyBytes
         val accepted = queryValid && bodyWithinLimit && byteCount > 0
         val error = when {
             accepted -> null

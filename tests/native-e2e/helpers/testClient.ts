@@ -167,6 +167,7 @@ export function openSocket(
     lastSeenSeq?: number;
     threadItemInterests?: readonly string[];
     desktopInternal?: boolean;
+    crossHostReadRelay?: string;
     /** Declares `eventEpoch=v1`; a string is also sent as `lastSeenEpoch`. */
     eventEpoch?: string | true;
   },
@@ -181,6 +182,7 @@ export function openBufferedSocket(
     lastSeenSeq?: number;
     threadItemInterests?: readonly string[];
     desktopInternal?: boolean;
+    crossHostReadRelay?: string;
     /** Declares `eventEpoch=v1`; a string is also sent as `lastSeenEpoch`. */
     eventEpoch?: string | true;
   },
@@ -196,6 +198,8 @@ export function openBufferedSocket(
   if (query?.desktopInternal === true) {
     url.searchParams.set("desktopInternal", "1");
   }
+  if (query?.crossHostReadRelay)
+    url.searchParams.set("crossHostReadRelay", `v1.${query.crossHostReadRelay}`);
   if (query?.eventEpoch !== undefined) {
     url.searchParams.set("eventEpoch", "v1");
     if (typeof query.eventEpoch === "string")
@@ -263,6 +267,7 @@ export async function openReadySocket(
     lastSeenSeq?: number;
     threadItemInterests?: readonly string[];
     desktopInternal?: boolean;
+    crossHostReadRelay?: string;
     /** Declares `eventEpoch=v1`; a string is also sent as `lastSeenEpoch`. */
     eventEpoch?: string | true;
   },

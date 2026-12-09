@@ -38,6 +38,7 @@ import {
   type KeybindingsFile,
 } from "@/shared/keybindings";
 import type { SharedSettingsInput } from "@/shared/settings";
+import { localizeAttachmentUploadError } from "@/renderer/actions/attachmentUploadErrors";
 import { pickAndUploadBrowserFiles } from "@/renderer/utils/browserFilePicker";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { refreshSlashCommandCatalogs } from "@/renderer/state/remoteServers/slashCommandCatalogs";
@@ -260,7 +261,13 @@ async function pickBrowserFiles(options?: {
   return pickAndUploadBrowserFiles({
     attachmentThreadId: options.attachmentThreadId,
     ...(options.filters ? { filters: options.filters } : {}),
-    upload: (input) => client.uploadAttachment(input),
+    upload: async (input) => {
+      try {
+        return await client.uploadAttachmentBlob(input);
+      } catch (error) {
+        throw localizeAttachmentUploadError(error);
+      }
+    },
   });
 }
 

@@ -1,5 +1,6 @@
 import { getSqlite } from "@/host/db/connection";
 import { DEVICE_WORKSPACE_VERSION } from "@/shared/deviceWorkspace";
+import { CROSS_HOST_READ_RELAY_VERSION } from "@/shared/contracts/appCrossHostThreadRead";
 import { DEVICE_PREVIEW_VERSION } from "@/shared/devicePreview";
 import { eventStreamEpochOf } from "./eventStreamEpoch";
 import { readRuntimeSnapshot } from "@/host/db/runtimeReadSnapshot";
@@ -29,6 +30,8 @@ import {
   REMOTE_PROJECT_COMMAND_RESULTS_VERSION,
   REMOTE_EXPERIMENTS_VERSION,
   REMOTE_BULK_THREAD_REMOVAL_VERSION,
+  REMOTE_CROSS_HOST_THREAD_READS_VERSION,
+  REMOTE_THREAD_CONVERSATION_READS_VERSION,
   REMOTE_STANDARD_SCOPES,
   remoteAgentStatusesSchema,
   remoteEnvironmentDescriptorSchema,
@@ -48,6 +51,11 @@ import {
   type RemoteThreadListPage,
   type RemoteThreadSnapshot,
 } from "@/shared/remote";
+import {
+  ATTACHMENT_UPLOAD_CHUNK_BYTES,
+  CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  MAX_CHUNKED_ATTACHMENT_BYTES,
+} from "@/shared/attachmentUpload";
 import { TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS } from "./terminalCursorSync";
 import { type Thread } from "@/shared/contracts";
 import {
@@ -140,6 +148,13 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       wsBaseUrl: info.wsBaseUrl,
     },
     capabilities: {
+      threadConversationReads: { versions: [REMOTE_THREAD_CONVERSATION_READS_VERSION] },
+      ...(ctx.options.crossHostThreadReads
+        ? { crossHostThreadReads: { versions: [REMOTE_CROSS_HOST_THREAD_READS_VERSION] } }
+        : {}),
+      ...(ctx.options.crossHostReadRelay
+        ? { crossHostReadRelay: { versions: [CROSS_HOST_READ_RELAY_VERSION] } }
+        : {}),
       ...(ctx.options.deviceWorkspace
         ? {
             deviceWorkspace: {
@@ -170,6 +185,17 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       terminalCursorSync: {
         versions: [...TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS],
       },
+      // Advertised only when this composition can stage chunked uploads.
+      // Older clients ignore the unknown capability and stay on the 20 MiB route.
+      ...(ctx.options.attachments?.uploads
+        ? {
+            chunkedAttachmentUpload: {
+              versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+              maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
+              chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+            },
+          }
+        : {}),
       // Managed catalog mutations: relative project/thread reorder, nullable
       // workspace assignment, and project draft-config persistence ride the
       // existing command routes on every composition that serves them.

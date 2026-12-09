@@ -200,6 +200,12 @@ export class TerminalWatchSessionV2 extends TerminalWatchSession {
       data: data.slice(cut),
       processState: chunk.processState,
       terminalSize: chunk.terminalSize,
+      // Copied verbatim from the final chunk and kept absolute: resume merges
+      // and front-trims must not shift it (the renderer clamps it to the
+      // delivered snapshot range).
+      ...(chunk.repliesFromCursor === undefined
+        ? {}
+        : { repliesFromCursor: chunk.repliesFromCursor }),
       ...(columnChanges.some((change) => change.columns !== null) ? { columnChanges } : {}),
       ...(generationBoundaries.length ? { generationBoundaries } : {}),
     };

@@ -104,6 +104,8 @@ export const REMOTE_REPLAYABLE_EVENT_TYPES: readonly string[] = [
  * the generator asserts the subset invariant.
  */
 export const REMOTE_OUT_OF_BAND_WS_MESSAGES: readonly string[] = [
+  "cross-host-read-request",
+  "cross-host-read-cancel",
   "agent-vision-frame",
   "browser-state",
   "browser-frame",

@@ -694,6 +694,22 @@ describe("terminal-cursor width decoding", () => {
     }
   });
 
+  it("carries repliesFromCursor on ready baselines and leaves it absent otherwise", () => {
+    const decoded = decodeTerminalCursorFrameMessage(baselineMessage({ repliesFromCursor: 2 }));
+    expect(decoded?.repliesFromCursor).toBe(2);
+    const absent = decodeTerminalCursorFrameMessage(baselineMessage({}));
+    expect(absent).not.toBeNull();
+    expect(absent).not.toHaveProperty("repliesFromCursor");
+    expect(absent?.repliesFromCursor).toBeUndefined();
+    for (const bad of [-1, 1.5, "2"]) {
+      const degraded = decodeTerminalCursorFrameMessage(
+        baselineMessage({ repliesFromCursor: bad }),
+      );
+      expect(degraded).not.toBeNull();
+      expect(degraded).not.toHaveProperty("repliesFromCursor");
+    }
+  });
+
   it("keeps old raw behavior for empty ranges", () => {
     // Empty up-to-date resume/baseline carry metadata but no output units;
     // the decoder rejects empty data before any width metadata matters.

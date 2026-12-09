@@ -417,6 +417,15 @@ export const toolCallPayloadSchema = z.object({
   subAgentType: z.string().min(1).optional(),
   isCrossagent: z.boolean().optional(),
   crossagentStatus: z.enum(["running", "completed", "failed", "cancelled"]).optional(),
+  /**
+   * The delegated Crossagents helper provider kind that owns this run — the
+   * resolved attempt provider, including profile-scoped kinds — so the dock
+   * row can show the helper's brand icon. Rows written before the field
+   * existed omit it and readers fall back to the generic status glyph. A
+   * reader applying a pre-upgrade schema strips or ignores the unknown key.
+   * Optional and additive: no storage or wire version bump is needed.
+   */
+  crossagentProvider: z.string().min(1).optional(),
   workflow: toolCallWorkflowSchema.optional(),
 });
 export type ToolCallPayload = z.infer<typeof toolCallPayloadSchema>;

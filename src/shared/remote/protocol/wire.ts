@@ -18,6 +18,11 @@ import {
 } from "./core";
 import { remoteEventEpochSchema } from "./eventEpoch";
 import { remoteRuntimeHistoryNoticeSchema } from "./runtimeHistoryNotice";
+import {
+  crossHostReadRelayCancelSchema,
+  crossHostReadRelayRequestSchema,
+  crossHostReadRelayResultSchema,
+} from "../../contracts/appCrossHostThreadRead";
 
 export const remoteTimelineEntryCountSchema = z.number().int().min(1).max(100);
 
@@ -340,6 +345,7 @@ export type RemoteBrowserMirrorStatus = z.infer<typeof remoteBrowserMirrorStatus
 export const remoteThreadItemInterestsSchema = z.array(z.string().min(1)).max(200);
 
 export const remoteWebSocketClientMessageSchema = z.discriminatedUnion("type", [
+  crossHostReadRelayResultSchema,
   // Opt-in v1 media stream; older clients never receive these frames.
   z.object({
     type: z.literal("agent-vision-watch"),
@@ -412,6 +418,8 @@ export const remoteWebSocketClientMessageSchema = z.discriminatedUnion("type", [
 export type RemoteWebSocketClientMessage = z.infer<typeof remoteWebSocketClientMessageSchema>;
 
 export const remoteWebSocketServerMessageSchema = z.discriminatedUnion("type", [
+  crossHostReadRelayRequestSchema,
+  crossHostReadRelayCancelSchema,
   agentVisionStreamFrameSchema,
   z.object({
     type: z.literal("ready"),

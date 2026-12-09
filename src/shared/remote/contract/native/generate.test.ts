@@ -76,9 +76,9 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
   let rootsSnapshot: readonly NativeSchemaRoot[] | undefined;
   const spy = vi.spyOn(schemaGraphModule, "buildNativeSchemaGraph").mockImplementation((roots) => {
     interceptedCalls += 1;
-    if (roots.length === 630) rootsSnapshot = structuredClone([...roots]);
+    if (roots.length === 645) rootsSnapshot = structuredClone([...roots]);
     const graph = realBuildGraph(roots);
-    if (roots.length === 630) snapshot = structuredClone(graph);
+    if (roots.length === 645) snapshot = structuredClone(graph);
     return graph;
   });
   try {
@@ -92,7 +92,7 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
     );
     if (interceptedCalls !== 1 || snapshot === undefined || rootsSnapshot === undefined) {
       throw new Error(
-        `authoritative build must construct exactly one 630-root schema graph (saw ${interceptedCalls} builds)`,
+        `authoritative build must construct exactly one 645-root schema graph (saw ${interceptedCalls} builds)`,
       );
     }
     return { output, graph: snapshot, roots: rootsSnapshot };
@@ -223,26 +223,25 @@ describe("remote v3 native binding generator", () => {
         // Protocol 16 raises the crew maxima (roles 6->64, role parallel 4->32, saved crews
         // 24->500), which the generated validators compile in; both hashes move and the
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
-        // Protocol 17 requires terminal generation boundaries in snapshots and
-        // live events: the cursor contract gains one structural type, both hashes
-        // move, and exact-match pairing keeps v16 peers off re-adopted streams.
-        sourceHash: "sha256:81dd95343b099bc24bc597873219d75547e6869ff18510b1d1bbf8c907c0f52e",
-        manifestHash: "sha256:2884e70ffda82bf8263253be7d1cecb3384b5f9cbcfa8f0de29799b4bb2c11c0",
+        // Chunked attachment uploads, foreign-read eligibility, optional repliesFromCursor,
+        // and Protocol 17 terminal generation boundaries combine in the merged contract.
+        sourceHash: "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
+        manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
-          routes: 131,
+          routes: 136,
           procedures: 195,
           voidProcedureResults: 67,
           jsonProcedureResults: 128,
-          webSocketClientVariants: 11,
+          webSocketClientVariants: 12,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
-          webSocketServerVariants: 12,
-          schemaRoots: 630,
-          structuralTypes: 1659,
+          webSocketServerVariants: 14,
+          schemaRoots: 645,
+          structuralTypes: 1683,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 183,
-          kotlinFiles: 153,
+          swiftFiles: 182,
+          kotlinFiles: 152,
           stateMachines: 5,
         },
       });
@@ -512,7 +511,7 @@ describe("remote v3 native binding generator", () => {
       const parsed = parsedAuthority();
       const roots = collectNativeSchemaRoots(parsed);
       const authoritativeIds = roots.map(({ id }) => id).sort();
-      expect(authoritativeIds).toHaveLength(630);
+      expect(authoritativeIds).toHaveLength(645);
       expect(
         authoritativeIds.filter((id) =>
           /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id),
@@ -530,7 +529,7 @@ describe("remote v3 native binding generator", () => {
         compareUnicodeCodePoints(left.id, right.id);
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(630);
+        expect(adapters).toHaveLength(645);
         expect(
           adapters
             .map((adapter) => adapter.id)

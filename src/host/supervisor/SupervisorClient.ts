@@ -90,6 +90,8 @@ import {
 } from "@/shared/gitProcessAdmission";
 import {
   ThreadLaunchFailedRefusalError,
+  ThreadReadUnavailableRefusalError,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
   isThreadLaunchFailedRefusalCode,
 } from "@/shared/threadLaunchRefusal";
 import {
@@ -149,6 +151,9 @@ function createSupervisorFailureError(message: Extract<SupervisorReply, { ok: fa
   }
   if (isThreadLaunchFailedRefusalCode(errorCode)) {
     return new ThreadLaunchFailedRefusalError(message.error);
+  }
+  if (errorCode === THREAD_READ_UNAVAILABLE_REFUSAL_CODE) {
+    return new ThreadReadUnavailableRefusalError(message.error);
   }
   const retryAfterMs = admissionRetryAfterMsOf(message);
   if (isGitProcessAdmissionRefusalCode(errorCode)) {
@@ -352,6 +357,12 @@ function threadIdForProcedure(type: SupervisorProcedureName, payload: unknown): 
 }
 
 export interface SupervisorCallOptions {
+  /**
+   * Private provenance set only at an authenticated client submission boundary.
+   * Host and supervisor ship together; older supervisors ignore this additive
+   * envelope field and cannot mint grants, so no remote protocol changes.
+   */
+  readonly trustedUserPrompt?: true;
   /** Host-local execution selection guard; never serialized into a launch. */
   readonly assertLaunchCurrent?: () => void;
   /** Internal use while a compound operation already owns the thread lock. */
@@ -2275,6 +2286,8 @@ export class SupervisorClient {
                 "Workspace launch authority changed before dispatch.",
               );
           },
+          undefined,
+          options.trustedUserPrompt,
         );
       }
     }
@@ -2312,6 +2325,20 @@ export class SupervisorClient {
             assertWorkspaceSelectionCurrent?.();
           }
         : undefined,
+      undefined,
+      options.trustedUserPrompt,
+    );
+  }
+
+  /** Reply only to the currently connected supervisor; never start a replacement. */
+  confirmCrossHostThreadGrants(requestId: string, ok: boolean): Promise<void> {
+    const child = this.child;
+    if (!child?.connected) return Promise.reject(new SupervisorUnavailableError());
+    return this.sendRequest(
+      child,
+      "cross-host-grants-confirm-v1",
+      { requestId, ok },
+      REQUEST_TIMEOUT_MS,
     );
   }
 
@@ -2329,6 +2356,7 @@ export class SupervisorClient {
     executorInstanceId?: string,
     assertLaunchCurrent?: () => void,
     admission?: { dispatched: boolean; settled: boolean },
+    trustedUserPrompt?: true,
   ): Promise<Result> {
     const journal = this.options.executionCustody;
     if (assertLaunchCurrent && journal?.isGloballyBlocked())
@@ -2355,6 +2383,7 @@ export class SupervisorClient {
           executorInstanceId,
           assertLaunchCurrent,
           next,
+          trustedUserPrompt,
         );
       } finally {
         try {
@@ -2380,7 +2409,7 @@ export class SupervisorClient {
     )
       throw new Error("Witnessed executor inventory reconciliation is unavailable.");
     if (!journal || (!launch && !retirement))
-      return this.sendRequest<Result>(child, type, payload, timeoutMs);
+      return this.sendRequest<Result>(child, type, payload, timeoutMs, trustedUserPrompt);
 
     if (launch) {
       const { operationId } = launch;
@@ -2449,6 +2478,7 @@ export class SupervisorClient {
             },
           },
           timeoutMs,
+          trustedUserPrompt,
         );
       } catch (error) {
         if (
@@ -2615,7 +2645,7 @@ export class SupervisorClient {
     if (!operation) {
       if (retirement!.threadId && journal.getScopeClaim(retirement!.threadId))
         throw new Error("Controlled retirement does not match the execution scope.");
-      return this.sendRequest<Result>(child, type, payload, timeoutMs);
+      return this.sendRequest<Result>(child, type, payload, timeoutMs, trustedUserPrompt);
     }
     if (
       operation.kind !== "launch" ||
@@ -2833,9 +2863,10 @@ export class SupervisorClient {
     type: string,
     payload: unknown,
     timeoutMs: number,
+    trustedUserPrompt?: true,
   ): Promise<Result> {
     const id = randomUUID();
-    const request = { id, type, payload };
+    const request = { id, type, payload, ...(trustedUserPrompt ? { trustedUserPrompt } : {}) };
 
     return new Promise<Result>((resolve, reject) => {
       const timeout = setTimeout(() => {

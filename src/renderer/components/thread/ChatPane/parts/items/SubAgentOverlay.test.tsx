@@ -1,12 +1,18 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "@heroui/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Thread, ProjectLocation, ToolCallPayload } from "@/shared/contracts";
+import type { AgentStatus, Thread, ProjectLocation, ToolCallPayload } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { PanelContentDeferredContext } from "@/renderer/components/layout/panelMotion";
 import { useAppStore } from "@/renderer/state/appStore";
+import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
+import { useThreadHistoryIndexStore } from "@/renderer/state/threadHistoryIndexStore";
+import { runtimeHistoryBoundary } from "@/renderer/state/runtimeHistoryBoundary";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import { remoteImageRef } from "@/shared/remote";
 import type { SubAgentSubscribePayload, SubAgentSubscribeResult } from "@/shared/ipc";
@@ -16,8 +22,14 @@ import { MCP_APP_MIME_TYPE } from "@/shared/mcpAppResources";
 import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { SubAgentContent, SubAgentHeaderText, SubAgentOpenController } from "./SubAgentOverlay";
-import { ActiveSubAgentTile } from "./ActiveSubAgentTile";
+import { ActiveSubAgentRow, ActiveSubAgentTile } from "./ActiveSubAgentTile";
 import { byTextContent } from "@/renderer/testUtils/text";
+import { registerProviderIcon } from "@/renderer/components/providers/ProviderIcon";
+import { CodexStatusIcon } from "@/renderer/components/providers/codex/CodexStatusIcon";
+
+// The dock row resolves provider icons through the same registry the app
+// bootstrap populates; register the built-in Codex mark for these rows.
+registerProviderIcon("codex", CodexStatusIcon);
 
 const mockBridge = {
   subagentSubscribe:
@@ -94,6 +106,15 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => mockBridge,
 }));
 
+const { loadOlderThreadRuntimeItemsMock } = vi.hoisted(() => ({
+  loadOlderThreadRuntimeItemsMock: vi.fn<(threadId: string) => Promise<boolean>>(),
+}));
+
+vi.mock("@/renderer/state/chatRuntimePersister", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/state/chatRuntimePersister")>();
+  return { ...actual, loadOlderThreadRuntimeItems: loadOlderThreadRuntimeItemsMock };
+});
+
 describe("SubAgentContent", () => {
   it("keeps the child subscription while hidden and catches up its retained transcript on reveal", async () => {
     await DeferredItemMarkdownInner.preload();
@@ -158,7 +179,12 @@ describe("SubAgentContent", () => {
     mockBridge.subagentSubscribe.mockReset().mockResolvedValue({ history: [] });
     mockBridge.subagentUnsubscribe.mockReset().mockResolvedValue(undefined);
     mockScrollToEnd.mockReset().mockResolvedValue(undefined);
+    loadOlderThreadRuntimeItemsMock.mockReset().mockResolvedValue(false);
     useAppStore.setState({
+      // The right-panel dock only renders for the focused thread; row opens
+      // fence on it, so tests exercise the realistic focused-thread-1 view.
+      view: { kind: "thread", panes: ["thread-1"] },
+      focusedPaneId: "thread-1",
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
       runtimeRequestsByThread: {},
@@ -166,6 +192,11 @@ describe("SubAgentContent", () => {
       runtimeHydrationStatus: {},
       openSubAgentByThread: {},
     });
+    // Panel context survives store resets otherwise and leaks between tests.
+    usePanelStore.setState({ subAgentPanelContext: null });
+    // HeroUI toasts live in a global queue outside the RTL container.
+    toast.clear();
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
   });
 
   it("uses the shared compact panel chrome and content surface", async () => {
@@ -427,8 +458,12 @@ describe("SubAgentContent", () => {
     expect(screen.getByText("Subagents")).toBeInTheDocument();
     expect(screen.getByText("Crossagents")).toBeInTheDocument();
     expect(screen.queryByText("Background tasks")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close subagents panel" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close Crossagents panel" })).toBeInTheDocument();
+    // Section headers no longer carry a whole-section dismiss action; rows
+    // keep their own per-row remove buttons.
+    expect(screen.queryByRole("button", { name: "Close subagents panel" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Close Crossagents panel" }),
+    ).not.toBeInTheDocument();
     // Rows sit under the kind header, so they keep the bare label.
     expect(screen.getByText("Codex · GPT-5.5")).toBeInTheDocument();
     expect(screen.queryByText(/^Crossagent:/)).not.toBeInTheDocument();
@@ -472,6 +507,500 @@ describe("SubAgentContent", () => {
       expect(screen.queryByText(/^Review CEO deck —/)).not.toBeInTheDocument();
     },
   );
+
+  it.each([
+    {
+      status: "running" as const,
+      state: "started" as const,
+      crossagentStatus: "running" as const,
+      tone: "working",
+      label: "running",
+    },
+    {
+      status: "success" as const,
+      state: "completed" as const,
+      crossagentStatus: "completed" as const,
+      tone: "done",
+      label: "completed",
+    },
+    {
+      status: "error" as const,
+      state: "completed" as const,
+      crossagentStatus: "failed" as const,
+      tone: "error",
+      label: "failed",
+    },
+    {
+      status: "error" as const,
+      state: "completed" as const,
+      crossagentStatus: "cancelled" as const,
+      tone: "inactive",
+      label: "cancelled",
+    },
+  ])(
+    "shows the delegated provider icon on a right-panel Crossagents row ($crossagentStatus)",
+    ({ status, state, crossagentStatus, tone, label }) => {
+      const threadId = "thread-1";
+      const crossagent: RuntimeChatItem = {
+        id: "crossagent-1",
+        type: "tool_call",
+        state,
+        payload: {
+          name: "Codex · GPT-5.5",
+          title: "Review CEO deck",
+          status,
+          isCrossagent: true,
+          crossagentStatus,
+          crossagentProvider: "codex",
+        } satisfies ToolCallPayload,
+        streams: {},
+      };
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+        runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+        runtimeStructuralVersionByThread: { [threadId]: 1 },
+      });
+
+      // Completed runs leave the active dock, so the row renders directly.
+      const view = render(
+        <ActiveSubAgentRow
+          threadId={threadId}
+          itemId={crossagent.id}
+          placement="right"
+          alignWithCrewRows
+        />,
+      );
+
+      const icon = view.container.querySelector(".poracode-provider-icon");
+      expect(icon).toHaveClass(`poracode-provider-icon--${tone}`);
+      const slot = icon?.closest('[role="img"]');
+      expect(slot).toHaveAttribute("aria-label", label);
+      // CrewMemberRow leading geometry: 8px spacer, then the 14px icon slot.
+      expect(slot).toHaveClass("size-3.5");
+      expect(slot?.previousElementSibling).toHaveClass("w-2");
+      expect(slot?.parentElement).toHaveClass("inline-flex");
+      expect(view.container.querySelector(".poracode-pixel-loader")).toBeNull();
+    },
+  );
+
+  it.each([
+    { status: "running" as const, state: "started" as const, done: false },
+    { status: "success" as const, state: "completed" as const, done: true },
+  ])(
+    "keeps the legacy status glyph on a Crossagents row persisted without a provider",
+    ({ status, state, done }) => {
+      const threadId = "thread-1";
+      const crossagent: RuntimeChatItem = {
+        id: "crossagent-1",
+        type: "tool_call",
+        state,
+        payload: {
+          name: "Codex · GPT-5.5",
+          title: "Review CEO deck",
+          status,
+          isCrossagent: true,
+          crossagentStatus: status === "running" ? "running" : "completed",
+        } satisfies ToolCallPayload,
+        streams: {},
+      };
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+        runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+        runtimeStructuralVersionByThread: { [threadId]: 1 },
+      });
+
+      const view = render(
+        <ActiveSubAgentRow
+          threadId={threadId}
+          itemId={crossagent.id}
+          placement="right"
+          alignWithCrewRows
+        />,
+      );
+
+      expect(view.container.querySelector(".poracode-provider-icon")).toBeNull();
+      const slot = done
+        ? view.container.querySelector('svg[aria-label="completed"]')
+        : view.container.querySelector(".poracode-pixel-loader")?.parentElement;
+      expect(slot).toHaveClass("size-3.5");
+      expect(slot?.previousElementSibling).toHaveClass("w-2");
+    },
+  );
+
+  it("keeps the legacy leading glyph and title-only name outside the crew dock", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-plain",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+
+    // No alignWithCrewRows: a plain right-panel Crossagents row keeps the
+    // legacy loader leading — no provider icon, no 8px spacer, no rich name.
+    const view = render(
+      <ActiveSubAgentRow threadId={threadId} itemId={crossagent.id} placement="right" />,
+    );
+
+    expect(view.container.querySelector(".poracode-provider-icon")).toBeNull();
+    const slot = view.container.querySelector(".poracode-pixel-loader")?.parentElement;
+    expect(slot).toHaveClass("size-3.5");
+    expect(slot?.previousElementSibling).toBeNull();
+    expect(view.container.querySelector(".w-2")).toBeNull();
+    expect(screen.getByRole("button", { name: "Review CEO deck" })).toBeInTheDocument();
+  });
+
+  it("uses the configured external icon for an ACP-generic Crossagents provider", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-acp",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Zed · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "acp-generic:zed",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({
+      agentStatuses: [
+        {
+          kind: "acp-generic:zed",
+          label: "Zed",
+          installed: true,
+          authState: "unknown",
+          icon: "https://example.com/zed.svg",
+          capabilities: { models: [] },
+        } as unknown as AgentStatus,
+      ],
+    });
+
+    const view = render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    const icon = view.container.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--external");
+    expect(icon).toHaveClass("poracode-provider-icon--working");
+    expect(view.container.querySelector(".poracode-provider-icon__generic")).toBeNull();
+    expect(view.container.querySelector(".poracode-provider-icon__mask")).not.toBeNull();
+  });
+
+  it("drops a paired host's poracode-local icon so the row falls back to the badge", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-remote",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Zed · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "acp-generic:zed",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    // The paired host reports a poracode-local:// icon that only resolves on
+    // its own filesystem; the client must not paint it into a CSS mask.
+    const { runtime } = useRemoteServersStore.getState();
+    useRemoteServersStore.setState({
+      runtime: {
+        studio: {
+          status: "online" as const,
+          projects: [],
+          threads: [],
+          agentStatuses: {
+            windows: [
+              {
+                kind: "acp-generic:zed",
+                label: "Zed",
+                installed: true,
+                authState: "unknown",
+                icon: "poracode-local://local/remote-host/zed.svg",
+                capabilities: { models: [] },
+              } as unknown as AgentStatus,
+            ],
+            wsl: [],
+            updatedAt: "2026-12-07T00:00:00.000Z",
+          },
+        },
+      },
+    });
+    try {
+      const view = render(
+        <ActiveSubAgentRow
+          threadId={threadId}
+          itemId={crossagent.id}
+          placement="right"
+          alignWithCrewRows
+          projectLocation={{ kind: "posix", path: "/repo", remoteServerId: "studio" }}
+        />,
+      );
+
+      const icon = view.container.querySelector(".poracode-provider-icon");
+      expect(icon).toHaveClass("poracode-provider-icon--working");
+      expect(icon).not.toHaveClass("poracode-provider-icon--external");
+      expect(view.container.querySelector(".poracode-provider-icon__generic")).not.toBeNull();
+      expect(view.container.querySelector(".poracode-provider-icon__mask")).toBeNull();
+    } finally {
+      useRemoteServersStore.setState({ runtime });
+    }
+  });
+
+  it("keeps a managed host's poracode-local icon on the external mask", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-local-icon",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Zed · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "acp-generic:zed",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({
+      agentStatuses: [
+        {
+          kind: "acp-generic:zed",
+          label: "Zed",
+          installed: true,
+          authState: "unknown",
+          icon: "poracode-local://local/C:/icons/zed.svg",
+          capabilities: { models: [] },
+        } as unknown as AgentStatus,
+      ],
+    });
+
+    const view = render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    const icon = view.container.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--external");
+    const mask = view.container.querySelector(".poracode-provider-icon__mask");
+    expect(mask).not.toBeNull();
+    expect(mask?.getAttribute("style")).toContain("poracode-local://");
+  });
+
+  it("keeps the registered provider icon when the host status carries no external icon", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-codex",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+
+    const view = render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    const icon = view.container.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-codex-icon");
+    expect(icon).not.toHaveClass("poracode-provider-icon--external");
+    expect(view.container.querySelector(".poracode-provider-icon__generic")).toBeNull();
+  });
+
+  it("names the right-panel Crossagents row button with provider, title, meta, and status", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-named",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Zed · GPT-5.5",
+        title: "Review optimized query",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "acp-generic:zed",
+        progress: { stepCount: 5 },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    const button = screen.getByRole("button", {
+      name: "Review optimized query · zed · GPT-5.5 · 5 steps · running",
+    });
+    // The visible tooltip keeps the plain row title.
+    expect(button).toHaveAttribute("title", "Review optimized query");
+  });
+
+  it("keeps the provider driver in the row name when a profile status is unavailable", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-profile-fallback",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Inspect diff — Sonnet",
+        title: "Inspect diff",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "claude:work",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+
+    render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", {
+        name: "Inspect diff · Claude Code work · Sonnet · 0 steps · running",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("does not repeat the provider in the row name when the route meta already carries it", () => {
+    const threadId = "thread-1";
+    const crossagent: RuntimeChatItem = {
+      id: "crossagent-dedup",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Triage crash — Codex · GPT-5.5",
+        title: "Triage crash",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+        progress: { stepCount: 3 },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({
+      agentStatuses: [
+        {
+          kind: "codex",
+          label: "Codex",
+          installed: true,
+          authState: "unknown",
+          capabilities: { models: [] },
+        } as unknown as AgentStatus,
+      ],
+    });
+
+    render(
+      <ActiveSubAgentRow
+        threadId={threadId}
+        itemId={crossagent.id}
+        placement="right"
+        alignWithCrewRows
+        projectLocation={{ kind: "posix", path: "/repo" }}
+      />,
+    );
+
+    // "Codex" already leads the route meta, so the name must not double it.
+    const button = screen.getByRole("button", {
+      name: "Triage crash · Codex · GPT-5.5 · 3 steps · running",
+    });
+    expect(button).toHaveAttribute("title", "Triage crash");
+  });
 
   it("shows subagent type and model as the second line in the right panel", () => {
     const threadId = "thread-1";
@@ -627,6 +1156,755 @@ describe("SubAgentContent", () => {
     expect(screen.getByText("Review CEO deck")).toBeInTheDocument();
     expect(screen.queryByText(/39 steps/)).not.toBeInTheDocument();
     expect(screen.queryByText("Codex · GPT-5.5 · High")).not.toBeInTheDocument();
+  });
+
+  function makeSettledSubAgentItem(id: string, description: string): RuntimeChatItem {
+    return {
+      id,
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Task",
+        status: "success",
+        args: { description, subagent_type: "Explore" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+  }
+
+  function seedRuntimeItems(threadId: string, items: RuntimeChatItem[]) {
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: items.map((item) => item.id) },
+      runtimeItemsByIdByThread: {
+        [threadId]: Object.fromEntries(items.map((item) => [item.id, item])),
+      },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+  }
+
+  function seedHistoryIndexEntry(
+    threadId: string,
+    items: RuntimeChatItem[],
+    options?: { staleGeneration?: boolean },
+  ) {
+    const boundary = runtimeHistoryBoundary(threadId);
+    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, {
+      status: "complete",
+      items,
+      boundary,
+      generation: options?.staleGeneration ? {} : boundary.generation,
+    });
+  }
+
+  function makeLiveSubAgentItem(id: string, description: string): RuntimeChatItem {
+    return {
+      id,
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Task",
+        status: "running",
+        args: { description, subagent_type: "Explore" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+  }
+
+  it("keeps settled runs under a collapsed Older disclosure in the right panel", () => {
+    const threadId = "thread-1";
+    const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
+    seedRuntimeItems(threadId, [settled]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    // No active rows: the section still renders for its Older disclosure,
+    // but the settled row stays hidden until the user expands it.
+    expect(screen.getByText("Subagents")).toBeInTheDocument();
+    const older = screen.getByRole("button", { name: /Older/ });
+    expect(older).toHaveAttribute("aria-expanded", "false");
+    // The controlled list only mounts while expanded, so the disclosure
+    // carries no dangling aria-controls reference while collapsed.
+    expect(older).not.toHaveAttribute("aria-controls");
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+
+    fireEvent.click(older);
+    expect(older).toHaveAttribute("aria-expanded", "true");
+    const contentId = older.getAttribute("aria-controls");
+    expect(contentId).toBeTruthy();
+    expect(document.getElementById(contentId!)).not.toBeNull();
+    const row = screen.getByRole("button", {
+      name: "Audit the dock · Explore · completed",
+    });
+    fireEvent.click(row);
+    expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe(settled.id);
+  });
+
+  it("dismisses Older rows individually", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
+      makeSettledSubAgentItem("sub:settled-2", "Review the diff"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    expect(
+      screen.getByRole("button", { name: "Audit the dock · Explore · completed" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Review the diff · Explore · completed" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Audit the dock from panel" }));
+    expect(
+      screen.queryByRole("button", { name: "Audit the dock · Explore · completed" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Review the diff · Explore · completed" }),
+    ).toBeInTheDocument();
+
+    const dismissed = useThreadSubAgentDockStore.getState().dismissedByThread[threadId];
+    expect(dismissed?.["sub:settled-1"]).toBe(true);
+    expect(dismissed?.["sub:settled-2"]).toBeUndefined();
+    expect(
+      screen.getByRole("button", { name: "Review the diff · Explore · completed" }),
+    ).toBeInTheDocument();
+  });
+
+  it("announces Older run and failure counts and shows the collapsed failure whisper", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
+      {
+        id: "sub:settled-2",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          args: { description: "Fix flaky test", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+      {
+        id: "sub:settled-3",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          subAgentStatus: "cancelled",
+          args: { description: "Paused migration", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    const { container } = render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const older = screen.getByRole("button", { name: "Older, 3 runs, 1 failed" });
+    // Icon + count only — the word "failed" stays out of the visible whisper
+    // (the accessible name still announces it).
+    const whisper = older.querySelector("span[class*='text-danger']");
+    expect(whisper).not.toBeNull();
+    expect(whisper).toHaveTextContent("1");
+    expect(whisper?.textContent).not.toContain("failed");
+
+    fireEvent.click(older);
+    expect(older.querySelector("span[class*='text-danger']")).toBeNull();
+
+    // Variant-A glyph mapping on the settled rows: failed keeps full danger,
+    // cancelled drops to the soft glyph tone.
+    expect(container.querySelector('svg[aria-label="failed"]')).toHaveClass("text-danger");
+    expect(container.querySelector('svg[aria-label="cancelled"]')?.getAttribute("class")).toContain(
+      "dock-settled-glyph-soft",
+    );
+    expect(container.querySelector('svg[aria-label="completed"]')?.getAttribute("class")).toContain(
+      "dock-settled-glyph",
+    );
+  });
+
+  it("omits the Older failure whisper when no settled row failed", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
+      makeSettledSubAgentItem("sub:settled-2", "Review the diff"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const older = screen.getByRole("button", { name: "Older, 2 runs" });
+    expect(older.querySelector("span[class*='text-danger']")).toBeNull();
+  });
+
+  it("keeps settled runs out of the composer strip", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      {
+        id: "sub:live",
+        type: "tool_call",
+        state: "started",
+        payload: {
+          name: "Task",
+          status: "running",
+          args: { description: "Live task", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+      makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="composer" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByText("Live task")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Older/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+  });
+
+  it("surfaces settled runs that only exist in the loaded history index", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    seedHistoryIndexEntry(threadId, [
+      makeSettledSubAgentItem("sub:indexed-1", "Digested old session"),
+      {
+        id: "xa:indexed-1",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Codex · GPT-5.5",
+          title: "Reviewed the archive",
+          status: "success",
+          isCrossagent: true,
+          crossagentStatus: "completed",
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    // Indexed-only rows join each kind's Older disclosure — the crossagent
+    // landing under Crossagents proves kind classification reads the merged
+    // view, and the row itself resolves through the same index fallback.
+    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
+    expect(olderButtons).toHaveLength(2);
+    for (const older of olderButtons) fireEvent.click(older);
+
+    expect(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Reviewed the archive.*completed/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("counts index-only failed runs in the Older failure whisper", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    seedHistoryIndexEntry(threadId, [
+      makeSettledSubAgentItem("sub:indexed-ok", "Old completed run"),
+      {
+        id: "sub:indexed-failed",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          args: { description: "Old failed run", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    // Neither settled row exists in the hydrated window — the merged-view
+    // selection still reports the failure for the whisper and aria name.
+    expect(screen.getByRole("button", { name: "Older, 2 runs, 1 failed" })).toBeInTheDocument();
+  });
+
+  it("falls back to window-only terminal rows when the index boundary is stale", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:window-1", "Window settled session"),
+      makeLiveSubAgentItem("sub:live", "Live task"),
+    ]);
+    seedHistoryIndexEntry(
+      threadId,
+      [makeSettledSubAgentItem("sub:indexed-1", "Stale indexed session")],
+      { staleGeneration: true },
+    );
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
+    expect(olderButtons).toHaveLength(1);
+    fireEvent.click(olderButtons[0]!);
+    expect(
+      screen.getByRole("button", { name: "Window settled session · Explore · completed" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Stale indexed session")).not.toBeInTheDocument();
+  });
+
+  it("renders status-distinct glyphs and accessible names for settled plain rows", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:done", "Audit the dock"),
+      {
+        id: "sub:failed",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          args: { description: "Fix the flaky test", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+      {
+        id: "xa:cancelled",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Cancel the migration",
+          title: "Cancel the migration",
+          status: "error",
+          isCrossagent: true,
+          crossagentStatus: "cancelled",
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
+    expect(olderButtons).toHaveLength(2);
+    for (const older of olderButtons) fireEvent.click(older);
+
+    // Terminal rows carry their status in the accessible name and a distinct
+    // leading glyph: soft check for completed, danger alert for failed, soft
+    // slash for cancelled.
+    const doneRow = screen.getByRole("button", {
+      name: "Audit the dock · Explore · completed",
+    });
+    const failedRow = screen.getByRole("button", {
+      name: "Fix the flaky test · Explore · failed",
+    });
+    const cancelledRow = screen.getByRole("button", {
+      name: "Cancel the migration · cancelled",
+    });
+
+    const doneIcon = within(doneRow).getByLabelText("completed");
+    expect(doneIcon.getAttribute("class")).toContain("dock-settled-glyph");
+    expect(doneIcon.querySelector("rect")).toBeNull();
+
+    const failedIcon = within(failedRow).getByLabelText("failed");
+    expect(failedIcon).toHaveClass("text-danger");
+
+    const cancelledIcon = within(cancelledRow).getByLabelText("cancelled");
+    expect(cancelledIcon.getAttribute("class")).toContain("dock-settled-glyph-soft");
+    expect(cancelledIcon.querySelector("line")).not.toBeNull();
+  });
+
+  it("pages history until an index-only Older row's parent hydrates, then opens the panel", async () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    const indexed = makeSettledSubAgentItem("sub:indexed-1", "Digested old session");
+    seedHistoryIndexEntry(threadId, [indexed]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    // First page returns unrelated rows; the second lands the parent.
+    loadOlderThreadRuntimeItemsMock
+      .mockImplementationOnce(async () => true)
+      .mockImplementationOnce(async () => {
+        useAppStore.setState((state) => ({
+          runtimeItemIdsByThread: {
+            ...state.runtimeItemIdsByThread,
+            [threadId]: [indexed.id, ...(state.runtimeItemIdsByThread[threadId] ?? [])],
+          },
+          runtimeItemsByIdByThread: {
+            ...state.runtimeItemsByIdByThread,
+            [threadId]: {
+              ...state.runtimeItemsByIdByThread[threadId],
+              [indexed.id]: indexed,
+            },
+          },
+        }));
+        return true;
+      });
+    // The row was clicked inside the showing Docks tab — the hydration-open
+    // guard requires that surface to still be up when paging completes.
+    usePanelStore.getState().openThreadDocksPanel("agents");
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    );
+
+    await waitFor(() => {
+      expect(loadOlderThreadRuntimeItemsMock).toHaveBeenCalledTimes(2);
+      expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe(indexed.id);
+    });
+    expect(useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[indexed.id]).toBe(indexed);
+  });
+
+  it("opens an in-window Older row without paging history", () => {
+    const threadId = "thread-1";
+    const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
+    seedRuntimeItems(threadId, [settled]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Audit the dock · Explore · completed" }));
+
+    expect(loadOlderThreadRuntimeItemsMock).not.toHaveBeenCalled();
+    expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe(settled.id);
+  });
+
+  it("does not open an index-only Older row when history exhausts before the parent lands", async () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    seedHistoryIndexEntry(threadId, [
+      makeSettledSubAgentItem("sub:indexed-1", "Digested old session"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    // Default mock resolves false: history exhausted, parent never arrives.
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    );
+
+    // The panel gate would reject the open anyway, so the row reports the
+    // failure through the shared danger toast instead of opening.
+    expect(await screen.findByText("Failed to load earlier messages.")).toBeInTheDocument();
+    expect(loadOlderThreadRuntimeItemsMock).toHaveBeenCalled();
+    expect(usePanelStore.getState().subAgentPanelContext).toBeNull();
+    // Dismiss inside act so the portaled toast leaves the DOM before the
+    // next test's assertions (the global queue outlives RTL cleanup).
+    act(() => {
+      toast.clear();
+    });
+  });
+
+  it("does not open an Older row when the user navigates away during hydration", async () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    const indexed = makeSettledSubAgentItem("sub:indexed-1", "Digested old session");
+    seedHistoryIndexEntry(threadId, [indexed]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    let resolvePage: ((value: boolean) => void) | undefined;
+    loadOlderThreadRuntimeItemsMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    );
+    await waitFor(() => expect(loadOlderThreadRuntimeItemsMock).toHaveBeenCalled());
+
+    // Focus moves to another thread and the page lands with the parent —
+    // the stale click must neither open the panel nor surface the toast.
+    act(() => {
+      useAppStore.setState({
+        view: { kind: "thread", panes: ["thread-other"] },
+        focusedPaneId: "thread-other",
+      });
+      useAppStore.setState((state) => ({
+        runtimeItemIdsByThread: {
+          ...state.runtimeItemIdsByThread,
+          [threadId]: [indexed.id, ...(state.runtimeItemIdsByThread[threadId] ?? [])],
+        },
+        runtimeItemsByIdByThread: {
+          ...state.runtimeItemsByIdByThread,
+          [threadId]: {
+            ...state.runtimeItemsByIdByThread[threadId],
+            [indexed.id]: indexed,
+          },
+        },
+      }));
+      resolvePage?.(true);
+    });
+    await act(async () => {});
+
+    expect(usePanelStore.getState().subAgentPanelContext).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText("Failed to load earlier messages.")).toBeNull();
+    });
+  });
+
+  it("does not open an Older row when the right-panel tab changes during hydration", async () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    const indexed = makeSettledSubAgentItem("sub:indexed-1", "Digested old session");
+    seedHistoryIndexEntry(threadId, [indexed]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    usePanelStore.getState().openThreadDocksPanel("agents");
+
+    let resolvePage: ((value: boolean) => void) | undefined;
+    loadOlderThreadRuntimeItemsMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    );
+    await waitFor(() => expect(loadOlderThreadRuntimeItemsMock).toHaveBeenCalled());
+
+    // The user switches to another right-panel tab, then the parent lands —
+    // the stale click must not yank them into the subagent.
+    act(() => {
+      usePanelStore.setState({ rightPanelTab: "files" });
+      useAppStore.setState((state) => ({
+        runtimeItemIdsByThread: {
+          ...state.runtimeItemIdsByThread,
+          [threadId]: [indexed.id, ...(state.runtimeItemIdsByThread[threadId] ?? [])],
+        },
+        runtimeItemsByIdByThread: {
+          ...state.runtimeItemsByIdByThread,
+          [threadId]: {
+            ...state.runtimeItemsByIdByThread[threadId],
+            [indexed.id]: indexed,
+          },
+        },
+      }));
+      resolvePage?.(true);
+    });
+    await act(async () => {});
+
+    expect(usePanelStore.getState().subAgentPanelContext).toBeNull();
+    expect(usePanelStore.getState().rightPanelTab).toBe("files");
+    await waitFor(() => {
+      expect(screen.queryByText("Failed to load earlier messages.")).toBeNull();
+    });
+  });
+
+  it("does not open an Older row when the panel closes during hydration", async () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [makeLiveSubAgentItem("sub:live", "Live task")]);
+    const indexed = makeSettledSubAgentItem("sub:indexed-1", "Digested old session");
+    seedHistoryIndexEntry(threadId, [indexed]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    usePanelStore.getState().openThreadDocksPanel("agents");
+
+    let resolvePage: ((value: boolean) => void) | undefined;
+    loadOlderThreadRuntimeItemsMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
+    );
+    await waitFor(() => expect(loadOlderThreadRuntimeItemsMock).toHaveBeenCalled());
+
+    // The user closes the whole panel, then the parent lands — same silent
+    // abort: no context, no toast, panel stays closed.
+    act(() => {
+      usePanelStore.getState().closeAllPanels();
+      useAppStore.setState((state) => ({
+        runtimeItemIdsByThread: {
+          ...state.runtimeItemIdsByThread,
+          [threadId]: [indexed.id, ...(state.runtimeItemIdsByThread[threadId] ?? [])],
+        },
+        runtimeItemsByIdByThread: {
+          ...state.runtimeItemsByIdByThread,
+          [threadId]: {
+            ...state.runtimeItemsByIdByThread[threadId],
+            [indexed.id]: indexed,
+          },
+        },
+      }));
+      resolvePage?.(true);
+    });
+    await act(async () => {});
+
+    expect(usePanelStore.getState().subAgentPanelContext).toBeNull();
+    expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
+    await waitFor(() => {
+      expect(screen.queryByText("Failed to load earlier messages.")).toBeNull();
+    });
+  });
+
+  it("renders status glyphs for crew-aligned rows without a provider", () => {
+    const threadId = "thread-1";
+    const failed: RuntimeChatItem = {
+      id: "xa:failed-noprovider",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Failed rollout",
+        status: "error",
+        isCrossagent: true,
+        crossagentStatus: "failed",
+        // No crossagentProvider — a pre-upgrade row.
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const cancelled: RuntimeChatItem = {
+      id: "xa:cancelled-noprovider",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Cancelled deploy",
+        status: "error",
+        isCrossagent: true,
+        crossagentStatus: "cancelled",
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [failed.id, cancelled.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [failed.id]: failed, [cancelled.id]: cancelled } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+
+    render(
+      <>
+        <ActiveSubAgentRow
+          threadId={threadId}
+          itemId={failed.id}
+          placement="right"
+          alignWithCrewRows
+        />
+        <ActiveSubAgentRow
+          threadId={threadId}
+          itemId={cancelled.id}
+          placement="right"
+          alignWithCrewRows
+        />
+      </>,
+    );
+
+    // Without a provider the aligned slot falls back to the same
+    // status-distinct glyphs the legacy path renders.
+    const failedIcon = screen.getByLabelText("failed");
+    expect(failedIcon).toHaveClass("text-danger");
+    const cancelledIcon = screen.getByLabelText("cancelled");
+    expect(cancelledIcon.getAttribute("class")).toContain("dock-settled-glyph-soft");
+    expect(screen.getByRole("button", { name: /Failed rollout.*failed/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Cancelled deploy.*cancelled/ })).toBeInTheDocument();
+  });
+
+  it("renders a muted paused glyph and label for a paused native run", () => {
+    const threadId = "thread-1";
+    const paused: RuntimeChatItem = {
+      id: "sub:paused",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Task",
+        status: "success",
+        subAgentStatus: "paused",
+        args: { description: "Paused migration", subagent_type: "Explore" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    seedRuntimeItems(threadId, [paused]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+
+    // ACP persists a paused run as tool status "success"; subAgentStatus must
+    // win over that fallback so the row is not mislabeled completed.
+    const row = screen.getByRole("button", { name: "Paused migration · Explore · paused" });
+    const icon = within(row).getByLabelText("paused");
+    expect(icon.getAttribute("class")).toContain("dock-settled-glyph-soft");
   });
 
   it("renders child messages through the main timeline parser", async () => {

@@ -1,5 +1,6 @@
 import type { PromptSegment } from "@/shared/contracts";
 import type { SessionRuntime } from "../sessionTypes";
+import { parsePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 
 export function requireThreadMentionTools(
   session: SessionRuntime,
@@ -7,7 +8,12 @@ export function requireThreadMentionTools(
 ): void {
   if (
     segments?.some((segment) => segment.kind === "thread") &&
-    session.threadMentionToolsAvailable !== true
+    (session.threadMentionToolsAvailable !== true ||
+      (segments.some(
+        (segment) =>
+          segment.kind === "thread" && parsePortableCrossHostThreadReference(segment.threadId),
+      ) &&
+        session.crossHostThreadReadsAvailable !== true))
   ) {
     throw new Error(
       "Thread mentions require the Poracode read_thread tool, but it is unavailable for this session.",

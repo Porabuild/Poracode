@@ -1,9 +1,12 @@
 // @vitest-environment node
 
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import type { PersistedRuntimePage } from "@/shared/ipc/schemas";
 import type { AppControlsToolContext } from "./types";
+import { deviceThreadProof, verifyDeviceThreadProof } from "@/shared/deviceWorkspaceAgentProof";
 
 const { getConversationPage } = vi.hoisted(() => ({
   getConversationPage:
@@ -19,6 +22,182 @@ vi.mock("../../../db", () => ({
 import { threadTools } from "./threads";
 
 describe("read_thread", () => {
+  it("delegates a valid foreign reference after local lookup and preserves its read options", async () => {
+    const result = {
+      threadId: foreignThreadReference(),
+      messageCount: 1,
+      nextCursor: 8,
+      items: [{ itemId: "u1", role: "user", type: "user_message", state: "completed", text: "hi" }],
+    } as const;
+    const getThread = vi.fn<(id: string) => Thread | null>((id) =>
+      id === "caller" ? ({ id } as Thread) : null,
+    );
+    const readCrossHostThread = vi.fn<() => Promise<typeof result>>(async () => result);
+    const authorizeAgent = vi.fn<(id: string, proof: string | undefined) => void>();
+    const hasCrossHostThreadReadGrant = vi.fn<(caller: string, ref: string) => boolean>(() => true);
+    const ctx = {
+      getThread,
+      readCrossHostThread,
+      hasCrossHostThreadReadGrant,
+      identity: { threadId: "caller", deviceProof: "proof" },
+      deviceWorkspace: { authorizeAgent },
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!(
+        { threadId: result.threadId, limit: 2, before: 20, maxChars: 500 },
+        ctx,
+      ),
+    ).resolves.toEqual(result);
+    expect(readCrossHostThread).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 1,
+        threadId: result.threadId,
+        limit: 2,
+        before: 20,
+        maxChars: 500,
+      },
+      "caller",
+      undefined,
+    );
+    expect(authorizeAgent).toHaveBeenCalledTimes(2);
+    expect(authorizeAgent).toHaveBeenCalledWith("caller", "proof");
+    expect(hasCrossHostThreadReadGrant).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, "wrong"])("rejects absent or forged caller proof %s", async (proof) => {
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+    const ctx = {
+      getThread: (id: string) => (id === "caller" ? ({ id } as Thread) : null),
+      identity: { threadId: "caller", deviceProof: proof },
+      deviceWorkspace: {
+        authorizeAgent: (_id: string, value: string | undefined) => {
+          if (value !== "valid") throw new Error("denied");
+        },
+      },
+      hasCrossHostThreadReadGrant: () => true,
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: foreignThreadReference() }, ctx),
+    ).rejects.toThrow("denied");
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+  });
+
+  it("rejects another receiving thread's otherwise valid proof", async () => {
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+    const ctx = {
+      getThread: (id: string) => (id === "caller" ? ({ id } as Thread) : null),
+      identity: { threadId: "caller", deviceProof: deviceThreadProof("key", "other") },
+      deviceWorkspace: {
+        authorizeAgent: (id: string, value: string | undefined) => {
+          if (!verifyDeviceThreadProof("key", id, value)) throw new Error("denied");
+        },
+      },
+      hasCrossHostThreadReadGrant: () => true,
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: foreignThreadReference() }, ctx),
+    ).rejects.toThrow("denied");
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+  });
+
+  it("requires the exact caller/reference grant and rechecks it after mediation", async () => {
+    let allowed = true;
+    const ctx = {
+      getThread: (id: string) => (id === "caller" ? ({ id } as Thread) : null),
+      identity: { threadId: "caller", deviceProof: "valid" },
+      deviceWorkspace: { authorizeAgent: () => {} },
+      hasCrossHostThreadReadGrant: (caller: string, ref: string) =>
+        allowed && caller === "caller" && ref === foreignThreadReference(),
+      readCrossHostThread: async () => {
+        allowed = false;
+        return { threadId: foreignThreadReference(), messageCount: 0, items: [] };
+      },
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: foreignThreadReference("other") }, ctx),
+    ).rejects.toThrow("not been granted");
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: foreignThreadReference() }, ctx),
+    ).rejects.toThrow("not been granted");
+  });
+
+  it("waits for pending admission and rechecks the grant before mediating", async () => {
+    let active = false;
+    let admit!: () => void;
+    const pending = new Promise<boolean>((resolve) => {
+      admit = () => {
+        active = true;
+        resolve(true);
+      };
+    });
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>(
+      async ({ threadId }) => ({ threadId, messageCount: 0, items: [] }),
+    );
+    const ctx = {
+      getThread: (id: string) => (id === "caller" ? ({ id } as Thread) : null),
+      identity: { threadId: "caller", deviceProof: "valid" },
+      deviceWorkspace: { authorizeAgent: () => {} },
+      hasCrossHostThreadReadGrant: () => active,
+      waitForCrossHostThreadReadGrant: () => pending,
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    const result = threadTools.handlers.read_thread!({ threadId: foreignThreadReference() }, ctx);
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+    admit();
+    await expect(result).resolves.toMatchObject({ messageCount: 0 });
+    expect(readCrossHostThread).toHaveBeenCalledOnce();
+  });
+
+  it("prefers a local row even when its id resembles a foreign reference", async () => {
+    getConversationPage.mockResolvedValue({ items: [], nextCursor: null });
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+    const threadId = foreignThreadReference("local");
+    const ctx = {
+      getThread: () => ({ id: threadId }) as Thread,
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    await expect(threadTools.handlers.read_thread!({ threadId }, ctx)).resolves.toMatchObject({
+      threadId,
+      messageCount: 0,
+    });
+    expect(getConversationPage).toHaveBeenCalledWith(threadId, undefined, 30);
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+  });
+
+  it.each(["remote:", "remote::thread:item", "remote:host:thread:", "remote:host:project:item"])(
+    "does not mediate malformed projected id %s",
+    async (threadId) => {
+      const readCrossHostThread =
+        vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+      const ctx = {
+        getThread: () => null,
+        readCrossHostThread,
+      } as unknown as AppControlsToolContext;
+      await expect(threadTools.handlers.read_thread!({ threadId }, ctx)).rejects.toThrow(
+        "Thread not found",
+      );
+      expect(readCrossHostThread).not.toHaveBeenCalled();
+    },
+  );
+
+  it("continues to read local threads on the owning host when mediation exists", async () => {
+    getConversationPage.mockResolvedValue({ items: [], nextCursor: null });
+    const readCrossHostThread = vi.fn<NonNullable<AppControlsToolContext["readCrossHostThread"]>>();
+    const ctx = {
+      getThread: () => ({ id: "local" }) as Thread,
+      readCrossHostThread,
+    } as unknown as AppControlsToolContext;
+    await expect(
+      threadTools.handlers.read_thread!({ threadId: "local" }, ctx),
+    ).resolves.toMatchObject({
+      threadId: "local",
+      messageCount: 0,
+    });
+    expect(readCrossHostThread).not.toHaveBeenCalled();
+    expect(getConversationPage).toHaveBeenCalledWith("local", undefined, 30);
+  });
   it.each(["user_message", "assistant_message"] as const)(
     "preserves a named image's readable path in %s history",
     async (type) => {
@@ -229,3 +408,11 @@ describe("read_thread", () => {
     expect(result.items[1]!.text).toBe("[image: kept.png]");
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

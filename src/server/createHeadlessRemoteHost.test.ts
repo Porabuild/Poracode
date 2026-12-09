@@ -49,6 +49,7 @@ const h = vi.hoisted(() => ({
   supervisorProvenAbsent: vi.fn<() => boolean>(() => false),
   initDatabase: vi.fn<(dbPath: string) => void>(),
   closeDatabase: vi.fn<() => void>(),
+  discardPendingCrossHostReads: vi.fn<() => void>(),
   assertPreparedDatabaseForWrite: vi.fn<(dataRoot: string) => void>(),
   dbMarkLiveThreadsInactive:
     vi.fn<
@@ -63,6 +64,15 @@ const h = vi.hoisted(() => ({
   threads: [] as unknown[],
   sharedSettings: {} as SharedSettings,
   sendPush: vi.fn<SendPush>(async () => ({ ok: true, status: 200, unregistered: false })),
+}));
+
+vi.mock("@/host/db/crossHostThreadGrants", () => ({
+  dbActivateCrossHostThreadReads: vi.fn<() => void>(),
+  dbDiscardPendingCrossHostThreadReads: h.discardPendingCrossHostReads,
+  dbGrantCrossHostThreadReads: vi.fn<() => void>(),
+  dbHasCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbHasPendingCrossHostThreadReadGrant: vi.fn<() => boolean>(() => false),
+  dbRevokeCrossHostThreadReads: vi.fn<() => void>(),
 }));
 
 // This fixture mocks the application DB. Admission is an explicit unit dependency;
@@ -233,6 +243,7 @@ describe("createHeadlessRemoteHost", () => {
     h.supervisorDispose.mockResolvedValue();
     h.initDatabase.mockReset();
     h.closeDatabase.mockReset();
+    h.discardPendingCrossHostReads.mockReset();
     h.assertPreparedDatabaseForWrite.mockReset();
     h.dbMarkLiveThreadsInactive.mockReset();
     h.supervisorCall.mockReset();
@@ -249,6 +260,19 @@ describe("createHeadlessRemoteHost", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     rmSync(h.tmpRoot, { recursive: true, force: true });
+  });
+
+  it("opens the database before discarding pending cross-host grants", async () => {
+    const host = await makeHost();
+    try {
+      expect(h.initDatabase).toHaveBeenCalledOnce();
+      expect(h.discardPendingCrossHostReads).toHaveBeenCalledOnce();
+      expect(h.initDatabase.mock.invocationCallOrder[0]).toBeLessThan(
+        h.discardPendingCrossHostReads.mock.invocationCallOrder[0]!,
+      );
+    } finally {
+      await host.dispose();
+    }
   });
 
   it("rejects pre-cancelled construction before acquiring or preparing a root", async () => {

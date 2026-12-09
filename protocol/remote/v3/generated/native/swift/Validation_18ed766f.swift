@@ -81,5 +81,9 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_08fe992bc2984a3b = RemoteSchema(type: "object", required: Set(["grantId", "reference", "requestId", "sourceHostId", "sourceThreadId", "targetThreadId", "timeoutMs", "type"]), properties: ["before": RemoteSchemas.schema_56aa0e45cbdce0d0, "grantId": RemoteSchemas.schema_18698f782071df61, "limit": RemoteSchemas.schema_f9e7f90793023053, "maxChars": RemoteSchemas.schema_5218fd7943126149, "reference": RemoteSchemas.schema_4bd70f73299d251a, "requestId": RemoteSchemas.schema_18698f782071df61, "sourceHostId": RemoteSchemas.schema_97d85a5eaee82b97, "sourceThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "targetThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "timeoutMs": RemoteSchemas.schema_04f9bb8683eeda9e, "type": RemoteSchemas.schema_fa204b9c95c8996d], additionalAllowed: false, unknownPolicy: .reject)
+}
+
+public extension RemoteSchemas {
   static let schema_09201de15f15ed50 = RemoteSchema(type: "string", literals: [.string("model"), .string("effort"), .string("mode"), .string("thinking"), .string("fast"), .string("context")], unknownPolicy: .strip)
 }

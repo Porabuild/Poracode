@@ -57,7 +57,7 @@ export interface ProviderUpdateEntry {
    * common single-environment case stays a bare version string.
    */
   environments: readonly ProviderEnvironmentVersion[];
-  /** Binary/registry target; combined runtimes expose their targets in `runtimeUpdate`. */
+  /** Binary/registry target, or a combined-runtime update's single target version. */
   targetVersion: string | undefined;
   /** Independently versioned runtimes, each compared with its own upstream. */
   runtimeUpdate?: CombinedProviderRuntimeUpdateEntry;
@@ -86,6 +86,17 @@ function newerOf(left: string | undefined, right: string | undefined): string | 
   if (!left) return right;
   if (!right) return left;
   return isNewerVersion(right, left) ? right : left;
+}
+
+function combinedRuntimeTargetVersion(
+  entry: CombinedProviderRuntimeUpdateEntry,
+): string | undefined {
+  const targets = new Set(
+    entry.runtimes.flatMap((runtime) =>
+      runtime.updateAvailable && runtime.latestVersion ? [runtime.latestVersion] : [],
+    ),
+  );
+  return targets.size === 1 ? [...targets][0] : undefined;
 }
 
 function splitKinds(kindsKey: string): string[] {
@@ -252,11 +263,14 @@ export function useProviderUpdates(
     const pendingUpdate = queue.pendingUpdates.get(hostScopedKey(host.key, kind));
     const pendingTargetVersion = pendingUpdate?.targetVersion;
     if (hasCombinedRuntimes(kind)) {
+      const runtimeUpdate = combinedUpdates.entryFor(statuses[0]!);
       return {
         installedVersion: newestVersionOf(statuses),
         environments: [],
-        targetVersion: undefined,
-        runtimeUpdate: combinedUpdates.entryFor(statuses[0]!),
+        targetVersion: pendingUpdate
+          ? pendingTargetVersion
+          : combinedRuntimeTargetVersion(runtimeUpdate),
+        runtimeUpdate,
         updatePhase: pendingUpdate?.phase,
       };
     }

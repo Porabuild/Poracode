@@ -871,6 +871,8 @@
       "browser-state",
       "browser-frame",
       "browser-mirror-status",
+      "cross-host-read-request",
+      "cross-host-read-cancel",
       "terminal-output",
       "terminal-watch-result",
       "terminal-watch-baseline-chunk"
@@ -962,6 +964,29 @@
         "message": {
           "type": "browser-mirror-status",
           "status": { "status": "active", "tabId": "tab-sequence" }
+        },
+        "expected": { "disposition": "out-of-band", "cursor": 5 }
+      },
+      {
+        "id": "cross-host-request-out-of-band",
+        "message": {
+          "type": "cross-host-read-request",
+          "requestId": "22222222-2222-4222-8222-222222222222",
+          "grantId": "11111111-1111-4111-8111-111111111111",
+          "reference": "xhost-thread-read:v1.eyJzb3VyY2VIb3N0SWQiOiJzb3VyY2UtaG9zdCIsInNvdXJjZVRocmVhZElkIjoic291cmNlLXRocmVhZCIsImdyYW50SWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEifQ",
+          "targetThreadId": "target-thread",
+          "sourceHostId": "source-host",
+          "sourceThreadId": "source-thread",
+          "timeoutMs": 60000
+        },
+        "expected": { "disposition": "out-of-band", "cursor": 5 }
+      },
+      {
+        "id": "cross-host-cancel-out-of-band",
+        "message": {
+          "type": "cross-host-read-cancel",
+          "requestId": "22222222-2222-4222-8222-222222222222",
+          "grantId": "11111111-1111-4111-8111-111111111111"
         },
         "expected": { "disposition": "out-of-band", "cursor": 5 }
       },

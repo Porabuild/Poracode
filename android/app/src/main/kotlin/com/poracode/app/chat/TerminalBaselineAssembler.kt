@@ -84,6 +84,7 @@ class TerminalBaselineAssembler(private val maxUnits: Int = MAX_ASSEMBLY_UTF16_U
                 data = done.parts.joinToString(""),
                 columnChanges = if (changes.any { it.columns != null }) changes else emptyList(),
                 generationBoundaries = done.generationBoundaries,
+                repliesFromCursor = chunk.repliesFromCursor,
             ),
             throughCursor = chunk.toCursor,
             processState = chunk.processState,

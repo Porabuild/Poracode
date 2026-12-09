@@ -914,6 +914,59 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     });
   });
 
+  it("keeps crossagentProvider across progress-only and completion payload merges", () => {
+    apply("t1", {
+      type: "item.started",
+      threadId: "t1",
+      itemId: "sub:run-provider",
+      itemType: "tool_call",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Review CEO deck",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+      },
+    });
+
+    // Progress frames re-emit the payload without the provider marker; the
+    // shallow merge must retain the value item.started wrote.
+    apply("t1", {
+      type: "item.updated",
+      threadId: "t1",
+      itemId: "sub:run-provider",
+      payload: {
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        progress: { stepCount: 3 },
+      },
+    });
+    expect(
+      store.getState().runtimeItemsByIdByThread["t1"]?.["sub:run-provider"]?.payload,
+    ).toMatchObject({ crossagentProvider: "codex", progress: { stepCount: 3 } });
+
+    apply("t1", {
+      type: "item.completed",
+      threadId: "t1",
+      itemId: "sub:run-provider",
+      payload: {
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+      },
+    });
+    expect(store.getState().runtimeItemsByIdByThread["t1"]?.["sub:run-provider"]).toMatchObject({
+      state: "completed",
+      payload: {
+        status: "success",
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+      },
+    });
+  });
+
   it("keeps a Crossagent row live-marked through batch ingestion", () => {
     store.getState().applyRuntimeEventBatches([
       {

@@ -39,6 +39,7 @@ import {
   requireRemoteCommandId,
   type HttpRouteHandlerTable,
 } from "./httpRouteHandlers.shared";
+import type { RemoteServerContext } from "./context";
 import { commandOutcomeUncertainAfterEffect, runRemoteCommand } from "./remoteCommandIdempotency";
 import {
   IMAGE_TICKET_QUERY_PARAM,
@@ -52,6 +53,9 @@ import {
 } from "./imageRefProjection";
 import { mapPersistenceRefusal } from "./persistenceRefusals";
 import { writeLocalImageFile } from "./localImageFile";
+import { ATTACHMENT_UPLOAD_CHUNK_BYTES } from "@/shared/attachmentUpload";
+import { AttachmentUploadSessionError } from "@/host/attachments/attachmentUploadSessions";
+import { readBoundedNodeRequestBody } from "@/shared/http";
 import { readAttachmentBody, readJsonBody } from "./requestBody";
 import { runProjectCommand, runRemoteProcedure } from "./threadCommands";
 import {
@@ -78,6 +82,9 @@ type WorkspaceRouteId =
   | "local-image-ticket"
   | "runtime-image"
   | "attachment-upload"
+  | "attachment-upload-create"
+  | "attachment-upload-chunk"
+  | "attachment-upload-cancel"
   | "schedules-read"
   | "schedules-command"
   | "schedule-runs-read"
@@ -325,6 +332,51 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
     writeJson(res, 200, {
       path: await attachments.save({ threadId, fileName, data }),
     });
+  },
+
+  "attachment-upload-create": async ({ ctx, req, res }) => {
+    const uploads = requireChunkedUploads(ctx);
+    const body = (await readJsonBody(req)) as {
+      threadId: string;
+      name: string;
+      size: number;
+    };
+    try {
+      writeJson(res, 200, await uploads.create(body));
+    } catch (error) {
+      rethrowAttachmentUpload(error);
+    }
+  },
+
+  "attachment-upload-chunk": async ({ ctx, req, res, url, params }) => {
+    const uploads = requireChunkedUploads(ctx);
+    const uploadId = requirePathParam(params, "uploadId");
+    const offset = readChunkOffset(url);
+    const data = await readBoundedNodeRequestBody(
+      req,
+      ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      () => new RemoteHttpError("attachment_too_large", "The attachment is too large.", 413),
+    );
+    try {
+      const result = await uploads.append(uploadId, offset, data);
+      writeJson(res, 200, {
+        received: result.received,
+        ...(result.path !== undefined ? { path: result.path } : {}),
+      });
+    } catch (error) {
+      rethrowAttachmentUpload(error);
+    }
+  },
+
+  "attachment-upload-cancel": async ({ ctx, res, params }) => {
+    const uploads = requireChunkedUploads(ctx);
+    const uploadId = requirePathParam(params, "uploadId");
+    try {
+      await uploads.cancel(uploadId);
+    } catch (error) {
+      rethrowAttachmentUpload(error);
+    }
+    writeJson(res, 200, { ok: true });
   },
 
   "schedules-read": async ({ ctx, req, res }) => {
@@ -700,4 +752,35 @@ function inboxQuery(url: URL) {
     ...(cursor ? { cursor } : {}),
     ...(search ? { search } : {}),
   });
+}
+
+function requireChunkedUploads(ctx: RemoteServerContext) {
+  const uploads = ctx.options.attachments?.uploads;
+  if (!uploads) {
+    throw new RemoteHttpError(
+      "attachments_unavailable",
+      "Remote attachment uploads are unavailable.",
+      503,
+    );
+  }
+  return uploads;
+}
+
+function readChunkOffset(url: URL): number {
+  const raw = url.searchParams.get("offset");
+  if (raw === null || !/^(0|[1-9]\d*)$/.test(raw)) {
+    throw new RemoteHttpError("invalid_attachment", "An attachment chunk offset is required.", 400);
+  }
+  const offset = Number(raw);
+  if (!Number.isSafeInteger(offset)) {
+    throw new RemoteHttpError("invalid_attachment", "An attachment chunk offset is required.", 400);
+  }
+  return offset;
+}
+
+function rethrowAttachmentUpload(error: unknown): never {
+  if (error instanceof AttachmentUploadSessionError) {
+    throw new RemoteHttpError(error.code, error.message, error.status);
+  }
+  throw error;
 }

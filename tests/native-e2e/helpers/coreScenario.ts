@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import {
+  REMOTE_PROTOCOL_VERSION_HEADER,
+  REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+} from "../../../src/shared/remote/protocol.ts";
+import {
   allConfiguredProcedureFixtures,
   PROCEDURE_REQUEST_FIXTURES,
 } from "../harness/contractFixtures.ts";
@@ -137,6 +141,76 @@ export async function exerciseCoreProcedures(
   );
 }
 
+export async function exerciseCrossHostReadRelay(
+  harness: StartedMockHarness,
+  accessToken: string,
+): Promise<void> {
+  const socketNonce = "f23073ab-110d-4745-a574-219634e1b080";
+  const grantId = "5704a46b-a965-44fe-983e-e00a0d2288b0";
+  const requestId = "12120d76-5adc-44e1-84a8-07aef423bcb9";
+  const registration = {
+    socketNonce,
+    targetThreadId: FIXTURE_THREAD_ID,
+    sourceHostId: "source-host",
+    sourceThreadId: "source-thread",
+    grantId,
+    responder: "relay",
+    ttlMs: 60_000,
+  };
+  const relay = await openReadySocket(harness, accessToken, { crossHostReadRelay: socketNonce });
+  const registered = await fetch(
+    new URL("/api/threads/cross-host-read-relay", harness.httpBaseUrl),
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        ...JSON_HEADERS,
+        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+      },
+      body: JSON.stringify(registration),
+    },
+  );
+  assert.equal(registered.status, 200);
+  const { reference } = (await registered.json()) as { reference: string };
+  const relayConnection = [...harness.lab.connectionSet].find(
+    (item) => item.relayNonce === socketNonce,
+  );
+  assert.ok(relayConnection?.relayRegistration);
+  harness.lab.sendMessage(relayConnection.ws, {
+    type: "cross-host-read-request",
+    requestId,
+    targetThreadId: registration.targetThreadId,
+    reference,
+    sourceHostId: registration.sourceHostId,
+    sourceThreadId: registration.sourceThreadId,
+    grantId,
+    timeoutMs: 60_000,
+  });
+  assert.equal(((await relay.next()) as { type: string }).type, "cross-host-read-request");
+  relay.ws.send(
+    JSON.stringify({
+      type: "cross-host-read-result",
+      requestId,
+      targetThreadId: registration.targetThreadId,
+      reference,
+      grantId,
+      outcome: {
+        status: "ok",
+        page: { threadId: reference, messageCount: 0, items: [] },
+      },
+    }),
+  );
+  relay.ws.send(JSON.stringify(CLIENT_WS_FIXTURES.ping));
+  assert.equal(((await relay.next()) as { type: string }).type, "pong");
+  harness.lab.sendMessage(relayConnection.ws, {
+    type: "cross-host-read-cancel",
+    requestId,
+    grantId,
+  });
+  assert.equal(((await relay.next()) as { type: string }).type, "cross-host-read-cancel");
+  relay.ws.close();
+}
+
 export async function exerciseCoreWebSocket(
   harness: StartedMockHarness,
   accessToken: string,
@@ -144,6 +218,7 @@ export async function exerciseCoreWebSocket(
   const expectedSeq = harness.lab.ring.seq;
   const first = await openReadySocket(harness, accessToken);
   assert.deepEqual(first.ready, { type: "ready", seq: expectedSeq });
+  await exerciseCrossHostReadRelay(harness, accessToken);
   first.ws.send(JSON.stringify(CLIENT_WS_FIXTURES["agent-vision-watch"]));
   assert.equal(((await first.next()) as { type: string }).type, "agent-vision-frame");
   first.ws.send(JSON.stringify(CLIENT_WS_FIXTURES["agent-vision-unwatch"]));

@@ -1,3 +1,4 @@
+import type { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import type { Server } from "node:http";
 import type { Server as NetServer } from "node:net";
 import type { WebSocket, WebSocketServer } from "ws";
@@ -75,6 +76,7 @@ import type { BufferedSupervisorEvent, RemoteBroadcastEvent } from "./server/con
 import type { WebSocketHeartbeat } from "./server/wsConnections";
 import { DEFAULT_EVENT_BUFFER_MAX_BYTES } from "./server/eventSizeGuard";
 import type { TerminalCursorSyncRegistry } from "./server/terminalCursorSync";
+import type { TerminalLiveDeliveryTracker } from "./server/terminalLiveDelivery";
 
 // WS5 P1-9: under streaming load the old 500-entry cap was exhausted by small
 // content deltas long before the 8 MB byte budget, forcing reconnecting
@@ -283,6 +285,10 @@ export interface RemoteExperimentAuthority {
 
 export interface RemoteAccessServerOptions {
   readonly appVersion: string;
+  /** Desktop composition has wired cross-host thread read mediation. */
+  readonly crossHostThreadReads?: boolean;
+  /** Socket-scoped routing only; durable mention grants authorize each read. */
+  readonly crossHostReadRelay?: import("./server/crossHostThreadReadRelay").CrossHostThreadReadRelay;
   /** Adapter hosting this shared server core. Defaults to the Electron desktop. */
   readonly hostMode?: RemoteHostMode;
   /**
@@ -642,6 +648,7 @@ export interface RemoteAccessServerOptions {
   /** Persists an attachment uploaded by an authenticated remote composer. */
   readonly attachments?: {
     save(input: { threadId: string; fileName: string; data: Uint8Array }): Promise<string>;
+    uploads?: Pick<AttachmentUploadSessions, "create" | "append" | "cancel" | "dispose">;
   };
   readonly schedules?: {
     list(): ScheduledTask[];
@@ -740,6 +747,7 @@ export interface RemoteAccessServerHost {
   readonly clientLiveness: Map<WebSocket, boolean>;
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
+  readonly terminalLiveDelivery: TerminalLiveDeliveryTracker;
   readonly terminalBaselineStreams: TerminalBaselineStreamScheduler;
   readonly gitStateInterests: Map<WebSocket, readonly GitStateInterest[]>;
   readonly supervisorEventListeners: Set<(event: RemoteBroadcastEvent) => void>;

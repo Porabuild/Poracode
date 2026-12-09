@@ -42,7 +42,10 @@ import {
   resolveEnabledMcpServers,
   resolveLaunchPluginOverrides,
 } from "@/shared/contracts";
-import type { McpThreadIdentity } from "@/shared/browserMcpThread";
+import { decodeThreadIdentity, type McpThreadIdentity } from "@/shared/browserMcpThread";
+import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import { targetGuaranteesReadThreadTool } from "@/shared/providerHandoff";
+import { ThreadReadUnavailableRefusalError } from "@/shared/threadLaunchRefusal";
 import { msg } from "@/shared/messages";
 import type { AgentNativePlugin } from "@/supervisor/agents/base";
 import { agentSettingsEnvironment } from "../../agents/base/settingEnvironment";
@@ -135,6 +138,7 @@ import {
 import { describeSpawnFailure, sanitizeEnv, sanitizedProcessEnv } from "./spawnDiagnostics";
 import type { SessionRuntimeLifecycle } from "./sessionRuntimeLifecycle";
 import type { StructuredTurnQueue } from "./structuredTurnQueue";
+import { grantCrossHostPrompt, trackPromptAdmission } from "./crossHostPromptGrant";
 import {
   getIterm2StatusL2TerminalEnv,
   resolveTerminalColorEnv,
@@ -173,6 +177,7 @@ export interface SpawnThreadInput {
   pendingTerminalPreInputs?: string[][];
   pendingTerminalPrompt?: string;
   pendingTerminalSegments?: PromptSegment[];
+  pendingCrossHostTurn?: QueuedStructuredTurn;
   presentationMode?: ThreadPresentationMode;
   initialStatus?: ThreadStatus;
   initialAttention?: ThreadAttention;
@@ -180,6 +185,7 @@ export interface SpawnThreadInput {
   mcpLaunchSnapshot: McpLaunchSnapshot;
   mcpTitle?: string;
   threadMentionToolsAvailable?: boolean;
+  crossHostThreadReadsAvailable?: boolean;
   launchConfig?: ThreadConfig;
   crewBriefDelivered?: string;
   /** A replacement keeps the next prompt's crew edit reminder (`SessionRuntime.crewLeadEditedFiles`). */
@@ -358,9 +364,24 @@ export function composeResolvedMcpServers(
   ].filter((server): server is ResolvedMcpServer => server !== undefined);
 }
 
-function hasThreadMentionTools(servers: readonly ResolvedMcpServer[]): boolean {
-  const appControls = servers.find((server) => server.id === "app-controls");
-  return appControls !== undefined && !appControls.disabledTools?.includes("read_thread");
+function hasThreadMentionTools(
+  appControls: AppControlsMcpHttpConfig | undefined,
+  snapshot: McpLaunchSnapshot,
+  adapter: AgentAdapter,
+  presentation: ThreadPresentationMode,
+  foreign = false,
+): boolean {
+  if (
+    !appControls ||
+    snapshot.disabledBuiltInMcpTools?.["app-controls"]?.includes("read_thread") ||
+    !targetGuaranteesReadThreadTool(adapter.capabilities, presentation)
+  )
+    return false;
+  if (!foreign) return true;
+  const identity = decodeThreadIdentity(appControls.url);
+  return identity.pooled === true
+    ? adapter.poolsDirectoryMcp === true
+    : !!identity.threadId && !!identity.deviceProof;
 }
 
 /**
@@ -426,11 +447,20 @@ class PendingStartCancelledError extends Error {}
  */
 export class SpawnPipeline {
   private readonly pendingStartCancellations = new Map<string, () => void>();
+  private readonly pendingPromptAdmissions = new Map<
+    string,
+    { promise: Promise<boolean>; cancel(): void }
+  >();
 
   constructor(private readonly ctx: SpawnPipelineContext) {}
 
   cancelPendingStart(threadId: string): void {
     this.pendingStartCancellations.get(threadId)?.();
+    this.pendingPromptAdmissions.get(threadId)?.cancel();
+  }
+
+  cancelPendingPromptAdmission(threadId: string): void {
+    this.pendingPromptAdmissions.get(threadId)?.cancel();
   }
 
   private async awaitPendingStart<T>(threadId: string, open: () => Promise<T>): Promise<T> {
@@ -459,6 +489,8 @@ export class SpawnPipeline {
     },
   ): Promise<StartThreadResult> {
     const ctx = this.ctx;
+    let prepublishedAdmission: ReturnType<typeof trackPromptAdmission> | undefined;
+    let publishedSession: SessionRuntime | undefined;
     let pendingCrewBriefDelivered: string | undefined;
     let pendingInitialInstructions = payload.initialInstructions;
     payload = { ...payload, ...snapshotWorkspaceStart(payload), threadId: payload.threadId };
@@ -470,9 +502,71 @@ export class SpawnPipeline {
     );
     const current = ctx.sessions.get(payload.threadId);
     if (current) assertWorkspaceScopeUnchanged(current.workspaceScope, payload.workspaceScope);
+    // The replacement inherits the predecessor's owed crew text: the lead's
+    // edit reminder moves to the first prompt that admits it, and the delivered
+    // brief fingerprint keeps a duplicate brief out of that prompt. A provider
+    // switch has to introduce the crew again, so only its fingerprint is dropped.
+    const predecessorCrewLeadEditedFiles = current?.crewLeadEditedFiles;
+    const predecessorCrewBriefDelivered = payload.providerSwitch
+      ? undefined
+      : current?.crewBriefDelivered;
     const executionWorkspaceScope = payload.workspaceScope
       ? await resolveWorkspaceScope(payload.workspaceScope, payload.config)
       : undefined;
+    const { location: executionLocation, config: runtimeConfig } = executionWorkspaceScope
+      ? { location: executionWorkspaceScope.primaryLocation, config: payload.config }
+      : await resolveThreadExecution(payload.projectLocation, payload.config);
+    const adapter = adapterForLaunch(registeredAdapter, {
+      location: executionLocation,
+      config: runtimeConfig,
+      ...(payload.presentationMode ? { presentationMode: payload.presentationMode } : {}),
+      ...(payload.sessionRef ? { sessionRef: payload.sessionRef } : {}),
+    });
+    const isServerControlled = adapter.capabilities.liveInputMode === "server";
+    const requestedPresentation = payload.presentationMode ?? adapter.capabilities.presentationMode;
+    const usesTerminalPresentation = requestedPresentation === "terminal";
+    const useStructuredFlow = isServerControlled || !usesTerminalPresentation;
+    const hasMention = payload.segments?.some((segment) => segment.kind === "thread") === true;
+    const hasForeignMention =
+      payload.segments?.some(
+        (segment) => segment.kind === "thread" && parseCrossHostThreadReference(segment.threadId),
+      ) === true;
+    const earlySnapshot: McpLaunchSnapshot = {
+      mcpServers: [],
+      disabledBuiltInMcpServerIds: payload.disabledBuiltInMcpServerIds ?? [],
+      disabledBuiltInMcpTools: payload.disabledBuiltInMcpTools ?? {},
+    };
+    const earlyIdentity = adapter.poolsDirectoryMcp
+      ? { pooled: true }
+      : adapter.capabilities.mcpConfigSource === "agentSettings"
+        ? undefined
+        : { threadId: payload.threadId, title: payload.prompt.split("\n", 1)[0]?.trim() ?? "" };
+    // Resolve the exact built-in once, before closing a predecessor or publishing
+    // the prompt. The returned config is reused by this launch.
+    const earlyAppControls =
+      hasMention && payload.mentionHandoff !== true
+        ? {
+            value: await this.resolveAppControlsMcpForLaunch(
+              executionLocation,
+              earlySnapshot,
+              earlyIdentity,
+            ),
+          }
+        : undefined;
+    if (
+      earlyAppControls &&
+      !hasThreadMentionTools(
+        earlyAppControls.value,
+        earlySnapshot,
+        adapter,
+        requestedPresentation,
+        hasForeignMention,
+      )
+    ) {
+      const refusal = new ThreadReadUnavailableRefusalError();
+      if (current || payload.providerSwitch) throw new Error(refusal.message);
+      throw refusal;
+    }
     // A provider switch abandons whatever turn the old session still has open.
     // Complete it locally — the same close-out the Stop watchdog applies when a
     // provider never acknowledges — BEFORE teardown: teardown itself never
@@ -498,23 +592,6 @@ export class SpawnPipeline {
       return { threadId: payload.threadId };
     }
 
-    const { location: executionLocation, config: runtimeConfig } = executionWorkspaceScope
-      ? { location: executionWorkspaceScope.primaryLocation, config: payload.config }
-      : await resolveThreadExecution(payload.projectLocation, payload.config);
-
-    const adapter = adapterForLaunch(registeredAdapter, {
-      location: executionLocation,
-      config: runtimeConfig,
-      ...(payload.presentationMode ? { presentationMode: payload.presentationMode } : {}),
-      ...(payload.sessionRef ? { sessionRef: payload.sessionRef } : {}),
-    });
-    const isServerControlled = adapter.capabilities.liveInputMode === "server";
-    // Per-thread mode wins over the adapter default. Chat-mode threads route
-    // input/output through the structured session even for adapters whose
-    // `liveInputMode` is "terminal".
-    const requestedPresentation = payload.presentationMode ?? adapter.capabilities.presentationMode;
-    const usesTerminalPresentation = requestedPresentation === "terminal";
-    const useStructuredFlow = isServerControlled || !usesTerminalPresentation;
     // Project switches sit beneath the thread's own choices; both are re-read per launch.
     const launchPluginOverrides = resolveLaunchPluginOverrides(
       payload.projectPluginOverrides,
@@ -747,6 +824,8 @@ export class SpawnPipeline {
     );
     ctx.pendingLaunchConfigs?.set(payload.threadId, launchConfig);
     try {
+      let threadMentionToolsAvailable = false;
+      let crossHostThreadReadsAvailable = false;
       const resolvedMcpServers = await this.resolveMcpServersForLaunch({
         location: executionLocation,
         config: launchConfig,
@@ -755,8 +834,23 @@ export class SpawnPipeline {
         crossagentThreadId: payload.threadId,
         adapter,
         presentationMode: requestedPresentation,
+        ...(earlyAppControls ? { appControlsResolution: earlyAppControls } : {}),
+        onAppControlsResolved: (appControls) => {
+          threadMentionToolsAvailable = hasThreadMentionTools(
+            appControls,
+            mcpLaunchSnapshot,
+            adapter,
+            requestedPresentation,
+          );
+          crossHostThreadReadsAvailable = hasThreadMentionTools(
+            appControls,
+            mcpLaunchSnapshot,
+            adapter,
+            requestedPresentation,
+            true,
+          );
+        },
       });
-      const threadMentionToolsAvailable = hasThreadMentionTools(resolvedMcpServers);
       // A fork handoff reads its source thread through the mention in its own
       // prompt (see `buildForkMentionLaunchInput`), so its whole context rides on
       // `read_thread` resolving. When it does not, no mention is readable, so
@@ -766,7 +860,7 @@ export class SpawnPipeline {
       // themselves) still fail loudly below.
       const handoffMentionUnresolved =
         payload.mentionHandoff === true &&
-        !threadMentionToolsAvailable &&
+        !(hasForeignMention ? crossHostThreadReadsAvailable : threadMentionToolsAvailable) &&
         payload.segments?.some((segment) => segment.kind === "thread") === true;
       if (handoffMentionUnresolved) {
         effectiveSegments = effectiveSegments?.filter(
@@ -809,7 +903,7 @@ export class SpawnPipeline {
       };
       if (
         payload.segments?.some((segment) => segment.kind === "thread") &&
-        !threadMentionToolsAvailable &&
+        !(hasForeignMention ? crossHostThreadReadsAvailable : threadMentionToolsAvailable) &&
         payload.mentionHandoff !== true
       ) {
         throw new Error(
@@ -993,6 +1087,9 @@ export class SpawnPipeline {
           (openedStructuredThreadId ? createKnownSessionRef(openedStructuredThreadId) : undefined);
         const startInterrupted = ctx.pendingStartInterrupts.delete(payload.threadId);
         await resolveTerminalColorEnvAsync(payload.projectLocation);
+        if (await abortPendingStart()) {
+          return { threadId: payload.threadId };
+        }
         let session: SessionRuntime;
         try {
           session = this.spawnThread({
@@ -1022,7 +1119,12 @@ export class SpawnPipeline {
             mcpLaunchSnapshot,
             ...(mcpIdentity.title ? { mcpTitle: mcpIdentity.title } : {}),
             threadMentionToolsAvailable,
+            crossHostThreadReadsAvailable,
             launchConfig,
+            ...(predecessorCrewBriefDelivered !== undefined
+              ? { crewBriefDelivered: predecessorCrewBriefDelivered }
+              : {}),
+            ...(predecessorCrewLeadEditedFiles ? { crewLeadEditedFiles: true } : {}),
             crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
             crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
             nativePlugins,
@@ -1038,45 +1140,119 @@ export class SpawnPipeline {
         // share one id (the renderer's when it supplied one). An empty-prompt
         // resume stays load-only.
         if (!startInterrupted && initialPrompt.length > 0 && structuredSession.startTurn) {
+          const stopGeneration = session.stopGeneration ?? 0;
+          const grant = grantCrossHostPrompt(ctx.options, payload.threadId, {
+            prompt: initialPrompt,
+            config: launchConfig,
+            ...(payload.segments ? { displaySegments: payload.segments } : {}),
+            ...(optimisticUserMessageItemId
+              ? { userMessageItemId: optimisticUserMessageItemId }
+              : {}),
+            ...(payload.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
+          });
+          const staged = grant ? await grant : undefined;
+          if (
+            staged &&
+            (!ctx.isCurrentSession(session) || (session.stopGeneration ?? 0) !== stopGeneration)
+          ) {
+            await ctx.options.revokeCrossHostThreadReads!(payload.threadId, staged.grantId);
+            return { threadId: payload.threadId };
+          }
+          const textOptions = structuredTurnTextOptions(session, {
+            ...initialTurnText,
+            config: launchConfig,
+          });
+          const admission = trackPromptAdmission(
+            session,
+            ctx.options,
+            () =>
+              ctx.isCurrentSession(session) &&
+              (session.stopGeneration ?? 0) === stopGeneration &&
+              !session.ignoreExit,
+            staged?.grantId,
+          );
           const startOptions = {
             ...(optimisticUserMessageItemId
               ? { userMessageItemId: optimisticUserMessageItemId }
               : {}),
             ...(payload.questionAnswer ? { questionAnswer: payload.questionAnswer } : {}),
-            ...structuredTurnTextOptions(session, { ...initialTurnText, config: launchConfig }),
+            ...textOptions,
+            onPromptSubmitted: () => {
+              if (admission.accept()) textOptions.onPromptSubmitted?.();
+            },
+            ...(staged ? { onPromptRejected: () => admission.cancel() } : {}),
           };
-          void structuredSession
-            .startTurn(
+          let startTurn: Promise<void | StructuredTurnResult>;
+          try {
+            startTurn = structuredSession.startTurn(
               initialPrompt,
               launchConfig,
               effectiveSegments,
-              Object.keys(startOptions).length > 0 ? startOptions : undefined,
-            )
-            .then(
-              (result) => {
-                if (ctx.isCurrentSession(session)) {
-                  settleStructuredStartupWithoutTurn(session, result, ctx.outputPipeline);
-                  if (!session.ignoreExit && isCompletedWithoutTurn(result))
-                    ctx.onStructuredTurnCompletedWithoutTurn(session);
-                }
-              },
-              (error) => {
-                if (!session.ignoreExit && ctx.isCurrentSession(session))
-                  ctx.failStructuredSession(session, error);
-              },
+              startOptions,
             );
+          } catch (error) {
+            admission.cancel();
+            throw error;
+          }
+          void startTurn.then(
+            (result) => {
+              admission.completeWithoutCallback();
+              if (
+                ctx.isCurrentSession(session) &&
+                (session.stopGeneration ?? 0) === stopGeneration
+              ) {
+                settleStructuredStartupWithoutTurn(session, result, ctx.outputPipeline);
+                if (!session.ignoreExit && isCompletedWithoutTurn(result))
+                  ctx.onStructuredTurnCompletedWithoutTurn(session);
+              }
+            },
+            (error) => {
+              admission.cancel();
+              if (
+                !session.ignoreExit &&
+                ctx.isCurrentSession(session) &&
+                (session.stopGeneration ?? 0) === stopGeneration
+              )
+                ctx.failStructuredSession(session, error);
+            },
+          );
         }
         return { threadId: payload.threadId };
       }
 
       let initialInstructionsApplied = false;
-      if (
+      // The initial dispatch runs before `spawnThread` publishes the runtime, so
+      // its flag and admission state live here until the session exists, then
+      // follow the session. Admission is tracked explicitly: a rejection before
+      // or after publication must leave the reminder owed unless the provider
+      // admitted the prompt that carried it.
+      let pendingCrewLeadEditedFiles = predecessorCrewLeadEditedFiles === true;
+      let initialTurnAdmitted = false;
+      // Whether this launch dispatches its own first turn below instead of
+      // queuing it. That turn owns the predecessor's owed crew reminder; only
+      // a launch that does not dispatch it keeps the reminder on the spawned
+      // runtime for the prompt that follows. Capturing the bound method keeps
+      // the guard and the call narrowed to the same callable.
+      const startInitialTurn = structuredSession?.startTurn?.bind(structuredSession);
+      const dispatchesInitialTurn =
         !payload.sessionRef &&
         useStructuredFlow &&
         initialPrompt.length > 0 &&
         !shouldQueueInitialPrompt &&
-        structuredSession?.startTurn
-      ) {
+        startInitialTurn !== undefined;
+      if (dispatchesInitialTurn) {
+        const grant = grantCrossHostPrompt(ctx.options, payload.threadId, {
+          prompt: initialPrompt,
+          config: launchConfig,
+          ...(payload.segments ? { displaySegments: payload.segments } : {}),
+          ...(payload.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
+        });
+        const staged = grant ? await grant : undefined;
+        if (staged && ctx.pendingStartAborts.has(payload.threadId)) {
+          await ctx.options.revokeCrossHostThreadReads!(payload.threadId, staged.grantId);
+          await abortPendingStart();
+          return { threadId: payload.threadId };
+        }
         const initialTarget = {
           structuredSession,
           slashCommands: ctx.sessions.get(payload.threadId)?.slashCommands,
@@ -1097,6 +1273,25 @@ export class SpawnPipeline {
           },
           crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
           crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
+          ...(predecessorCrewBriefDelivered !== undefined
+            ? { crewBriefDelivered: predecessorCrewBriefDelivered }
+            : {}),
+          // Until the runtime is published, the local flag is the only copy;
+          // afterwards the session is authoritative so in-turn edits count.
+          get crewLeadEditedFiles(): boolean | undefined {
+            return (
+              ctx.sessions.get(payload.threadId)?.crewLeadEditedFiles ??
+              (pendingCrewLeadEditedFiles ? true : undefined)
+            );
+          },
+          set crewLeadEditedFiles(value: boolean | undefined) {
+            pendingCrewLeadEditedFiles = value === true;
+            const active = ctx.sessions.get(payload.threadId);
+            if (active) active.crewLeadEditedFiles = value;
+          },
+          get crewLeadEditGeneration(): number | undefined {
+            return ctx.sessions.get(payload.threadId)?.crewLeadEditGeneration;
+          },
           onCrewBriefDelivered: (fingerprint: string) => {
             pendingCrewBriefDelivered = fingerprint;
             const active = ctx.sessions.get(payload.threadId);
@@ -1107,22 +1302,56 @@ export class SpawnPipeline {
           ...initialTurnText,
           config: launchConfig,
         });
+        const admission = trackPromptAdmission(
+          { threadId: payload.threadId } as SessionRuntime,
+          ctx.options,
+          () =>
+            !ctx.pendingStartAborts.has(payload.threadId) &&
+            (!publishedSession ||
+              (ctx.isCurrentSession(publishedSession) &&
+                (publishedSession.stopGeneration ?? 0) === 0 &&
+                !publishedSession.ignoreExit)),
+          staged?.grantId,
+        );
+        prepublishedAdmission = admission;
+        this.pendingPromptAdmissions.set(payload.threadId, admission);
+        void admission.promise.then(() => {
+          if (this.pendingPromptAdmissions.get(payload.threadId) === admission)
+            this.pendingPromptAdmissions.delete(payload.threadId);
+        });
+        const startOptions = {
+          ...initialTextOptions,
+          onPromptSubmitted: () => {
+            if (!admission.accept()) return;
+            initialTurnAdmitted = true;
+            initialTextOptions.onPromptSubmitted?.();
+          },
+          ...(staged ? { onPromptRejected: () => admission.cancel() } : {}),
+        };
         if (payload.attemptOutcome) payload.attemptOutcome.launchTurnDispatched = true;
-        void structuredSession
-          .startTurn(
-            initialPrompt,
-            launchConfig,
-            effectiveSegments,
-            Object.keys(initialTextOptions).length > 0 ? initialTextOptions : undefined,
-          )
-          .catch((error) => {
+        void startInitialTurn(initialPrompt, launchConfig, effectiveSegments, startOptions).then(
+          () => admission.completeWithoutCallback(),
+          (error) => {
+            admission.cancel();
             console.error("[supervisor] initial turn failed:", error);
+            // A failed dispatch never admitted the reminder it carried: the
+            // spawned session still owes the predecessor's flag for its next
+            // prompt. This can happen before the runtime is published, so the
+            // local flag survives to the spawn below; a published session keeps
+            // it directly.
+            if (predecessorCrewLeadEditedFiles && !initialTurnAdmitted) {
+              pendingCrewLeadEditedFiles = true;
+            }
             const activeSession = ctx.sessions.get(payload.threadId);
             if (!activeSession) {
               return;
             }
+            if (predecessorCrewLeadEditedFiles && !initialTurnAdmitted) {
+              activeSession.crewLeadEditedFiles = true;
+            }
             ctx.failStructuredSession(activeSession, error);
-          });
+          },
+        );
       }
 
       if (shouldQueueInitialPrompt) {
@@ -1204,8 +1433,6 @@ export class SpawnPipeline {
         // start can retry the cleanup instead of leaking the reservation.
         await ctx.retirement.discardStructuredHandle(payload.resourceLease, structuredSession);
       }
-      const resolvedSessionRef = payload.sessionRef ?? command.sessionRef;
-      await resolveTerminalColorEnvAsync(payload.projectLocation);
       if (ctx.pendingStartAborts.delete(payload.threadId)) {
         ctx.pendingStartInterrupts.delete(payload.threadId);
         await unpublishedAttempt.abandon();
@@ -1214,8 +1441,37 @@ export class SpawnPipeline {
         return { threadId: payload.threadId };
       }
 
+      const resolvedSessionRef = payload.sessionRef ?? command.sessionRef;
+      await resolveTerminalColorEnvAsync(payload.projectLocation);
+      // This launch's own first turn records a fresher fingerprint than the
+      // predecessor's delivery; otherwise the predecessor's still holds.
+      const crewBriefDelivered = pendingCrewBriefDelivered ?? predecessorCrewBriefDelivered;
+      let spawnAttempted = false;
+      let grantId: string | undefined;
       try {
-        this.spawnThread({
+        if (
+          !deferToTerminal &&
+          !shouldQueueInitialPrompt &&
+          launchPrompt &&
+          payload.trustedUserPrompt
+        ) {
+          const grant = grantCrossHostPrompt(ctx.options, payload.threadId, {
+            prompt: initialPrompt,
+            config: launchConfig,
+            ...(payload.segments ? { displaySegments: payload.segments } : {}),
+            trustedUserPrompt: true,
+          });
+          if (grant) grantId = (await grant).grantId;
+        }
+        if (ctx.pendingStartAborts.delete(payload.threadId)) {
+          ctx.pendingStartInterrupts.delete(payload.threadId);
+          if (grantId) await ctx.options.revokeCrossHostThreadReads!(payload.threadId, grantId);
+          await command.cleanup?.();
+          await unpublishedAttempt.abandon();
+          return { threadId: payload.threadId };
+        }
+        spawnAttempted = true;
+        publishedSession = this.spawnThread({
           threadId: payload.threadId,
           adapter,
           agentKind: payload.agentKind,
@@ -1240,14 +1496,26 @@ export class SpawnPipeline {
           mcpLaunchSnapshot,
           ...(mcpIdentity.title ? { mcpTitle: mcpIdentity.title } : {}),
           threadMentionToolsAvailable,
+          crossHostThreadReadsAvailable,
           launchConfig,
           crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
           crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
-          ...(pendingCrewBriefDelivered !== undefined
-            ? { crewBriefDelivered: pendingCrewBriefDelivered }
+          ...(crewBriefDelivered !== undefined ? { crewBriefDelivered } : {}),
+          ...((dispatchesInitialTurn ? pendingCrewLeadEditedFiles : predecessorCrewLeadEditedFiles)
+            ? { crewLeadEditedFiles: true }
             : {}),
           nativePlugins,
           ...(shouldQueueInitialPrompt ? { pendingLaunchPrompt: initialPrompt } : {}),
+          ...((shouldQueueInitialPrompt || deferToTerminal) && payload.trustedUserPrompt
+            ? {
+                pendingCrossHostTurn: {
+                  prompt: initialPrompt,
+                  config: launchConfig,
+                  ...(payload.segments ? { displaySegments: payload.segments } : {}),
+                  trustedUserPrompt: true,
+                },
+              }
+            : {}),
           presentationMode: requestedPresentation,
           ...(deferToTerminal && !useStructuredFlow
             ? (() => {
@@ -1260,14 +1528,29 @@ export class SpawnPipeline {
               })()
             : {}),
         });
+        if (prepublishedAdmission) {
+          const admissions = (publishedSession.pendingPromptAdmissions ??= new Set());
+          admissions.add(prepublishedAdmission);
+          void prepublishedAdmission.promise.then(() => admissions.delete(prepublishedAdmission!));
+        }
+        if (grantId) ctx.options.activateCrossHostThreadReads!(payload.threadId, grantId);
       } catch (error) {
-        await unpublishedAttempt.abandon();
+        if (grantId)
+          await ctx.options.revokeCrossHostThreadReads!(payload.threadId, grantId).catch(
+            () => undefined,
+          );
+        try {
+          if (!spawnAttempted) await command.cleanup?.();
+        } finally {
+          await unpublishedAttempt.abandon();
+        }
         throw error;
       }
       unpublishedAttempt.detach();
 
       return { threadId: payload.threadId };
     } finally {
+      if (!publishedSession) prepublishedAdmission?.cancel();
       if (ctx.pendingLaunchConfigs?.get(payload.threadId) === launchConfig) {
         ctx.pendingLaunchConfigs.delete(payload.threadId);
       }
@@ -1280,6 +1563,9 @@ export class SpawnPipeline {
     options: Pick<StartTurnOptions, "onPromptSubmitted"> = {},
   ): Promise<void | StructuredTurnResult> {
     const ctx = this.ctx;
+    const predecessorStopGeneration = session.stopGeneration ?? 0;
+    const isCurrentRestart = () =>
+      ctx.isCurrentSession(session) && (session.stopGeneration ?? 0) === predecessorStopGeneration;
     const { prompt } = turn;
     const turnConfig = session.workspaceScope ? snapshotWorkspaceConfig(turn.config) : turn.config;
     if (!session.sessionRef) {
@@ -1301,7 +1587,7 @@ export class SpawnPipeline {
       : session.logicalProjectLocation
         ? await resolveThreadExecution(session.logicalProjectLocation, turnConfig)
         : { location: session.projectLocation, config: turnConfig };
-    if (!ctx.isCurrentSession(session)) return;
+    if (!isCurrentRestart()) return;
     const mcpLaunchSnapshot = session.mcpLaunchSnapshot;
 
     const adapter = adapterForLaunch(session.adapter, {
@@ -1320,6 +1606,7 @@ export class SpawnPipeline {
     if (ctx.retirement.hasAbandoned("agent-session", session.threadId)) {
       await ctx.retirement.retryAbandoned("agent-session", session.threadId);
     }
+    if (!isCurrentRestart()) return;
     // Admit before teardown. A same-logical-thread replacement hands the single
     // slot over; a capacity refusal here leaves the live session untouched.
     const resourceLease = acquireOrHandoff(this.ctx.admission, session.resourceLease, {
@@ -1350,7 +1637,7 @@ export class SpawnPipeline {
         retirement.error,
       );
     }
-    if (!ctx.isCurrentSession(session)) {
+    if (!isCurrentRestart()) {
       resourceLease.cancel();
       return;
     }
@@ -1362,7 +1649,7 @@ export class SpawnPipeline {
       await primeProjectShellEnv(executionLocation.path);
     }
     await this.ctx.options.prepareSkillsForLaunch?.(executionLocation, session.agentKind);
-    if (!ctx.isCurrentSession(session)) {
+    if (!isCurrentRestart()) {
       resourceLease.cancel();
       return;
     }
@@ -1389,6 +1676,8 @@ export class SpawnPipeline {
     );
     ctx.pendingLaunchConfigs?.set(session.threadId, launchConfig);
     try {
+      let threadMentionToolsAvailable = false;
+      let crossHostThreadReadsAvailable = false;
       const resolvedMcpServers = await this.resolveMcpServersForLaunch({
         location: executionLocation,
         config: launchConfig,
@@ -1397,7 +1686,26 @@ export class SpawnPipeline {
         crossagentThreadId: session.threadId,
         adapter,
         ...(session.presentationMode ? { presentationMode: session.presentationMode } : {}),
+        onAppControlsResolved: (appControls) => {
+          threadMentionToolsAvailable = hasThreadMentionTools(
+            appControls,
+            mcpLaunchSnapshot,
+            adapter,
+            session.presentationMode ?? adapter.capabilities.presentationMode,
+          );
+          crossHostThreadReadsAvailable = hasThreadMentionTools(
+            appControls,
+            mcpLaunchSnapshot,
+            adapter,
+            session.presentationMode ?? adapter.capabilities.presentationMode,
+            true,
+          );
+        },
       });
+      if (!isCurrentRestart()) {
+        resourceLease.cancel();
+        return;
+      }
       const structuredSession = await this.createStructuredSession(
         adapter,
         session.threadId,
@@ -1421,7 +1729,7 @@ export class SpawnPipeline {
         await unpublishedAttempt.abandon();
         throw new Error("Approved workspace factory must provide a structured GUI open.");
       }
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         return;
       }
@@ -1434,7 +1742,7 @@ export class SpawnPipeline {
           throw error;
         }
       }
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         return;
       }
@@ -1447,7 +1755,7 @@ export class SpawnPipeline {
           throw error;
         }
       }
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         return;
       }
@@ -1462,6 +1770,10 @@ export class SpawnPipeline {
         let replacement: SessionRuntime;
         const hasPrompt = prompt.trim().length > 0 && structuredSession.startTurn !== undefined;
         await resolveTerminalColorEnvAsync(session.projectLocation);
+        if (!isCurrentRestart()) {
+          await unpublishedAttempt.abandon();
+          return;
+        }
         try {
           replacement = this.spawnThread({
             threadId: session.threadId,
@@ -1485,13 +1797,17 @@ export class SpawnPipeline {
               ? { initialInstructions: session.pendingInitialInstructions }
               : {}),
             ...(session.crewLeadEditedFiles ? { crewLeadEditedFiles: true } : {}),
+            ...(session.crewBriefDelivered !== undefined
+              ? { crewBriefDelivered: session.crewBriefDelivered }
+              : {}),
             initialAttention: hasPrompt ? "working" : "none",
             suppressInitialStructuredIdle: hasPrompt,
             resourceLease,
             sessionRef: session.sessionRef,
             mcpLaunchSnapshot,
             ...(mcpTitle ? { mcpTitle } : {}),
-            threadMentionToolsAvailable: hasThreadMentionTools(resolvedMcpServers),
+            threadMentionToolsAvailable,
+            crossHostThreadReadsAvailable,
             launchConfig,
             crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
             crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
@@ -1507,6 +1823,25 @@ export class SpawnPipeline {
           ctx.pendingLaunchConfigs.delete(session.threadId);
         }
         if (prompt.trim().length > 0 && structuredSession.startTurn) {
+          const stopGeneration = replacement.stopGeneration ?? 0;
+          const isCurrentDelivery = () =>
+            ctx.isCurrentSession(replacement) &&
+            (replacement.stopGeneration ?? 0) === stopGeneration &&
+            !replacement.ignoreExit;
+          const admission = trackPromptAdmission(replacement, ctx.options, isCurrentDelivery);
+          let staged: Awaited<ReturnType<typeof grantCrossHostPrompt>>;
+          try {
+            const grant = grantCrossHostPrompt(ctx.options, session.threadId, turn);
+            staged = grant ? await grant : undefined;
+            if (staged) admission.attachGrant(staged.grantId);
+          } catch (error) {
+            admission.cancel();
+            throw error;
+          }
+          if (!isCurrentDelivery()) {
+            admission.cancel();
+            throw new Error("Thread was stopped before the prompt was delivered.");
+          }
           // A changed answering model records its divider ahead of the
           // prompt. Turn admission already noted it when the session was
           // live; noting again here is a no-op for the same model and covers
@@ -1539,39 +1874,57 @@ export class SpawnPipeline {
               },
             );
           const textOptions = structuredTurnTextOptions(replacement, turn);
-          const onPromptSubmitted =
-            textOptions.onPromptSubmitted || options.onPromptSubmitted
-              ? () => {
-                  textOptions.onPromptSubmitted?.();
-                  options.onPromptSubmitted?.();
-                }
-              : undefined;
+          const onPromptSubmitted = () => {
+            if (admission.accept()) {
+              textOptions.onPromptSubmitted?.();
+              options.onPromptSubmitted?.();
+            }
+          };
           const startOptions = {
             userMessageItemId: optimisticItemId,
             ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
             ...textOptions,
-            ...(onPromptSubmitted ? { onPromptSubmitted } : {}),
+            onPromptSubmitted,
+            ...(staged ? { onPromptRejected: () => admission.cancel() } : {}),
           };
           try {
-            const result = await structuredSession.startTurn(
+            const cancelled = new Promise<never>((_resolve, reject) => {
+              void admission.promise.then((accepted) => {
+                if (!accepted)
+                  reject(new Error("Thread was stopped before the prompt was delivered."));
+              });
+            });
+            const providerTurn = structuredSession.startTurn(
               prompt,
               launchConfig,
               turn.segments,
               startOptions,
             );
-            if (ctx.isCurrentSession(replacement)) {
+            const result = await Promise.race([providerTurn, cancelled]);
+            admission.completeWithoutCallback();
+            if (staged && !(await admission.promise))
+              throw new Error("Thread was stopped before the prompt was delivered.");
+            if (
+              ctx.isCurrentSession(replacement) &&
+              (replacement.stopGeneration ?? 0) === stopGeneration
+            ) {
               settleStructuredStartupWithoutTurn(replacement, result, ctx.outputPipeline);
               if (!replacement.ignoreExit && isCompletedWithoutTurn(result))
                 ctx.onStructuredTurnCompletedWithoutTurn(replacement);
             }
             return result;
           } catch (error) {
+            admission.cancel();
+            if ((replacement.stopGeneration ?? 0) !== stopGeneration) throw error;
             // `spawnThread` has already replaced the old runtime in `sessions`.
             // Settle a failed replacement here, where its identity is still
             // available; the outer restart wrapper only knows the old session.
             // A newer replacement may have won the race, so never mutate a
             // runtime that is no longer current.
-            if (replacement.ignoreExit) return;
+            if (replacement.ignoreExit) {
+              if (staged) throw error;
+              return;
+            }
             if (ctx.isCurrentSession(replacement)) {
               ctx.failStructuredSession(replacement, error);
             }
@@ -1589,7 +1942,7 @@ export class SpawnPipeline {
         executionLocation,
         resolvedMcpServers,
       );
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         return;
       }
@@ -1630,7 +1983,7 @@ export class SpawnPipeline {
       if (shouldPrimeNativeProjectShellEnv(executionLocation)) {
         await primeProjectShellEnv(executionLocation.path);
       }
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         await argv.cleanup?.();
         return;
@@ -1643,15 +1996,34 @@ export class SpawnPipeline {
         // See `startThreadInner`: a failed disposal is retained, not dropped.
         await ctx.retirement.discardStructuredHandle(resourceLease, structuredSession);
       }
-      if (!ctx.isCurrentSession(session)) {
+      if (!isCurrentRestart()) {
         await unpublishedAttempt.abandon();
         await command.cleanup?.();
         return;
       }
 
       await resolveTerminalColorEnvAsync(session.projectLocation);
+      if (!isCurrentRestart()) {
+        await command.cleanup?.();
+        await unpublishedAttempt.abandon();
+        return;
+      }
+      let spawnAttempted = false;
+      let grantId: string | undefined;
+      let terminalAdmission: SessionRuntime["pendingTerminalAdmission"];
       try {
-        this.spawnThread({
+        if (!deferToTerminal && launchPrompt && turn.trustedUserPrompt) {
+          const grant = grantCrossHostPrompt(ctx.options, session.threadId, turn);
+          if (grant) grantId = (await grant).grantId;
+        }
+        if (!isCurrentRestart()) {
+          if (grantId) await ctx.options.revokeCrossHostThreadReads!(session.threadId, grantId);
+          await command.cleanup?.();
+          await unpublishedAttempt.abandon();
+          return;
+        }
+        spawnAttempted = true;
+        const replacement = this.spawnThread({
           threadId: session.threadId,
           agentKind: session.agentKind,
           adapter,
@@ -1671,6 +2043,7 @@ export class SpawnPipeline {
             ? {
                 pendingTerminalPrompt: prompt,
                 ...(turn.segments ? { pendingTerminalSegments: turn.segments } : {}),
+                ...(turn.trustedUserPrompt ? { pendingCrossHostTurn: turn } : {}),
               }
             : {}),
           command,
@@ -1680,16 +2053,44 @@ export class SpawnPipeline {
           sessionRef: session.sessionRef,
           mcpLaunchSnapshot,
           ...(mcpTitle ? { mcpTitle } : {}),
-          threadMentionToolsAvailable: hasThreadMentionTools(resolvedMcpServers),
+          threadMentionToolsAvailable,
+          crossHostThreadReadsAvailable,
           launchConfig,
           crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
           crossagentsMcpAvailable: this.ctx.options.crossagentMcp !== undefined,
           ...(session.nativePlugins ? { nativePlugins: session.nativePlugins } : {}),
           ...(session.presentationMode ? { presentationMode: session.presentationMode } : {}),
         });
+        if (deferToTerminal && prompt) {
+          const stopGeneration = replacement.stopGeneration ?? 0;
+          terminalAdmission =
+            replacement.pendingTerminalAdmission ??
+            trackPromptAdmission(
+              replacement,
+              ctx.options,
+              () =>
+                ctx.isCurrentSession(replacement) &&
+                (replacement.stopGeneration ?? 0) === stopGeneration,
+            );
+          replacement.pendingTerminalAdmission = terminalAdmission;
+        }
+        if (grantId) ctx.options.activateCrossHostThreadReads!(session.threadId, grantId);
       } catch (error) {
-        await unpublishedAttempt.abandon();
+        if (grantId)
+          await ctx.options.revokeCrossHostThreadReads!(session.threadId, grantId).catch(
+            () => undefined,
+          );
+        try {
+          if (!spawnAttempted) await command.cleanup?.();
+        } finally {
+          await unpublishedAttempt.abandon();
+        }
         throw error;
+      }
+      if (terminalAdmission) {
+        if (!(await terminalAdmission.promise))
+          throw new Error("Thread was stopped before the prompt was delivered.");
+        options.onPromptSubmitted?.();
       }
     } finally {
       if (ctx.pendingLaunchConfigs?.get(session.threadId) === launchConfig) {
@@ -1888,6 +2289,9 @@ export class SpawnPipeline {
       ...(input.threadMentionToolsAvailable !== undefined
         ? { threadMentionToolsAvailable: input.threadMentionToolsAvailable }
         : {}),
+      ...(input.crossHostThreadReadsAvailable !== undefined
+        ? { crossHostThreadReadsAvailable: input.crossHostThreadReadsAvailable }
+        : {}),
       ...(input.nativePlugins ? { nativePlugins: input.nativePlugins } : {}),
       launchConfig:
         input.launchConfig ??
@@ -1914,6 +2318,7 @@ export class SpawnPipeline {
       pendingTerminalPreInputs: input.pendingTerminalPreInputs,
       pendingTerminalPrompt: input.pendingTerminalPrompt,
       pendingTerminalSegments: input.pendingTerminalSegments,
+      pendingCrossHostTurn: input.pendingCrossHostTurn,
       ...(input.presentationMode ? { presentationMode: input.presentationMode } : {}),
       ...(input.suppressInitialStructuredIdle ? { suppressInitialStructuredIdle: true } : {}),
       prevChunk: "",
@@ -1979,6 +2384,8 @@ export class SpawnPipeline {
     adapter,
     presentationMode,
     isCurrent,
+    appControlsResolution,
+    onAppControlsResolved,
   }: {
     location: ProjectLocation;
     config: ThreadConfig;
@@ -1989,6 +2396,8 @@ export class SpawnPipeline {
     presentationMode?: ThreadPresentationMode;
     /** A live resolver must not mutate a retired thread's MCP credentials. */
     isCurrent?: () => boolean;
+    appControlsResolution?: { value: AppControlsMcpHttpConfig | undefined };
+    onAppControlsResolved?: (config: AppControlsMcpHttpConfig | undefined) => void;
   }): Promise<ResolvedMcpServer[]> {
     const providerSessionCrossagents = usesProviderSessionCrossagentRouting(
       adapter,
@@ -2042,11 +2451,10 @@ export class SpawnPipeline {
       mcpLaunchSnapshot,
       effectiveIdentity,
     );
-    const appControlsMcp = await this.resolveAppControlsMcpForLaunch(
-      location,
-      mcpLaunchSnapshot,
-      effectiveIdentity,
-    );
+    const appControlsMcp = appControlsResolution
+      ? appControlsResolution.value
+      : await this.resolveAppControlsMcpForLaunch(location, mcpLaunchSnapshot, effectiveIdentity);
+    onAppControlsResolved?.(appControlsMcp);
     return composeResolvedMcpServers(
       mcpLaunchSnapshot,
       browserMcp,
@@ -2318,7 +2726,6 @@ export class SpawnPipeline {
         ...(sessionRef ? { sessionRef } : {}),
         ...(presentationMode ? { presentationMode } : {}),
         ...(launchMayReceiveContextSteers(
-          config,
           presentationMode ?? adapter.capabilities.presentationMode,
           hasCrossagentsMcp(mcpServers),
         )

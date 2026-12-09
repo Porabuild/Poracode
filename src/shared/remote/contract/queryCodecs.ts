@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CROSS_HOST_READ_RELAY_WS_PARAM } from "../../contracts/appCrossHostThreadRead";
 import { CATALOG_READS_CAPABILITY } from "../catalogReadContract";
 import {
   HISTORY_DEFER_FILE_CHANGE_BODIES,
@@ -158,6 +159,7 @@ export const ROUTE_QUERY_CODECS: Readonly<Record<string, readonly QueryParameter
     param("variant", "string", true),
   ],
   "attachment-upload": [param("threadId", "string", false), param("name", "string", false)],
+  "attachment-upload-chunk": [param("offset", "int", false)],
   "thread-transfer-upload": [
     param("offset", "int", false),
     param("total", "int", false),
@@ -221,6 +223,14 @@ export const ROUTE_QUERY_CODECS: Readonly<Record<string, readonly QueryParameter
     param("beforePosition", "int", true),
     param("limit", "int", false),
     param("targetTimelineEntryCount", "int", true),
+    param("maxBytes", "int", true),
+    param("maxDecodeBytes", "int", true),
+  ],
+  "thread-history-conversation": [
+    param("reads", "string", false),
+    param("notices", "string", true),
+    param("beforePosition", "int", true),
+    param("limit", "int", true),
     param("maxBytes", "int", true),
     param("maxDecodeBytes", "int", true),
   ],
@@ -288,6 +298,7 @@ export const WEBSOCKET_QUERY_CODECS: readonly QueryParameterCodec[] = [
   param("ticket", "string", false),
   param("lastSeenSeq", "int", true),
   param("threadItemInterests", "JSON-string", true),
+  param(CROSS_HOST_READ_RELAY_WS_PARAM, "string", true),
   // Desktop-internal loopback opt-in. Honored only for loopback-origin
   // upgrades; every other peer is admitted as an ordinary session.
   param(REMOTE_DESKTOP_INTERNAL_WS_PARAM, "0-or-1", true),
@@ -333,6 +344,10 @@ export const decodedRuntimeImageQuerySchema = z.object({
 export const decodedAttachmentUploadQuerySchema = z.object({
   threadId: z.string().min(1),
   name: z.string().min(1).max(255),
+});
+
+export const decodedAttachmentUploadChunkQuerySchema = z.object({
+  offset: z.number().int().nonnegative(),
 });
 
 export const decodedPrWatchReadQuerySchema = z.object({
@@ -382,6 +397,15 @@ export const decodedThreadHistoryItemsQuerySchema = z.object({
   /** Required on the legacy route; declared clients default it to 500. */
   limit: z.number().int().min(1).max(500).optional(),
   targetTimelineEntryCount: z.number().int().min(1).max(100).optional(),
+  maxBytes: decodedCatalogByteCapSchema.optional(),
+  maxDecodeBytes: decodedCatalogByteCapSchema.optional(),
+});
+
+export const decodedThreadConversationQuerySchema = z.object({
+  reads: decodedReadsCapabilitySchema,
+  notices: decodedNoticesDeclarationSchema.optional(),
+  beforePosition: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
   maxBytes: decodedCatalogByteCapSchema.optional(),
   maxDecodeBytes: decodedCatalogByteCapSchema.optional(),
 });

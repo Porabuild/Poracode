@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { assistantDisplayText } from "@/shared/assistantMessageText";
 import type {
   Project,
   PromptSegment,
@@ -12,16 +11,13 @@ import type {
 } from "@/shared/contracts";
 import {
   DEFAULT_TERMINAL_SIZE,
-  messageItemPayloadSchema,
   resolveMcpLaunchSnapshot,
   sendThreadInputPortableSchema,
   threadComposerConfigSchema,
 } from "@/shared/contracts";
-import {
-  formatDiffCommentPrompt,
-  hasSendablePromptContent,
-  threadMentionLabel,
-} from "@/shared/promptContent";
+import { hasSendablePromptContent } from "@/shared/promptContent";
+import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import { projectConversationItem } from "@/shared/threadConversation";
 import { isUnknownThreadSessionError } from "@/shared/threadRelaunch";
 import { buildWorktreeLocation, normalizeWorktreePathForComparison } from "@/shared/worktree";
 import { matchesWorkspaceTerminal } from "@/shared/workspaceTerminalScope";
@@ -226,7 +222,7 @@ export const threadTools: ToolDomain = {
     {
       name: "read_thread",
       description:
-        "Read the latest user/assistant messages from a thread's recorded transcript. limit is the number of messages (default 30), before pages backward with nextCursor, and tool/reasoning rows are excluded to keep context bounded. Message text defaults to 2000 characters; raise maxChars only when a truncated result needs more detail. Works even when the session is inactive.",
+        "Read the latest user/assistant messages from a thread's recorded transcript. limit is the maximum number of messages (default 30), before pages backward with nextCursor, and tool/reasoning rows are excluded to keep context bounded. nextCursor points to older conversation messages. Message text defaults to 2000 characters; raise maxChars only when a truncated result needs more detail. Works even when the session is inactive.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -382,7 +378,41 @@ export const threadTools: ToolDomain = {
     },
     read_thread: async (args, ctx) => {
       const { threadId, limit, before, maxChars } = readArgsSchema.parse(args);
-      requireThread(ctx, threadId);
+      const localThread = ctx.getThread(threadId);
+      if (!localThread && parseCrossHostThreadReference(threadId) && ctx.readCrossHostThread) {
+        const authorizeIdentity = () => {
+          const caller = ctx.identity?.threadId;
+          if (!caller || !ctx.getThread(caller) || !ctx.deviceWorkspace)
+            throw new Error("Cross-host thread reads are unavailable for this caller.");
+          ctx.deviceWorkspace.authorizeAgent(caller, ctx.identity.deviceProof);
+          return caller;
+        };
+        const authorize = () => {
+          const caller = authorizeIdentity();
+          if (!ctx.hasCrossHostThreadReadGrant?.(caller, threadId))
+            throw new Error("This thread has not been granted access to the referenced thread.");
+        };
+        const caller = authorizeIdentity();
+        if (!ctx.hasCrossHostThreadReadGrant?.(caller, threadId)) {
+          if (!(await ctx.waitForCrossHostThreadReadGrant?.(caller, threadId)))
+            throw new Error("This thread has not been granted access to the referenced thread.");
+          authorize();
+        }
+        const result = await ctx.readCrossHostThread(
+          {
+            version: 1,
+            threadId,
+            ...(limit !== undefined ? { limit } : {}),
+            ...(before !== undefined ? { before } : {}),
+            ...(maxChars !== undefined ? { maxChars } : {}),
+          },
+          caller,
+          ctx.requestSignal,
+        );
+        authorize();
+        return result;
+      }
+      if (!localThread) requireThread(ctx, threadId);
       // Fenced ordered-transcript read: content is exactly the committed prefix
       // at the pinned cursor, or a typed persistence refusal (never a short
       // transcript served as current).
@@ -402,13 +432,9 @@ export const threadTools: ToolDomain = {
         threadId,
         messageCount: page.items.length,
         ...(page.nextCursor != null ? { nextCursor: page.nextCursor } : {}),
-        items: page.items.map((item) => ({
-          itemId: item.id,
-          role: item.type === "user_message" ? "user" : "assistant",
-          type: item.type,
-          state: item.state,
-          ...(itemText(item) ? truncatedText(itemText(item), maxChars ?? ITEM_TEXT_MAX_CHARS) : {}),
-        })),
+        items: page.items.map((item) =>
+          projectConversationItem(item, maxChars ?? ITEM_TEXT_MAX_CHARS),
+        ),
       };
     },
     interrupt_thread: async (args, ctx) => {
@@ -635,52 +661,8 @@ function waitSnapshot(
   return { statuses, settled };
 }
 
-/** Best-effort plain-text projection of a persisted runtime item's streams. */
-function itemText(item: {
-  type: string;
-  state: "started" | "updated" | "completed";
-  payload?: unknown;
-  streams: Record<string, string>;
-}): string {
-  // Assistant messages go through the shared display-truth helper so text a
-  // display hook rewrote or suppressed reads the same here as on screen.
-  const assistantText = item.type === "assistant_message" ? assistantDisplayText(item) : undefined;
-  const streamed = Object.values(item.streams).join("").trim();
-  if (streamed && assistantText === undefined) return streamed;
-  const payload = messageItemPayloadSchema.safeParse(item.payload);
-  if (!payload.success) return assistantText?.trim() ?? "";
-  const payloadText = payload.data.content
-    .map((block) => {
-      switch (block.kind) {
-        case "text":
-          return assistantText === undefined ? block.text : "";
-        case "skill":
-          return block.pluginName ? `@${block.pluginName}` : block.invocation;
-        case "mcp":
-          return `@${block.name}`;
-        case "thread":
-          return `@${threadMentionLabel(block)}`;
-        case "diff_comment":
-          return formatDiffCommentPrompt(block);
-        case "file":
-          return `@${block.path}`;
-        case "image":
-          // A filename alone cannot locate an attachment stored outside the
-          // project when another provider reads this conversation.
-          return `[image: ${block.path ?? block.name ?? "attachment"}]`;
-      }
-    })
-    .join("")
-    .trim();
-  return [assistantText?.trim(), payloadText].filter(Boolean).join("\n");
-}
-
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
-function truncatedText(text: string, max: number): { text: string; truncated?: true } {
-  return text.length > max ? { text: truncate(text, max), truncated: true } : { text };
 }
 
 function threadIdJsonSchema(): Record<string, unknown> {

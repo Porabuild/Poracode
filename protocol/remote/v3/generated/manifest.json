@@ -543,6 +543,36 @@
     },
     {
       "auth": "bearer",
+      "id": "attachment-upload-create",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "attachment-upload-chunk",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/chunk",
+      "queryParameters": [
+        "offset"
+      ],
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "attachment-upload-cancel",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/cancel",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
       "id": "profile-devices",
       "method": "GET",
       "path": "/api/profile/devices",
@@ -922,6 +952,15 @@
     },
     {
       "auth": "bearer",
+      "id": "cross-host-read-relay-register",
+      "method": "POST",
+      "path": "/api/threads/cross-host-read-relay",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
       "id": "thread-item-presentations",
       "method": "POST",
       "path": "/api/threads/{threadId}/item-presentations",
@@ -971,6 +1010,23 @@
         "deferBodies",
         "targetTimelineEntryCount",
         "omitScrollback",
+        "maxBytes",
+        "maxDecodeBytes"
+      ],
+      "scopes": [
+        "session:read"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "thread-history-conversation",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/conversation",
+      "queryParameters": [
+        "reads",
+        "notices",
+        "beforePosition",
+        "limit",
         "maxBytes",
         "maxDecodeBytes"
       ],
@@ -2469,6 +2525,7 @@
       "browser-input",
       "browser-unwatch",
       "browser-watch",
+      "cross-host-read-result",
       "git-state-interests",
       "ping",
       "terminal-unwatch",
@@ -2477,6 +2534,8 @@
       "thread-item-interests"
     ],
     "outOfBandMessages": [
+      "cross-host-read-request",
+      "cross-host-read-cancel",
       "agent-vision-frame",
       "browser-state",
       "browser-frame",
@@ -2529,6 +2588,8 @@
       "browser-frame",
       "browser-mirror-status",
       "browser-state",
+      "cross-host-read-cancel",
+      "cross-host-read-request",
       "desktop-event",
       "event",
       "pong",
@@ -2548,6 +2609,7 @@
       "ticket",
       "lastSeenSeq",
       "threadItemInterests",
+      "crossHostReadRelay",
       "desktopInternal",
       "lastDesktopSeq",
       "eventEpoch",

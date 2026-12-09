@@ -86,6 +86,15 @@ export const REMOTE_BOUNDED_READ_DECODE_BUDGET_LABEL = "utf16-code-units-x2" as 
 
 export const REMOTE_BOUNDED_READ_PROTOCOL_ERROR_CODE = "bounded_read_protocol_error";
 export const REMOTE_INVALID_READS_REQUEST_CODE = "invalid_reads_request";
+export const REMOTE_THREAD_CONVERSATION_READS_UNSUPPORTED_CODE =
+  "thread_conversation_reads_unsupported";
+
+export function isThreadConversationReadsUnsupported(error: unknown): boolean {
+  return (
+    error instanceof RemoteClientError &&
+    error.code === REMOTE_THREAD_CONVERSATION_READS_UNSUPPORTED_CODE
+  );
+}
 
 export const REMOTE_BOUNDED_THREAD_DEFAULT_LIMIT = CATALOG_THREAD_PAGE_DEFAULT_LIMIT;
 export const REMOTE_BOUNDED_PROJECT_DEFAULT_LIMIT = CATALOG_PROJECT_PAGE_DEFAULT_LIMIT;
@@ -223,6 +232,19 @@ export interface RemoteBoundedThreadHistoryOptions extends RemoteBoundedReadByte
   readonly signal?: AbortSignal;
 }
 
+type BoundedPositionCursor =
+  | {
+      readonly beforePosition: number;
+      readonly after: RemoteBoundedReadsProof;
+      readonly requireBounded?: never;
+    }
+  | { readonly beforePosition: number; readonly requireBounded: true; readonly after?: never }
+  | {
+      readonly beforePosition?: undefined;
+      readonly after?: RemoteBoundedReadsProof;
+      readonly requireBounded?: never;
+    };
+
 export type RemoteBoundedHistoryItemsInput = RemoteBoundedReadByteBudget & {
   readonly compactDetails?: boolean;
   readonly threadId: string;
@@ -231,10 +253,14 @@ export type RemoteBoundedHistoryItemsInput = RemoteBoundedReadByteBudget & {
   /** B1: declare `notices=v1` (only with a real notice UI installed). */
   readonly noticesCapable?: boolean;
   readonly signal?: AbortSignal;
-} & (
-    | { readonly beforePosition: number; readonly after: RemoteBoundedReadsProof }
-    | { readonly beforePosition?: undefined; readonly after?: RemoteBoundedReadsProof }
-  );
+} & BoundedPositionCursor;
+
+export type RemoteBoundedConversationItemsInput = RemoteBoundedReadByteBudget & {
+  readonly threadId: string;
+  readonly limit?: number;
+  readonly noticesCapable?: boolean;
+  readonly signal?: AbortSignal;
+} & BoundedPositionCursor;
 
 export interface RemoteBoundedTurnsInput extends RemoteBoundedReadByteBudget {
   readonly threadId: string;

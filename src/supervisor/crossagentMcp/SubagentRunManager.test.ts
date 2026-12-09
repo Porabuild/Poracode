@@ -117,6 +117,7 @@ describe("SubagentRunManager", () => {
             status: "running",
             isCrossagent: true,
             crossagentStatus: "running",
+            crossagentProvider: "codex",
           },
         },
       },
@@ -1536,6 +1537,59 @@ describe("SubagentRunManager", () => {
       status: "running",
       output: "retry",
       total_output_chars: 18,
+    });
+  });
+
+  it("tracks the attempt provider across a cross-provider fallback", async () => {
+    const h = makeHarness({ extraProviders: [{ kind: "claude", label: "Claude" }] });
+    const { runId } = h.manager.spawn(PARENT, {
+      agent: "codex",
+      prompt: "go",
+      retryMode: "any-failure",
+      fallbacks: [{ agent: "claude" }],
+    });
+    await flush();
+    const tileEvents = () =>
+      h.appended
+        .map((entry) => entry.event)
+        .filter(
+          (
+            event,
+          ): event is Extract<
+            RuntimeEvent,
+            { type: "item.started" } | { type: "item.updated" } | { type: "item.completed" }
+          > =>
+            (event.type === "item.started" ||
+              event.type === "item.updated" ||
+              event.type === "item.completed") &&
+            event.itemId === `sub:${runId}`,
+        );
+    expect(tileEvents().find((event) => event.type === "item.started")?.payload).toMatchObject({
+      isCrossagent: true,
+      crossagentProvider: "codex",
+    });
+
+    h.handles[0]!.completeTurn("failed");
+    await h.waitForTurn(1, 1);
+    expect(
+      tileEvents()
+        .filter((event) => event.type === "item.updated")
+        .at(-1)?.payload,
+    ).toMatchObject({
+      name: "Claude · GPT-5.5",
+      status: "running",
+      isCrossagent: true,
+      crossagentProvider: "claude",
+    });
+
+    h.handles[1]!.completeTurn("completed");
+    const result = await h.manager.waitFor(runId, 1000);
+    expect(result.status).toBe("completed");
+    expect(tileEvents().find((event) => event.type === "item.completed")?.payload).toMatchObject({
+      status: "success",
+      isCrossagent: true,
+      crossagentStatus: "completed",
+      crossagentProvider: "claude",
     });
   });
 

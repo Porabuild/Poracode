@@ -101,7 +101,11 @@ public struct TerminalCursorFrame: Sendable, Equatable {
   /// Optional width markers; only nonempty spans carry width.
   public let columnChanges: [TerminalCursorColumnChange]
   public let generationBoundaries: [TerminalCursorGenerationBoundary]
-  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = [], generationBoundaries: [TerminalCursorGenerationBoundary] = []) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges; self.generationBoundaries = generationBoundaries }
+  /// Optional absolute cursor from which baseline bytes are live (terminal
+  /// query replies enabled); nil means the whole baseline is historical.
+  /// Clamp to [fromCursor, toCursor].
+  public let repliesFromCursor: Int64?
+  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = [], generationBoundaries: [TerminalCursorGenerationBoundary] = [], repliesFromCursor: Int64? = nil) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges; self.generationBoundaries = generationBoundaries; self.repliesFromCursor = repliesFromCursor }
 }
 
 public struct TerminalCursorPosition: Sendable, Equatable {

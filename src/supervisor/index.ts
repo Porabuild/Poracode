@@ -171,6 +171,7 @@ ipcSender.sendMessage({
 });
 
 const handlers = createSupervisorIpcHandlers(runtime);
+const trustedPromptHandlers = createSupervisorIpcHandlers(runtime, true);
 const workspaceRequest = createWorkspaceRuntimeRequestHandler(runtime.threadSessionManager);
 
 let isShuttingDown = false;
@@ -209,19 +210,33 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
 }
 
 async function handleRequest(
-  request:
+  request: (
     | SupervisorRequest
     | ThreadWorkspaceRuntimeRequest
     | ExecdAuthorityIpcRequest
-    | WslExecutionAuthorityIpcRequest,
+    | WslExecutionAuthorityIpcRequest
+    | {
+        id: string;
+        type: "cross-host-grants-confirm-v1";
+        payload: { requestId: string; ok: boolean };
+      }
+  ) & { trustedUserPrompt?: true },
 ): Promise<unknown> {
   await runtime.whenReady();
   if (request.type === EXECD_AUTHORITY_REQUEST) return runtime.executionAuthority(request.payload);
   if (request.type === WSL_EXECUTION_AUTHORITY_REQUEST)
     return runtime.wslExecutionAuthority(request.payload);
+  if (request.type === "cross-host-grants-confirm-v1") {
+    if (typeof request.payload?.requestId !== "string" || typeof request.payload?.ok !== "boolean")
+      throw new Error("Invalid cross-host grant confirmation.");
+    runtime.confirmCrossHostThreadGrants(request.payload);
+    return;
+  }
   if (isThreadWorkspaceRuntimeRequest(request))
-    return workspaceRequest(request.payload, request.type);
-  const handler: (payload: never) => unknown = handlers[request.type];
+    return workspaceRequest(request.payload, request.type, request.trustedUserPrompt === true);
+  const handler: (payload: never) => unknown = (
+    request.trustedUserPrompt === true ? trustedPromptHandlers : handlers
+  )[request.type];
   return handler(request.payload as never);
 }
 
@@ -285,11 +300,17 @@ process.on("message", (message: SupervisorRequest | unknown) => {
   ) {
     return;
   }
-  const request = message as
+  const request = message as (
     | SupervisorRequest
     | ThreadWorkspaceRuntimeRequest
     | ExecdAuthorityIpcRequest
-    | WslExecutionAuthorityIpcRequest;
+    | WslExecutionAuthorityIpcRequest
+    | {
+        id: string;
+        type: "cross-host-grants-confirm-v1";
+        payload: { requestId: string; ok: boolean };
+      }
+  ) & { trustedUserPrompt?: true };
   void handleRequest(request)
     .then((data): SupervisorReply => ({
       replyTo: request.id,

@@ -1,7 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "./appStore";
 import { useThreadRuntimeItem } from "./useThreadRuntimeItem";
+import { useThreadHistoryIndexStore } from "./threadHistoryIndexStore";
+import { forgetRuntimeHistoryBoundary, runtimeHistoryBoundary } from "./runtimeHistoryBoundary";
+import type { RuntimeChatItem } from "./slices/runtimeEventSlice";
 
 vi.mock("./dbStorage", () => ({
   createDbStorage: () => ({ getItem: () => null, setItem() {}, removeItem() {} }),
@@ -10,6 +13,12 @@ vi.mock("./dbStorage", () => ({
 describe("useThreadRuntimeItem", () => {
   beforeEach(() => {
     useAppStore.setState({ runtimeItemsByIdByThread: {}, runtimeItemIdsByThread: {} });
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+  });
+
+  afterEach(() => {
+    forgetRuntimeHistoryBoundary("indexed-thread");
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
   });
 
   it("keeps live item data correct across navigation, background updates and recovery", () => {
@@ -60,5 +69,39 @@ describe("useThreadRuntimeItem", () => {
     expect(result.current).toBeUndefined();
     act(() => start("b"));
     expect(result.current?.state).toBe("started");
+  });
+
+  it("resolves items that only exist in the loaded history index", () => {
+    const threadId = "indexed-thread";
+    const indexedItem: RuntimeChatItem = {
+      id: "old-item",
+      type: "assistant_message",
+      state: "completed",
+      payload: { role: "assistant", content: [{ kind: "text", text: "Old reply" }] },
+      streams: {},
+    };
+    const boundary = runtimeHistoryBoundary(threadId);
+    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, {
+      status: "complete",
+      items: [indexedItem],
+      boundary,
+      generation: boundary.generation,
+    });
+
+    const { result } = renderHook(() => useThreadRuntimeItem(threadId, "old-item"));
+    expect(result.current).toBe(indexedItem);
+
+    // Once the item hydrates into the runtime window, the window copy wins.
+    const hydrated: RuntimeChatItem = {
+      ...indexedItem,
+      streams: { assistant_text: "hydrated" },
+    };
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [threadId]: ["old-item"] },
+        runtimeItemsByIdByThread: { [threadId]: { "old-item": hydrated } },
+      });
+    });
+    expect(result.current).toBe(hydrated);
   });
 });

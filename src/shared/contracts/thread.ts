@@ -152,6 +152,7 @@ export interface ThreadRuntimeSnapshot {
   launchConfig?: z.infer<typeof threadConfigSchema>;
   /** Whether this live session launched with Poracode's read_thread tool available. */
   threadMentionToolsAvailable?: boolean;
+  crossHostThreadReadsAvailable?: boolean;
   sessionRef?: z.infer<typeof sessionRefSchema>;
   canResumeWithConfig: boolean;
   errorMessage?: string;

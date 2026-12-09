@@ -2,6 +2,10 @@ import { REMOTE_RUNTIME_PROCEDURE_PATH } from "../../protocol/threadRuntimeSelec
 import { defineRoute, remoteOkResponseSchema } from "../helpers";
 import { auditEvent, noAudit } from "../../auditKinds";
 import {
+  attachmentUploadChunkQuerySchema,
+  attachmentUploadChunkResultSchema,
+  attachmentUploadCreateBodySchema,
+  attachmentUploadCreateResultSchema,
   attachmentUploadQuerySchema,
   attachmentUploadResultSchema,
   browserStateResultSchema,
@@ -198,6 +202,52 @@ export const workspaceRoutes: readonly RemoteHttpRouteContract[] = [
       wireKind: "json",
       status: 200,
       jsonSchema: attachmentUploadResultSchema,
+    },
+  }),
+  defineRoute({
+    id: "attachment-upload-create",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: "/api/files/attachment-uploads",
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("file_write"),
+    request: { bodyKind: "json", jsonSchema: attachmentUploadCreateBodySchema },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: attachmentUploadCreateResultSchema,
+    },
+  }),
+  defineRoute({
+    id: "attachment-upload-chunk",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: "/api/files/attachment-uploads/{uploadId}/chunk",
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("file_write"),
+    queryParameters: ["offset"],
+    request: { bodyKind: "raw-upload", querySchema: attachmentUploadChunkQuerySchema },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: attachmentUploadChunkResultSchema,
+    },
+  }),
+  defineRoute({
+    id: "attachment-upload-cancel",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: "/api/files/attachment-uploads/{uploadId}/cancel",
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("file_write"),
+    request: { bodyKind: "empty" },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: remoteOkResponseSchema,
     },
   }),
   defineRoute({

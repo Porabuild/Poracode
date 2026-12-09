@@ -13,8 +13,17 @@ import type { QueuedStructuredTurn, SessionRuntime } from "../sessionTypes";
 import { structuredTurnTextOptions } from "../turnClientContext";
 import type { ThreadOutputPipeline } from "../threadOutputPipeline";
 import { settleStructuredStartupWithoutTurn } from "./helpers";
+import { grantCrossHostPrompt, trackPromptAdmission } from "./crossHostPromptGrant";
+import type { ThreadSessionManagerOptions } from "./managerOptions";
 
 export interface StructuredTurnQueueContext {
+  grantCrossHostThreadReads?: NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>;
+  activateCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["activateCrossHostThreadReads"]
+  >;
+  revokeCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["revokeCrossHostThreadReads"]
+  >;
   emit(event: SupervisorEvent): void;
   /** Append same-turn feedback behind buffered events and flush within credit. */
   emitTurnContinuation(threadId: string, events: RuntimeEvent[]): void;
@@ -49,12 +58,61 @@ export class StructuredTurnQueue {
 
   constructor(private readonly ctx: StructuredTurnQueueContext) {}
 
+  cancelPendingStarts(session: SessionRuntime): void {
+    session.stopGeneration = (session.stopGeneration ?? 0) + 1;
+    for (const admission of session.pendingPromptAdmissions ?? []) admission.cancel();
+    session.pendingLaunchPrompt = undefined;
+    session.pendingTerminalPrompt = undefined;
+    session.pendingTerminalAdmission = undefined;
+    session.pendingTerminalSegments = undefined;
+    session.pendingCrossHostTurn = undefined;
+  }
+
   start(
     session: SessionRuntime,
     turn: QueuedStructuredTurn,
+    grantId?: string,
+    stagingAdmission?: ReturnType<typeof trackPromptAdmission>,
   ): Promise<void | StructuredTurnResult> | undefined {
     if (!session.structuredSession?.startTurn) {
+      stagingAdmission?.cancel();
       return undefined;
+    }
+    const grant = grantId ? undefined : grantCrossHostPrompt(this.ctx, session.threadId, turn);
+    if (grant) {
+      const generation = session.stopGeneration ?? 0;
+      const isCurrent = () =>
+        (session.stopGeneration ?? 0) === generation &&
+        this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+        !session.ignoreExit;
+      // Reserve admission before the durable grant write can yield.
+      const admission = trackPromptAdmission(session, this.ctx, isCurrent);
+      const pending = grant.then(
+        async ({ turn: granted, grantId: stagedGrantId }) => {
+          admission.attachGrant(stagedGrantId);
+          if (!isCurrent()) {
+            admission.cancel();
+            throw new Error("Thread was stopped before the prompt was delivered.");
+          }
+          try {
+            return this.start(session, granted, stagedGrantId, admission);
+          } catch (error) {
+            admission.cancel();
+            if (isCurrent()) this.ctx.failStructuredSession(session, error);
+            throw error;
+          }
+        },
+        (error: unknown) => {
+          admission.cancel();
+          if (isCurrent()) this.ctx.failStructuredSession(session, error);
+          throw error;
+        },
+      );
+      this.pendingStarts.set(session, pending);
+      void pending.catch(() => {
+        if (this.pendingStarts.get(session) === pending) this.pendingStarts.delete(session);
+      });
+      return pending;
     }
     this.ctx.beginFailureEpisode(session);
     let optimisticItemId: string | undefined;
@@ -81,30 +139,59 @@ export class StructuredTurnQueue {
         },
       );
     }
+    const textOptions = structuredTurnTextOptions(session, turn);
+    const generation = session.stopGeneration ?? 0;
+    const admission =
+      stagingAdmission ??
+      trackPromptAdmission(
+        session,
+        this.ctx,
+        () =>
+          this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+          (session.stopGeneration ?? 0) === generation &&
+          !session.ignoreExit,
+        grantId,
+      );
     const startOptions = {
       ...(optimisticItemId ? { userMessageItemId: optimisticItemId } : {}),
       ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
-      ...structuredTurnTextOptions(session, turn),
+      ...textOptions,
+      onPromptSubmitted: () => {
+        if (admission.accept()) textOptions.onPromptSubmitted?.();
+      },
+      ...(grantId ? { onPromptRejected: () => admission.cancel() } : {}),
     };
-    const startTurn = session.structuredSession.startTurn(
-      turn.prompt,
-      turn.config,
-      turn.segments,
-      Object.keys(startOptions).length > 0 ? startOptions : undefined,
-    );
+    let startTurn: Promise<void | StructuredTurnResult>;
+    try {
+      startTurn = session.structuredSession.startTurn(
+        turn.prompt,
+        turn.config,
+        turn.segments,
+        startOptions,
+      );
+    } catch (error) {
+      admission.cancel();
+      throw error;
+    }
     this.pendingStarts.set(session, startTurn);
     void startTurn.then(
       (result) => {
+        admission.completeWithoutCallback();
         if (this.pendingStarts.get(session) !== startTurn) return;
         this.pendingStarts.delete(session);
-        if (this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId) {
+        if (
+          this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+          (session.stopGeneration ?? 0) === generation
+        ) {
           settleStructuredStartupWithoutTurn(session, result, this.ctx.outputPipeline);
         }
       },
       (error) => {
+        admission.cancel();
         if (this.pendingStarts.get(session) === startTurn) this.pendingStarts.delete(session);
         if (
           session.ignoreExit ||
+          (session.stopGeneration ?? 0) !== generation ||
           this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId
         ) {
           return;
@@ -126,15 +213,53 @@ export class StructuredTurnQueue {
     this.ctx.beginFailureEpisode(session);
     const prompt = session.pendingLaunchPrompt;
     session.pendingLaunchPrompt = undefined;
+    const pendingTurn = session.pendingCrossHostTurn;
+    session.pendingCrossHostTurn = undefined;
     if (session.presentationMode === "gui" && prompt.length > 0) {
       this.noteTurnModel(session.threadId, session.config.model);
     }
-    void session.structuredSession.startTurn(prompt, session.config).catch((error) => {
-      if (this.ctx.sessions.get(session.threadId)?.instanceId !== session.instanceId) {
-        return;
-      }
-      this.ctx.failStructuredSession(session, error);
+    // A launch that queued its first prompt still owes it the session's crew
+    // text (brief/reminder) and startup instructions; apply them exactly as a
+    // normal start would rather than delivering the prompt bare.
+    const textOptions = structuredTurnTextOptions(session, {
+      prompt,
+      config: session.config,
     });
+    const generation = session.stopGeneration ?? 0;
+    const isCurrent = () =>
+      this.ctx.sessions.get(session.threadId)?.instanceId === session.instanceId &&
+      (session.stopGeneration ?? 0) === generation &&
+      !session.ignoreExit;
+    const admission = trackPromptAdmission(session, this.ctx, isCurrent);
+    const start = () =>
+      session.structuredSession!.startTurn!(prompt, session.config, undefined, {
+        ...textOptions,
+        onPromptSubmitted: () => {
+          admission.accept();
+          textOptions.onPromptSubmitted?.();
+        },
+        ...(grant ? { onPromptRejected: () => admission.cancel() } : {}),
+      });
+    const grant = pendingTurn
+      ? grantCrossHostPrompt(this.ctx, session.threadId, pendingTurn)
+      : undefined;
+    const result = grant
+      ? grant.then(async ({ grantId }) => {
+          admission.attachGrant(grantId);
+          if (!isCurrent()) {
+            admission.cancel();
+            return;
+          }
+          return start();
+        })
+      : start();
+    void result.then(
+      () => admission.completeWithoutCallback(),
+      (error) => {
+        admission.cancel();
+        if (isCurrent()) this.ctx.failStructuredSession(session, error);
+      },
+    );
   }
 
   /**

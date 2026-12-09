@@ -39,6 +39,7 @@ describe("SubagentRunManager", () => {
           status: "error",
           isCrossagent: true,
           crossagentStatus: "failed",
+          crossagentProvider: "codex",
           result: "API rejected this model: subscription does not include access",
         }),
       ]);

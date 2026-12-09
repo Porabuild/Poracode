@@ -28,6 +28,7 @@ export const historyResumeResponseSchema = z.discriminatedUnion("kind", [
       snapshotSeq: true,
       thread: true,
       runtimeStateCurrent: true,
+      crossHostThreadReadsAvailable: true,
       completedTurns: true,
       completedTurnsNextCursor: true,
       contextUsage: true,

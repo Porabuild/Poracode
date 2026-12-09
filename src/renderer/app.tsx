@@ -356,6 +356,13 @@ const unsubscribeAppMemorySync = isMainWindow
       return syncMemoryAcrossEnvironments({ force: true });
     })
   : undefined;
+const unsubscribeAppCrossHostThreadRead = isMainWindow
+  ? readBridge().onAppCrossHostThreadRead?.(async (request, begin) => {
+      const { readCrossHostThread } = await import("./actions/crossHostThreadRead");
+      await begin();
+      return readCrossHostThread(request);
+    })
+  : undefined;
 const unsubscribeAppExperiment = isMainWindow
   ? readBridge().onAppExperiment?.(async (request, begin) => {
       const { runAppExperiment } = await import("./actions/appExperimentActions");
@@ -372,6 +379,7 @@ const mainWindowCleanups: Array<() => void> = isMainWindow
   ? [
       ...(unsubscribeAppThreadTransfer ? [unsubscribeAppThreadTransfer] : []),
       ...(unsubscribeAppMemorySync ? [unsubscribeAppMemorySync] : []),
+      ...(unsubscribeAppCrossHostThreadRead ? [unsubscribeAppCrossHostThreadRead] : []),
       ...(unsubscribeAppExperiment ? [unsubscribeAppExperiment] : []),
       ...(unsubscribeAppProviderLogin ? [unsubscribeAppProviderLogin] : []),
       installThreadWindowTracking(),

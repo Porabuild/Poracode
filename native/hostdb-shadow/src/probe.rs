@@ -17,13 +17,13 @@ use std::time::Duration;
 
 pub const PROBE_FORMAT_VERSION: i64 = 1;
 pub const REGISTRY_FORMAT_VERSION: i64 = 1;
-pub const LATEST_SCHEMA_VERSION: i64 = 83;
+pub const LATEST_SCHEMA_VERSION: i64 = 84;
 pub const BASE_SCHEMA_DDL_SHA256: &str =
     "978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe";
 /// Panic-free pinned digest. `registry_digest()` recomputes it from the table;
 /// the unit test asserts they agree.
 pub const PINNED_REGISTRY_DIGEST: &str =
-    "88754d9ede1aa6ae08b8deb7b4656782e7103cc2f209b521e3a022b063c26c8d";
+    "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096";
 
 const REGISTRY_MAGIC: &str = "poracode-database-registry/v1";
 const SQLITE_HEADER_BYTES: usize = 100;
@@ -190,9 +190,10 @@ pub const REGISTRY_MIGRATIONS: &[(i64, &str, &str)] = &[
         "rollback-compatible",
     ),
     (81, "unify Grok Build runtime selections", "forward-only"),
-    (82, "terminal generation boundaries", "rollback-compatible"),
+    (82, "cross-host thread read grants", "rollback-compatible"),
+    (83, "terminal generation boundaries", "rollback-compatible"),
     (
-        83,
+        84,
         "terminal stream write-back ledger",
         "rollback-compatible",
     ),

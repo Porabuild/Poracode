@@ -23,6 +23,10 @@ rl.on("line", (line) => {
   try { req = JSON.parse(line); } catch { return; }
   const { id, type } = req;
   if (type === "prompt") {
+    if ((req.message || "").includes("REJECT_PROMPT")) {
+      send({ type: "response", id, command: "prompt", success: false, error: "MOCK_PROMPT_REJECTED" });
+      return;
+    }
     send({ type: "response", id, command: "prompt", success: true });
     const text = req.message || "";
     if (text.includes("GOAL_PLUGIN") && !text.includes("CODEX_GOAL_PLUGIN")) {
@@ -424,7 +428,12 @@ describe("PiRpcSession (mock pi --mode rpc)", () => {
         });
         const args = vi.mocked(PiRpcClient.spawn).mock.calls.at(-1)![0].args;
         const sessionFlag = args.indexOf("--session");
-        expect(sessionFlag < 0 ? undefined : args[sessionFlag + 1]).toBe(
+        // A Windows temp path used in the POSIX fixture goes through the
+        // login-shell command wrapper; inspect its quoted argument as well.
+        const shellSession = args
+          .find((arg) => arg.includes("'--session'"))
+          ?.match(/'--session'\s+'([^']+)'/u)?.[1];
+        expect(sessionFlag < 0 ? shellSession : args[sessionFlag + 1]).toBe(
           resume ? "mock-session-1" : undefined,
         );
       } finally {
@@ -524,6 +533,21 @@ describe("PiRpcSession (mock pi --mode rpc)", () => {
     await disposeSettledSession(session, events, updates);
   });
 
+  it("rejects a fallback steer when the fresh prompt is explicitly refused", async () => {
+    const { session } = await createSession();
+    const admitted = vi.fn<() => void>();
+    try {
+      await expect(
+        session.steerTurn("REJECT_PROMPT", { model: "mock/model", effort: "off" }, undefined, {
+          onPromptSubmitted: admitted,
+        }),
+      ).rejects.toThrow("MOCK_PROMPT_REJECTED");
+      expect(admitted).not.toHaveBeenCalled();
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it("rejects steering when the provider refuses the correction", async () => {
     const { session, events, updates } = await createSession();
     const config = { model: "mock/model", effort: "off" };
@@ -615,9 +639,12 @@ describe("PiRpcSession (mock pi --mode rpc)", () => {
         RuntimeEvent,
         { type: "request.opened" }
       >;
+      const submitted = vi.fn<() => void>();
       await session.steerTurn("summarize this page instead", config, undefined, {
         inlineInstructions: "[client context] tab B",
+        onPromptSubmitted: submitted,
       });
+      expect(submitted).toHaveBeenCalledOnce();
       expect(request).toHaveBeenCalledWith("steer", {
         message: "summarize this page instead\n\n[client context] tab B",
       });

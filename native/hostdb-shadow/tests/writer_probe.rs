@@ -116,20 +116,20 @@ fn digest(path: &Path) -> String {
 
 #[test]
 fn registry_text_and_digest_are_pinned() {
-    assert_eq!(REGISTRY_MIGRATIONS.len(), 80);
+    assert_eq!(REGISTRY_MIGRATIONS.len(), 81);
     assert_eq!(registry_digest(), PINNED_REGISTRY_DIGEST);
     let text = registry_text();
     assert!(text.starts_with(
-        "poracode-database-registry/v1\nformatVersion\t1\nbaseDdlSha256\t978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe\nlatestSchemaVersion\t83\nmigrations\t80\n"
+        "poracode-database-registry/v1\nformatVersion\t1\nbaseDdlSha256\t978587803f0d615678ed5448c72585e7f74fa9d13e9f49f76e8ec1100fee0ffe\nlatestSchemaVersion\t84\nmigrations\t81\n"
     ));
 }
 
 #[test]
-fn accepts_a_complete_v83_copy_without_mutating_it() {
-    let fixture = Fixture::new(83);
+fn accepts_a_complete_v84_copy_without_mutating_it() {
+    let fixture = Fixture::new(84);
     let before = digest(&fixture.database());
-    let report = run_probe(&fixture.options(83)).unwrap();
-    assert_eq!(report.schema_version, 83);
+    let report = run_probe(&fixture.options(84)).unwrap();
+    assert_eq!(report.schema_version, 84);
     assert_eq!(report.registry_digest, PINNED_REGISTRY_DIGEST);
     assert_eq!(report.quick_check, "ok");
     assert_eq!(digest(&fixture.database()), before);
@@ -140,35 +140,35 @@ fn accepts_a_complete_v83_copy_without_mutating_it() {
 
 #[test]
 fn refuses_future_schema_before_object_validation() {
-    let fixture = Fixture::new(84);
-    let error = run_probe(&fixture.options(83)).unwrap_err();
+    let fixture = Fixture::new(85);
+    let error = run_probe(&fixture.options(84)).unwrap_err();
     assert_eq!(error.code, ProbeCode::FutureSchema);
 }
 
 #[test]
 fn refuses_older_schema() {
-    for version in [42, 82] {
+    for version in [42, 83] {
         let fixture = Fixture::new(version);
-        let error = run_probe(&fixture.options(83)).unwrap_err();
+        let error = run_probe(&fixture.options(84)).unwrap_err();
         assert_eq!(error.code, ProbeCode::SchemaVersionMismatch);
     }
 }
 
 #[test]
 fn refuses_missing_required_object() {
-    let fixture = Fixture::new(83);
+    let fixture = Fixture::new(84);
     Connection::open(fixture.database())
         .unwrap()
         .execute_batch("DROP TABLE memory_tombstones")
         .unwrap();
-    let error = run_probe(&fixture.options(83)).unwrap_err();
+    let error = run_probe(&fixture.options(84)).unwrap_err();
     assert_eq!(error.code, ProbeCode::RequiredObjectMissing);
 }
 
 #[test]
 fn refuses_registry_digest_mismatch() {
-    let fixture = Fixture::new(83);
-    let mut options = fixture.options(83);
+    let fixture = Fixture::new(84);
+    let mut options = fixture.options(84);
     options.expected_registry_digest = "0".repeat(64);
     let error = run_probe(&options).unwrap_err();
     assert_eq!(error.code, ProbeCode::RegistryDigestMismatch);
@@ -176,27 +176,27 @@ fn refuses_registry_digest_mismatch() {
 
 #[test]
 fn refuses_when_another_owner_holds_the_fence() {
-    let fixture = Fixture::new(83);
+    let fixture = Fixture::new(84);
     let fence = Connection::open(fixture.fence()).unwrap();
     fence.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let error = run_probe(&fixture.options(83)).unwrap_err();
+    let error = run_probe(&fixture.options(84)).unwrap_err();
     assert_eq!(error.code, ProbeCode::FenceHeld);
 }
 
 #[test]
 fn refuses_a_database_that_sits_in_an_owned_host_root() {
-    let fixture = Fixture::new(83);
+    let fixture = Fixture::new(84);
     std::fs::write(fixture.dir.path().join("host-root.json"), "{}\n").unwrap();
-    let error = run_probe(&fixture.options(83)).unwrap_err();
+    let error = run_probe(&fixture.options(84)).unwrap_err();
     assert_eq!(error.code, ProbeCode::CopyRequired);
 }
 
 #[test]
 fn refuses_a_fence_that_sits_in_an_owned_host_root() {
-    let fixture = Fixture::new(83);
+    let fixture = Fixture::new(84);
     let host_root = TempDir::new().unwrap();
     std::fs::write(host_root.path().join("host-root.json"), "{}\n").unwrap();
-    let mut options = fixture.options(83);
+    let mut options = fixture.options(84);
     options.fence = host_root.path().join("state.host-data.sqlite");
     let error = run_probe(&options).unwrap_err();
     assert_eq!(error.code, ProbeCode::CopyRequired);
@@ -205,10 +205,10 @@ fn refuses_a_fence_that_sits_in_an_owned_host_root() {
 
 #[test]
 fn refuses_bad_header() {
-    let fixture = Fixture::new(83);
+    let fixture = Fixture::new(84);
     let mut bytes = fs::read(fixture.database()).unwrap();
     bytes[0] = b'X';
     fs::write(fixture.database(), bytes).unwrap();
-    let error = run_probe(&fixture.options(83)).unwrap_err();
+    let error = run_probe(&fixture.options(84)).unwrap_err();
     assert_eq!(error.code, ProbeCode::HeaderInvalid);
 }

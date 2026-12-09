@@ -1753,6 +1753,42 @@ describe("MuseMspStructuredSession", () => {
     expect(request.mock.calls.map(([method]) => method)).toContain("turn/start");
   });
 
+  it("admits a native steer only after its successful RPC response", async () => {
+    const { session } = await createSession();
+    await session.openThread(config);
+    await session.startTurn("first", config);
+    const result = Promise.withResolvers<Record<string, unknown>>();
+    const submitted = vi.fn<() => void>();
+    request.mockImplementation(async (method) =>
+      method === "turn/steer" ? result.promise : { status: "accepted" },
+    );
+    const steering = session.steerTurn("redirect", config, undefined, {
+      onPromptSubmitted: submitted,
+    });
+    await vi.waitFor(() =>
+      expect(request.mock.calls.some(([method]) => method === "turn/steer")).toBe(true),
+    );
+    expect(submitted).not.toHaveBeenCalled();
+    result.resolve({ status: "accepted" });
+    await steering;
+    expect(submitted).toHaveBeenCalledOnce();
+  });
+
+  it("does not admit a failed native steer RPC", async () => {
+    const { session } = await createSession();
+    await session.openThread(config);
+    await session.startTurn("first", config);
+    const submitted = vi.fn<() => void>();
+    request.mockImplementation(async (method) => {
+      if (method === "turn/steer") throw new Error("steer failed");
+      return { status: "accepted" };
+    });
+    await expect(
+      session.steerTurn("redirect", config, undefined, { onPromptSubmitted: submitted }),
+    ).rejects.toThrow("steer failed");
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
   it("retargets a steer when a newer turn starts before the stale rejection", async () => {
     const { MspRpcError } = await import("./protocol");
     const { session } = await createSession();

@@ -54,6 +54,8 @@ export interface DesktopRemoteAccessControllerOptions {
    * only then. Never routed through supervisor-event persistence.
    */
   readonly runtimeHistoryGap?: RemoteAccessServerOptions["runtimeHistoryGap"];
+  readonly crossHostThreadReads?: boolean;
+  readonly crossHostReadRelay?: RemoteAccessServerOptions["crossHostReadRelay"];
   /** Backend-owned compound checkpoint revert (WS2), refusal-mapped to 409. */
   readonly revertCheckpoint?: RemoteAccessServerOptions["revertCheckpoint"];
   readonly runThreadMutation?: RemoteAccessServerOptions["runThreadMutation"];

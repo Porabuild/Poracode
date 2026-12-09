@@ -164,7 +164,7 @@ fn text(bytes: &[u8]) -> &str {
 #[test]
 fn populated_ledger_projects_exactly_in_primary_key_order_with_rowid_latest() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     // Insertion order is deliberately not primary-key order. The last row for
     // exec-a is gen-a even though gen-a sorts before gen-z.
     insert_row(
@@ -198,10 +198,10 @@ fn populated_ledger_projects_exactly_in_primary_key_order_with_rowid_latest() {
         "2026-12-09T00:00:02.000Z",
     );
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
 
     let projection = project_snapshot(fixture.path()).unwrap();
-    assert_eq!(projection.schema_version, 83);
+    assert_eq!(projection.schema_version, 84);
     let LedgerProjection::Present { rows, latest } = &projection.ledger else {
         panic!("expected a present ledger");
     };
@@ -221,7 +221,7 @@ fn populated_ledger_projects_exactly_in_primary_key_order_with_rowid_latest() {
     let expected = "\
 hostdb-shadow/v1
 shadowProjectionVersion\t1
-schemaVersion\t83
+schemaVersion\t84
 ledger\tPRESENT
 rows\t3
 latest\t2
@@ -246,19 +246,19 @@ latest\texecution_generation_id=TEXT:\"00000000-0000-4000-8000-00000000000b\"\ts
 #[test]
 fn composite_primary_key_order_is_field_by_field_not_concatenated() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     // Inserted in reverse canonical order. The concatenated key bytes are
     // both "abc", so a concatenating implementation would tie (or fall back
     // to insertion order) instead of producing this field-by-field order.
     insert_row(&connection, "ab", "c", "scope-b", "root", 20, 2, "now");
     insert_row(&connection, "a", "bc", "scope-a", "root", 10, 1, "now");
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
 
     let expected = "\
 hostdb-shadow/v1
 shadowProjectionVersion\t1
-schemaVersion\t83
+schemaVersion\t84
 ledger\tPRESENT
 rows\t2
 latest\t2
@@ -273,7 +273,7 @@ latest\texecution_generation_id=TEXT:\"ab\"\tstream_generation_id=TEXT:\"c\"\tco
 #[test]
 fn text_encoding_is_lossless_for_quotes_controls_and_lone_surrogates() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     connection
         .execute(
             "INSERT INTO thread_terminal_stream_ledger
@@ -290,7 +290,7 @@ fn text_encoding_is_lossless_for_quotes_controls_and_lone_surrogates() {
         )
         .unwrap();
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
 
     let output = canonical(&fixture);
     let output = std::str::from_utf8(&output).unwrap();
@@ -304,12 +304,12 @@ fn text_encoding_is_lossless_for_quotes_controls_and_lone_surrogates() {
 #[test]
 fn empty_ledger_and_wal_header_are_accepted() {
     for fixture in [Fixture::new(), Fixture::wal()] {
-        let connection = fixture.open(83, true);
+        let connection = fixture.open(84, true);
         drop(connection);
-        fixture.seal(83);
+        fixture.seal(84);
         assert_eq!(
             canonical(&fixture),
-            b"hostdb-shadow/v1\nshadowProjectionVersion\t1\nschemaVersion\t83\nledger\tPRESENT\nrows\t0\nlatest\t0\n"
+            b"hostdb-shadow/v1\nshadowProjectionVersion\t1\nschemaVersion\t84\nledger\tPRESENT\nrows\t0\nlatest\t0\n"
         );
         for suffix in ["-wal", "-shm", "-journal"] {
             assert!(
@@ -346,7 +346,7 @@ fn manifest_schema_mismatch_is_refused() {
     let fixture = Fixture::new();
     let connection = fixture.open(82, false);
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::SchemaInvalid);
 }
 
@@ -452,7 +452,7 @@ fn drifted_ledger_shapes_are_refused() {
             .unwrap();
         connection.execute_batch(ddl).unwrap();
         drop(connection);
-        fixture.seal(83);
+        fixture.seal(84);
         assert_error(&fixture, ShadowErrorCode::SchemaInvalid);
     }
 }
@@ -514,19 +514,19 @@ fn raw_header_violations_are_refused() {
     ];
     for case in cases {
         let fixture = Fixture::new();
-        let connection = fixture.open(83, true);
+        let connection = fixture.open(84, true);
         drop(connection);
         let path = fixture.db();
         let mut bytes = fs::read(&path).unwrap();
         bytes[case.offset..case.offset + case.bytes.len()].copy_from_slice(case.bytes);
         fs::write(&path, bytes).unwrap();
-        fixture.seal(83);
+        fixture.seal(84);
         assert_error(&fixture, ShadowErrorCode::HeaderInvalid);
     }
 
     let fixture = Fixture::new();
     fs::write(fixture.db(), b"short").unwrap();
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::HeaderInvalid);
 }
 
@@ -534,17 +534,17 @@ fn raw_header_violations_are_refused() {
 fn sidecars_are_refused_before_and_not_created_after() {
     for suffix in ["-wal", "-shm", "-journal"] {
         let fixture = Fixture::new();
-        let connection = fixture.open(83, true);
+        let connection = fixture.open(84, true);
         drop(connection);
-        fixture.seal(83);
+        fixture.seal(84);
         fs::write(sidecar(&fixture.db(), suffix), b"hot").unwrap();
         assert_error(&fixture, ShadowErrorCode::SidecarPresent);
     }
 
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     project_snapshot(fixture.path()).unwrap();
     for suffix in ["-wal", "-shm", "-journal"] {
         assert!(!sidecar(&fixture.db(), suffix).exists());
@@ -586,9 +586,9 @@ fn manifest_is_validated_exactly() {
 #[test]
 fn hash_mismatch_is_refused() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     let path = fixture.db();
     let mut bytes = fs::read(&path).unwrap();
     bytes.push(0);
@@ -599,7 +599,7 @@ fn hash_mismatch_is_refused() {
 #[test]
 fn value_constraints_are_refused() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     connection
         .execute_batch("PRAGMA ignore_check_constraints = ON;")
         .unwrap();
@@ -614,11 +614,11 @@ fn value_constraints_are_refused() {
         "now",
     );
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::ConstraintViolation);
 
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     connection
         .execute_batch("PRAGMA ignore_check_constraints = ON;")
         .unwrap();
@@ -633,11 +633,11 @@ fn value_constraints_are_refused() {
         "now",
     );
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::ConstraintViolation);
 
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     insert_row(
         &connection,
         "exec",
@@ -649,11 +649,11 @@ fn value_constraints_are_refused() {
         "now",
     );
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::ConstraintViolation);
 
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     connection
         .execute(
             "INSERT INTO thread_terminal_stream_ledger VALUES ('exec', 'gen-real', 'scope', 'root', 1.5, 1, 'now')",
@@ -661,17 +661,17 @@ fn value_constraints_are_refused() {
         )
         .unwrap();
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     assert_error(&fixture, ShadowErrorCode::ConstraintViolation);
 }
 
 #[test]
 fn cli_emits_exact_bytes_and_refuses_with_a_typed_code() {
     let fixture = Fixture::new();
-    let connection = fixture.open(83, true);
+    let connection = fixture.open(84, true);
     insert_row(&connection, "exec", "gen", "scope", "root", 5, 1, "now");
     drop(connection);
-    fixture.seal(83);
+    fixture.seal(84);
     let output = Command::new(env!("CARGO_BIN_EXE_poracode-hostdb-shadow"))
         .arg(fixture.path())
         .output()
@@ -680,7 +680,7 @@ fn cli_emits_exact_bytes_and_refuses_with_a_typed_code() {
     assert!(output.stderr.is_empty());
     assert_eq!(
         output.stdout,
-        b"hostdb-shadow/v1\nshadowProjectionVersion\t1\nschemaVersion\t83\nledger\tPRESENT\nrows\t1\nlatest\t1\nrow\texecution_generation_id=TEXT:\"exec\"\tstream_generation_id=TEXT:\"gen\"\tscope_key=TEXT:\"scope\"\troot_id=TEXT:\"root\"\tcommitted_high_water_byte=INT:5\tcommit_seq=INT:1\tcommitted_at=TEXT:\"now\"\nlatest\texecution_generation_id=TEXT:\"exec\"\tstream_generation_id=TEXT:\"gen\"\tcommitted_high_water_byte=INT:5\n"
+        b"hostdb-shadow/v1\nshadowProjectionVersion\t1\nschemaVersion\t84\nledger\tPRESENT\nrows\t1\nlatest\t1\nrow\texecution_generation_id=TEXT:\"exec\"\tstream_generation_id=TEXT:\"gen\"\tscope_key=TEXT:\"scope\"\troot_id=TEXT:\"root\"\tcommitted_high_water_byte=INT:5\tcommit_seq=INT:1\tcommitted_at=TEXT:\"now\"\nlatest\texecution_generation_id=TEXT:\"exec\"\tstream_generation_id=TEXT:\"gen\"\tcommitted_high_water_byte=INT:5\n"
     );
 
     let refusal = TempDir::new().unwrap();

@@ -9,7 +9,10 @@ import Foundation
 /// `baseline` replay only advances the tracked cursor so cursor-position
 /// reports stay accurate without emitting stale replies for historical
 /// queries — the same reply-suppression rule `terminalQuerySuppression`
-/// applies to the PWA's transcript replay.
+/// applies to the PWA's transcript replay. The one exception is a baseline
+/// carrying `repliesFromCursor`: bytes at or after that cursor were never
+/// streamed live, so the controller feeds that suffix through `offerLive`
+/// (a shell's startup query can arrive inside the baseline).
 ///
 /// The scanner is a bounded projection, not a full emulator: it tracks the
 /// cursor row/column through the printable and cursor-movement subset the

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Tooltip } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import type { ThreadGoalDockState } from "./threadGoalState";
 import type { ThreadDocksPlacement } from "@/shared/settings";
 import type { TranslateFn } from "@/renderer/i18n/i18n";
@@ -34,7 +35,7 @@ export function ThreadGoalDock({
   showPlacementToggle = false,
   onDismiss,
 }: ThreadGoalDockProps) {
-  const { t } = useLingui();
+  const { t, i18n } = useLingui();
   const [collapsed, setCollapsed] = useState(false);
   const elapsedSeconds = useGoalElapsedSeconds(state);
   const meta = goalMeta(state, t);
@@ -98,9 +99,10 @@ export function ThreadGoalDock({
               </div>
             ) : null}
             {state.lastReason ? (
-              <p className="border-t border-[var(--hairline-soft)] pt-1.5 text-[11px] leading-4 text-muted">
-                <Trans>Last evaluation:</Trans> {state.lastReason}
-              </p>
+              <GoalEvaluation
+                key={`${i18n.locale}:${state.lastReason}`}
+                reason={state.lastReason}
+              />
             ) : null}
           </ThreadDockBody>
         ) : null}
@@ -139,6 +141,74 @@ export function ThreadGoalDock({
         {controls}
       </div>
     </ThreadDockSection>
+  );
+}
+
+function GoalEvaluation({ reason }: { reason: string }) {
+  const textId = useId();
+  const textRef = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+
+  useEffect(() => {
+    const element = textRef.current;
+    if (!element) return;
+
+    const measure = () => {
+      // Measure against the collapsed height even while the text is expanded.
+      const clamped = element.classList.contains("line-clamp-4");
+      if (!clamped) element.classList.add("line-clamp-4");
+      const hasOverflow = element.scrollHeight > element.clientHeight + 1;
+      if (!clamped) element.classList.remove("line-clamp-4");
+      setOverflowing(hasOverflow);
+      if (!hasOverflow) setExpanded(false);
+    };
+    measure();
+
+    const observer =
+      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    // A font swap can change the hidden text without resizing the clamped box.
+    const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+    fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      observer?.disconnect();
+      fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, []);
+
+  const Icon = expanded ? ChevronUp : ChevronDown;
+  return (
+    <div className="border-t border-[var(--hairline-soft)] pt-1.5 text-[11px] leading-4 text-muted">
+      <div
+        className={
+          expanded
+            ? "max-h-[min(12rem,32vh)] overflow-y-auto pr-1 outline-none focus-visible:focus-ring [scrollbar-gutter:stable]"
+            : undefined
+        }
+        {...(expanded ? { tabIndex: 0 } : {})}
+      >
+        <p
+          id={textId}
+          ref={textRef}
+          className={expanded ? "break-words" : "line-clamp-4 break-words"}
+        >
+          <Trans>Last evaluation:</Trans> {reason}
+        </p>
+      </div>
+      {overflowing ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={textId}
+          className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-muted hover:text-foreground focus-visible:focus-ring"
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? <Trans>Show less</Trans> : <Trans>Show more</Trans>}
+          <Icon aria-hidden="true" className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 

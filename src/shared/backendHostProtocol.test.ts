@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { describe, expect, it } from "vitest";
 import { PREVIOUS_CLIENT_HOST_HOP_VERSION } from "./clientHostHop";
 import {
@@ -94,6 +95,40 @@ describe("backendHostProtocol", () => {
       isBackendHostOutboundMessage({
         ...message,
         request: { ...message.request, payload: { version: 0 } },
+      }),
+    ).toBe(false);
+  });
+
+  it("validates the additive cross-host read request before dispatch", () => {
+    const message = {
+      version: BACKEND_HOST_PROTOCOL_VERSION,
+      kind: "native-request",
+      id: "request",
+      request: {
+        operation: "cross-host-thread-read",
+        payload: { version: 1, threadId: foreignThreadReference(), before: 12, limit: 2 },
+      },
+    };
+    expect(isBackendHostOutboundMessage(message)).toBe(true);
+    expect(
+      isBackendHostOutboundMessage({
+        ...message,
+        request: {
+          ...message.request,
+          payload: { ...message.request.payload, threadId: "remote::thread:source" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isBackendHostOutboundMessage({
+        ...message,
+        request: { ...message.request, payload: { ...message.request.payload, version: 2 } },
+      }),
+    ).toBe(false);
+    expect(
+      isBackendHostOutboundMessage({
+        ...message,
+        request: { ...message.request, payload: { ...message.request.payload, token: "secret" } },
       }),
     ).toBe(false);
   });
@@ -361,3 +396,11 @@ describe("backendHostProtocol", () => {
     expect(isDirectRendererServiceProcedure("setRendererWindowPresence")).toBe(false);
   });
 });
+
+function foreignThreadReference(): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId: "mac",
+    sourceThreadId: "source",
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

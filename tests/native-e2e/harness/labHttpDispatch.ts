@@ -1,10 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  encodeBoundCrossHostThreadReference,
+  parseBoundCrossHostThreadReference,
+  type CrossHostReadRelayRegistration,
+} from "../../../src/shared/contracts/appCrossHostThreadRead.ts";
 import { isRemoteProcedure } from "../../../src/shared/remote/procedures.ts";
 import { z } from "zod";
 import {
   hasExplicitThreadRuntimeSelection,
   isThreadRuntimeLaunchProcedure,
   remoteTokenExchangePayloadSchema,
+  REMOTE_PROTOCOL_VERSION_HEADER,
+  REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "../../../src/shared/remote/protocol.ts";
 import { configuredProcedureFixture, isConfiguredProcedureName } from "./contractFixtures.ts";
 import {
@@ -22,6 +29,7 @@ import { procedureByName } from "./manifest.ts";
 import type { LabRuntime } from "./labRuntime.ts";
 import { matchHttpRoute } from "./routeTable.ts";
 import { handleDeterministicRoute, handleForwardEnter } from "./routeFixtures.ts";
+import { validateRouteRequest } from "./requestValidation.ts";
 import {
   parseWithSchema,
   resolveProcedureSchemas,
@@ -70,6 +78,51 @@ export async function handleLabHttp(
         await validateEmptyBody(req);
         const issued = runtime.auth.issueWebSocketTicket(bearerToken(req, url));
         writeValidatedRoute(runtime, res, matched.route.id, issued);
+        return;
+      }
+      case "cross-host-read-relay-register": {
+        const session = runtime.requireRouteAuth(
+          req,
+          url,
+          matched.route.auth,
+          matched.route.scopes,
+        );
+        if (req.headers[REMOTE_PROTOCOL_VERSION_HEADER] !== REMOTE_PROTOCOL_VERSION_HEADER_VALUE)
+          throw new LabHttpError("protocol_version_mismatch", "Writer version mismatch.", 409);
+        const { body } = await validateRouteRequest(req, url, matched.route.id, matched.params);
+        const registration = body as CrossHostReadRelayRegistration;
+        const reference = registration.reference
+          ? parseBoundCrossHostThreadReference(registration.reference)
+          : undefined;
+        const connection = [...runtime.connections].find(
+          (item) =>
+            item.session.sessionId === session?.sessionId &&
+            item.relayNonce === registration.socketNonce,
+        );
+        if (
+          registration.responder !== "relay" ||
+          !connection ||
+          (registration.reference &&
+            (!reference ||
+              reference.sourceHostId !== registration.sourceHostId ||
+              reference.sourceThreadId !== registration.sourceThreadId ||
+              reference.grantId !== registration.grantId))
+        )
+          throw new LabHttpError("relay_registration_refused", "Relay registration refused.", 409);
+        // The native mock fixture exercises framing only; production issues an authenticated receipt.
+        const issued =
+          registration.reference ??
+          encodeBoundCrossHostThreadReference({
+            sourceHostId: registration.sourceHostId,
+            sourceThreadId: registration.sourceThreadId,
+            grantId: registration.grantId,
+            brokerEpoch: "0529e0a1-37dc-4db8-a167-980e2d2422ea",
+            owner: "A".repeat(43),
+            responder: "relay",
+            proof: "B".repeat(43),
+          });
+        connection.relayRegistration = { ...registration, reference: issued };
+        writeValidatedRoute(runtime, res, matched.route.id, { ok: true, reference: issued });
         return;
       }
       case "procedure-call":

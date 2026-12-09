@@ -298,6 +298,97 @@ public struct RouteconversationU2DSearchResponse_ca8d08ed24: Codable, Sendable, 
   }
 }
 
+public enum RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864: String, Codable, Sendable {
+  case `relay` = "relay"
+  case `managed` = "managed"
+}
+
+public struct RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequest_fdb0af2172: Codable, Sendable, RemoteModelMetadata {
+  public var grantId: String
+  public var reference: RemoteField<String> = .missing
+  public var responder: RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864
+  public var socketNonce: RemoteField<String> = .missing
+  public var sourceHostId: String
+  public var sourceThreadId: String
+  public var targetThreadId: String
+  public var ttlMs: Int64
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .reject
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "grantId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$", format: "uuid", semanticValidatorIds: []),
+    .init(wireName: "reference", typeName: "String", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: 2048, minItems: nil, maxItems: nil, pattern: "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$", format: nil, semanticValidatorIds: []),
+    .init(wireName: "responder", typeName: "RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "socketNonce", typeName: "String", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$", format: "uuid", semanticValidatorIds: []),
+    .init(wireName: "sourceHostId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: 256, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "sourceThreadId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: 512, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "targetThreadId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: 512, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "ttlMs", typeName: "Int64", required: true, nullable: false, minimum: 1, maximum: 3600000, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case grantId = "grantId"
+    case reference = "reference"
+    case responder = "responder"
+    case socketNonce = "socketNonce"
+    case sourceHostId = "sourceHostId"
+    case sourceThreadId = "sourceThreadId"
+    case targetThreadId = "targetThreadId"
+    case ttlMs = "ttlMs"
+  }
+  public init(from decoder: Decoder) throws {
+    let all = try decoder.container(keyedBy: RemoteCodingKey.self).allKeys.map(\.stringValue)
+    let known = Set(Self.fields.map(\.wireName))
+    guard all.allSatisfy(known.contains) else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown field in strict object")) }
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.grantId = try container.decode(String.self, forKey: .grantId)
+    self.reference = try container.decode(RemoteField<String>.self, forKey: .reference)
+    self.responder = try container.decode(RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequestU2DResponder_2beb1d8864.self, forKey: .responder)
+    self.socketNonce = try container.decode(RemoteField<String>.self, forKey: .socketNonce)
+    self.sourceHostId = try container.decode(String.self, forKey: .sourceHostId)
+    self.sourceThreadId = try container.decode(String.self, forKey: .sourceThreadId)
+    self.targetThreadId = try container.decode(String.self, forKey: .targetThreadId)
+    self.ttlMs = try container.decode(Int64.self, forKey: .ttlMs)
+  }
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(grantId, forKey: .grantId)
+    try container.encode(reference, forKey: .reference)
+    try container.encode(responder, forKey: .responder)
+    try container.encode(socketNonce, forKey: .socketNonce)
+    try container.encode(sourceHostId, forKey: .sourceHostId)
+    try container.encode(sourceThreadId, forKey: .sourceThreadId)
+    try container.encode(targetThreadId, forKey: .targetThreadId)
+    try container.encode(ttlMs, forKey: .ttlMs)
+  }
+}
+
+public struct RoutecrossU2DHostU2DReadU2DRelayU2DRegisterResponse_d9295b2a55: Codable, Sendable, RemoteModelMetadata {
+  public var ok: ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DRolesU2DItemU2DNoEdits_d2dd3595e1
+  public var reference: String
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .reject
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "ok", typeName: "ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DRolesU2DItemU2DNoEdits_d2dd3595e1", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "reference", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: 2048, minItems: nil, maxItems: nil, pattern: "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$", format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case ok = "ok"
+    case reference = "reference"
+  }
+  public init(from decoder: Decoder) throws {
+    let all = try decoder.container(keyedBy: RemoteCodingKey.self).allKeys.map(\.stringValue)
+    let known = Set(Self.fields.map(\.wireName))
+    guard all.allSatisfy(known.contains) else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown field in strict object")) }
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.ok = try container.decode(ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DRolesU2DItemU2DNoEdits_d2dd3595e1.self, forKey: .ok)
+    self.reference = try container.decode(String.self, forKey: .reference)
+  }
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(ok, forKey: .ok)
+    try container.encode(reference, forKey: .reference)
+  }
+}
+
 public struct RoutedeviceU2DActionPath_eef64882a7: Codable, Sendable, RemoteModelMetadata {
   public var sessionId: String
   public var threadId: String
@@ -353,96 +444,4 @@ public struct RoutedeviceU2DActionRequestU2DOptionU2D1_6ddf4b7dc1: Codable, Send
     try container.encode(x, forKey: .x)
     try container.encode(y, forKey: .y)
   }
-}
-
-public enum RoutedeviceU2DActionRequestU2DOptionU2D2U2DKind_0cdfc047b0: String, Codable, Sendable {
-  case `swipe` = "swipe"
-}
-
-public struct RoutedeviceU2DActionRequestU2DOptionU2D2_2c6061a21f: Codable, Sendable, RemoteModelMetadata {
-  public var durationMs: Int64
-  public var endX: Double
-  public var endY: Double
-  public var frameId: String
-  public var kind: RoutedeviceU2DActionRequestU2DOptionU2D2U2DKind_0cdfc047b0
-  public var x: Double
-  public var y: Double
-  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .reject
-  public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "durationMs", typeName: "Int64", required: true, nullable: false, minimum: 100, maximum: 2000, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "endX", typeName: "Double", required: true, nullable: false, minimum: 0, maximum: 1, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "endY", typeName: "Double", required: true, nullable: false, minimum: 0, maximum: 1, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "frameId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$", format: "uuid", semanticValidatorIds: []),
-    .init(wireName: "kind", typeName: "RoutedeviceU2DActionRequestU2DOptionU2D2U2DKind_0cdfc047b0", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "x", typeName: "Double", required: true, nullable: false, minimum: 0, maximum: 1, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "y", typeName: "Double", required: true, nullable: false, minimum: 0, maximum: 1, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-  ]
-  public static let semanticValidatorIds: [String] = []
-  private enum CodingKeys: String, CodingKey {
-    case durationMs = "durationMs"
-    case endX = "endX"
-    case endY = "endY"
-    case frameId = "frameId"
-    case kind = "kind"
-    case x = "x"
-    case y = "y"
-  }
-  public init(from decoder: Decoder) throws {
-    let all = try decoder.container(keyedBy: RemoteCodingKey.self).allKeys.map(\.stringValue)
-    let known = Set(Self.fields.map(\.wireName))
-    guard all.allSatisfy(known.contains) else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown field in strict object")) }
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.durationMs = try container.decode(Int64.self, forKey: .durationMs)
-    self.endX = try container.decode(Double.self, forKey: .endX)
-    self.endY = try container.decode(Double.self, forKey: .endY)
-    self.frameId = try container.decode(String.self, forKey: .frameId)
-    self.kind = try container.decode(RoutedeviceU2DActionRequestU2DOptionU2D2U2DKind_0cdfc047b0.self, forKey: .kind)
-    self.x = try container.decode(Double.self, forKey: .x)
-    self.y = try container.decode(Double.self, forKey: .y)
-  }
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(durationMs, forKey: .durationMs)
-    try container.encode(endX, forKey: .endX)
-    try container.encode(endY, forKey: .endY)
-    try container.encode(frameId, forKey: .frameId)
-    try container.encode(kind, forKey: .kind)
-    try container.encode(x, forKey: .x)
-    try container.encode(y, forKey: .y)
-  }
-}
-
-public struct RoutedeviceU2DActionRequestU2DOptionU2D3_8c04d0a06a: Codable, Sendable, RemoteModelMetadata {
-  public var kind: ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D4U2DContentU2DItemU2DType_3ad514880d
-  public var text: String
-  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .reject
-  public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "kind", typeName: "ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D4U2DContentU2DItemU2DType_3ad514880d", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "text", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: 2000, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-  ]
-  public static let semanticValidatorIds: [String] = []
-  private enum CodingKeys: String, CodingKey {
-    case kind = "kind"
-    case text = "text"
-  }
-  public init(from decoder: Decoder) throws {
-    let all = try decoder.container(keyedBy: RemoteCodingKey.self).allKeys.map(\.stringValue)
-    let known = Set(Self.fields.map(\.wireName))
-    guard all.allSatisfy(known.contains) else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown field in strict object")) }
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.kind = try container.decode(ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D4U2DContentU2DItemU2DType_3ad514880d.self, forKey: .kind)
-    self.text = try container.decode(String.self, forKey: .text)
-  }
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(kind, forKey: .kind)
-    try container.encode(text, forKey: .text)
-  }
-}
-
-public enum RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb: String, Codable, Sendable {
-  case `home` = "home"
-  case `back` = "back"
-  case `enter` = "enter"
-  case `backspace` = "backspace"
 }

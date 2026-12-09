@@ -5,6 +5,20 @@
   "entries": {
     "httpRoutes": [
       {
+        "id": "cross-host-read-relay-register",
+        "scopes": ["session:operate"],
+        "batch": "thread-lifecycle",
+        "note": "The negotiated renderer relay is not yet enabled on native clients.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
+      },
+      {
         "id": "thread-item-presentations",
         "scopes": ["session:read"],
         "batch": "thread-lifecycle",
@@ -1359,6 +1373,106 @@
         }
       },
       {
+        "id": "attachment-upload-create",
+        "scopes": ["session:operate"],
+        "batch": "attachments",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/RichChat/RichChatRemoteAPI.swift",
+              "ios/App/App/Transport/RichChat/GeneratedRichChatContract.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/RichChat/UI/RichChatComposerAttachments.swift"],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/richchat/GeneratedRichChatRemoteTransport.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/richchat/RichChatComposerPersistence.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "attachment-upload-chunk",
+        "scopes": ["session:operate"],
+        "batch": "attachments",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/RichChat/RichChatRemoteAPI.swift",
+              "ios/App/App/Transport/RichChat/GeneratedRichChatContract.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/Home/HomeComposerActions.swift"],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/richchat/GeneratedRichChatRemoteTransport.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/richchat/RichChatMediaController.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/richchat/RichChatComposerPersistence.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "attachment-upload-cancel",
+        "scopes": ["session:operate"],
+        "batch": "attachments",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Transport/RichChat/RichChatRemoteAPI.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/RichChat/UI/RichChatComposerAttachments.swift"],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/richchat/GeneratedRichChatRemoteTransport.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/richchat/RichChatComposerPersistence.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
         "id": "profile-devices",
         "scopes": ["session:read"],
         "batch": "settings-integrations",
@@ -2659,6 +2773,20 @@
           }
         },
         "note": "B4 bounded catalog/history transport is implemented in the handwritten Android and iOS clients through generated codecs. Large-catalog device qualification remains pending. Readonly optional saved-workspace roots/revision are retained in order, including unknown legacy versus explicit empty. No workspace-grant capability, mutation API, authorization from cache, or native grant UI is advertised."
+      },
+      {
+        "id": "thread-history-conversation",
+        "scopes": ["session:read"],
+        "batch": "thread-lifecycle",
+        "note": "The desktop-mediated cross-host read uses this additive conversation route; native client use is not yet implemented.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
       },
       {
         "id": "thread-history-items",
@@ -11333,6 +11461,19 @@
     ],
     "webSocketClientMessages": [
       {
+        "id": "cross-host-read-result",
+        "batch": "thread-lifecycle",
+        "note": "Only clients declaring the relay capability send this frame.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
+      },
+      {
         "id": "agent-vision-watch",
         "batch": "rich-chat-requests",
         "ios": {
@@ -11712,6 +11853,32 @@
       }
     ],
     "webSocketServerMessages": [
+      {
+        "id": "cross-host-read-request",
+        "batch": "thread-lifecycle",
+        "note": "Only clients declaring the relay capability receive this frame.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
+      },
+      {
+        "id": "cross-host-read-cancel",
+        "batch": "thread-lifecycle",
+        "note": "Only clients declaring the relay capability receive this frame.",
+        "ios": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        },
+        "android": {
+          "wire": { "disposition": "planned", "evidence": [] },
+          "ui": { "disposition": "planned", "evidence": [] }
+        }
+      },
       {
         "id": "agent-vision-frame",
         "batch": "rich-chat-requests",

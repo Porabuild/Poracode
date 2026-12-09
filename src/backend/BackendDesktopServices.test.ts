@@ -1,3 +1,4 @@
+import type { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -217,6 +218,88 @@ function options(desktop: boolean) {
 }
 
 describe("BackendDesktopServices settings custody wiring", () => {
+  it("wires and advertises foreign reads only on the desktop composition", async () => {
+    const desktop = options(true);
+    void new BackendDesktopServices(desktop);
+    const relay = (
+      mocks.createDesktopRemoteAccessController.mock.calls.at(-1)![0] as {
+        crossHostReadRelay: CrossHostThreadReadRelay;
+      }
+    ).crossHostReadRelay;
+    const registration = {
+      targetThreadId: "receiver",
+      sourceHostId: "mac",
+      sourceThreadId: "source",
+      grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+      responder: "managed" as const,
+      ttlMs: 60_000,
+    };
+    const reference = relay.register("managed-session", registration)!;
+    const nonce = "f23073ab-110d-4745-a574-219634e1b080";
+    relay.connect("other-session", nonce, () => true);
+    expect(
+      relay.register("other-session", {
+        ...registration,
+        reference,
+        responder: "relay",
+        socketNonce: nonce,
+      }),
+    ).toBeUndefined();
+    const request = { version: 1, threadId: reference } as const;
+    const result = { threadId: request.threadId, messageCount: 0, items: [] };
+    desktop.requestNative.mockResolvedValueOnce(result);
+    const read = mocks.durableOptions.at(-1)?.readCrossHostThread as (
+      input: typeof request & { before?: number },
+      receivingThreadId: string,
+      signal?: AbortSignal,
+    ) => Promise<unknown>;
+    expect(mocks.createDesktopRemoteAccessController.mock.calls.at(-1)?.[0]).toMatchObject({
+      crossHostThreadReads: true,
+    });
+    await expect(read(request, "receiver")).resolves.toEqual(result);
+    expect(desktop.requestNative).toHaveBeenCalledWith({
+      operation: "cross-host-thread-read",
+      payload: { ...request, receivingThreadId: "receiver" },
+    });
+    const item = { itemId: "one", role: "user", type: "user_message", state: "completed" };
+    for (const page of [
+      { ...result, nextCursor: 1 },
+      { ...result, messageCount: 1, items: [item], nextCursor: 8 },
+      { ...result, messageCount: 1, items: [item], nextCursor: 9 },
+    ]) {
+      desktop.requestNative.mockResolvedValueOnce(page);
+      await expect(read({ ...request, before: 8 }, "receiver")).rejects.toThrow(
+        "The desktop returned an invalid thread page.",
+      );
+    }
+    desktop.requestNative.mockResolvedValueOnce({
+      ...result,
+      messageCount: 1,
+      items: [item],
+      nextCursor: 7,
+    });
+    await expect(read({ ...request, before: 8 }, "receiver")).resolves.toMatchObject({
+      nextCursor: 7,
+    });
+    const nativeReply = Promise.withResolvers<unknown>();
+    desktop.requestNative.mockReturnValueOnce(nativeReply.promise);
+    const controller = new AbortController();
+    const removeListener = vi.spyOn(controller.signal, "removeEventListener");
+    const pending = read(request, "receiver", controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+    expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+    nativeReply.resolve(result);
+    const callsBeforeAbort = desktop.requestNative.mock.calls.length;
+    await expect(read(request, "receiver", controller.signal)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    expect(desktop.requestNative).toHaveBeenCalledTimes(callsBeforeAbort);
+    const standalone = options(false);
+    void new BackendDesktopServices(standalone);
+    expect(mocks.durableOptions.at(-1)).not.toHaveProperty("readCrossHostThread");
+  });
+
   it("forwards manual memory sync only to the owning desktop client", async () => {
     const desktop = options(true);
     desktop.requestNative

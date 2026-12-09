@@ -144,6 +144,9 @@ struct SessionRuntimeState {
     var threadForksSupported = false
     var conversationSnapshotsSupported = false
     var catalogMutationsSupported = false
+    /// Chunked attachment upload v1 from the selected host's latest handshake.
+    /// Nil keeps the 20 MiB single-request file cap.
+    var chunkedAttachmentUpload: ChunkedAttachmentUploadCapability?
     var toolPresentationCatalog: RichToolPresentationCatalog?
 
     var snapshot: RemoteShellSnapshot?
@@ -282,6 +285,7 @@ struct SessionRuntimeState {
         threadForksSupported = false
         conversationSnapshotsSupported = false
         catalogMutationsSupported = false
+        chunkedAttachmentUpload = nil
         toolPresentationCatalog = nil
         snapshot = nil
         hostSnapshots = [:]

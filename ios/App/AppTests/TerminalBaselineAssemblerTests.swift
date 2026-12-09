@@ -110,6 +110,28 @@ final class TerminalBaselineAssemblerTests: XCTestCase {
     XCTAssertEqual(throughCursor, 108)
   }
 
+  func testCompletionFrameCarriesRepliesFromCursorFromTheFinalChunk() {
+    var assembler = TerminalBaselineAssembler()
+    _ = assembler.offer(
+      chunk(index: 0, from: 100, to: 103, data: "abc", count: 2, repliesFromCursor: 102))
+    guard case .complete(let frame, _) = assembler.offer(
+      chunk(index: 1, from: 103, to: 106, data: "def", count: 2, repliesFromCursor: 105)
+    )
+    else { return XCTFail("Expected completion") }
+    XCTAssertEqual(frame.repliesFromCursor, 105)
+
+    // A final chunk without the field completes with nil, even when an
+    // earlier chunk carried one.
+    var absent = TerminalBaselineAssembler()
+    _ = absent.offer(
+      chunk(index: 0, from: 100, to: 103, data: "abc", count: 2, repliesFromCursor: 102))
+    guard case .complete(let plain, _) = absent.offer(
+      chunk(index: 1, from: 103, to: 106, data: "def", count: 2)
+    )
+    else { return XCTFail("Expected completion") }
+    XCTAssertNil(plain.repliesFromCursor)
+  }
+
   func testAcceptedChunkWidthsAssembleIntoCoalescedColumnChanges() {
     var assembler = TerminalBaselineAssembler()
     _ = assembler.offer(chunk(index: 0, from: 100, to: 103, data: "abc", columns: 48))
@@ -189,7 +211,8 @@ final class TerminalBaselineAssemblerTests: XCTestCase {
     count: Int = 3,
     generation: String = "generation-1",
     resume: Bool = false,
-    columns: Int? = nil
+    columns: Int? = nil,
+    repliesFromCursor: Int64? = nil
   ) -> TerminalBaselineChunk {
     TerminalBaselineChunk(
       terminalID: "terminal-1",
@@ -201,7 +224,8 @@ final class TerminalBaselineAssemblerTests: XCTestCase {
       toCursor: to,
       data: data,
       resumeServed: resume,
-      terminalColumns: columns
+      terminalColumns: columns,
+      repliesFromCursor: repliesFromCursor
     )
   }
 }

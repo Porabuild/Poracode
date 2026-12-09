@@ -7,6 +7,7 @@ import {
 import { environmentAdvertisesBoundedCatalogChanges } from "@/renderer/state/remote/boundedCatalogChangesCapability";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import { REMOTE_SOCKET_POLICY } from "@/shared/remote/socketPolicy";
+import { CROSS_HOST_READ_RELAY_VERSION } from "@/shared/contracts/appCrossHostThreadRead";
 
 /** Connection-local, never persisted: a reconnect must revalidate support. */
 export interface TerminalConnectionCapabilities {
@@ -17,6 +18,7 @@ export interface TerminalConnectionCapabilities {
    * when this is true and the bounded catalog consumer is installed.
    */
   readonly boundedCatalogChanges?: boolean;
+  readonly crossHostReadRelay?: boolean;
 }
 
 type Environment = Awaited<ReturnType<RemoteDesktopClient["environment"]>>;
@@ -46,6 +48,11 @@ export function terminalCapabilitiesFromEnvironment(
     ...(newest === undefined ? {} : { cursorSyncVersion: newest }),
     ...(environmentAdvertisesBoundedCatalogChanges(environment)
       ? { boundedCatalogChanges: true }
+      : {}),
+    ...(environment.capabilities?.crossHostReadRelay?.versions.includes(
+      CROSS_HOST_READ_RELAY_VERSION,
+    )
+      ? { crossHostReadRelay: true }
       : {}),
   };
 }

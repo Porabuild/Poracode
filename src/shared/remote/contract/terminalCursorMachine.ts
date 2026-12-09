@@ -52,6 +52,12 @@ export interface TerminalCursorFrame {
    */
   readonly columnChanges?: readonly TerminalColumnChange[];
   readonly generationBoundaries?: readonly TerminalGenerationBoundary[];
+  /**
+   * Optional absolute cursor at which baseline bytes become live (terminal
+   * query replies enabled); absent means the whole baseline is historical.
+   * Clients clamp it to [fromCursor, toCursor]. See the core schema doc.
+   */
+  readonly repliesFromCursor?: number;
 }
 
 export interface TerminalCursorPosition {
@@ -596,6 +602,9 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
           return parsed.success ? [parsed.data] : [];
         })
       : [];
+    const rawRepliesFromCursor = exactInt(resultObject.repliesFromCursor);
+    const repliesFromCursor =
+      rawRepliesFromCursor !== null && rawRepliesFromCursor >= 0 ? rawRepliesFromCursor : undefined;
     // Empty ranges carry no output; they survive only when boundary metadata
     // makes them meaningful (silent re-adoption signals travel without bytes).
     if (data.length === 0 && generationBoundaries.length === 0) return null;
@@ -609,6 +618,7 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
       data,
       ...(columnChanges === undefined ? {} : { columnChanges }),
       ...(generationBoundaries.length ? { generationBoundaries } : {}),
+      ...(repliesFromCursor === undefined ? {} : { repliesFromCursor }),
     };
     return isValidTerminalCursorFrame(frame) ? frame : null;
   }

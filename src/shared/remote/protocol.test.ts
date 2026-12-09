@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { defaultSharedSettings } from "../settings";
 import {
   BACKGROUND_TASK_OUTPUT_MAX_UTF16_LENGTH,
@@ -7,6 +8,9 @@ import {
 import { LAUNCH_REMOTE_SERVER_SCRIPT } from "../sshRemoteScripts";
 import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
+  hostSupportsCrossHostThreadReads,
+  hostSupportsThreadConversationReads,
+  remoteEnvironmentCapabilitiesSchema,
   REMOTE_SETTINGS_KEYS,
   pickRemoteSettings,
   remotePushRegistrationSchema,
@@ -23,6 +27,26 @@ import {
   TERMINAL_CURSOR_SYNC_VERSION,
   TERMINAL_CURSOR_SYNC_V2_VERSION,
 } from "./protocol";
+
+it("negotiates desktop-mediated thread reads without changing old descriptors", () => {
+  const old = remoteEnvironmentCapabilitiesSchema.parse({});
+  expect(hostSupportsCrossHostThreadReads(old.crossHostThreadReads)).toBe(false);
+  const current = remoteEnvironmentCapabilitiesSchema.parse({
+    crossHostThreadReads: { versions: [1] },
+  });
+  expect(hostSupportsCrossHostThreadReads(current.crossHostThreadReads)).toBe(true);
+  expect(hostSupportsCrossHostThreadReads({ versions: [2] })).toBe(false);
+});
+
+it("negotiates conversation reads on new hosts while accepting old descriptors", () => {
+  const old = remoteEnvironmentCapabilitiesSchema.parse({});
+  expect(hostSupportsThreadConversationReads(old.threadConversationReads)).toBe(false);
+  const current = remoteEnvironmentCapabilitiesSchema.parse({
+    threadConversationReads: { versions: [1] },
+  });
+  expect(hostSupportsThreadConversationReads(current.threadConversationReads)).toBe(true);
+  expect(hostSupportsThreadConversationReads({ versions: [2] })).toBe(false);
+});
 
 describe("device-local terminal settings", () => {
   it("carries helper visibility preferences without adding defaults to older hosts or sparse patches", () => {
@@ -876,5 +900,73 @@ describe("remote terminal cursor-sync schemas", () => {
     const { terminalColumns: _dropped, ...chunkWithout } = chunk;
     const parsedChunk = remoteTerminalWatchBaselineChunkSchema.parse(chunkWithout);
     expect(parsedChunk).not.toHaveProperty("terminalColumns");
+  });
+
+  it("carries optional repliesFromCursor on ready results and baseline chunks", () => {
+    const ready = { ...validReady, repliesFromCursor: 3 };
+    expect(remoteTerminalWatchResultReadySchema.parse(ready)).toEqual(ready);
+    expect(remoteTerminalWatchResultReadySchema.parse(validReady)).not.toHaveProperty(
+      "repliesFromCursor",
+    );
+    expect(
+      remoteTerminalWatchResultReadySchema.safeParse({ ...validReady, repliesFromCursor: -1 })
+        .success,
+    ).toBe(false);
+
+    const chunk = {
+      version: TERMINAL_CURSOR_SYNC_V2_VERSION,
+      watchId: "w1",
+      generation: "g1",
+      chunkIndex: 0,
+      chunkCount: 1,
+      fromCursor: 0,
+      toCursor: 3,
+      data: "abc",
+      processState: "running" as const,
+      terminalSize: null,
+      resumeServed: false,
+      repliesFromCursor: 2,
+    };
+    expect(remoteTerminalWatchBaselineChunkSchema.parse(chunk)).toEqual(chunk);
+    const { repliesFromCursor: _dropped, ...chunkWithout } = chunk;
+    expect(remoteTerminalWatchBaselineChunkSchema.parse(chunkWithout)).not.toHaveProperty(
+      "repliesFromCursor",
+    );
+    expect(
+      remoteTerminalWatchBaselineChunkSchema.safeParse({ ...chunk, repliesFromCursor: -1 }).success,
+    ).toBe(false);
+  });
+
+  it("strips repliesFromCursor through a pre-upgrade client's schema", () => {
+    // .omit() is unavailable on superRefine-wrapped schemas, so the older shape is built from the underlying object schema; older clients therefore keep suppressing the whole baseline.
+    const olderReadySchema = z
+      .object(remoteTerminalWatchResultReadySchema.shape)
+      .omit({ repliesFromCursor: true });
+    const ready = { ...validReady, repliesFromCursor: 3 };
+    const parsedReady = olderReadySchema.parse(ready);
+    expect(parsedReady).not.toHaveProperty("repliesFromCursor");
+    expect(parsedReady).toEqual(validReady);
+
+    const olderChunkSchema = z
+      .object(remoteTerminalWatchBaselineChunkSchema.shape)
+      .omit({ repliesFromCursor: true });
+    const chunk = {
+      version: TERMINAL_CURSOR_SYNC_V2_VERSION,
+      watchId: "w1",
+      generation: "g1",
+      chunkIndex: 0,
+      chunkCount: 1,
+      fromCursor: 0,
+      toCursor: 3,
+      data: "abc",
+      processState: "running" as const,
+      terminalSize: null,
+      resumeServed: false,
+      repliesFromCursor: 2,
+    };
+    const parsedChunk = olderChunkSchema.parse(chunk);
+    expect(parsedChunk).not.toHaveProperty("repliesFromCursor");
+    const { repliesFromCursor: _stripped, ...chunkWithoutReplies } = chunk;
+    expect(parsedChunk).toEqual(chunkWithoutReplies);
   });
 });

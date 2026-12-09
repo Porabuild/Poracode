@@ -221,6 +221,66 @@ final class RichChatMediaController {
     await uploadTask.wait()
   }
 
+  /// Files at or under 20 MiB stay on `upload(_:)`. Larger files use chunked
+  /// upload only when the host advertises it and the size is within `maxBytes`.
+  func uploadFile(
+    at url: URL,
+    name: String,
+    contentType: String,
+    byteCount: Int64,
+    capability: ChunkedAttachmentUploadCapability?
+  ) async {
+    if byteCount <= RichAttachmentPolicy.maximumBytes {
+      let data: Data
+      do { data = try Data(contentsOf: url, options: [.mappedIfSafe]) } catch {
+        state.failure = .invalidRequest
+        return
+      }
+      await upload(Self.attachmentPlan(name: name, contentType: contentType, data: data))
+      return
+    }
+    let validContentType = !contentType.isEmpty && contentType.utf8.count <= 255
+    guard validContentType,
+      byteCount <= RichAttachmentPolicy.maximumFileBytes(capability),
+      RichAttachmentPolicy.evaluate(
+        name: name, byteCount: byteCount, fileLimit: RichAttachmentPolicy.maximumFileBytes(capability)
+      ).accepted
+    else {
+      state.failure = .invalidRequest
+      return
+    }
+    guard let context = context(capability: .sessionOperate) else { return }
+    guard state.operation == nil else {
+      state.failure = .busy
+      return
+    }
+    state.operation = .uploadAttachment
+    state.uploadedAttachmentPath = nil
+    state.failure = nil
+    let fileURL = url
+    uploadTask.launch { [weak self] in
+      guard let self else { return }
+      do {
+        let path = try await self.conversationGateway.uploadRichAttachmentFile(
+          target: context.target, fileURL: fileURL, name: name, byteCount: byteCount)
+        try Task.checkCancellation()
+        guard self.owns(context), !path.isEmpty else {
+          if self.owns(context) { self.fail(.invalidResponse) }
+          return
+        }
+        self.state.uploadedAttachmentPath = path
+        self.state.operation = nil
+      } catch is CancellationError {
+        guard self.owns(context) else { return }
+        self.state.operation = nil
+        return
+      } catch {
+        await self.finishFailure(error, context: context)
+      }
+    }
+    await uploadTask.wait()
+  }
+
   func loadImage(_ plan: RichChatImageLoadPlan) async {
     switch plan {
     case .inline:

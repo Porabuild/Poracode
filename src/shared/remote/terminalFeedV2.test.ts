@@ -152,6 +152,46 @@ describe("terminalFeed — cursor-sync v2", () => {
     ).toEqual([4, 7]);
   });
 
+  it("carries repliesFromCursor from the final chunk into the assembled snapshot only", () => {
+    const { feed } = createV2Harness();
+    const { listener, rec } = recordingListener();
+    feed.watch("t1", listener);
+
+    feed.handleServerMessage(
+      chunk({ chunkIndex: 0, chunkCount: 2, fromCursor: 0, toCursor: 4, data: "abcd" }),
+    );
+    feed.handleServerMessage(
+      chunk({
+        chunkIndex: 1,
+        chunkCount: 2,
+        fromCursor: 4,
+        toCursor: 7,
+        data: "efg",
+        repliesFromCursor: 5,
+      }),
+    );
+
+    expect(rec.snapshots).toEqual([
+      {
+        status: "ready",
+        generation: "g1",
+        fromCursor: 0,
+        toCursor: 7,
+        data: "abcdefg",
+        processState: "running",
+        terminalSize: null,
+        repliesFromCursor: 5,
+      },
+    ]);
+
+    // Install-only: a mid-session joiner's cache snapshot omits the field.
+    const late = recordingListener();
+    feed.watch("t1", late.listener);
+    expect(late.rec.snapshots).toHaveLength(1);
+    expect(late.rec.snapshots[0]).toMatchObject({ data: "abcdefg", toCursor: 7 });
+    expect(late.rec.snapshots[0]).not.toHaveProperty("repliesFromCursor");
+  });
+
   it("presents the retained cache cursor as resume and serves the up-to-date marker", () => {
     const { feed, sent, scheduler } = createV2Harness();
     const { listener, rec } = recordingListener();

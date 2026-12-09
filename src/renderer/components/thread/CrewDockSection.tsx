@@ -53,7 +53,8 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useProject } from "@/renderer/state/useThread";
 import { getRuntimeItemPayload } from "@/renderer/state/slices/runtimeEventSlice";
 import { getRuntimeItemStoreSelector } from "./ChatPane/chatPaneSelectors";
-import { readSubAgentType } from "./ChatPane/parts/items/toolDisplay";
+import { selectActiveSubAgentParentItemIds } from "@/renderer/state/subAgentSelectors";
+import { isCrossagentTool, readSubAgentType } from "./ChatPane/parts/items/toolDisplay";
 import { AnimatedFraction } from "@/renderer/components/common/AnimatedNumber";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { changeThreadConfig } from "@/renderer/actions/threadRuntimeActions";
@@ -67,6 +68,7 @@ import {
   ThreadDockHeader,
   ThreadDockIconButton,
   ThreadDockList,
+  ThreadDockOlderRows,
   ThreadDockSection,
 } from "./ThreadDockUI";
 
@@ -75,6 +77,10 @@ export function CrewDockSection(props: {
   thread: Thread;
   binding: ThreadCrewBinding;
   runIds: readonly string[];
+  /** Settled Crossagents runs kept under the collapsed "Older" disclosure. */
+  olderRunIds?: readonly string[];
+  /** Failed runs within `olderRunIds`, resolved by the merged-view selection. */
+  olderFailedCount?: number;
   renderRun: (id: string, taskOnly: boolean) => ReactNode;
   showPlacementToggle: boolean;
 }) {
@@ -127,6 +133,30 @@ export function CrewDockSection(props: {
     ),
   );
   const roleKey = (label: string | undefined) => label?.trim().toLowerCase();
+  // Normalized role keys of every live Crossagents run on the thread — the
+  // active-item selector sees dismissed rows too, so a member's icon keeps
+  // working after the user hides its run from this dock. The stop action
+  // below stays scoped to the visible `runIds`.
+  const runningRoleKeys = useAppStore(
+    useShallow((state) => {
+      const keys = new Set<string>();
+      for (const id of selectActiveSubAgentParentItemIds(state, props.threadId)) {
+        const item = getRuntimeItemStoreSelector(props.threadId, id)(state);
+        const payload = item
+          ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call")
+          : undefined;
+        if (!payload || !isCrossagentTool(payload)) continue;
+        if (item?.state === "completed" && payload.status !== "running") continue;
+        const args =
+          payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
+            ? (payload.args as Record<string, unknown>)
+            : undefined;
+        const key = roleKey(payload.subAgentType ?? readSubAgentType(args));
+        if (key) keys.add(key);
+      }
+      return [...keys].sort();
+    }),
+  );
   const roleGroups = props.binding.roles.map((role) => ({
     role,
     ids: props.runIds.filter((id) => roleKey(roleForRun[id]) === roleKey(role.label)),
@@ -143,6 +173,7 @@ export function CrewDockSection(props: {
         return item?.state === "completed" && payload?.status !== "running";
       }).length,
   );
+  const olderFailedCount = props.olderFailedCount ?? 0;
   const runningIds = useAppStore(
     useShallow((state) =>
       props.runIds.filter((id) => {
@@ -396,6 +427,10 @@ export function CrewDockSection(props: {
               <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
                 <AnimatedFraction value={completedCount} total={props.runIds.length} />
               </span>
+            ) : props.olderRunIds && props.olderRunIds.length > 0 ? (
+              <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
+                {props.olderRunIds.length}
+              </span>
             ) : null}
           </ThreadDockHeader>
         )}
@@ -408,7 +443,11 @@ export function CrewDockSection(props: {
                 isLead
                 isEdited={isLeadEdited(lead, saved)}
                 isEditing={false}
-                providerTone="active"
+                providerTone={
+                  props.thread.status === "working" || props.thread.status === "launching"
+                    ? "working"
+                    : "active"
+                }
                 showProviderInMeta
                 fallbackStatus={effectiveAgentStatus}
                 onEditToggle={() => {}}
@@ -419,7 +458,12 @@ export function CrewDockSection(props: {
               <Separator className="my-1 h-px w-full bg-[var(--hairline-soft)]" />
             </div>
             {roleGroups.map(({ role, ids }) => {
-              const hasRunning = canStopRuns && ids.some((id) => runningIds.includes(id));
+              // The icon tone tracks live runs on every client — including
+              // runs dismissed from the visible list — while the stop action
+              // itself is gated to local sessions and the rows still shown.
+              const roleHasRunning = ids.some((id) => runningIds.includes(id));
+              const hasRunning = canStopRuns && roleHasRunning;
+              const roleIsRunning = runningRoleKeys.includes(roleKey(role.label) ?? "");
               return (
                 <div key={role.id}>
                   <div>
@@ -430,7 +474,7 @@ export function CrewDockSection(props: {
                       isLead={false}
                       isEdited={Boolean(saved && isRoleEdited(role, saved))}
                       isEditing={editingRoleId === role.id}
-                      providerTone="active"
+                      providerTone={roleIsRunning ? "working" : "active"}
                       showProviderInMeta
                       fallbackStatus={statuses.find((s) => s.kind === role.selection.agentKind)}
                       extraTrailing={
@@ -497,10 +541,21 @@ export function CrewDockSection(props: {
                 <div className="px-1.5 pb-0.5 pt-2 text-[11px] font-medium text-muted">
                   {t`Other agents`}
                 </div>
-                <div data-crew-role-runs="other" className="ml-[18px] min-w-0">
+                <div data-crew-role-runs="other" className="min-w-0">
                   {otherIds.map((id) => props.renderRun(id, false))}
                 </div>
               </div>
+            ) : null}
+            {props.olderRunIds && props.olderRunIds.length > 0 ? (
+              <li className="list-none">
+                <ThreadDockOlderRows
+                  count={props.olderRunIds.length}
+                  failedCount={olderFailedCount}
+                  contentClassName="space-y-0.5 pb-[7px] pt-[5px]"
+                >
+                  {props.olderRunIds.map((id) => props.renderRun(id, false))}
+                </ThreadDockOlderRows>
+              </li>
             ) : null}
           </ThreadDockList>
         ) : null}

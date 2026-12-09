@@ -821,7 +821,7 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
       previous.close();
       const refusal =
         schemaVersion === 64
-          ? "Database schema is incomplete; missing: memory_entries.id, memory_entries.scope, memory_entries.repo_key, memory_entries.summary, memory_entries.confidence, memory_entries.locked_by_user, memory_entries.archived, memory_capture_spool.id, memory_capture_spool.thread_id, memory_capture_spool.text, memory_thread_state.thread_id, memory_thread_state.mode, memory_thread_state.last_item_position, memory_tombstones.id, memory_tombstones.scope, memory_tombstones.deleted_at, threads.interrupted_turn, threads.error_message, thread_history_revisions.thread_id, thread_history_revisions.incarnation, thread_history_revisions.revision, thread_terminal_scrollback.column_changes, thread_terminal_scrollback.generation_boundaries, pr_watches.review_scope, runtime_inline_image_blobs.blob_hash, runtime_inline_image_blobs.encoding, runtime_inline_image_blobs.header, runtime_inline_image_blobs.mime, runtime_inline_image_blobs.raw_bytes, runtime_inline_image_blobs.inline_utf8_bytes, runtime_inline_image_blobs.width, runtime_inline_image_blobs.height, thread_runtime_item_image_refs.thread_id, thread_runtime_item_image_refs.item_id, thread_runtime_item_image_refs.path_json, thread_runtime_item_image_refs.blob_hash."
+          ? "Database schema is incomplete; missing: memory_entries.id, memory_entries.scope, memory_entries.repo_key, memory_entries.summary, memory_entries.confidence, memory_entries.locked_by_user, memory_entries.archived, memory_capture_spool.id, memory_capture_spool.thread_id, memory_capture_spool.text, memory_thread_state.thread_id, memory_thread_state.mode, memory_thread_state.last_item_position, memory_tombstones.id, memory_tombstones.scope, memory_tombstones.deleted_at, threads.interrupted_turn, threads.error_message, thread_history_revisions.thread_id, thread_history_revisions.incarnation, thread_history_revisions.revision, thread_terminal_scrollback.column_changes, thread_terminal_scrollback.generation_boundaries, pr_watches.review_scope, runtime_inline_image_blobs.blob_hash, runtime_inline_image_blobs.encoding, runtime_inline_image_blobs.header, runtime_inline_image_blobs.mime, runtime_inline_image_blobs.raw_bytes, runtime_inline_image_blobs.inline_utf8_bytes, runtime_inline_image_blobs.width, runtime_inline_image_blobs.height, thread_runtime_item_image_refs.thread_id, thread_runtime_item_image_refs.item_id, thread_runtime_item_image_refs.path_json, thread_runtime_item_image_refs.blob_hash, thread_cross_host_read_grants.receiving_thread_id, thread_cross_host_read_grants.foreign_thread_ref, thread_cross_host_read_grants.source_host_id, thread_cross_host_read_grants.source_thread_id, thread_cross_host_read_grants.source_item_id, thread_cross_host_read_grants.grant_id, thread_cross_host_read_grants.state, thread_cross_host_read_grants.created_at."
           : "owning startup upgrade";
       expect(() => initReadOnlyDatabase(path)).toThrow(refusal);
       expect(() => initDatabase(path, { schemaMode: "validate" })).toThrow(refusal);
@@ -872,6 +872,9 @@ describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
         ...(before.some((table) => table.name === "thread_runtime_item_image_refs")
           ? []
           : [{ name: "thread_runtime_item_image_refs", rows: [] }]),
+        ...(before.some((table) => table.name === "thread_cross_host_read_grants")
+          ? []
+          : [{ name: "thread_cross_host_read_grants", rows: [] }]),
         ...(before.some((table) => table.name === "thread_history_revisions")
           ? []
           : [

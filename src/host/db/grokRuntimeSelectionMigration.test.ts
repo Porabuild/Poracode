@@ -6,7 +6,7 @@ import {
   createSchema53PayloadOriginDatabase,
   migrateSchema53FixtureThrough,
 } from "./runtimePayloadOrigins.testFixtures";
-import { runDatabaseMigrations } from "./migrations";
+import { LATEST_SCHEMA_VERSION, runDatabaseMigrations } from "./migrations";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { dbGetSchedules, dbUpsertSchedule } from "./schedules";
 import { dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
@@ -134,7 +134,7 @@ it("loads mixed automation lists after schema 80 migrates and after a saved edit
     initDatabase(path);
     expect(
       getSqlite().prepare("SELECT value FROM app_state WHERE key='schema_version'").get(),
-    ).toEqual({ value: "83" });
+    ).toEqual({ value: String(LATEST_SCHEMA_VERSION) });
     const schedules = dbGetSchedules();
     const watches = dbGetPrWatches();
     expect(schedules).toHaveLength(2);

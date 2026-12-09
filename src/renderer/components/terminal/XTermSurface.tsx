@@ -1239,13 +1239,22 @@ export const XTermSurface = forwardRef<
       for (const boundary of boundaries.filter((item) => item.fromCursor === snapshot.toCursor)) {
         segments.push({ data: resetSequence().repeat(boundary.count ?? 1) });
       }
+      const repliesOption =
+        snapshot.repliesFromCursor === undefined
+          ? {}
+          : { repliesFromOffset: snapshot.repliesFromCursor - replayFrom };
       if (boundaries.length || segments.some((segment) => segment.columns !== undefined)) {
         replayGate.beginSegments(segments, {
           ...(pending ? {} : { before: resetTerminal }),
           complete,
+          ...repliesOption,
         });
       } else {
-        replayGate.begin(replayData, { ...(pending ? {} : { before: resetTerminal }), complete });
+        replayGate.begin(replayData, {
+          ...(pending ? {} : { before: resetTerminal }),
+          complete,
+          ...repliesOption,
+        });
       }
     };
 

@@ -34,10 +34,10 @@ describe("operation-map inventory lock", () => {
     expect(live).toEqual(committed);
     expect(committed.keyCount).toBe(EXPECTED_OPERATION_KEY_COUNT);
     expect(committed.counts).toEqual({
-      route: 131,
+      route: 136,
       procedure: 195,
-      "ws-client": 11,
-      "ws-server": 12,
+      "ws-client": 12,
+      "ws-server": 14,
       replay: 17,
       runtime: 16,
     });

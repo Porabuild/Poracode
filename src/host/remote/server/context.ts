@@ -23,6 +23,7 @@ import type { RemoteServerSecurity } from "./security";
 import type { PrincipalAdmissionController } from "./principalAdmission";
 import type { LegacyBulkReadAdmission } from "./legacyBulkReadAdmission";
 import type { TerminalCursorSyncRegistry } from "./terminalCursorSync";
+import type { TerminalLiveDeliveryTracker } from "./terminalLiveDelivery";
 import type { TerminalBaselineStreamScheduler } from "./terminalBaselineStream";
 import type { SessionConfigInventory } from "./sessionConfigInventory";
 import type { ThreadLiveReadState } from "./threadLiveReadState";
@@ -82,6 +83,8 @@ export interface RemoteServerContext {
   readonly terminalWatches: Map<WebSocket, Set<string>>;
   /** Opt-in reliable terminal watches (cursor-sync v1/v2). */
   readonly terminalCursorSync: TerminalCursorSyncRegistry;
+  /** Never-streamed-live output tracking for baseline query replies. */
+  readonly terminalLiveDelivery: TerminalLiveDeliveryTracker;
   /** Cursor-sync v2 chunked-baseline delivery (credit-windowed streaming). */
   readonly terminalBaselineStreams: TerminalBaselineStreamScheduler;
   /** Git-state interests declared by each connection, so pull-request bodies are

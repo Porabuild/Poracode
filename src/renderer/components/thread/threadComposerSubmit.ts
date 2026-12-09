@@ -196,6 +196,7 @@ export function submitComposerPrompt(
           submission.segments,
           `draft-${submission.id}`,
           submission.isTargetCurrent,
+          { deferCrossHostMentions: true },
         );
         opened = await dispatchDraftSubmission(submission, async () => {
           const didOpen = await openSideChat(thread.id, sideAction.prompt, outgoing, {

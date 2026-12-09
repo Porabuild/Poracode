@@ -13,7 +13,9 @@ private val BEL: Char = 0x07.toChar()
  * `baseline` replay only advances the tracked cursor so cursor-position reports
  * stay accurate without emitting stale replies for historical queries — the
  * same reply-suppression rule `terminalQuerySuppression` applies to the PWA's
- * transcript replay.
+ * transcript replay. Exception: baseline bytes at or after `repliesFromCursor`
+ * were never streamed live and are recent, so the caller answers that suffix
+ * as live (see `RichTerminalQueryReplies`).
  *
  * This is a bounded projection, not a full emulator: it tracks the cursor
  * row/column through the printable and cursor-movement subset the PTY stream
