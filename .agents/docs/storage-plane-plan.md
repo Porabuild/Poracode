@@ -114,3 +114,22 @@ generic writes — the gap the inventory identified.
 - No FTS or derived-index comparison in early slices.
 - No repair, migration, or write capability in the Rust shadow — ever;
   that is the phase-5 authority handoff, gated separately.
+
+## Closure status (slice 1 landed)
+
+Slice 1 is committed: the Rust reader crate (`8bcae4902`) and the
+TypeScript oracle/exporter/comparator harness (`74d308fce`) emit
+byte-identical canonical bytes across the fixture corpus, including the
+crash-fixture proof that an uncheckpointed WAL yields committed-only rows.
+The plane is closed as evidence-producing infrastructure with the
+documented caveats: no production caller drives the exporter in slice 1
+(the comparison runs on demand against owner-side snapshots), musl
+packaging of the crate is unverified (no musl toolchain in the dev
+environment), and expansion beyond the terminal stream ledger is
+deferred — the ledger was selected as the continuity-critical read path
+and the comparator now exists for any future slice. The reviewer pass on
+the Rust crate landed one spec clarification (field-by-field composite
+ordering); the TypeScript harness was self-reviewed against the spec for
+shared-misreading risk after both free-tier review models proved
+non-functional on the diff (escaping strictness verified line-by-line in
+both languages).
