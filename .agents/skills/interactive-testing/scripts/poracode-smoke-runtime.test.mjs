@@ -96,12 +96,15 @@ void test("a lazy supervisor restart keeps session A's compiled revision after c
       return { dependencies: [] };
     };
     await writeRevision("A");
-    for (const directory of ["pty-job-owner", "server-service-launcher"]) {
+    await mkdir(join(repoRoot, "native"), { recursive: true });
+    await writeFile(join(repoRoot, "native", "Cargo.toml"), "[workspace]\n");
+    for (const directory of ["execd", "pty-job-owner", "server-service-launcher"]) {
       await mkdir(join(repoRoot, "native", directory), { recursive: true });
       await writeFile(join(repoRoot, "native", directory, "main.rs"), directory);
     }
     const a = await prepareSmokeRuntime({ repoRoot, root: rootA, build });
-    for (const directory of ["pty-job-owner", "server-service-launcher"]) {
+    assert.equal(await readFile(join(a.appRoot, "native", "Cargo.toml"), "utf8"), "[workspace]\n");
+    for (const directory of ["execd", "pty-job-owner", "server-service-launcher"]) {
       assert.equal(
         await readFile(join(a.appRoot, "native", directory, "main.rs"), "utf8"),
         directory,

@@ -405,7 +405,11 @@ the dedicated per-thread path). Qualified live with two concurrent sessions
 in different project directories — isolated cwd/config/MCP, per-session
 cancel/close, `session/load` replay to the addressed id only:
 
-- Factory Droid 1.5.0 (`droid exec --output-format acp`)
+- Factory Droid 1.30.0 (`droid exec --output-format acp`; 1.30.0 advertises
+  `mcpCapabilities: { http: true, sse: true }`, native mid-turn steering via
+  `agentCapabilities._meta.factory.promptWhileRunning` with steers marked
+  `_meta.factory.delivery: "steer"`, and `AskUser` form elicitations whose
+  `<key>`/`<key>_other` pairs are collapsed into a single `allowCustom` field)
 - Kimi Code 2.5.2 (`kimi acp`; qualified with the fs capability off, matching
   Poracode's launch)
 - GitHub Copilot 1.0.107 (`copilot --acp --stdio`)

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AnyMessage } from "@agentclientprotocol/sdk/unstable";
 import { connectAcpClient } from "./clientConnection";
 import {
@@ -11,6 +14,8 @@ import {
   mapAcpThoughtLevels,
   normalizeAcpModeId,
   configOptionsDescribeModel,
+  probeAcpCapabilities,
+  type AcpModelThoughtLevelExtractor,
   type AcpProbeResult,
 } from "./probe";
 import { projectModelConfigGroups } from "./modelConfigGroups";
@@ -656,5 +661,167 @@ describe("humanizeAcpModeName", () => {
 
   it("collapses whitespace introduced by separators", () => {
     expect(humanizeAcpModeName("  read_only  mode ")).toBe("Read only mode");
+  });
+});
+
+// Live-process tests for the provider-agnostic thought-level extraction hook.
+// The inline fake agent advertises per-model `_meta.fixture` efforts on its
+// model select options (deliberately unsorted, duplicated, and mixed-case so
+// the shared canonicalize/dedupe/sort normalization is observable) and only
+// exposes a reasoning selector when FAKE_REASONING=1, for the fallback sweep.
+const EXTRACTOR_FAKE_AGENT = `
+const readline = require("readline");
+const fs = require("fs");
+const count = Number(process.env.FAKE_MODEL_COUNT || 3);
+const metaMode = process.env.FAKE_META_MODE || "all";
+const marker = process.env.FAKE_SET_CONFIG_MARKER || "";
+const includeReasoning = process.env.FAKE_REASONING === "1";
+const models = Array.from({ length: count }, (_, i) => "m" + i);
+let current = models[0];
+function metaFor(i) {
+  if (metaMode === "none") return undefined;
+  if (metaMode === "partial" && i % 2 === 1) return undefined;
+  return {
+    fixture: {
+      efforts: ["Max", "LOW", "high", "low", "extra-high"],
+      defaultEffort: i === 49 ? "turbo" : "HIGH",
+    },
+  };
+}
+function configOptions() {
+  const options = [
+    {
+      type: "select",
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: current,
+      options: models.map((value, i) => {
+        const meta = metaFor(i);
+        return meta ? { value: value, name: value, _meta: meta } : { value: value, name: value };
+      }),
+    },
+  ];
+  if (includeReasoning) {
+    options.push({
+      type: "select",
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "model",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    });
+  }
+  return options;
+}
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const id = msg.id;
+  const method = msg.method;
+  const params = msg.params || {};
+  if (method === "initialize") {
+    send({ jsonrpc: "2.0", id: id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: id,
+      result: {
+        sessionId: "s1",
+        modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
+        configOptions: configOptions(),
+      },
+    });
+  } else if (method === "session/set_config_option") {
+    if (marker) fs.appendFileSync(marker, String(params.value || "") + "\\n");
+    if (params.configId === "model" && typeof params.value === "string") current = params.value;
+    send({ jsonrpc: "2.0", id: id, result: { configOptions: configOptions() } });
+  } else if (id !== undefined) {
+    send({ jsonrpc: "2.0", id: id, result: {} });
+  }
+});
+rl.on("close", () => process.exit(0));
+`;
+
+const fixtureThoughtLevelExtractor: AcpModelThoughtLevelExtractor = (_modelId, modelMeta) => {
+  const fixture =
+    modelMeta && typeof modelMeta.fixture === "object" && modelMeta.fixture !== null
+      ? (modelMeta.fixture as Record<string, unknown>)
+      : undefined;
+  const efforts = fixture?.efforts;
+  if (!Array.isArray(efforts)) return undefined;
+  const strings = efforts.filter((effort): effort is string => typeof effort === "string");
+  if (strings.length === 0) return undefined;
+  const defaultEffort = fixture?.defaultEffort;
+  return {
+    efforts: strings,
+    ...(typeof defaultEffort === "string" ? { defaultEffort } : {}),
+  };
+};
+
+describe("probeAcpCapabilities extractModelThoughtLevels", () => {
+  async function runExtractorProbe(env: Record<string, string>) {
+    const root = await mkdtemp(join(tmpdir(), "poracode-acp-extract-"));
+    const marker = join(root, "set-config.txt");
+    try {
+      const result = await probeAcpCapabilities(
+        process.execPath,
+        ["-e", EXTRACTOR_FAKE_AGENT],
+        process.cwd(),
+        {
+          env: { ...env, FAKE_SET_CONFIG_MARKER: marker },
+          timeoutMs: 10_000,
+          label: "extract-thought-levels",
+          extractModelThoughtLevels: fixtureThoughtLevelExtractor,
+        },
+      );
+      let calls: string[];
+      try {
+        calls = (await readFile(marker, "utf8")).split("\n").filter(Boolean);
+      } catch {
+        calls = [];
+      }
+      return { result, calls };
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it("resolves all 50 models from metadata with no probe cap and no config RPCs", async () => {
+    const { result, calls } = await runExtractorProbe({ FAKE_MODEL_COUNT: "50" });
+
+    expect(result?.models).toHaveLength(50);
+    expect(calls).toEqual([]);
+    const ladder = ["low", "high", "xhigh", "max"];
+    expect(result?.modelEfforts).toEqual(
+      Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`m${i}`, ladder])),
+    );
+    // m49's advertised default ("turbo") is not in its ladder, so the shared
+    // normalization drops only that default; every other model keeps "high".
+    expect(result?.modelDefaultEfforts).toEqual(
+      Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`m${i}`, "high"])),
+    );
+    expect(result?.efforts).toEqual(ladder);
+    expect(result?.defaultEffort).toBe("high");
+  });
+
+  it("falls back to setSessionConfigOption only for models without metadata", async () => {
+    const { result, calls } = await runExtractorProbe({
+      FAKE_MODEL_COUNT: "3",
+      FAKE_META_MODE: "partial",
+      FAKE_REASONING: "1",
+    });
+
+    const ladder = ["low", "high", "xhigh", "max"];
+    expect(result?.modelEfforts).toEqual({ m0: ladder, m1: ["low", "high"], m2: ladder });
+    expect(result?.modelDefaultEfforts).toEqual({ m0: "high", m1: "low", m2: "high" });
+    expect(calls).toEqual(["m1"]);
   });
 });

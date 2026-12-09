@@ -61,6 +61,11 @@ interface AcpSessionRequestsOptions {
    * normalization.
    */
   projectElicitationPresentation?: (request: CreateElicitationRequest) => CreateElicitationRequest;
+  /**
+   * Optional response transform that maps a client's reply to a projected
+   * elicitation back onto the original request schema before normalization.
+   */
+  mapElicitationResponse?: (response: unknown, request: CreateElicitationRequest) => unknown;
 }
 
 interface PendingElicitation {
@@ -151,12 +156,14 @@ export class AcpSessionRequests {
       const urlElicitationId = AcpCreateElicitationRequest.isUrl(params)
         ? params.elicitationId
         : undefined;
+      const presentation = this.options.projectElicitationPresentation?.(params) ?? params;
 
       this.pendingElicitationResolvers.set(requestId, {
         resolve: (response: unknown) => {
-          resolve(normalizeAcpElicitationResponse(response, params));
+          const mapped = this.options.mapElicitationResponse?.(response, params) ?? response;
+          resolve(normalizeAcpElicitationResponse(mapped, params));
         },
-        request: params,
+        request: presentation,
         ...(urlElicitationId !== undefined ? { elicitationId: urlElicitationId } : {}),
       });
 
@@ -164,7 +171,6 @@ export class AcpSessionRequests {
         this.pendingElicitationRequestIdsByElicitationId.set(urlElicitationId, requestId);
       }
 
-      const presentation = this.options.projectElicitationPresentation?.(params) ?? params;
       this.options.emitRuntimeEvents([
         mapAcpElicitationRequest(presentation, this.options.ensureMapperState(), String(requestId)),
       ]);

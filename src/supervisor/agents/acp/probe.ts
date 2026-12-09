@@ -131,6 +131,26 @@ export interface AcpProbeResult {
   utilityResult?: unknown;
 }
 
+/** Thought levels a provider extractor reads from one model's advertised metadata. */
+export interface AcpExtractedModelThoughtLevels {
+  efforts: readonly string[];
+  defaultEffort?: string;
+}
+
+/**
+ * Provider-owned extraction of per-model thought levels from the metadata an
+ * agent already advertises for a model (its select-option `_meta`, or the
+ * unstable model-info `_meta` collected into `modelMetadata`). Returning
+ * `undefined` leaves the model to the shared `setSessionConfigOption` sweep.
+ * Returned effort ids are canonicalized, deduplicated, and sorted by the
+ * shared ladder before recording; a default is kept only when it canonicalizes
+ * to a member of that ladder.
+ */
+export type AcpModelThoughtLevelExtractor = (
+  modelId: string,
+  modelMeta: Record<string, unknown> | undefined,
+) => AcpExtractedModelThoughtLevels | undefined;
+
 /** The native command that owns the utility session, for cleanup after exit. */
 export interface AcpUtilityCommand {
   command: string;
@@ -177,6 +197,7 @@ type AcpConfigOptionLike = {
 type AcpConfigSelectOptionLike = {
   value?: string;
   name?: string;
+  _meta?: unknown;
 };
 
 type AcpConfigSelectGroupLike = {
@@ -484,6 +505,63 @@ function rememberModelThoughtLevels(
   modelEfforts[modelId] = thoughtLevels.efforts;
 }
 
+function readModelMetaRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Per-model advertised metadata by model id: the model select option's `_meta`
+ * (which `flattenSelectOptions` already preserves on each entry), falling back
+ * to the unstable model-info metadata collected during the probe. Select-option
+ * metadata wins when both exist.
+ */
+function collectModelMetaById(
+  modelConfig: AcpConfigOptionLike | undefined,
+  modelMetadata: Record<string, Record<string, unknown>> | undefined,
+): Map<string, Record<string, unknown>> {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const [modelId, meta] of Object.entries(modelMetadata ?? {})) {
+    const record = readModelMetaRecord(meta);
+    if (record) byId.set(modelId, record);
+  }
+  for (const entry of flattenSelectOptions(modelConfig?.options)) {
+    const modelId = typeof entry.value === "string" ? entry.value.trim() : "";
+    if (!modelId) continue;
+    const record = readModelMetaRecord(entry._meta);
+    if (record) byId.set(modelId, record);
+  }
+  return byId;
+}
+
+/**
+ * Canonicalize an extractor result exactly like `mapAcpThoughtLevels`: dedupe
+ * after canonicalization, drop empties, sort weakest → strongest. The default
+ * is kept only when it canonicalizes into the resulting ladder. An extractor
+ * result with no usable efforts resolves nothing.
+ */
+function normalizeExtractedModelThoughtLevels(
+  extracted: AcpExtractedModelThoughtLevels,
+): { efforts: string[]; defaultEffort?: string } | undefined {
+  const efforts = sortEffortsByCanonicalOrder([
+    ...new Set(
+      extracted.efforts
+        .map((effort) => (typeof effort === "string" ? canonicalizeEffortId(effort) : ""))
+        .filter((effort) => effort.length > 0),
+    ),
+  ]);
+  if (efforts.length === 0) return undefined;
+  const defaultEffort =
+    typeof extracted.defaultEffort === "string"
+      ? canonicalizeEffortId(extracted.defaultEffort)
+      : "";
+  return {
+    efforts,
+    ...(defaultEffort && efforts.includes(defaultEffort) ? { defaultEffort } : {}),
+  };
+}
+
 function readConfigOptions(value: unknown): unknown[] | undefined {
   if (typeof value !== "object" || value === null) {
     return undefined;
@@ -604,6 +682,14 @@ export async function probeAcpCapabilities(
      * shared 300ms cap so a wedged `set_config_option` cannot stall detection.
      */
     modelThoughtLevelProbeTimeoutMs?: number;
+    /**
+     * Provider-owned extraction of per-model thought levels from advertised
+     * model metadata. When it resolves a model, that model records its ladder
+     * directly and is excluded from the `setSessionConfigOption` sweep — with
+     * no cap on how many models resolve this way. Models it does not resolve
+     * keep the existing sweep behavior (including its probe budget).
+     */
+    extractModelThoughtLevels?: AcpModelThoughtLevelExtractor;
     /**
      * Receives why the probe produced no usable result (spawn failure,
      * timeout, protocol error, agent exit). Diagnostics only: a probe with a
@@ -973,15 +1059,57 @@ export async function probeAcpCapabilities(
         const thinkingModels: string[] = [];
         const fastModels: string[] = [];
         const modelContextSizes: Record<string, string[]> = {};
+        // Metadata extraction runs across every advertised model with no
+        // probe budget: agents that inline per-model thought levels in the
+        // model menu resolve their whole catalog without a single
+        // `setSessionConfigOption` RPC. A throwing or empty extractor result
+        // leaves that model to the sweep below.
+        const extractedByModel = new Map<string, { efforts: string[]; defaultEffort?: string }>();
+        if (options?.extractModelThoughtLevels) {
+          const extract = options.extractModelThoughtLevels;
+          const metaByModelId = collectModelMetaById(modelConfig, probeResult.modelMetadata);
+          for (const model of probeResult.models) {
+            let normalized: ReturnType<typeof normalizeExtractedModelThoughtLevels>;
+            try {
+              const extracted = extract(model.id, metaByModelId.get(model.id));
+              normalized = extracted ? normalizeExtractedModelThoughtLevels(extracted) : undefined;
+            } catch {
+              normalized = undefined;
+            }
+            if (!normalized) continue;
+            extractedByModel.set(model.id, normalized);
+            modelEfforts[model.id] = normalized.efforts;
+            if (normalized.defaultEffort) {
+              modelDefaultEfforts[model.id] = normalized.defaultEffort;
+            }
+          }
+          if (!probeResult.efforts?.length && extractedByModel.size > 0) {
+            const baseline =
+              (currentModel ? extractedByModel.get(currentModel) : undefined) ??
+              probeResult.models
+                .map((model) => extractedByModel.get(model.id))
+                .find((entry) => entry !== undefined);
+            if (baseline) {
+              probeResult.efforts = baseline.efforts;
+              if (baseline.defaultEffort && !probeResult.defaultEffort) {
+                probeResult.defaultEffort = baseline.defaultEffort;
+              }
+            }
+          }
+        }
         if (currentModel) {
-          rememberModelThoughtLevels(
-            currentModel,
-            result.configOptions,
-            modelEfforts,
-            modelDefaultEfforts,
-            thinkingModels,
-            options?.preserveEmptyModelEfforts,
-          );
+          // Extracted metadata wins for the current model; the live selector
+          // snapshot only fills in models the extractor did not resolve.
+          if (!extractedByModel.has(currentModel)) {
+            rememberModelThoughtLevels(
+              currentModel,
+              result.configOptions,
+              modelEfforts,
+              modelDefaultEfforts,
+              thinkingModels,
+              options?.preserveEmptyModelEfforts,
+            );
+          }
           rememberModelConfigControls(
             currentModel,
             result.configOptions,
@@ -991,7 +1119,7 @@ export async function probeAcpCapabilities(
         }
         const modelIds = probeResult.models
           .map((model) => model.id)
-          .filter((modelId) => modelId !== currentModel)
+          .filter((modelId) => modelId !== currentModel && !extractedByModel.has(modelId))
           .slice(0, MAX_MODEL_THOUGHT_LEVEL_PROBES);
         for (const modelId of modelIds) {
           if (remainingBudgetMs() <= 0 || childExited) break;

@@ -20,12 +20,18 @@ import {
 import { resolveAgentBinaryPath } from "../binaryResolver";
 import {
   buildFactoryCommand,
+  extractFactoryModelThoughtLevels,
   FACTORY_ACP_ARGS,
   factoryDefaultCapabilities,
   factoryDetectionSpec,
   normalizeFactoryModels,
 } from "./detection";
 import { attachFactorySubagentTranscripts } from "./subagentTranscripts";
+import {
+  mapFactoryElicitationResponse,
+  projectFactoryElicitationPresentation,
+} from "./elicitation";
+import { FACTORY_ACP_PROMPT_STEERING } from "./promptSteering";
 
 // Droid 1.21.1 can run again on background command completion. Its ACP cancel
 // handler only interrupts work associated with a pending session/prompt.
@@ -34,6 +40,10 @@ const factorySessionBehavior = { closeOnOrphanTurnInterrupt: true };
 export function createFactoryAcpRegistryAdapter(instance: AgentInstanceConfig): AgentAdapter {
   const adapter = createAcpGenericAdapter(instance, {
     sessionBehavior: factorySessionBehavior,
+    extractModelThoughtLevels: extractFactoryModelThoughtLevels,
+    promptSteering: FACTORY_ACP_PROMPT_STEERING,
+    projectElicitationPresentation: projectFactoryElicitationPresentation,
+    mapElicitationResponse: mapFactoryElicitationResponse,
     normalizeProbeResult: (result) => ({
       ...result,
       ...(result.models ? { models: normalizeFactoryModels(result.models) } : {}),
@@ -123,10 +133,14 @@ export function createFactoryAdapter(): AgentAdapter {
       // though `session/new` connects HTTP MCP servers fine (verified against
       // droid 0.188.0, `exec --output-format acp`). Left to the advertised
       // capabilities alone it would receive none of Poracode's built-in MCP
-      // servers, which are all HTTP.
+      // servers, which are all HTTP. The override is kept for pre-1.30
+      // builds; 1.30.0 advertises `mcpCapabilities: { http: true, sse: true }`.
       const overrides = {
         assumedMcpCapabilities: { http: true },
         behavior: factorySessionBehavior,
+        promptSteering: FACTORY_ACP_PROMPT_STEERING,
+        projectElicitationPresentation: projectFactoryElicitationPresentation,
+        mapElicitationResponse: mapFactoryElicitationResponse,
       };
       const session =
         input.projectLocation.kind === "wsl"
