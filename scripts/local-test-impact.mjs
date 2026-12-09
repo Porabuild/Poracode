@@ -145,7 +145,6 @@ const RUNTIME_ENTRIES = new Set([
   "src/main/remoteHttp/remoteHttpBridgeHost.ts",
   "src/main/ssh/sshEnvironmentWorkerHost.ts",
   "src/main/ssh/runtimeBundle.ts",
-  "src/supervisor/pty/ptyBroker.ts",
   "src/supervisor/wsl/staging/worker.ts",
   "src/supervisor/agents/commandcode/mcpMod.ts",
   "src/supervisor/agents/pi/mcpExtension.ts",

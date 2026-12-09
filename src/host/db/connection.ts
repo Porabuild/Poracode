@@ -7,9 +7,16 @@ import { releaseAsyncDatabaseReads } from "./asyncReads";
 import {
   assertRequiredDatabaseSchema,
   assertSupportedDatabaseSchemaVersion,
+  computeDatabaseRegistryDigest,
+  LATEST_SCHEMA_VERSION,
   repairSafeSchemaDrift,
   runDatabaseMigrations,
 } from "./migrations";
+import {
+  readHostDbWriterHelloFromBinary,
+  runRustDatabaseMigrateSync,
+  tryResolveHostDbWriterBinary,
+} from "./shadow/rustWriter";
 import { assertThreadWorkspaceGrantsPreflight } from "./threadWorkspaceGrantsSchema56";
 import {
   assertConversationSearchReady,
@@ -89,6 +96,52 @@ function assertWriterHandoffFence(dbPath: string): void {
   assertWriterHandoffAllowsSourceOpen({ dataRoot, profileNamespace });
 }
 
+/**
+ * Per-process cache of the Rust writer `--hello` schema check, keyed by
+ * binary path: the handshake subprocess runs at most once per binary per
+ * process, however often `initDatabase` is called.
+ */
+const rustWriterSchemaMatchCache = new Map<string, boolean>();
+
+function rustWriterBinaryMatchesSchema(binaryPath: string): boolean {
+  const cached = rustWriterSchemaMatchCache.get(binaryPath);
+  if (cached !== undefined) return cached;
+  let matches = false;
+  try {
+    const hello = readHostDbWriterHelloFromBinary(binaryPath);
+    matches =
+      hello.latestSchemaVersion === LATEST_SCHEMA_VERSION &&
+      hello.registryDigest === computeDatabaseRegistryDigest();
+  } catch {
+    // A binary that cannot answer `--hello` is treated as not usable; the
+    // TypeScript migration path below remains the fallback.
+    matches = false;
+  }
+  rustWriterSchemaMatchCache.set(binaryPath, matches);
+  return matches;
+}
+
+/**
+ * Default-on Rust migration pass: when a staged/packaged
+ * `poracode-hostdb-writer` binary exists and its `--hello` reports the
+ * current schema version and registry digest, run its `--migrate` BEFORE
+ * better-sqlite3 opens the file. The Rust migrator sets
+ * `auto_vacuum = INCREMENTAL` on brand-new databases exactly like the
+ * TypeScript path below, and afterwards `runDatabaseMigrations` is an
+ * instant no-op because `schema_version` is already at
+ * `LATEST_SCHEMA_VERSION`; the TypeScript startup maintenance/pruning
+ * after the open still runs unchanged. Opt out with
+ * `PORACODE_RUST_MIGRATE=0`. Never builds anything at runtime: with no
+ * binary present this is a silent no-op.
+ */
+function runRustDatabaseMigrateIfAvailable(dbPath: string): void {
+  if (process.env.PORACODE_RUST_MIGRATE === "0") return;
+  const binary = tryResolveHostDbWriterBinary();
+  if (!binary || !rustWriterBinaryMatchesSchema(binary)) return;
+  console.log(`[db] running Rust database migration via ${binary}`);
+  runRustDatabaseMigrateSync(binary, dbPath);
+}
+
 function readStoredSchemaVersion(sqlite: InstanceType<typeof Database>): number {
   const row = sqlite.prepare("SELECT value FROM app_state WHERE key = 'schema_version'").get() as
     | { value: string }
@@ -127,7 +180,13 @@ export function initDatabase(
   options: { schemaMode?: "migrate" | "validate" } = {},
 ) {
   console.log(`[db] opening ${dbPath}`);
+  // The writer-handoff fence runs first: once the Rust target owns the
+  // writer, this process must not touch the database file at all — not
+  // even through the Rust migrator.
   assertWriterHandoffFence(dbPath);
+  if (options.schemaMode !== "validate" && dbPath !== ":memory:") {
+    runRustDatabaseMigrateIfAvailable(dbPath);
+  }
   const sqlite = openDatabase(dbPath);
   if (
     options.schemaMode !== "validate" &&

@@ -1,5 +1,13 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { acquireHostDataFenceWithWait } from "@/backend/ownership/hostDataFence";
+import { readHostCredentialState } from "@/backend/ownership/hostCredentialState";
+import {
+  credStoreStatus,
+  tryResolveCredStoreBinary,
+  type CredStoreCallOptions,
+} from "@/backend/ownership/rustCredStore";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { configureSecretStorageKey } from "@/shared/secretStorage";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
@@ -148,6 +156,47 @@ export interface HeadlessRemoteHost {
 // SQLite and the configured credential key are process-owned singletons.
 let activeOwner: HostOwnerController | undefined;
 
+/**
+ * Decide whether a brand-new installation starts directly in OS-native
+ * custody (`poracode-credstore`). Existing headless installations are never
+ * disturbed: an injected environment key, an existing `secret-key.headless`
+ * file, or a recorded headless credential mode all keep the previous
+ * `headless` initialization. Unit tests are skipped unless a test vault is
+ * explicitly selected, so they never touch the developer's real OS store.
+ */
+async function resolveHeadlessOsNativeCustody(
+  owner: HostOwnerController,
+  options: HeadlessRemoteHostOptions,
+): Promise<CredStoreCallOptions | undefined> {
+  if (options.environmentKey !== undefined) return undefined;
+  if (process.env.PORACODE_SECRET_STORAGE_KEY?.trim()) return undefined;
+  const inUnitTest = Boolean(process.env.VITEST) || process.env.NODE_ENV === "test";
+  const testVaultDir = process.env.PORACODE_CREDSTORE_TEST_VAULT_DIR;
+  if (inUnitTest && !testVaultDir) return undefined;
+  const dataRoot = owner.lease.paths.dataRoot;
+  if (existsSync(join(dataRoot, "secret-key.headless"))) return undefined;
+  const state = readHostCredentialState(owner.lease);
+  if (
+    state?.mode === "headless-file" ||
+    state?.mode === "headless-environment" ||
+    state?.mode === "session-only"
+  ) {
+    return undefined;
+  }
+  const binaryPath = tryResolveCredStoreBinary();
+  if (!binaryPath) return undefined;
+  const credStore: CredStoreCallOptions = {
+    binaryPath,
+    ...(testVaultDir ? { env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: testVaultDir } } : {}),
+  };
+  try {
+    const status = await credStoreStatus({ ...credStore, rootDir: dataRoot });
+    return status.available ? credStore : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createHeadlessRemoteHost(
   options: HeadlessRemoteHostOptions,
 ): Promise<HeadlessRemoteHost> {
@@ -179,10 +228,18 @@ export async function createHeadlessRemoteHost(
     const dataFence = await acquireHostDataFenceWithWait(owner.lease.paths.dataFencePath);
     dataFence.release();
     options.signal?.throwIfAborted();
-    const runtime = await owner.initialize({
-      mode: "headless",
-      ...(options.environmentKey !== undefined ? { environmentKey: options.environmentKey } : {}),
-    });
+    const osNativeCustody = await resolveHeadlessOsNativeCustody(owner, options);
+    options.signal?.throwIfAborted();
+    const runtime = await owner.initialize(
+      osNativeCustody
+        ? { mode: "os-native", credStore: osNativeCustody }
+        : {
+            mode: "headless",
+            ...(options.environmentKey !== undefined
+              ? { environmentKey: options.environmentKey }
+              : {}),
+          },
+    );
     options.signal?.throwIfAborted();
     configureSecretStorageKey(runtime.secretStorageKey);
     const composition = await composeHeadlessRemoteHost(options, runtime);

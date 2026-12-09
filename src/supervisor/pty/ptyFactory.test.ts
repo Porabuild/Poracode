@@ -13,6 +13,9 @@ import type { IPty, TerminalPtyFactory } from "./managedPty";
 
 const native = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 const execd = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
+const resolveExecdBinary = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => string | undefined>(() => undefined),
+);
 vi.mock("./execdPtySpawn", () => ({
   spawnExecdPty: vi.fn<typeof spawn>(),
   execdTargetForHost: (platform: string = process.platform, arch: string = process.arch) =>
@@ -31,7 +34,7 @@ vi.mock("./execdPtySpawn", () => ({
               ? "linux-arm64"
               : "linux-x64"
             : undefined,
-  resolveExecdBinaryPath: () => undefined,
+  resolveExecdBinaryPath: resolveExecdBinary,
 }));
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const originalArch = Object.getOwnPropertyDescriptor(process, "arch")!;
@@ -42,6 +45,8 @@ beforeEach(() => {
   vi.stubEnv("PORACODE_WSL_HELPERS_DIR", "");
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "");
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", "");
+  vi.stubEnv("PORACODE_EXECD_BIN", "");
+  vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "");
 });
 afterEach(() => {
   Object.defineProperty(process, "platform", originalPlatform);
@@ -139,6 +144,35 @@ function stageExecd(f: ReturnType<typeof fixture>, arch: "x64" | "arm64" = "x64"
   };
   writeFileSync(manifestPath, JSON.stringify(manifest));
   return { executorPath, manifestPath, manifest };
+}
+
+function stagePosixExecd(
+  f: ReturnType<typeof fixture>,
+  platform: "darwin" | "linux" = "darwin",
+  arch: "x64" | "arm64" = "x64",
+) {
+  const target = `${platform}-${arch}`;
+  const directory = join(f.resourcesDirectory, "execd", target);
+  mkdirSync(directory, { recursive: true });
+  const bytes = readFileSync(f.helperPath);
+  const executorPath = join(directory, "execd-v1");
+  writeFileSync(executorPath, bytes);
+  const manifestPath = join(f.resourcesDirectory, "execd", "manifest.json");
+  const manifest = {
+    formatVersion: 1,
+    protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+    helperVersion: EXECD_SERVICE_HELPER_VERSION,
+    sourceSha256: "b".repeat(64),
+    targets: {
+      [target]: {
+        relativePath: `${target}/execd-v1`,
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    },
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  return { executorPath, manifestPath, manifest, target };
 }
 
 it("keeps ordinary threads and shells on the existing direct spawn with no asset read", () => {
@@ -479,18 +513,88 @@ it("refuses a selected WSL location before asset or process effects", () => {
   expect(native).not.toHaveBeenCalled();
 });
 
-it("retains the existing non-Windows route", () => {
+it.each(["darwin", "linux"] as const)(
+  "refuses a controlled POSIX %s launch cleanly instead of direct-spawning when no executor is available",
+  (platform) => {
+    const f = fixture();
+    Object.defineProperty(process, "platform", { configurable: true, value: platform });
+    Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
+    expect(() =>
+      f.factory("selected-provider", [], f.options, { kind: "posix", path: f.root }, true),
+    ).toThrow("not configured");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(execd).not.toHaveBeenCalled();
+    expect(native).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["darwin", "linux"] as const)(
+  "uses execd by default for a controlled POSIX %s launch without PORACODE_EXECD_BIN when a staged binary resolves",
+  (platform) => {
+    const f = fixture();
+    Object.defineProperty(process, "platform", { configurable: true, value: platform });
+    Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
+    const staged = stagePosixExecd(f, platform, "x64");
+    vi.stubEnv("PORACODE_EXECD_BIN", "");
+    expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
+      staged.executorPath,
+    );
+    f.factory("selected-provider", ["arg"], f.options, { kind: "posix", path: f.root }, true);
+    expect(execd).toHaveBeenCalledExactlyOnceWith(
+      "selected-provider",
+      ["arg"],
+      f.options,
+      f.execution,
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(native).not.toHaveBeenCalled();
+  },
+);
+
+it("uses execd by default for a controlled POSIX launch when the binary resolves via the dev/packaged fallback", () => {
+  const f = fixture();
+  Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+  Object.defineProperty(process, "arch", { configurable: true, value: "arm64" });
+  vi.stubEnv("PORACODE_EXECD_BIN", "");
+  resolveExecdBinary.mockReturnValue(f.helperPath);
+  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
+    f.helperPath,
+  );
+  f.factory("selected-provider", [], f.options, { kind: "posix", path: f.root }, true);
+  expect(execd).toHaveBeenCalledExactlyOnceWith("selected-provider", [], f.options, f.execution);
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it("disables POSIX custody cleanly when PORACODE_CONTROLLED_POSIX_EXECD=0", () => {
+  const f = fixture();
+  Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+  Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
+  stagePosixExecd(f, "darwin", "x64");
+  vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "0");
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
+  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBeUndefined();
+  expect(() =>
+    f.factory("selected-provider", [], f.options, { kind: "posix", path: f.root }, true),
+  ).toThrow("not configured");
+  expect(spawn).not.toHaveBeenCalled();
+  expect(execd).not.toHaveBeenCalled();
+});
+
+it("keeps uncontrolled POSIX launches on the direct spawn route", () => {
+  const direct = {} as IPty;
+  vi.mocked(spawn).mockReturnValueOnce(direct);
   Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
   const options = { cols: 80, rows: 24 };
-  createSupervisorPtyFactory()(
-    "selected-provider",
-    [],
-    options,
-    { kind: "posix", path: "/owned" },
-    true,
-  );
-  expect(spawn).toHaveBeenCalledExactlyOnceWith("selected-provider", [], options);
-  expect(native).not.toHaveBeenCalled();
+  expect(
+    createSupervisorPtyFactory()(
+      "ordinary",
+      ["arg"],
+      options,
+      { kind: "posix", path: "/owned" },
+      false,
+    ),
+  ).toBe(direct);
+  expect(spawn).toHaveBeenCalledExactlyOnceWith("ordinary", ["arg"], options);
 });
 
 it.each([{ formatVersion: 2 }, { protocolVersion: 2 }, { helperVersion: "2.0.0" }])(

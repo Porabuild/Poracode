@@ -44,6 +44,16 @@ function stagedTargetIds(): string[] {
   return [`${process.platform}-${process.arch}`];
 }
 
+function packagedBinaryPaths(): string[] {
+  // Packaged Electron layout: extraResources land in
+  // <resources>/hostdb-writer/<platformDir>/<binary> beside the app.
+  // `process.resourcesPath` is only set inside Electron, so this is empty
+  // under plain Node/Bun.
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (!resourcesPath) return [];
+  return stagedTargetIds().map((id) => join(resourcesPath, "hostdb-writer", id, executableName()));
+}
+
 function candidateBinaryPaths(): string[] {
   const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
   const target = targetDirectory
@@ -53,13 +63,14 @@ function candidateBinaryPaths(): string[] {
     : join(nativeDirectory(), "target");
   // Dev cargo build first (freshest while iterating), then the staged
   // release artifact under resources/hostdb-writer/<target>/ staged by
-  // `bun run prepare:hostdb-writer`. The PORACODE_HOSTDB_WRITER_BIN
-  // override in resolveHostDbWriterBinary() still wins over both.
+  // `bun run prepare:hostdb-writer`, then the packaged Electron resources
+  // copy. The PORACODE_HOSTDB_WRITER_BIN override in
+  // resolveHostDbWriterBinary() still wins over all of these.
   const debugBinary = join(target, "debug", executableName());
   const stagedBinaries = stagedTargetIds().map((id) =>
     resolve("resources", "hostdb-writer", id, executableName()),
   );
-  return [debugBinary, ...stagedBinaries];
+  return [debugBinary, ...stagedBinaries, ...packagedBinaryPaths()];
 }
 
 function buildWriterBinary(): string {
@@ -109,6 +120,37 @@ export function resolveHostDbWriterBinary(options?: { readonly resetCache?: bool
   }
   resolvedBinary = buildWriterBinary();
   return resolvedBinary;
+}
+
+/**
+ * Non-throwing resolution for production startup: env override, then the
+ * dev `native/target/debug` build, then the staged `resources/hostdb-writer/`
+ * artifact, then the packaged Electron resources copy. Returns `undefined`
+ * when no binary has been built/staged yet — unlike
+ * `resolveHostDbWriterBinary()` it NEVER invokes `cargo build` at runtime.
+ */
+export function tryResolveHostDbWriterBinary(): string | undefined {
+  const override = process.env.PORACODE_HOSTDB_WRITER_BIN?.trim();
+  if (override) return existsSync(override) ? override : undefined;
+  for (const candidate of candidateBinaryPaths()) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Run `poracode-hostdb-writer --migrate` synchronously against one database file. */
+export function runRustDatabaseMigrateSync(binaryPath: string, dbPath: string): void {
+  const result = spawnSync(binaryPath, ["--migrate", "--database", dbPath], {
+    maxBuffer: MAX_CAPTURE_BYTES,
+  });
+  if (result.error)
+    throw new Error(
+      `Failed to run ${binaryPath} --migrate for database ${dbPath}: ${result.error.message}`,
+    );
+  if (result.status !== 0)
+    throw new Error(
+      `poracode-hostdb-writer --migrate exited ${String(result.status)} for database ${dbPath}: ${result.stderr?.toString("utf8") ?? ""}`,
+    );
 }
 
 /** Read one binary's `--hello` handshake document. */

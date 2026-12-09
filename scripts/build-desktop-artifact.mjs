@@ -150,10 +150,15 @@ export function verifyDesktopPtyTargets(resourceRoot, arches) {
     readPtyJobOwnerArtifact(join(resourceRoot, "pty-job-owner"), `win32-${arch}`);
 }
 
-export function verifyDesktopExecdTargets(resourceRoot, arches) {
+export function verifyDesktopExecdTargets(resourceRoot, arches, platform = "win32") {
   const root = join(resourceRoot, "execd");
   execdResource(root);
-  for (const arch of arches) readExecdArtifact(root, `win32-${arch}`);
+  // Accept both electron-builder platform names ("win"/"mac"/"linux") and
+  // Node platform names ("win32"/"darwin"/"linux"). Execd is staged
+  // per-arch on every platform (darwin-x64/darwin-arm64, linux-<arch>,
+  // win32-<arch>); there is no darwin-universal execd artifact.
+  const prefix = platform === "win" ? "win32" : platform === "mac" ? "darwin" : platform;
+  for (const arch of arches) readExecdArtifact(root, `${prefix}-${arch}`);
 }
 
 // A missing peer of a runtime external surfaces as `ERR_MODULE_NOT_FOUND` deep
@@ -383,9 +388,9 @@ async function main() {
     throw new Error(
       "Windows packaging requires a runtime built with the prepared PTY job owner. Rebuild before packaging.",
     );
-  if (platform === "win" && !includeExecd)
+  if (!includeExecd)
     throw new Error(
-      "Windows packaging requires a runtime built with the prepared execd resource. Rebuild before packaging.",
+      `${platform === "win" ? "Windows" : platform === "mac" ? "macOS" : "Linux"} packaging requires a runtime built with the prepared execd resource. Rebuild before packaging.`,
     );
   if (platform === "mac") verifyLockedComputerUseResources(join(repoRoot, LOCKED_COMPUTER_USE_DIR));
   verifyRuntimeResources(runtimeClosure.resources, {
@@ -396,11 +401,12 @@ async function main() {
   });
   if (platform === "win") {
     verifyDesktopPtyTargets(join(repoRoot, "resources"), arch ? [arch] : DEFAULT_TARGET_ARCHES.win);
-    verifyDesktopExecdTargets(
-      join(repoRoot, "resources"),
-      arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
-    );
   }
+  verifyDesktopExecdTargets(
+    join(repoRoot, "resources"),
+    arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
+    platform,
+  );
 
   // 2. Create the stage in tmp (outside the workspace).
   const stageRoot = mkdtempSync(join(releaseScratchRoot(), "poracode-stage-"));
@@ -422,11 +428,19 @@ async function main() {
         join(stageRoot, "resources"),
         arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
       );
-      verifyDesktopExecdTargets(
-        join(stageRoot, "resources"),
-        arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
-      );
     }
+    verifyDesktopExecdTargets(
+      join(stageRoot, "resources"),
+      arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
+      platform,
+    );
+    // credstore/hostdb-writer/hostd ship as extraResources only when the
+    // staged helpers are present in this stage (same pattern as execd).
+    const stagedNativeHelperResources = {
+      includeCredstore: existsSync(join(stageRoot, "resources", "credstore")),
+      includeHostdbWriter: existsSync(join(stageRoot, "resources", "hostdb-writer")),
+      includeHostd: existsSync(join(stageRoot, "resources", "hostd")),
+    };
 
     // 4. Generate stage package.json.
     const rootPkg = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
@@ -453,6 +467,7 @@ async function main() {
         includePtyOwner,
         arch,
         includeExecd,
+        stagedNativeHelperResources,
       ),
     );
 
@@ -515,6 +530,7 @@ async function main() {
             includePtyOwner,
             arch,
             includeExecd,
+            stagedNativeHelperResources,
           ),
         );
       }
@@ -575,7 +591,8 @@ export function buildElectronBuilderConfig(
   platform,
   includePtyOwner = platform === "win",
   arch,
-  includeExecd = platform === "win",
+  includeExecd = ["win", "mac", "linux"].includes(platform),
+  { includeCredstore = false, includeHostdbWriter = false, includeHostd = false } = {},
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -614,6 +631,15 @@ export function buildElectronBuilderConfig(
     : "";
   const execdResources = includeExecd
     ? '\n  - from: resources/execd\n    to: execd\n    filter:\n      - "**/*"'
+    : "";
+  const credstoreResources = includeCredstore
+    ? '\n  - from: resources/credstore\n    to: credstore\n    filter:\n      - "**/*"'
+    : "";
+  const hostdbWriterResources = includeHostdbWriter
+    ? '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"'
+    : "";
+  const hostdResources = includeHostd
+    ? '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"'
     : "";
   const desktopCliUnpack = includeDesktopCli
     ? [
@@ -671,7 +697,7 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   - "!node_modules/better-sqlite3/build/**/obj/**/*"
   - "!node_modules/better-sqlite3/build/**/*.{iobj,ipdb,lib,pdb,exp}"
 
-extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}
+extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
     to: third-party
     filter:

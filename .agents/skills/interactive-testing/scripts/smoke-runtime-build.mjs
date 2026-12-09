@@ -74,7 +74,16 @@ export function smokeRuntimeDependencyRoots(packageManifest, bundles) {
 
 async function prepareResources(repoRoot, appRoot) {
   // Refresh generated resources against this source/build snapshot, never the checkout.
-  for (const name of ["wsl-helpers", "device-hub"]) {
+  // The staged native helpers (execd/credstore/hostdb-writer/hostd) are copied
+  // when present so isolated Electron smoke sessions run the real binaries.
+  for (const name of [
+    "wsl-helpers",
+    "device-hub",
+    "execd",
+    "credstore",
+    "hostdb-writer",
+    "hostd",
+  ]) {
     try {
       await copyTree(join(repoRoot, "resources", name), join(appRoot, "resources", name));
     } catch (error) {

@@ -3,7 +3,7 @@ import type { Readable } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
 import { constants as osConstants, setPriority, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
 import { stopSupervisorChild } from "./stopSupervisorChild";
 import { WorkspaceLaunchBridge, type WorkspaceLaunchSelection } from "./WorkspaceLaunchBridge";
@@ -43,6 +43,7 @@ import {
   type ExecdRecoverySession,
 } from "@/shared/execdControl";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
+import { resolveSupervisorExecdPath } from "@/supervisor/pty/ptyFactory";
 import { hasStagedWslexecHelper } from "@/supervisor/wsl/wslexec/binary";
 import {
   WSL_EXECUTION_AUTHORITY_REQUEST,
@@ -664,12 +665,23 @@ export class SupervisorClient {
     const windowsExecutorEnabled = Object.entries(env).some(
       ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
     );
-    // POSIX custody is enabled only by an explicit executor binary, matching
-    // the supervisor's ptyFactory gate. PORACODE_CONTROLLED_POSIX_EXECD=1 alone
-    // must not journal a controlled launch the supervisor would run unmanaged.
+    // POSIX custody is enabled by default whenever the supervisor can resolve
+    // a poracode-execd binary, matching the ptyFactory gate; no
+    // PORACODE_EXECD_BIN opt-in is required. Explicit
+    // PORACODE_CONTROLLED_POSIX_EXECD=0 disables it, and an unresolvable
+    // binary must not journal a controlled launch the supervisor cannot run
+    // under custody.
+    const posixExecutorDisabled = Object.entries(env).some(
+      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_POSIX_EXECD" && value === "0",
+    );
     const posixExecutorEnabled =
-      process.platform !== "win32" &&
-      (Boolean(process.env.PORACODE_EXECD_BIN) || Boolean(env.PORACODE_EXECD_BIN));
+      (process.platform === "darwin" || process.platform === "linux") &&
+      !posixExecutorDisabled &&
+      Boolean(
+        resolveSupervisorExecdPath({
+          resourcesDirectory: dirname(this.options.wslHelpersDir),
+        }),
+      );
     if (windowsExecutorEnabled || posixExecutorEnabled) this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
@@ -2150,9 +2162,9 @@ export class SupervisorClient {
       (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
         controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
     // POSIX controlled execd is enabled per-child at fork time (see launch):
-    // a non-Windows host with PORACODE_EXECD_BIN set (the ptyFactory gate).
-    // Only then does the supervisor run the custody daemon, so only then is
-    // the launch journaled; the POSIX flag alone never admits custody.
+    // a darwin/linux host where resolveSupervisorExecdPath() finds a binary
+    // (unless PORACODE_CONTROLLED_POSIX_EXECD=0). Only then does the
+    // supervisor run the custody daemon, so only then is the launch journaled.
     const posixControlledLaunch =
       controlledPreparedLaunch !== undefined &&
       process.platform !== "win32" &&

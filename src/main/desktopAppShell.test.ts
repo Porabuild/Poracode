@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NativeThreadActivityChange } from "@/shared/backendHostProtocol";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
@@ -24,13 +27,27 @@ const hoisted = vi.hoisted(() => {
       observeThreadActivity(threadId: string, active: boolean): void;
       resetThreadActivity(): void;
     } | null,
+    desktopOwnerLease: {
+      generation: "test-owner-generation",
+      paths: {
+        dataRoot: "/tmp/poracode-shell-test/owned-root",
+        profileNamespace: "/tmp/poracode-shell-test",
+      },
+      assertActive: () => {},
+    },
   };
   return {
     state,
     readSharedSettingsFile: vi.fn<(path: string) => SharedSettings>(),
     syncWindowsStartupRegistration: vi.fn<() => void>(),
     shouldStartMinimized: vi.fn<() => boolean>(() => false),
-    readOrCreateSafeStorageSecretKey: vi.fn<() => string>(() => "unused-test-key"),
+    getOwnedSecretStorageKey: vi.fn<() => Promise<string>>(async () => "unused-test-key"),
+    tryResolveCredStoreBinary: vi.fn<() => string | undefined>(() => undefined),
+    credStoreStatus: vi.fn<() => Promise<{ available: boolean; backend: string }>>(async () => ({
+      available: false,
+      backend: "macos-keychain",
+    })),
+    readHostCredentialState: vi.fn<() => undefined>(() => undefined),
     configureSecretStorageKey: vi.fn<(key: string) => void>(),
     captureMainException: vi.fn<() => void>(),
     installLocalFileProtocolHandler: vi.fn<() => void>(),
@@ -45,6 +62,12 @@ vi.mock("electron", () => ({
     fromPartition: vi.fn<() => { setUserAgent: (agent: string) => void }>(() => ({
       setUserAgent: vi.fn<() => void>(),
     })),
+  },
+  safeStorage: {
+    isEncryptionAvailable: vi.fn<() => boolean>(() => true),
+    getSelectedStorageBackend: vi.fn<() => string>(() => "gnome_libsecret"),
+    decryptString: vi.fn<(value: Buffer) => string>(),
+    encryptString: vi.fn<(value: string) => Buffer>(),
   },
 }));
 
@@ -63,8 +86,27 @@ vi.mock("./startupSettings", () => ({
   shouldStartMinimized: hoisted.shouldStartMinimized,
 }));
 
-vi.mock("./secretStorageKey", () => ({
-  readOrCreateSafeStorageSecretKey: hoisted.readOrCreateSafeStorageSecretKey,
+vi.mock("@/backend/ownership/rustCredStore", () => ({
+  tryResolveCredStoreBinary: hoisted.tryResolveCredStoreBinary,
+  credStoreStatus: hoisted.credStoreStatus,
+}));
+
+vi.mock("@/backend/ownership/ownedSecretKey", () => ({
+  getOwnedSecretStorageKey: hoisted.getOwnedSecretStorageKey,
+}));
+
+vi.mock("@/backend/ownership/credentialMigration", () => ({
+  migrateCredentialsToDualReady: vi.fn<() => Promise<undefined>>(async () => undefined),
+  cutoverCredentialsToNativeOnly: vi.fn<() => Promise<undefined>>(async () => undefined),
+}));
+
+vi.mock("@/backend/ownership/credentialMigrationJournal", () => ({
+  readCredentialMigrationJournal: vi.fn<() => undefined>(() => undefined),
+}));
+
+vi.mock("@/backend/ownership/hostCredentialState", () => ({
+  readHostCredentialState: hoisted.readHostCredentialState,
+  writeHostCredentialState: vi.fn<() => void>(),
 }));
 
 vi.mock("@/shared/secretStorage", () => ({
@@ -126,6 +168,15 @@ beforeEach(() => {
   // that only triggers a power re-derivation never borrows a reader value left
   // behind by an earlier test (and passes when run on its own).
   hoisted.readSharedSettingsFile.mockReturnValue(settings());
+  hoisted.tryResolveCredStoreBinary.mockReturnValue(undefined);
+  hoisted.credStoreStatus.mockClear();
+  hoisted.credStoreStatus.mockResolvedValue({ available: false, backend: "macos-keychain" });
+  hoisted.state.desktopOwnerLease.paths.dataRoot = "/tmp/poracode-shell-test/owned-root";
+  hoisted.state.desktopOwnerLease.paths.profileNamespace = "/tmp/poracode-shell-test";
+  hoisted.getOwnedSecretStorageKey.mockClear();
+  hoisted.getOwnedSecretStorageKey.mockResolvedValue("unused-test-key");
+  hoisted.readHostCredentialState.mockReturnValue(undefined);
+  hoisted.configureSecretStorageKey.mockClear();
 });
 
 describe("desktopAppShell committed settings cache", () => {
@@ -133,9 +184,10 @@ describe("desktopAppShell committed settings cache", () => {
     hoisted.readSharedSettingsFile.mockReturnValue(settings({ preventSleepWhen: ["working"] }));
     const shell = await loadShell();
 
-    shell.prepareDesktopNativeShell();
+    await shell.prepareDesktopNativeShell();
 
     expect(hoisted.readSharedSettingsFile).toHaveBeenCalledTimes(1);
+    expect(hoisted.configureSecretStorageKey).toHaveBeenCalledWith("unused-test-key");
 
     shell.applyThreadActivity([activity("t1", true), activity("t2", true)]);
     shell.applyThreadActivity([activity("t1", false)]);
@@ -303,5 +355,104 @@ describe("desktopAppShell committed settings cache", () => {
     expect(hoisted.state.screenLockInhibitor.setActive).toHaveBeenLastCalledWith(true);
     shell.resetThreadActivity();
     expect(hoisted.state.screenLockInhibitor.setActive).toHaveBeenLastCalledWith(false);
+  });
+
+  // A desktop root promoted from a plain profile whose database predates
+  // any credential key: state.sqlite present, no host-credentials.json and
+  // no secret-key.* (the promotion's fresh-key outcome).
+  function promotedFreshRoot(extraFiles: readonly string[] = []): string {
+    const dataRoot = mkdtempSync(join(tmpdir(), "poracode-shell-promoted-"));
+    writeFileSync(join(dataRoot, "state.sqlite"), "synthetic promoted database");
+    for (const name of extraFiles) writeFileSync(join(dataRoot, name), "synthetic key file");
+    hoisted.state.desktopOwnerLease.paths.dataRoot = dataRoot;
+    return dataRoot;
+  }
+
+  it("authorizes a fresh os-native key for a promoted database root on the real OS store", async () => {
+    const dataRoot = promotedFreshRoot();
+    try {
+      hoisted.tryResolveCredStoreBinary.mockReturnValue("/fake/poracode-credstore");
+      hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
+      vi.stubEnv("PORACODE_MOCK_AGENTS", "0");
+      vi.stubEnv("PORACODE_CREDSTORE_TEST_VAULT_DIR", "");
+      const shell = await loadShell();
+
+      await shell.prepareDesktopNativeShell();
+
+      expect(hoisted.credStoreStatus).toHaveBeenCalledWith({
+        binaryPath: "/fake/poracode-credstore",
+        rootDir: dataRoot,
+      });
+      expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledWith(
+        hoisted.state.desktopOwnerLease,
+        {
+          mode: "os-native",
+          credStore: { binaryPath: "/fake/poracode-credstore" },
+          allowExistingUnclaimedDatabase: true,
+        },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("seals mock-agent credstore records into a disposable vault inside the owned root", async () => {
+    const dataRoot = promotedFreshRoot();
+    try {
+      hoisted.tryResolveCredStoreBinary.mockReturnValue("/fake/poracode-credstore");
+      hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
+      vi.stubEnv("PORACODE_MOCK_AGENTS", "1");
+      vi.stubEnv("PORACODE_CREDSTORE_TEST_VAULT_DIR", "");
+      const shell = await loadShell();
+
+      await shell.prepareDesktopNativeShell();
+
+      const vaultDir = join(dataRoot, "credstore-test-vault");
+      expect(hoisted.credStoreStatus).toHaveBeenCalledWith({
+        binaryPath: "/fake/poracode-credstore",
+        env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: vaultDir },
+        rootDir: dataRoot,
+      });
+      expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledWith(
+        hoisted.state.desktopOwnerLease,
+        {
+          mode: "os-native",
+          credStore: {
+            binaryPath: "/fake/poracode-credstore",
+            env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: vaultDir },
+          },
+          allowExistingUnclaimedDatabase: true,
+        },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("does not authorize an unclaimed database that still carries a secret-key file", async () => {
+    const dataRoot = promotedFreshRoot(["secret-key.headless"]);
+    try {
+      hoisted.tryResolveCredStoreBinary.mockReturnValue("/fake/poracode-credstore");
+      hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
+      vi.stubEnv("PORACODE_MOCK_AGENTS", "0");
+      vi.stubEnv("PORACODE_CREDSTORE_TEST_VAULT_DIR", "");
+      const shell = await loadShell();
+
+      await shell.prepareDesktopNativeShell();
+
+      expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledWith(
+        hoisted.state.desktopOwnerLease,
+        { mode: "os-native", credStore: { binaryPath: "/fake/poracode-credstore" } },
+      );
+      expect(hoisted.getOwnedSecretStorageKey).not.toHaveBeenCalledWith(
+        hoisted.state.desktopOwnerLease,
+        expect.objectContaining({ allowExistingUnclaimedDatabase: true }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
   });
 });

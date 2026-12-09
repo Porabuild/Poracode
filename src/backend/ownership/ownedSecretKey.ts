@@ -45,6 +45,16 @@ export type OwnedSecretKeyOptions =
        * (the `secret-key.safe` path stays authoritative pre-cutover).
        */
       readonly credStore?: CredStoreCallOptions;
+      /**
+       * Explicit ownership activation for a root that already carries a
+       * database but no credential state: permit minting a fresh key
+       * instead of refusing. Honored only when the root holds no
+       * `secret-key.*` file, so it never infers provenance from an
+       * existing key file. Defaults to `false` (the guard stays on).
+       * The desktop shell sets this for a root its promotion already
+       * activated with the `fresh-key-sign-in-again` outcome.
+       */
+      readonly allowExistingUnclaimedDatabase?: boolean;
     }
   /**
    * Brand-new roots starting directly in OS-native custody. Recorded in
@@ -52,8 +62,17 @@ export type OwnedSecretKeyOptions =
    * format v1), so no credential-state version bump is needed; no
    * `secret-key.*` file is ever created or read in this mode.
    */
-  | { readonly mode: "os-native"; readonly credStore?: CredStoreCallOptions }
-  | { readonly mode: "session-only" };
+  | {
+      readonly mode: "os-native";
+      readonly credStore?: CredStoreCallOptions;
+      /** See `allowExistingUnclaimedDatabase` on the `os-sealed` variant. */
+      readonly allowExistingUnclaimedDatabase?: boolean;
+    }
+  | {
+      readonly mode: "session-only";
+      /** See `allowExistingUnclaimedDatabase` on the `os-sealed` variant. */
+      readonly allowExistingUnclaimedDatabase?: boolean;
+    };
 
 const initializing = new WeakMap<HostOwnerLease, { signature: string; result: Promise<string> }>();
 
@@ -178,11 +197,6 @@ async function initializeKey(
   prepareOwnedHostRoot(lease);
   const manifest = readHostRootManifest(lease.paths);
   const state = readHostCredentialState(lease);
-  if (!state && existsSync(join(lease.paths.dataRoot, "state.sqlite"))) {
-    throw new Error(
-      "Existing database credentials require explicit ownership activation; no key was created.",
-    );
-  }
   const keyFiles = readdirSync(lease.paths.dataRoot).filter((name) =>
     name.startsWith("secret-key."),
   );
@@ -191,6 +205,21 @@ async function initializeKey(
     keyFiles.some((name) => name !== "secret-key.safe" && name !== "secret-key.headless")
   ) {
     throw new Error("Unknown or conflicting credential key files; no key was replaced.");
+  }
+  // An existing database with no credential state normally refuses: minting
+  // a key here would silently orphan the credentials sealed under the
+  // original one. The sole exception is explicit activation — and even
+  // then only with no `secret-key.*` file present, because an existing key
+  // file is exactly the provenance this guard refuses to infer. Headless
+  // mode never carries the opt-in, so unclaimed headless roots stay refused.
+  const allowUnclaimed =
+    options.mode !== "headless" &&
+    options.allowExistingUnclaimedDatabase === true &&
+    keyFiles.length === 0;
+  if (!state && !allowUnclaimed && existsSync(join(lease.paths.dataRoot, "state.sqlite"))) {
+    throw new Error(
+      "Existing database credentials require explicit ownership activation; no key was created.",
+    );
   }
   let mode: HostCredentialMode =
     options.mode === "headless"
@@ -363,7 +392,7 @@ export async function getOwnedSecretStorageKey(
   const signature =
     options.mode === "headless"
       ? `${options.mode}:${options.environmentKey === undefined ? "absent" : `present:${options.environmentKey.trim()}`}`
-      : options.mode;
+      : `${options.mode}:${options.allowExistingUnclaimedDatabase ? "allow-unclaimed" : "strict"}`;
   const existing = initializing.get(lease);
   if (existing) {
     if (existing.signature !== signature)

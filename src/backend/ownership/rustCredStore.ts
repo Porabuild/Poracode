@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -59,7 +59,10 @@ export interface CredStoreStatus {
 }
 
 export interface CredStoreCallOptions {
-  /** Explicit helper binary; defaults to `PORACODE_CREDSTORE_BIN` or the Cargo debug build. */
+  /**
+   * Explicit helper binary; defaults to `PORACODE_CREDSTORE_BIN`, the packaged
+   * Electron resource, the repo-staged resource, then the Cargo debug build.
+   */
   readonly binaryPath?: string;
   /** Extra environment merged over `process.env` (test vault selection). */
   readonly env?: Readonly<Record<string, string>>;
@@ -86,22 +89,52 @@ const MAX_OUTPUT_BYTES = 65_536;
 
 const thisDirectory = dirname(fileURLToPath(import.meta.url));
 
-/** Resolve the helper binary: explicit option, env override, then the Cargo debug build. */
+function credStoreBinaryFileName(): string {
+  return process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
+}
+
+function credStorePlatformDir(): string {
+  return process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
+}
+
+function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly string[] {
+  const candidates: string[] = [];
+  const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
+  if (explicit) candidates.push(resolve(explicit));
+  const fileName = credStoreBinaryFileName();
+  const platformDir = credStorePlatformDir();
+  if (typeof process.resourcesPath === "string" && process.resourcesPath.length > 0) {
+    candidates.push(join(process.resourcesPath, "credstore", platformDir, fileName));
+  }
+  candidates.push(
+    resolve(thisDirectory, "../../..", "resources", "credstore", platformDir, fileName),
+  );
+  candidates.push(resolve(thisDirectory, "../../..", "native", "target", "debug", fileName));
+  return candidates;
+}
+
+/**
+ * Non-throwing helper-binary probe: returns the first existing candidate in
+ * resolution order (explicit option, env override, packaged Electron
+ * resource, repo-staged resource, Cargo debug build), or `undefined`. It
+ * never builds anything — existence on disk is the whole search.
+ */
+export function tryResolveCredStoreBinary(options: CredStoreCallOptions = {}): string | undefined {
+  for (const candidate of credStoreBinaryCandidates(options)) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Resolve the helper binary: explicit option, env override, packaged/staged resources, then the Cargo debug build. */
 export function resolveCredStoreBinary(options: CredStoreCallOptions = {}): string {
   const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
   if (explicit) return resolve(explicit);
-  const built = resolve(
-    thisDirectory,
-    "../../..",
-    "native",
-    "target",
-    "debug",
-    process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
-  );
-  if (!existsSync(built)) {
+  const found = tryResolveCredStoreBinary(options);
+  if (!found) {
     throw new CredStoreError("unavailable");
   }
-  return built;
+  return found;
 }
 
 function runHelper(
