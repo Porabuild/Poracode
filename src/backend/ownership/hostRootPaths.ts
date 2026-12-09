@@ -3,6 +3,17 @@ import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 
 /** First owned-host layout. This is independent of the remote wire protocol. */
 export const HOST_ROOT_LAYOUT_VERSION = 1;
+/**
+ * Credential-custody fence layout: same owned root, but a v1-only reader
+ * rejects it before any key creation or data write. Published only by the
+ * credential migration cutover (see `credentialMigration.ts`) and dropped
+ * last on rollback.
+ */
+export const HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE = 2;
+/** Layout versions this build can read; anything else is refused unread. */
+export type SupportedHostRootLayoutVersion =
+  | typeof HOST_ROOT_LAYOUT_VERSION
+  | typeof HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE;
 export const HOST_ROOT_MANIFEST_FILE = "host-root.json";
 export const HOST_ROOT_SUFFIX = ".host-v1";
 

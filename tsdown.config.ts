@@ -146,7 +146,6 @@ export default defineConfig(
         wslStagingWorker: "src/supervisor/wsl/staging/worker.ts",
         gitExecWorker: "src/supervisor/git/gitExecWorker.ts",
         projectWatcherWorker: "src/supervisor/projectWatcherWorker.ts",
-        ptyBroker: "src/supervisor/pty/ptyBroker.ts",
       },
       clean: false,
       plugins: [runtimeDeclaration("src/supervisor/index.ts", "supervisor")],

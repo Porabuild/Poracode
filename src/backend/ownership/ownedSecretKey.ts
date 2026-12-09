@@ -1,17 +1,32 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import type { NativeSecretValue } from "@/shared/hostCredentialProtocol";
 export type { NativeSecretValue } from "@/shared/hostCredentialProtocol";
+import {
+  CREDENTIAL_STORE_SERVICE,
+  readCredentialMigrationJournal,
+} from "./credentialMigrationJournal";
 import type { HostOwnerLease } from "./hostOwnerLease";
-import { prepareOwnedHostRoot } from "./hostRootManifest";
+import {
+  prepareOwnedHostRoot,
+  readHostRootManifest,
+  setHostRootLayoutVersion,
+} from "./hostRootManifest";
+import { HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE } from "./hostRootPaths";
 import {
   readHostCredentialState,
   secretKeyFingerprint,
   writeHostCredentialState,
   type HostCredentialMode,
 } from "./hostCredentialState";
+import {
+  CredStoreError,
+  credStoreSeal,
+  credStoreUnseal,
+  type CredStoreCallOptions,
+} from "./rustCredStore";
 
 /** Native code transforms bytes only. It never receives a root or key-file path. */
 export interface NativeSecretCodec {
@@ -21,7 +36,23 @@ export interface NativeSecretCodec {
 
 export type OwnedSecretKeyOptions =
   | { readonly mode: "headless"; readonly environmentKey?: string }
-  | { readonly mode: "os-sealed"; readonly codec: NativeSecretCodec }
+  | {
+      readonly mode: "os-sealed";
+      readonly codec: NativeSecretCodec;
+      /**
+       * OS-native custody (`poracode-credstore`) used when a migration
+       * journal records this root as `native-only`; ignored otherwise
+       * (the `secret-key.safe` path stays authoritative pre-cutover).
+       */
+      readonly credStore?: CredStoreCallOptions;
+    }
+  /**
+   * Brand-new roots starting directly in OS-native custody. Recorded in
+   * `host-credentials.json` as `HostCredentialMode "os-sealed"` (existing
+   * format v1), so no credential-state version bump is needed; no
+   * `secret-key.*` file is ever created or read in this mode.
+   */
+  | { readonly mode: "os-native"; readonly credStore?: CredStoreCallOptions }
   | { readonly mode: "session-only" };
 
 const initializing = new WeakMap<HostOwnerLease, { signature: string; result: Promise<string> }>();
@@ -70,6 +101,71 @@ async function transformNativeKey(
   return reply.value;
 }
 
+function credStoreCallOptions(options: CredStoreCallOptions | undefined): CredStoreCallOptions {
+  return {
+    ...(options?.binaryPath ? { binaryPath: options.binaryPath } : {}),
+    ...(options?.env ? { env: options.env } : {}),
+  };
+}
+
+/**
+ * Stable OS-store record ID for a root that started in `os-native` mode.
+ * The host-root manifest carries no `hostRootId` field, so the record is
+ * keyed by a digest of `manifest.dataRoot` — the same stable root identity
+ * the migration journal records as `rootId` — which is stable across
+ * restarts of the same owned root and carries no path separators.
+ */
+function osNativeRecordId(dataRoot: string): string {
+  return `os-native-${createHash("sha256").update(dataRoot, "utf8").digest("hex")}`;
+}
+
+async function credStoreUnsealKey(
+  lease: HostOwnerLease,
+  generation: string,
+  credStore: CredStoreCallOptions | undefined,
+  recordId: string,
+): Promise<string> {
+  lease.assertActive(generation);
+  let key: string;
+  try {
+    key = await credStoreUnseal({
+      ...credStoreCallOptions(credStore),
+      service: CREDENTIAL_STORE_SERVICE,
+      recordId,
+      rootDir: lease.paths.dataRoot,
+    });
+  } catch {
+    lease.assertActive(generation);
+    throw new Error("OS-native credential key operation failed; the existing key was preserved.");
+  }
+  lease.assertActive(generation);
+  return key;
+}
+
+async function credStoreSealKey(
+  lease: HostOwnerLease,
+  generation: string,
+  credStore: CredStoreCallOptions | undefined,
+  recordId: string,
+  keyBase64: string,
+): Promise<void> {
+  lease.assertActive(generation);
+  try {
+    await credStoreSeal({
+      ...credStoreCallOptions(credStore),
+      service: CREDENTIAL_STORE_SERVICE,
+      recordId,
+      keyBase64,
+      rootDir: lease.paths.dataRoot,
+      createIfAbsent: true,
+    });
+  } catch {
+    lease.assertActive(generation);
+    throw new Error("OS-native credential key operation failed; the existing key was preserved.");
+  }
+  lease.assertActive(generation);
+}
+
 async function initializeKey(
   lease: HostOwnerLease,
   options: OwnedSecretKeyOptions,
@@ -80,6 +176,7 @@ async function initializeKey(
     throw new Error("PORACODE_SECRET_STORAGE_KEY must be a base64-encoded 32-byte key.");
   }
   prepareOwnedHostRoot(lease);
+  const manifest = readHostRootManifest(lease.paths);
   const state = readHostCredentialState(lease);
   if (!state && existsSync(join(lease.paths.dataRoot, "state.sqlite"))) {
     throw new Error(
@@ -100,7 +197,9 @@ async function initializeKey(
       ? environmentKey === undefined
         ? "headless-file"
         : "headless-environment"
-      : options.mode;
+      : options.mode === "os-native"
+        ? "os-sealed"
+        : options.mode;
   // Matching explicit injection may reuse an existing file-backed installation;
   // removing that injection on its next restart must not silently change modes.
   if (
@@ -141,27 +240,104 @@ async function initializeKey(
         mode: 0o600,
       });
     }
+  } else if (options.mode === "os-native") {
+    // OS-native custody only: never create or read `secret-key.safe` /
+    // `secret-key.headless`, and fail closed on any conflicting file. The one
+    // exception is a leftover `secret-key.safe` from a crash between
+    // journaling `native-only` and unlinking it: native custody is already
+    // authoritative there, so boot proceeds from the credstore record and
+    // the leftover is ignored (never unsealed through the legacy codec).
+    const journal = readCredentialMigrationJournal(lease.paths);
+    const nativeOnlyLeftoverSafe =
+      journal?.phase === "native-only" &&
+      keyFiles.length === 1 &&
+      keyFiles[0] === "secret-key.safe";
+    if (keyFiles.length > 0 && !nativeOnlyLeftoverSafe) {
+      throw new Error(
+        "OS-native credential storage conflicts with an existing secret-key file; no key was read or replaced.",
+      );
+    }
+    const recordId =
+      journal?.phase === "native-only"
+        ? journal.recordId
+        : osNativeRecordId(manifest?.dataRoot ?? lease.paths.dataRoot);
+    if (state) {
+      key = await credStoreUnsealKey(lease, generation, options.credStore, recordId);
+      if (!validKey(key)) throw new Error("Invalid unsealed credential key; it was not replaced.");
+    } else {
+      // Fence older v1 readers out before minting or adopting a key, so a
+      // legacy reader cannot create a competing key beside this record.
+      if (manifest?.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE) {
+        setHostRootLayoutVersion(lease.paths, lease, HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE);
+        lease.assertActive(generation);
+      }
+      // A crash between sealing and writing credential state leaves a
+      // record with no state: adopt the existing deterministic record
+      // instead of minting a fresh key that would collide forever.
+      let adoptedKey: string | undefined;
+      try {
+        adoptedKey = await credStoreUnseal({
+          ...credStoreCallOptions(options.credStore),
+          service: CREDENTIAL_STORE_SERVICE,
+          recordId,
+          rootDir: lease.paths.dataRoot,
+        });
+        lease.assertActive(generation);
+      } catch (error) {
+        lease.assertActive(generation);
+        if (!(error instanceof CredStoreError) || error.code !== "not_found") {
+          throw new Error(
+            "OS-native credential key operation failed; the existing key was preserved.",
+            { cause: error },
+          );
+        }
+      }
+      if (adoptedKey !== undefined) {
+        if (!validKey(adoptedKey))
+          throw new Error("Invalid unsealed credential key; it was not replaced.");
+        key = adoptedKey;
+      } else {
+        key = randomBytes(32).toString("base64");
+        await credStoreSealKey(lease, generation, options.credStore, recordId, key);
+      }
+    }
   } else {
     if (options.mode !== "os-sealed")
       throw new Error("OS-backed credential storage is unavailable.");
-    const stored = readKeyFile(lease.paths.dataRoot, "secret-key.safe");
-    if (stored !== undefined) {
-      if (!isBase64(stored)) throw new Error("Invalid sealed credential key; it was not replaced.");
-      key = await transformNativeKey(lease, options.codec, "unseal", stored);
+    const journal = readCredentialMigrationJournal(lease.paths);
+    if (journal?.phase === "native-only") {
+      // Cut over to native-only custody: `secret-key.safe` was retired by
+      // the fence-first cutover and must not be read here (a leftover from
+      // a crash after journaling `native-only` is simply ignored); the
+      // Electron codec is not consulted either. The recorded fingerprint
+      // check below anchors the unsealed key to this root.
+      key = await credStoreUnsealKey(lease, generation, options.credStore, journal.recordId);
       if (!validKey(key)) throw new Error("Invalid unsealed credential key; it was not replaced.");
+      if (state && state.keyFingerprint !== secretKeyFingerprint(key)) {
+        throw new Error("The credential key no longer matches this profile; no key was replaced.");
+      }
     } else {
-      if (state)
-        throw new Error(
-          "The recorded OS-backed credential key is missing; it was not regenerated.",
-        );
-      key = randomBytes(32).toString("base64");
-      const sealed = await transformNativeKey(lease, options.codec, "seal", key);
-      if (!isBase64(sealed) || sealed.length > 16_384)
-        throw new Error("Invalid sealed credential key response.");
-      writeFileAtomic(join(lease.paths.dataRoot, "secret-key.safe"), sealed, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
+      const stored = readKeyFile(lease.paths.dataRoot, "secret-key.safe");
+      if (stored !== undefined) {
+        if (!isBase64(stored))
+          throw new Error("Invalid sealed credential key; it was not replaced.");
+        key = await transformNativeKey(lease, options.codec, "unseal", stored);
+        if (!validKey(key))
+          throw new Error("Invalid unsealed credential key; it was not replaced.");
+      } else {
+        if (state)
+          throw new Error(
+            "The recorded OS-backed credential key is missing; it was not regenerated.",
+          );
+        key = randomBytes(32).toString("base64");
+        const sealed = await transformNativeKey(lease, options.codec, "seal", key);
+        if (!isBase64(sealed) || sealed.length > 16_384)
+          throw new Error("Invalid sealed credential key response.");
+        writeFileAtomic(join(lease.paths.dataRoot, "secret-key.safe"), sealed, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      }
     }
   }
   lease.assertActive(generation);

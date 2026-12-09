@@ -2,8 +2,10 @@
 resolver = "3"
 members = [
   "computer-use-helper",
+  "credstore",
   "execd",
   "git-helper",
+  "hostd",
   "hostdb-shadow",
   "hostdb-writer",
   "wslfs",
@@ -21,8 +23,10 @@ members = [
 # Windows; the default workspace selection remains usable on other hosts.
 default-members = [
   "computer-use-helper",
+  "credstore",
   "execd",
   "git-helper",
+  "hostd",
   "hostdb-shadow",
   "hostdb-writer",
   "wslfs",

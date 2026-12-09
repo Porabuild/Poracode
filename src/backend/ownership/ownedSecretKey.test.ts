@@ -1,12 +1,23 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getOwnedCredentialCapabilities,
   HOST_CREDENTIAL_STATE_FILE,
   readHostCredentialState,
 } from "./hostCredentialState";
-import { getOwnedSecretStorageKey } from "./ownedSecretKey";
+import {
+  cutoverCredentialsToNativeOnly,
+  migrateCredentialsToDualReady,
+  type CredentialMigrationDeps,
+} from "./credentialMigration";
+import { readCredentialMigrationJournal } from "./credentialMigrationJournal";
+import { getOwnedSecretStorageKey, type NativeSecretCodec } from "./ownedSecretKey";
+import { readHostRootManifest } from "./hostRootManifest";
+import type { CredStoreCallOptions } from "./rustCredStore";
 import {
   cleanOwnedKeyFixtures,
   ownedKeyFixture,
@@ -241,4 +252,138 @@ describe("owned credential mode and provenance", () => {
     expect(codec.seal).not.toHaveBeenCalled();
     expect(codec.unseal).not.toHaveBeenCalled();
   });
+});
+
+describe("OS-native credential custody (real poracode-credstore binary)", () => {
+  const thisDirectory = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = resolve(thisDirectory, "../../..");
+  const binaryPath = join(
+    repoRoot,
+    "native",
+    "target",
+    "debug",
+    process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
+  );
+  const vaultDirs: string[] = [];
+
+  beforeAll(() => {
+    // Exercise the real compiled helper against an isolated vault.
+    execFileSync("cargo", ["build", "-p", "poracode-credstore"], {
+      cwd: join(repoRoot, "native"),
+      stdio: "pipe",
+      timeout: 300_000,
+      env: process.env,
+    });
+  }, 300_000);
+
+  afterEach(() => {
+    for (const dir of vaultDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeCredStore(): CredStoreCallOptions {
+    const vault = mkdtempSync(join(tmpdir(), "poracode-credstore-vault-"));
+    vaultDirs.push(vault);
+    return { binaryPath, env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: vault } };
+  }
+
+  it("unseals a native-only cut-over key through credstore without the Electron codec", async () => {
+    const value = ownedKeyFixture("desktop");
+    const codec = syntheticNativeCodec();
+    const original = await getOwnedSecretStorageKey(value.lease, { mode: "os-sealed", codec });
+    const credStore = makeCredStore();
+    const deps: CredentialMigrationDeps = {
+      ...credStore,
+      unsealLegacyBlob: (sealedBase64: string) =>
+        Buffer.from(sealedBase64, "base64").toString("utf8").slice("sealed:".length),
+    };
+    const dual = await migrateCredentialsToDualReady(value.lease, deps);
+    expect(dual.phase).toBe("dual-ready");
+    const cutover = await cutoverCredentialsToNativeOnly(value.lease, deps);
+    expect(cutover.phase).toBe("native-only");
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(false);
+    expect(readCredentialMigrationJournal(value.paths)?.phase).toBe("native-only");
+
+    const throwingCodec: NativeSecretCodec = {
+      seal: vi.fn<NativeSecretCodec["seal"]>(async () => {
+        throw new Error("Electron codec must not be called");
+      }),
+      unseal: vi.fn<NativeSecretCodec["unseal"]>(async () => {
+        throw new Error("Electron codec must not be called");
+      }),
+    };
+    const restarted = value.restart();
+    const recovered = await getOwnedSecretStorageKey(restarted, {
+      mode: "os-sealed",
+      codec: throwingCodec,
+      credStore,
+    });
+    expect(recovered).toBe(original);
+    expect(Buffer.from(recovered, "base64")).toHaveLength(32);
+    expect(throwingCodec.seal).not.toHaveBeenCalled();
+    expect(throwingCodec.unseal).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("boots a brand-new host in os-native mode with no secret-key file and unseals the same key after restart", async () => {
+    const value = ownedKeyFixture("desktop");
+    const credStore = makeCredStore();
+    const first = await getOwnedSecretStorageKey(value.lease, { mode: "os-native", credStore });
+    expect(Buffer.from(first, "base64")).toHaveLength(32);
+    expect(readHostCredentialState(value.lease)?.mode).toBe("os-sealed");
+    expect(
+      readdirSync(value.paths.dataRoot).filter((name) => name.startsWith("secret-key.")),
+    ).toEqual([]);
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(false);
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.headless"))).toBe(false);
+
+    const restarted = value.restart();
+    const second = await getOwnedSecretStorageKey(restarted, { mode: "os-native", credStore });
+    expect(second).toBe(first);
+    expect(
+      readdirSync(value.paths.dataRoot).filter((name) => name.startsWith("secret-key.")),
+    ).toEqual([]);
+    // Brand-new os-native roots publish the layout-2 fence so older v1
+    // readers cannot mint a competing key.
+    expect(readHostRootManifest(value.paths)?.layoutVersion).toBe(2);
+  }, 60_000);
+
+  it("adopts the sealed os-native record after a crash before credential state was written", async () => {
+    const value = ownedKeyFixture("desktop");
+    const credStore = makeCredStore();
+    const first = await getOwnedSecretStorageKey(value.lease, { mode: "os-native", credStore });
+    expect(readHostRootManifest(value.paths)?.layoutVersion).toBe(2);
+
+    // Simulate a crash between credStoreSeal and writeHostCredentialState:
+    // the deterministic record exists, but no credential state was recorded.
+    rmSync(join(value.paths.dataRoot, HOST_CREDENTIAL_STATE_FILE));
+
+    const restarted = value.restart();
+    const second = await getOwnedSecretStorageKey(restarted, { mode: "os-native", credStore });
+    expect(second).toBe(first);
+    expect(readHostCredentialState(restarted)?.mode).toBe("os-sealed");
+    expect(readHostRootManifest(value.paths)?.layoutVersion).toBe(2);
+  }, 60_000);
+
+  it("boots in os-native mode despite a leftover secret-key.safe after native-only journaling", async () => {
+    const value = ownedKeyFixture("desktop");
+    const codec = syntheticNativeCodec();
+    const original = await getOwnedSecretStorageKey(value.lease, { mode: "os-sealed", codec });
+    const credStore = makeCredStore();
+    const deps: CredentialMigrationDeps = {
+      ...credStore,
+      unsealLegacyBlob: (sealedBase64: string) =>
+        Buffer.from(sealedBase64, "base64").toString("utf8").slice("sealed:".length),
+    };
+    await migrateCredentialsToDualReady(value.lease, deps);
+    const cutover = await cutoverCredentialsToNativeOnly(value.lease, deps);
+    expect(cutover.phase).toBe("native-only");
+
+    // A crash between journaling `native-only` and unlinking leaves the
+    // legacy copy behind. Its content is deliberately not valid sealed
+    // material: booting must ignore it and trust credstore custody alone.
+    writeFileSync(join(value.paths.dataRoot, "secret-key.safe"), "leftover-ignored");
+
+    const restarted = value.restart();
+    const recovered = await getOwnedSecretStorageKey(restarted, { mode: "os-native", credStore });
+    expect(recovered).toBe(original);
+  }, 60_000);
 });

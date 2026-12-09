@@ -6,8 +6,10 @@ import type { HostOwnerLease } from "./hostOwnerLease";
 import {
   assertHostRootDirectories,
   HOST_ROOT_LAYOUT_VERSION,
+  HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE,
   HOST_ROOT_MANIFEST_FILE,
   type HostRootPaths,
+  type SupportedHostRootLayoutVersion,
 } from "./hostRootPaths";
 
 export const HOST_IMPORT_RECEIPT_FILE = "host-import.json";
@@ -40,7 +42,7 @@ const NON_CUSTODIAL_NAMESPACE_DIRECTORIES: ReadonlySet<string> = new Set([
 ]);
 
 export interface HostRootManifest {
-  readonly layoutVersion: typeof HOST_ROOT_LAYOUT_VERSION;
+  readonly layoutVersion: SupportedHostRootLayoutVersion;
   readonly profileNamespace: string;
   readonly dataRoot: string;
   readonly createdAt: string;
@@ -108,7 +110,10 @@ export function readHostRootManifest(paths: HostRootPaths): HostRootManifest | u
 function validateHostRootManifest(value: unknown, paths: HostRootPaths): HostRootManifest {
   if (!value || typeof value !== "object") throw new Error("Invalid Poracode host-root manifest.");
   const record = value as Record<string, unknown>;
-  if (record.layoutVersion !== HOST_ROOT_LAYOUT_VERSION) {
+  if (
+    record.layoutVersion !== HOST_ROOT_LAYOUT_VERSION &&
+    record.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE
+  ) {
     throw new Error("Unsupported Poracode host-root layout version; no state was upgraded.");
   }
   if (
@@ -164,7 +169,8 @@ export function createHostRootManifest(
 export function writeHostRootManifest(lease: HostOwnerLease, manifest: HostRootManifest): void {
   lease.assertActive();
   if (
-    manifest.layoutVersion !== HOST_ROOT_LAYOUT_VERSION ||
+    (manifest.layoutVersion !== HOST_ROOT_LAYOUT_VERSION &&
+      manifest.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE) ||
     manifest.profileNamespace !== lease.paths.profileNamespace ||
     manifest.dataRoot !== lease.paths.dataRoot
   ) {
@@ -177,6 +183,38 @@ export function writeHostRootManifest(lease: HostOwnerLease, manifest: HostRootM
     `${JSON.stringify(manifest, null, 2)}\n`,
     { encoding: "utf8", mode: 0o600 },
   );
+}
+
+/**
+ * Lease-checked layout-version switch for the credential-custody fence:
+ * raising to `2` fences v1-only readers out before any key creation, and
+ * dropping back to `1` (always last on rollback) reopens the root only
+ * after the legacy credential copy is restored and verified. The rest of
+ * the manifest is preserved byte-for-field.
+ */
+export function setHostRootLayoutVersion(
+  paths: HostRootPaths,
+  lease: HostOwnerLease,
+  layoutVersion: SupportedHostRootLayoutVersion,
+): HostRootManifest {
+  lease.assertActive();
+  if (
+    paths.profileNamespace !== lease.paths.profileNamespace ||
+    paths.dataRoot !== lease.paths.dataRoot
+  ) {
+    throw new Error("The host-root manifest does not match this owned profile.");
+  }
+  const existing = readHostRootManifest(paths);
+  if (!existing) {
+    throw new Error("The owned Poracode root has no host-root manifest to reversion.");
+  }
+  const updated: HostRootManifest = { ...existing, layoutVersion };
+  writeHostRootManifest(lease, updated);
+  const verified = readHostRootManifest(paths);
+  if (!verified || verified.layoutVersion !== layoutVersion) {
+    throw new Error("The host-root layout version was not published.");
+  }
+  return verified;
 }
 
 export interface PrepareOwnedHostRootOptions {

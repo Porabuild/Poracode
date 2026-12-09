@@ -1,0 +1,30 @@
+[package]
+name = "poracode-hostd"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "poracode_hostd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "poracode-hostd"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

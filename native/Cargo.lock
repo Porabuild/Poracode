@@ -1802,6 +1802,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "poracode-credstore"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "windows",
+]
+
+[[package]]
 name = "poracode-custody"
 version = "0.1.0"
 
@@ -1840,6 +1854,18 @@ dependencies = [
 [[package]]
 name = "poracode-hello"
 version = "0.1.0"
+
+[[package]]
+name = "poracode-hostd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
 
 [[package]]
 name = "poracode-hostdb-shadow"

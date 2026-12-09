@@ -2561,6 +2561,79 @@ describe("execution custody journal", () => {
     expect(() => instance(next, executorId, 1, 1)).toThrow(/witness/u);
   });
 
+  it("records POSIX pgid process identity and rejects a mismatched pgid", () => {
+    const journal = open();
+    const entry = dispatchR2(journal);
+    const identity = {
+      operationId: launchId,
+      executorInstanceId: executorId,
+      leaseId: entry.claim.leaseId!,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: "pgid:4321",
+    };
+    expect(() => journal.recordExecutionIdentity({ ...identity, jobName: "pgid:9999" })).toThrow(
+      /does not match/u,
+    );
+    expect(() => journal.recordExecutionIdentity({ ...identity, jobName: "pgid:0" })).toThrow(
+      /does not match/u,
+    );
+    expect(journal.getExecutorWitness()?.highestAdmittedOperationSeq).toBe(0);
+
+    journal.recordExecutionIdentity(identity);
+    expect(journal.getClaim(launchId)).toMatchObject({
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: "pgid:4321",
+    });
+    expect(journal.getExecutorWitness()?.highestAdmittedOperationSeq).toBe(1);
+    // Windows evidence for the same claim is still rejected once recorded.
+    expect(() =>
+      journal.recordExecutionIdentity({ ...identity, jobName: jobName(launchId) }),
+    ).toThrow(/conflict/u);
+  });
+
+  it("accepts POSIX pgid inventory evidence for a retired launch", () => {
+    const first = open();
+    const entry = dispatchR2(first, false);
+    first.recordExecutionIdentity({
+      operationId: launchId,
+      executorInstanceId: executorId,
+      leaseId: entry.claim.leaseId!,
+      pid: 4321,
+      creationTicks: "132741234567890123",
+      jobName: "pgid:4321",
+    });
+    first.completeLaunch(launchId);
+    first.close();
+
+    const next = open();
+    instance(next, replacementExecutorId, 1, 1);
+    const row = { ...retiredItem(entry.claim.leaseId!), jobName: "pgid:4321" };
+    expect(next.reconcileInventory(inventory(next, [row], 1, 1)).retired).toEqual([launchId]);
+    expect(next.getClaim(launchId)).toMatchObject({
+      state: "retired",
+      pid: 4321,
+      jobName: "pgid:4321",
+    });
+    expect(next.isScopeBlocked(launch.threadId)).toBe(false);
+  });
+
+  it("accepts the POSIX not-admitted pgid placeholder in inventory evidence", () => {
+    const first = open();
+    const entry = dispatchR2(first);
+    first.close();
+    const next = open();
+    instance(next, replacementExecutorId, 1, 1);
+    const row = {
+      ...notAdmittedItem(entry.claim.leaseId!),
+      jobName: `pgid:0:${launchId}`,
+    };
+    expect(next.reconcileInventory(inventory(next, [row])).noEffect).toEqual([launchId]);
+    expect(next.getOperation(launchId)?.state).toBe("rejected");
+    expect(next.isScopeBlocked(launch.threadId)).toBe(false);
+  });
+
   it("commits the started identity and witness together", () => {
     let fault = "";
     const journal = open({

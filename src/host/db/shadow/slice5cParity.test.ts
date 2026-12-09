@@ -17,7 +17,17 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Project, ProjectDraftConfig, Thread } from "@/shared/contracts";
+import type {
+  Project,
+  ProjectDraftConfig,
+  PrWatch,
+  RuntimeEvent,
+  ScheduledTask,
+  ScheduledTaskRun,
+  Thread,
+} from "@/shared/contracts";
+import type { MemoryEntry, MemorySkillSuggestion, MemoryTombstone } from "@/shared/memory";
+import { recordUsageSpentFromRuntimeEvents } from "@/host/profile/usageLedger";
 import { closeDatabase, getSqlite, initDatabase } from "../connection";
 import {
   dbDeleteProject,
@@ -48,6 +58,66 @@ import {
   dbMarkThreadTerminalGeneration,
 } from "../terminalScrollback";
 import { computeDatabaseRegistryDigest } from "../migrations";
+import {
+  dbAppendThreadCompletedTurn,
+  dbReplaceThreadCompletedTurns,
+  dbTruncateThreadRuntimeAfter,
+  replaceThreadRuntimeSnapshotUnchecked,
+  type PersistedCompletedTurn,
+  type PersistedRuntimeItem,
+} from "../runtimeItems";
+import {
+  pruneTrailingInterruptedReasoningItems,
+  replaceThreadContextUsageInSqlite,
+} from "../runtimeItemsWriter";
+import {
+  dbDeleteMemoryEntry,
+  dbDeleteMemorySpool,
+  dbDeleteMemorySuggestion,
+  dbInsertMemoryCandidate,
+  dbInsertMemoryDreamRun,
+  dbMarkMemoryDreamUndone,
+  dbSetCandidateStatus,
+  dbSetMemoryMeta,
+  dbSetMemoryThreadState,
+  dbSpoolMemoryCapture,
+  dbStartMemoryCapture,
+  dbTouchMemoryEntries,
+  dbUpsertMemoryEntry,
+  dbUpsertMemorySuggestion,
+  dbUpsertMemoryTombstone,
+  type MemoryCandidateRow,
+} from "../memoryStore";
+import { dbDeleteSchedule, dbPatchScheduleRuntime, dbUpsertSchedule } from "../schedules";
+import {
+  dbDeleteScheduleRuns,
+  dbInsertScheduleRun,
+  dbInterruptScheduleRuns,
+  dbUpdateScheduleRun,
+  dbUpdateScheduleRunState,
+} from "../scheduleRuns";
+import { dbDeletePrWatch, dbPatchPrWatchRuntime, dbUpsertPrWatch } from "../prWatches";
+import {
+  dbClaimCheckpointRevertOperation,
+  dbUpdateCheckpointRevertPhases,
+} from "../checkpointRevertOperations";
+import { ensureConversationSearchGeneration } from "../conversationSearchSchema";
+import {
+  dbClaimRemoteCommand,
+  dbCompleteRemoteCommand,
+  dbFailRemoteCommand,
+  dbMarkRemoteCommandUncertain,
+  dbResetRemoteCommand,
+} from "../remoteCommandReceipts";
+import { acknowledgeThreadForkInitialInstructions } from "../threadForks";
+import {
+  dbBeginThreadWorkspaceGrantOperation,
+  dbCommitThreadWorkspaceGrants,
+  dbMarkThreadWorkspaceGrantDispatched,
+  dbReadThreadWorkspaceGrantOwner,
+  dbSettleThreadWorkspaceGrantFailure,
+} from "../threadWorkspaceGrants";
+import { dbAppendUsageEvents, type UsageEventInput } from "../usageEvents";
 import {
   nativeBindingEnv,
   removeConversationSearchFixtureSchema,
@@ -1121,5 +1191,1081 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
     // BASE_SCHEMA_DDL is referenced so a future edit to the seed strategy
     // keeps the schema-1 bootstrap honest.
     expect(BASE_SCHEMA_DDL).toContain("CREATE TABLE IF NOT EXISTS projects");
+  });
+
+  // ── Cluster 2: runtime items ─────────────────────────────────────
+
+  it("matches on the Cluster 2 runtime-item write sequence", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c2");
+    });
+    const items: PersistedRuntimeItem[] = [
+      {
+        id: "i1",
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "hi" }] },
+        streams: {},
+      },
+      {
+        id: "i2",
+        type: "assistant_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "hello" }] },
+        streams: { assistant_text: "hello world" },
+      },
+      {
+        id: "i3",
+        type: "reasoning",
+        state: "completed",
+        streams: { reasoning_text: "thinking" },
+      },
+    ];
+    const turn1: PersistedCompletedTurn = {
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endedAt: "2026-01-02T00:00:00.000Z",
+      anchorItemId: "i2",
+    };
+    const turn2: PersistedCompletedTurn = {
+      startedAt: "2026-01-03T00:00:00.000Z",
+      endedAt: "2026-01-04T00:00:00.000Z",
+      anchorItemId: "i3",
+    };
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          replaceThreadRuntimeSnapshotUnchecked("thread-c2", items, [], undefined);
+          dbAppendThreadCompletedTurn("thread-c2", turn1);
+          dbAppendThreadCompletedTurn("thread-c2", turn1);
+          dbAppendThreadCompletedTurn("thread-c2", turn2);
+          dbReplaceThreadCompletedTurns("thread-c2", [turn1]);
+          const sqlite = getSqlite();
+          replaceThreadContextUsageInSqlite(sqlite, "thread-c2", { usedTokens: 42 });
+          pruneTrailingInterruptedReasoningItems(sqlite, "thread-c2");
+          const truncated = dbTruncateThreadRuntimeAfter("thread-c2", "i1");
+          expect(truncated.truncated).toBe(true);
+          expect(truncated.removedCompletedTurnAnchors).toEqual(["i2"]);
+          replaceThreadContextUsageInSqlite(sqlite, "thread-c2", null);
+          // The production clear is the async mutation-gate wrapper around
+          // exactly this delete plus durable-gap clearing (no gap rows here).
+          sqlite.prepare("DELETE FROM thread_runtime_items WHERE thread_id = ?").run("thread-c2");
+          sqlite.prepare("DELETE FROM thread_runtime_gaps WHERE thread_id = ?").run("thread-c2");
+          sqlite
+            .prepare("DELETE FROM thread_runtime_epoch_touches WHERE thread_id = ?")
+            .run("thread-c2");
+          sqlite.pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        normalizeMintedColumns(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          { op: "replace_thread_runtime_items", params: { threadId: "thread-c2", items } },
+          { op: "append_thread_completed_turn", params: { threadId: "thread-c2", turn: turn1 } },
+          { op: "append_thread_completed_turn", params: { threadId: "thread-c2", turn: turn1 } },
+          { op: "append_thread_completed_turn", params: { threadId: "thread-c2", turn: turn2 } },
+          {
+            op: "replace_thread_completed_turns",
+            params: { threadId: "thread-c2", turns: [turn1] },
+          },
+          {
+            op: "replace_thread_context_usage",
+            params: { threadId: "thread-c2", usage: { usedTokens: 42 } },
+          },
+          {
+            op: "prune_trailing_interrupted_reasoning_items",
+            params: { threadId: "thread-c2" },
+          },
+          {
+            op: "truncate_thread_runtime_after",
+            params: { threadId: "thread-c2", itemId: "i1" },
+          },
+          {
+            op: "replace_thread_context_usage",
+            params: { threadId: "thread-c2", usage: null },
+          },
+          { op: "clear_thread_runtime_items", params: { threadId: "thread-c2" } },
+        ] as RustWriterBatchOperation[]);
+        normalizeMintedColumns(dbPath);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  // ── Cluster 3: memory store ──────────────────────────────────────
+
+  it("matches on the Cluster 3 memory write sequence", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c3");
+      db.exec(`
+        INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, streams)
+          VALUES ('thread-c3', 'mi1', 3, 'user_message', 'completed', '{}'),
+                 ('thread-c3', 'mi2', 7, 'assistant_message', 'completed', '{}');
+      `);
+    });
+    const entryV1: MemoryEntry = {
+      id: "m1",
+      scope: "global",
+      projectId: null,
+      repoKey: "repo-1",
+      category: "user",
+      summary: "first",
+      body: "body one",
+      confidence: 0.9,
+      polarity: "positive",
+      quote: null,
+      lockedByUser: false,
+      pinned: true,
+      archived: false,
+      usageCount: 0,
+      lastUsedAt: null,
+      createdAt: TS_SEED,
+      updatedAt: TS_SEED,
+      source: "user",
+    };
+    const entryV2: MemoryEntry = {
+      ...entryV1,
+      summary: "second",
+      repoKey: null,
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    };
+    const tombstone: MemoryTombstone = {
+      id: "m-old",
+      scope: "global",
+      projectId: null,
+      repoKey: null,
+      deletedAt: "2026-01-15T00:00:00.000Z",
+    };
+    const candidate: MemoryCandidateRow = {
+      id: "cand-1",
+      threadId: "thread-c3",
+      projectId: null,
+      scope: "global",
+      category: "feedback",
+      statement: "prefers tabs",
+      quote: "use tabs",
+      polarity: "positive",
+      confidence: 0.7,
+      explicit: true,
+      status: "pending",
+      createdAt: TS_SEED,
+    };
+    const suggestion: MemorySkillSuggestion = {
+      id: "sug-1",
+      projectId: null,
+      name: "Helper",
+      description: "desc",
+      body: "body",
+      scope: "global",
+      availability: "shared",
+      why: "because",
+      status: "suggested",
+      createdAt: TS_SEED,
+      updatedAt: TS_SEED,
+    };
+    const normalizeSpoolId = (dbPath: string): void => {
+      const db = new Database(dbPath);
+      try {
+        db.prepare("UPDATE memory_capture_spool SET id = 'spool-fixed-1'").run();
+        db.pragma("wal_checkpoint(TRUNCATE)");
+      } finally {
+        db.close();
+      }
+      removeSidecars(dbPath);
+    };
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          const sqlite = getSqlite();
+          dbUpsertMemoryEntry(entryV1);
+          dbUpsertMemoryEntry(entryV2);
+          dbTouchMemoryEntries(["m1"], "2026-02-10T00:00:00.000Z");
+          dbUpsertMemoryTombstone(tombstone);
+          dbUpsertMemoryTombstone({ ...tombstone, deletedAt: "2026-01-01T00:00:00.000Z" });
+          dbDeleteMemoryEntry("m1", "2026-03-01T00:00:00.000Z", true);
+          dbInsertMemoryCandidate(candidate);
+          dbSetCandidateStatus("cand-1", "accepted");
+          // Production spool mints a random id; normalize it after the run.
+          dbSpoolMemoryCapture({
+            threadId: "thread-c3",
+            projectId: null,
+            text: "keep me",
+            createdAt: TS_SEED,
+          });
+          dbSpoolMemoryCapture({
+            threadId: "thread-c3",
+            projectId: null,
+            text: "delete me",
+            createdAt: "2026-01-02T00:00:00.000Z",
+          });
+          const spoolRows = sqlite
+            .prepare("SELECT id, text FROM memory_capture_spool ORDER BY created_at ASC")
+            .all() as Array<{ id: string; text: string }>;
+          const deleteId = spoolRows.find((row) => row.text === "delete me")?.id;
+          if (deleteId) dbDeleteMemorySpool(deleteId);
+          dbStartMemoryCapture("2026-04-01T00:00:00.000Z");
+          dbSetMemoryThreadState({
+            threadId: "thread-c3",
+            mode: "recall",
+            cursor: 9,
+            updatedAt: "2026-04-02T00:00:00.000Z",
+          });
+          dbSetMemoryThreadState({
+            threadId: "thread-c3",
+            cursor: 11,
+            updatedAt: "2026-04-03T00:00:00.000Z",
+          });
+          dbSetMemoryMeta("k1", "v1");
+          dbSetMemoryMeta("k1", "v2");
+          dbInsertMemoryDreamRun({
+            id: "dream-1",
+            startedAt: TS_SEED,
+            finishedAt: "2026-01-02T00:00:00.000Z",
+            report: "Promoted 1",
+            undo: null,
+            undone: false,
+          });
+          dbMarkMemoryDreamUndone("dream-1");
+          dbUpsertMemorySuggestion(suggestion);
+          // project_id is not part of the TS conflict update; it stays NULL.
+          dbUpsertMemorySuggestion({
+            ...suggestion,
+            projectId: "project-c3",
+            status: "dismissed",
+            updatedAt: "2026-02-01T00:00:00.000Z",
+          });
+          dbUpsertMemorySuggestion({ ...suggestion, id: "sug-2" });
+          dbDeleteMemorySuggestion("sug-2");
+          sqlite.pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        normalizeSpoolId(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          { op: "upsert_memory_entry", params: { entry: entryV1 } },
+          { op: "upsert_memory_entry", params: { entry: entryV2 } },
+          {
+            op: "touch_memory_entries",
+            params: { ids: ["m1"], at: "2026-02-10T00:00:00.000Z" },
+          },
+          { op: "upsert_memory_tombstone", params: { tombstone } },
+          {
+            op: "upsert_memory_tombstone",
+            params: { tombstone: { ...tombstone, deletedAt: "2026-01-01T00:00:00.000Z" } },
+          },
+          {
+            op: "delete_memory_entry",
+            params: { id: "m1", deletedAt: "2026-03-01T00:00:00.000Z", recordTombstone: true },
+          },
+          { op: "insert_memory_candidate", params: { candidate } },
+          { op: "set_memory_candidate_status", params: { id: "cand-1", status: "accepted" } },
+          {
+            op: "spool_memory_capture",
+            params: {
+              id: "spool-fixed-1",
+              threadId: "thread-c3",
+              projectId: null,
+              text: "keep me",
+              createdAt: TS_SEED,
+            },
+          },
+          {
+            op: "spool_memory_capture",
+            params: {
+              id: "spool-del-1",
+              threadId: "thread-c3",
+              projectId: null,
+              text: "delete me",
+              createdAt: "2026-01-02T00:00:00.000Z",
+            },
+          },
+          { op: "delete_memory_spool", params: { id: "spool-del-1" } },
+          { op: "start_memory_capture", params: { now: "2026-04-01T00:00:00.000Z" } },
+          {
+            op: "set_memory_thread_state",
+            params: {
+              threadId: "thread-c3",
+              mode: "recall",
+              cursor: 9,
+              updatedAt: "2026-04-02T00:00:00.000Z",
+            },
+          },
+          {
+            op: "set_memory_thread_state",
+            params: { threadId: "thread-c3", cursor: 11, updatedAt: "2026-04-03T00:00:00.000Z" },
+          },
+          { op: "set_memory_meta", params: { key: "k1", value: "v1" } },
+          { op: "set_memory_meta", params: { key: "k1", value: "v2" } },
+          {
+            op: "insert_memory_dream_run",
+            params: {
+              run: {
+                id: "dream-1",
+                startedAt: TS_SEED,
+                finishedAt: "2026-01-02T00:00:00.000Z",
+                report: "Promoted 1",
+                undo: null,
+                undone: false,
+              },
+            },
+          },
+          { op: "mark_memory_dream_undone", params: { id: "dream-1" } },
+          { op: "upsert_memory_suggestion", params: { suggestion } },
+          {
+            op: "upsert_memory_suggestion",
+            params: {
+              suggestion: {
+                ...suggestion,
+                projectId: "project-c3",
+                status: "dismissed",
+                updatedAt: "2026-02-01T00:00:00.000Z",
+              },
+            },
+          },
+          {
+            op: "upsert_memory_suggestion",
+            params: { suggestion: { ...suggestion, id: "sug-2" } },
+          },
+          { op: "delete_memory_suggestion", params: { id: "sug-2" } },
+        ] as RustWriterBatchOperation[]);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  // ── Cluster 4: schedules + PR watches ────────────────────────────
+
+  it("matches on the Cluster 4 schedule and PR-watch write sequence", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c4");
+    });
+    const scheduleId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const schedule2Id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const run1Id = "11111111-1111-4111-8111-111111111111";
+    const run2Id = "22222222-2222-4222-8222-222222222222";
+    const run3Id = "33333333-3333-4333-8333-333333333333";
+    const task: ScheduledTask = {
+      id: scheduleId,
+      name: "Nightly",
+      prompt: "do the thing",
+      agentKind: "claude",
+      config: { model: "m" },
+      recurrence: { kind: "hourly", minute: 5 },
+      enabled: true,
+      projectId: null,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastCompletedAt: null,
+      lastStatus: "never",
+      lastResult: null,
+      lastError: null,
+      createdAt: TS_SEED,
+      updatedAt: TS_SEED,
+    };
+    const task2: ScheduledTask = { ...task, id: schedule2Id, name: "Second" };
+    const runResult = {
+      outcome: "findings" as const,
+      summary: "found things",
+      severity: "info" as const,
+      unread: true,
+      archivedAt: null,
+      changedFiles: [] as string[],
+      stopReason: null,
+    };
+    const run1: ScheduledTaskRun = {
+      id: run1Id,
+      scheduleId,
+      threadId: "thread-c4",
+      startedAt: "2026-02-01T00:00:00.000Z",
+      completedAt: null,
+      status: "running",
+      summary: null,
+      error: null,
+      result: null,
+    };
+    const run2: ScheduledTaskRun = {
+      ...run1,
+      id: run2Id,
+      startedAt: "2026-02-02T00:00:00.000Z",
+      completedAt: "2026-02-02T01:00:00.000Z",
+      status: "succeeded",
+      summary: "ok",
+      result: runResult,
+    };
+    const run3: ScheduledTaskRun = {
+      ...run1,
+      id: run3Id,
+      startedAt: "2026-02-03T00:00:00.000Z",
+      summary: "pending work",
+    };
+    const runForTask2: ScheduledTaskRun = {
+      ...run1,
+      id: "44444444-4444-4444-8444-444444444444",
+      scheduleId: schedule2Id,
+    };
+    const watch: PrWatch = {
+      projectId: "project-c4",
+      prNumber: 7,
+      headBranch: "main",
+      watchEnabled: true,
+      autoMerge: false,
+      agentKind: "claude",
+      config: { model: "m" },
+      lastCommentCursor: null,
+      lastReviewCommentCursor: null,
+      lastReviewCursor: null,
+      lastCheckKey: null,
+      activeThreadId: null,
+      lastError: null,
+      blockedReason: null,
+    };
+    const watch2: PrWatch = { ...watch, prNumber: 8, headBranch: "dev" };
+    const archiveAt = "2026-03-01T00:00:00.000Z";
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          dbUpsertSchedule(task);
+          dbUpsertSchedule(task2);
+          dbPatchScheduleRuntime(scheduleId, {
+            lastRunAt: "2026-02-01T00:00:00.000Z",
+            lastStatus: "succeeded",
+            updatedAt: "2026-02-01T00:00:00.000Z",
+          });
+          dbInsertScheduleRun(run1);
+          dbInsertScheduleRun(run2);
+          dbInsertScheduleRun(run3);
+          dbInsertScheduleRun(runForTask2);
+          dbUpdateScheduleRun(run1Id, {
+            status: "succeeded",
+            completedAt: "2026-02-01T01:00:00.000Z",
+            summary: "done",
+          });
+          dbUpdateScheduleRunState({ id: run2Id, unread: false }, archiveAt);
+          dbUpdateScheduleRunState({ id: run2Id, archived: true }, archiveAt);
+          dbInterruptScheduleRuns(scheduleId, "2026-02-04T00:00:00.000Z");
+          dbDeleteScheduleRuns(schedule2Id);
+          dbDeleteSchedule(schedule2Id);
+          dbUpsertPrWatch(watch);
+          dbUpsertPrWatch(watch2);
+          dbPatchPrWatchRuntime("project-c4", 7, {
+            lastCheckKey: "ck-1",
+            activeThreadId: "thread-c4",
+          });
+          dbUpsertPrWatch({ ...watch, headBranch: "main-renamed" });
+          dbDeletePrWatch("project-c4", 8);
+          getSqlite().pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        removeSidecars(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          { op: "upsert_schedule", params: { task } },
+          { op: "upsert_schedule", params: { task: task2 } },
+          {
+            op: "patch_schedule_runtime",
+            params: {
+              id: scheduleId,
+              patch: {
+                lastRunAt: "2026-02-01T00:00:00.000Z",
+                lastStatus: "succeeded",
+                updatedAt: "2026-02-01T00:00:00.000Z",
+              },
+            },
+          },
+          { op: "insert_schedule_run", params: { run: run1 } },
+          { op: "insert_schedule_run", params: { run: run2 } },
+          { op: "insert_schedule_run", params: { run: run3 } },
+          { op: "insert_schedule_run", params: { run: runForTask2 } },
+          {
+            op: "update_schedule_run",
+            params: {
+              id: run1Id,
+              patch: {
+                status: "succeeded",
+                completedAt: "2026-02-01T01:00:00.000Z",
+                summary: "done",
+              },
+            },
+          },
+          {
+            op: "update_schedule_run_state",
+            params: { id: run2Id, unread: false, archivedAt: archiveAt },
+          },
+          {
+            op: "update_schedule_run_state",
+            params: { id: run2Id, archived: true, archivedAt: archiveAt },
+          },
+          {
+            op: "interrupt_schedule_runs",
+            params: { scheduleId, completedAt: "2026-02-04T00:00:00.000Z" },
+          },
+          { op: "delete_schedule_runs", params: { scheduleId: schedule2Id } },
+          { op: "delete_schedule", params: { id: schedule2Id } },
+          { op: "upsert_pr_watch", params: { watch } },
+          { op: "upsert_pr_watch", params: { watch: watch2 } },
+          {
+            op: "patch_pr_watch_runtime",
+            params: {
+              projectId: "project-c4",
+              prNumber: 7,
+              patch: { lastCheckKey: "ck-1", activeThreadId: "thread-c4" },
+            },
+          },
+          { op: "upsert_pr_watch", params: { watch: { ...watch, headBranch: "main-renamed" } } },
+          { op: "delete_pr_watch", params: { projectId: "project-c4", prNumber: 8 } },
+        ] as RustWriterBatchOperation[]);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  // ── Cluster 5: checkpoint/search/receipts/forks/grants ───────────
+
+  it("matches on the Cluster 5 write sequence", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c5");
+      db.exec(`
+        INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+          VALUES ('thread-c5', 'ci1', 0, 'user_message', 'completed', '{"content":[{"kind":"text","text":"question"}]}', '{}'),
+                 ('thread-c5', 'ci2', 1, 'assistant_message', 'completed', '{"content":[{"kind":"text","text":"answer"}]}', '{}'),
+                 ('thread-c5', 'ci3', 2, 'assistant_message', 'completed', '{"content":[{"kind":"text","text":"more"}]}', '{}');
+        INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id)
+          VALUES ('thread-c5', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T01:00:00.000Z', 'ci2');
+      `);
+    });
+    const forkItems = [
+      {
+        id: "ci1",
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "question" }] },
+        streams: {},
+      },
+    ];
+    const grantCandidate = [{ kind: "posix" as const, path: "/extra" }];
+    const normalizeWallClockColumns = (dbPath: string): void => {
+      const db = new Database(dbPath);
+      try {
+        db.exec(`
+          UPDATE checkpoint_revert_operations SET created_at = 1000, updated_at = 2000;
+          UPDATE remote_command_receipts SET created_at = 1000, updated_at = 2000;
+        `);
+        db.pragma("wal_checkpoint(TRUNCATE)");
+      } finally {
+        db.close();
+      }
+      removeSidecars(dbPath);
+    };
+    const readGrantOwner = (dbPath: string): { owner: string; revision: number } => {
+      const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      try {
+        const row = db
+          .prepare(
+            `SELECT workspace_grant_revision AS revision,
+             json_array(t.id, t.created_at, t.project_id, p.created_at,
+               p.location_kind, p.location_path, p.location_distro, p.location_linux_path, p.location_unc_path,
+               t.worktree_path, t.agent_kind, t.agent_instance_id, t.presentation_mode,
+               json_extract(t.config, '$.executionEnvironment'),
+               t.workspace_owner_incarnation, t.workspace_grant_revision) AS owner
+             FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = 'thread-c5'`,
+          )
+          .get() as { revision: number; owner: string };
+        return { owner: row.owner, revision: row.revision };
+      } finally {
+        db.close();
+      }
+    };
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          const sqlite = getSqlite();
+          const claimed = dbClaimCheckpointRevertOperation({
+            operationKey: "op-c5",
+            threadId: "thread-c5",
+            checkpointItemId: "ci1",
+            projectLocationJson: null,
+            configJson: null,
+          });
+          expect(claimed).toMatchObject({ kind: "claimed", row: { numTurns: 1 } });
+          dbUpdateCheckpointRevertPhases("op-c5", {
+            providerPhase: "completed",
+            outcome: "completed",
+          });
+          const replay = dbClaimCheckpointRevertOperation({
+            operationKey: "op-c5",
+            threadId: "thread-c5",
+            checkpointItemId: "ci1",
+            projectLocationJson: null,
+            configJson: null,
+          });
+          expect(replay.kind).toBe("replay");
+          dbClaimCheckpointRevertOperation({
+            operationKey: "op-c5-b",
+            threadId: "thread-c5",
+            checkpointItemId: "ci1",
+            projectLocationJson: null,
+            configJson: null,
+          });
+          dbUpdateCheckpointRevertPhases("op-c5-b", { filesPhase: "failed" });
+
+          // Conversation-search batch completion, mirroring the production
+          // transaction in dbSearchConversations with a fixed document.
+          ensureConversationSearchGeneration(sqlite);
+          sqlite
+            .transaction(() => {
+              const pending = sqlite
+                .prepare(
+                  "SELECT revision FROM conversation_search_pending WHERE thread_id = 'thread-c5' AND item_id = 'ci2'",
+                )
+                .get() as { revision: number } | undefined;
+              if (!pending) throw new Error("seed pending row missing");
+              const document = {
+                threadId: "thread-c5",
+                itemId: "ci2",
+                revision: pending.revision,
+                text: "searchable assistant words",
+              };
+              const current = sqlite.prepare(
+                "SELECT revision FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?",
+              );
+              const remove = sqlite.prepare(
+                "DELETE FROM conversation_search_documents WHERE thread_id = ? AND item_id = ?",
+              );
+              const insert = sqlite.prepare(
+                `INSERT INTO conversation_search_documents(id, thread_id, item_id, text)
+                 SELECT rowid, thread_id, item_id, ? FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?`,
+              );
+              const complete = sqlite.prepare(
+                "DELETE FROM conversation_search_pending WHERE thread_id = ? AND item_id = ?",
+              );
+              const row = current.get(document.threadId, document.itemId) as
+                | { revision: number }
+                | undefined;
+              if (row?.revision === document.revision) {
+                remove.run(document.threadId, document.itemId);
+                if (document.text.trim())
+                  insert.run(document.text, document.threadId, document.itemId);
+                complete.run(document.threadId, document.itemId);
+              }
+            })
+            .immediate();
+
+          expect(
+            dbClaimRemoteCommand("cmd-c5", {
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d1",
+            }).state,
+          ).toBe("claimed");
+          dbCompleteRemoteCommand("cmd-c5", { ok: true });
+          expect(
+            dbClaimRemoteCommand("cmd-c5", {
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d1",
+            }).state,
+          ).toBe("completed");
+          dbClaimRemoteCommand("cmd-c5-2", {
+            route: "/api/x",
+            principalId: "p1",
+            requestDigest: "d2",
+          });
+          dbMarkRemoteCommandUncertain("cmd-c5-2");
+          dbClaimRemoteCommand("cmd-c5-3", {
+            route: "/api/x",
+            principalId: "p1",
+            requestDigest: "d3",
+          });
+          dbFailRemoteCommand("cmd-c5-3");
+          dbClaimRemoteCommand("cmd-c5-4", {
+            route: "/api/x",
+            principalId: "p1",
+            requestDigest: "d4",
+          });
+          dbResetRemoteCommand("cmd-c5-4");
+          expect(
+            dbClaimRemoteCommand("cmd-c5-4", {
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d4",
+            }).state,
+          ).toBe("claimed");
+
+          sqlite
+            .prepare(
+              "INSERT INTO thread_fork_contexts (thread_id, version, content) VALUES (?, 1, ?)",
+            )
+            .run("thread-c5", JSON.stringify(forkItems));
+          acknowledgeThreadForkInitialInstructions("thread-c5");
+
+          const firstOwner = dbReadThreadWorkspaceGrantOwner("thread-c5");
+          dbBeginThreadWorkspaceGrantOperation({
+            threadId: "thread-c5",
+            operationToken: "grant-op-1",
+            expectedRevision: firstOwner.revision,
+            owner: firstOwner.owner,
+            candidate: grantCandidate,
+          });
+          dbMarkThreadWorkspaceGrantDispatched("thread-c5", "grant-op-1");
+          expect(dbCommitThreadWorkspaceGrants("thread-c5", "grant-op-1")).toBe(
+            firstOwner.revision + 1,
+          );
+          const secondOwner = dbReadThreadWorkspaceGrantOwner("thread-c5");
+          dbBeginThreadWorkspaceGrantOperation({
+            threadId: "thread-c5",
+            operationToken: "grant-op-2",
+            expectedRevision: secondOwner.revision,
+            owner: secondOwner.owner,
+            candidate: [],
+          });
+          dbSettleThreadWorkspaceGrantFailure("thread-c5", "grant-op-2", "failed");
+          sqlite.pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        normalizeWallClockColumns(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        const claimParams = {
+          threadId: "thread-c5",
+          checkpointItemId: "ci1",
+          projectLocationJson: null,
+          configJson: null,
+        };
+        const searchDb = new Database(dbPath, { readonly: true, fileMustExist: true });
+        let searchRevision: number;
+        try {
+          const pending = searchDb
+            .prepare(
+              "SELECT revision FROM conversation_search_pending WHERE thread_id = 'thread-c5' AND item_id = 'ci2'",
+            )
+            .get() as { revision: number } | undefined;
+          if (!pending) throw new Error("seed pending row missing");
+          searchRevision = pending.revision;
+        } finally {
+          searchDb.close();
+        }
+        const firstOwner = readGrantOwner(dbPath);
+        runRustWriterBatchSync(dbPath, [
+          {
+            op: "claim_checkpoint_revert_operation",
+            params: { ...claimParams, operationKey: "op-c5", now: 1000 },
+          },
+          {
+            op: "update_checkpoint_revert_phases",
+            params: {
+              operationKey: "op-c5",
+              update: { providerPhase: "completed", outcome: "completed" },
+              now: 2000,
+            },
+          },
+          {
+            op: "claim_checkpoint_revert_operation",
+            params: { ...claimParams, operationKey: "op-c5", now: 3000 },
+          },
+          {
+            op: "claim_checkpoint_revert_operation",
+            params: { ...claimParams, operationKey: "op-c5-b", now: 1000 },
+          },
+          {
+            op: "update_checkpoint_revert_phases",
+            params: { operationKey: "op-c5-b", update: { filesPhase: "failed" }, now: 2000 },
+          },
+          {
+            op: "rebuild_conversation_search_pending",
+            params: {
+              documents: [
+                {
+                  threadId: "thread-c5",
+                  itemId: "ci2",
+                  revision: searchRevision,
+                  text: "searchable assistant words",
+                },
+              ],
+            },
+          },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d1",
+              now: 1000,
+            },
+          },
+          {
+            op: "complete_remote_command",
+            params: { commandId: "cmd-c5", response: { ok: true }, now: 2000 },
+          },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d1",
+              now: 3000,
+            },
+          },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5-2",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d2",
+              now: 1000,
+            },
+          },
+          {
+            op: "mark_remote_command_uncertain",
+            params: { commandId: "cmd-c5-2", now: 2000 },
+          },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5-3",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d3",
+              now: 1000,
+            },
+          },
+          { op: "fail_remote_command", params: { commandId: "cmd-c5-3", now: 2000 } },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5-4",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d4",
+              now: 1000,
+            },
+          },
+          { op: "reset_remote_command", params: { commandId: "cmd-c5-4", now: 2000 } },
+          {
+            op: "claim_remote_command",
+            params: {
+              commandId: "cmd-c5-4",
+              route: "/api/x",
+              principalId: "p1",
+              requestDigest: "d4",
+              now: 3000,
+            },
+          },
+          {
+            op: "create_thread_fork_context",
+            params: { threadId: "thread-c5", version: 1, content: forkItems },
+          },
+          {
+            op: "acknowledge_thread_fork_initial_instructions",
+            params: { threadId: "thread-c5" },
+          },
+          {
+            op: "begin_thread_workspace_grant_operation",
+            params: {
+              threadId: "thread-c5",
+              operationToken: "grant-op-1",
+              expectedRevision: firstOwner.revision,
+              owner: firstOwner.owner,
+              candidate: grantCandidate,
+            },
+          },
+          {
+            op: "mark_thread_workspace_grant_dispatched",
+            params: { threadId: "thread-c5", operationToken: "grant-op-1" },
+          },
+          {
+            op: "commit_thread_workspace_grants",
+            params: { threadId: "thread-c5", operationToken: "grant-op-1" },
+          },
+        ] as RustWriterBatchOperation[]);
+        const secondOwner = readGrantOwner(dbPath);
+        runRustWriterBatchSync(dbPath, [
+          {
+            op: "begin_thread_workspace_grant_operation",
+            params: {
+              threadId: "thread-c5",
+              operationToken: "grant-op-2",
+              expectedRevision: secondOwner.revision,
+              owner: secondOwner.owner,
+              candidate: [],
+            },
+          },
+          {
+            op: "settle_thread_workspace_grant_failure",
+            params: { threadId: "thread-c5", operationToken: "grant-op-2", state: "failed" },
+          },
+        ] as RustWriterBatchOperation[]);
+        normalizeWallClockColumns(dbPath);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  // ── Cluster 6: usage events + token ledger ───────────────────────
+
+  it("matches on the Cluster 6 usage write sequence", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c6");
+      db.prepare("UPDATE threads SET config = ? WHERE id = 'thread-c6'").run(
+        '{"model":"unknown-model-xyz"}',
+      );
+    });
+    const appendEvents: UsageEventInput[] = [
+      {
+        ts: 1,
+        kind: "turn",
+        provider: "claude",
+        model: "unknown-model-xyz",
+        value: 1,
+      },
+      {
+        ts: 2,
+        kind: "tokens",
+        provider: "claude",
+        fast: true,
+        value: 3,
+        costDetails: {
+          version: 1,
+          tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+    ];
+    const usageEvents: RuntimeEvent[] = [
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "cumulative",
+          counter: 100,
+          scopeId: "scope-c6",
+          epoch: 1,
+          fresh: true,
+          sampleId: "cum-0",
+          occurredAt: 1000,
+          model: "unknown-model-xyz",
+          tokens: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 1.5, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "cumulative",
+          counter: 150,
+          scopeId: "scope-c6",
+          epoch: 1,
+          sampleId: "cum-1",
+          occurredAt: 2000,
+          model: "unknown-model-xyz",
+          tokens: { input: 90, output: 55, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 2.25, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "cumulative",
+          counter: 150,
+          scopeId: "scope-c6",
+          epoch: 1,
+          sampleId: "cum-2",
+          occurredAt: 2500,
+          tokens: { input: 90, output: 55, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 40,
+          scopeId: "scope-c6",
+          epoch: 1,
+          sampleId: "call-c6-1",
+          occurredAt: 3000,
+          tokens: { input: 10, output: 30, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 0.25, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 40,
+          scopeId: "scope-c6",
+          epoch: 1,
+          sampleId: "call-c6-1",
+          occurredAt: 3100,
+          tokens: { input: 10, output: 30, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 55,
+          scopeId: "scope-c6",
+          epoch: 1,
+          sampleId: "call-c6-1",
+          occurredAt: 3200,
+          tokens: { input: 15, output: 40, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 0.25, currency: "USD" },
+        },
+      },
+    ];
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          dbAppendUsageEvents(appendEvents);
+          for (const event of usageEvents) {
+            recordUsageSpentFromRuntimeEvents("thread-c6", [event]);
+          }
+          getSqlite().pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        removeSidecars(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          { op: "append_usage_events", params: { events: appendEvents } },
+          ...usageEvents.map((event) => ({
+            op: "record_usage_token_sample",
+            params: {
+              threadId: "thread-c6",
+              usage: (event as Extract<RuntimeEvent, { type: "usage.spent" }>).usage,
+            },
+          })),
+        ] as RustWriterBatchOperation[]);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
   });
 });

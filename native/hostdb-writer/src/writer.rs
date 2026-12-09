@@ -16,6 +16,12 @@ use serde_json::{Map, Value};
 
 use crate::migrations::transforms::{js_len, sha256_hex};
 
+pub mod cluster2;
+pub mod cluster3;
+pub mod cluster4;
+pub mod cluster5;
+pub mod cluster6;
+
 pub const EXECUTION_CUSTODY_ERROR: &str =
     "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked.";
 const MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS: i64 = 200_000;
@@ -48,13 +54,13 @@ impl std::fmt::Display for OpError {
     }
 }
 
-type OpResult<T> = Result<T, OpError>;
+pub(crate) type OpResult<T> = Result<T, OpError>;
 
-fn failed(message: impl Into<String>) -> OpError {
+pub(crate) fn failed(message: impl Into<String>) -> OpError {
     OpError::err(message)
 }
 
-fn sql_failed(error: rusqlite::Error) -> OpError {
+pub(crate) fn sql_failed(error: rusqlite::Error) -> OpError {
     failed(error.to_string())
 }
 
@@ -62,13 +68,13 @@ pub fn json_string(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
 }
 
-fn obj(params: &Value) -> OpResult<&Map<String, Value>> {
+pub(crate) fn obj(params: &Value) -> OpResult<&Map<String, Value>> {
     params
         .as_object()
         .ok_or_else(|| failed("params must be an object"))
 }
 
-fn req_str(params: &Value, key: &str) -> OpResult<String> {
+pub(crate) fn req_str(params: &Value, key: &str) -> OpResult<String> {
     obj(params)?
         .get(key)
         .and_then(Value::as_str)
@@ -76,24 +82,24 @@ fn req_str(params: &Value, key: &str) -> OpResult<String> {
         .ok_or_else(|| failed(format!("params.{key} must be a string")))
 }
 
-fn opt_str_value(value: Option<&Value>) -> Option<String> {
+pub(crate) fn opt_str_value(value: Option<&Value>) -> Option<String> {
     match value {
         Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
 
-fn req_value<'a>(params: &'a Value, key: &str) -> OpResult<&'a Value> {
+pub(crate) fn req_value<'a>(params: &'a Value, key: &str) -> OpResult<&'a Value> {
     obj(params)?
         .get(key)
         .ok_or_else(|| failed(format!("params.{key} is required")))
 }
 
-fn str_field<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn str_field<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     map.get(key).and_then(Value::as_str)
 }
 
-fn string_array(value: &Value) -> Vec<String> {
+pub(crate) fn string_array(value: &Value) -> Vec<String> {
     value
         .as_array()
         .map(|items| {
@@ -106,7 +112,7 @@ fn string_array(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn opt_string_array(params: &Value, key: &str) -> Vec<String> {
+pub(crate) fn opt_string_array(params: &Value, key: &str) -> Vec<String> {
     obj(params)
         .ok()
         .and_then(|map| map.get(key))
@@ -114,22 +120,22 @@ fn opt_string_array(params: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn params_string_array(params: &Value, key: &str) -> OpResult<Vec<String>> {
+pub(crate) fn params_string_array(params: &Value, key: &str) -> OpResult<Vec<String>> {
     match obj(params)?.get(key) {
         Some(value) => Ok(string_array(value)),
         None => Ok(vec![]),
     }
 }
 
-fn present_non_null<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(crate) fn present_non_null<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     map.get(key).filter(|v| !v.is_null())
 }
 
-fn json_field(map: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn json_field(map: &Map<String, Value>, key: &str) -> Option<String> {
     present_non_null(map, key).map(json_string)
 }
 
-fn bool_to_int(value: Option<&Value>) -> i64 {
+pub(crate) fn bool_to_int(value: Option<&Value>) -> i64 {
     match value {
         Some(Value::Bool(true)) => 1,
         Some(Value::Number(n)) if n.as_i64().is_some_and(|i| i != 0) => 1,
@@ -2615,10 +2621,46 @@ fn op_clear_thread_terminal_scrollback(conn: &Connection, params: &Value) -> OpR
     Ok(Value::Null)
 }
 
-/// Execute one Cluster 1 / terminal-scrollback op.
+fn op_integrity_check(conn: &Connection, pragma: &str) -> OpResult<Value> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA {pragma}"))
+        .map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(sql_failed)?;
+    let mut rows = Vec::new();
+    for row in mapped {
+        rows.push(row.map_err(sql_failed)?);
+    }
+    let ok = !rows.is_empty() && rows.iter().all(|row| row == "ok");
+    Ok(serde_json::json!({
+        "ok": ok,
+        "status": if ok { "ok" } else { "failed" },
+        "rows": rows,
+    }))
+}
+
+fn op_get_state(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let key = req_str(params, "key")?;
+    let value: Option<String> = conn
+        .query_row("SELECT value FROM app_state WHERE key = ?", [&key], |row| {
+            row.get(0)
+        })
+        .ok();
+    Ok(match value {
+        Some(value) => serde_json::json!({"key": key, "value": value}),
+        None => Value::Null,
+    })
+}
+
+/// Execute one Cluster 1 / terminal-scrollback op, then dispatch to the
+/// Slice 5c cluster modules (2-6) in order.
 pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value> {
     match op {
         "ping" => Ok(serde_json::json!({"pong": true})),
+        "integrity_check" => op_integrity_check(conn, "integrity_check"),
+        "quick_check" => op_integrity_check(conn, "quick_check"),
+        "get_state" => op_get_state(conn, params),
         "set_state" => op_set_state(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
         "update_project" => op_update_project(conn, params),
@@ -2659,7 +2701,24 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
             }
             Ok(Value::Array(ids))
         }
-        other => Err(OpError::new("unknown-op", format!("unknown op: {other}"))),
+        other => {
+            if let Some(result) = cluster2::execute(conn, other, params) {
+                return result;
+            }
+            if let Some(result) = cluster3::execute(conn, other, params) {
+                return result;
+            }
+            if let Some(result) = cluster4::execute(conn, other, params) {
+                return result;
+            }
+            if let Some(result) = cluster5::execute(conn, other, params) {
+                return result;
+            }
+            if let Some(result) = cluster6::execute(conn, other, params) {
+                return result;
+            }
+            Err(OpError::new("unknown-op", format!("unknown op: {other}")))
+        }
     }
 }
 

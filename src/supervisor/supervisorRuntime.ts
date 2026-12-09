@@ -1489,13 +1489,16 @@ export class SupervisorRuntime {
   }
 
   /**
-   * Recovered-execution authority is capability-based: the Windows execd path
-   * and the WSL wslexec-v2 path both own durable executions across a host
+   * Recovered-execution authority is capability-based: the native execd path
+   * (Windows or POSIX) and the WSL wslexec-v2 path both own durable executions across a host
    * restart. The returned kind is the routing decision; the capability witness
    * for WSL is the staged helper plus a v2 continuity client.
    */
-  private hasRecoveredExecutionAuthority(location: ProjectLocation): "windows" | "wsl" | undefined {
+  private hasRecoveredExecutionAuthority(
+    location: ProjectLocation,
+  ): "windows" | "posix" | "wsl" | undefined {
     if (location.kind === "windows") return "windows";
+    if (location.kind === "posix") return "posix";
     if (
       location.kind === "wsl" &&
       this.wslexecClient?.isContinuityAvailable(location.distro) === true
@@ -1900,14 +1903,17 @@ export class SupervisorRuntime {
           readopted: await this.executorService.readopt(request.request),
         };
       case "attach": {
-        if (this.hasRecoveredExecutionAuthority(request.session.projectLocation) !== "windows")
+        const attachAuthority = this.hasRecoveredExecutionAuthority(
+          request.session.projectLocation,
+        );
+        if (attachAuthority !== "windows" && attachAuthority !== "posix")
           throw new Error(
             this.refusedWslRecovery(request.session.projectLocation)
               ? "WSL execution continuity uses the wslexec recovery transport."
               : "Recovered terminal metadata is unavailable.",
           );
         const windowsLocation = request.session.projectLocation;
-        if (windowsLocation.kind !== "windows")
+        if (windowsLocation.kind !== "windows" && windowsLocation.kind !== "posix")
           throw new Error("Recovered terminal metadata is unavailable.");
         const {
           request: adoption,
@@ -1964,7 +1970,10 @@ export class SupervisorRuntime {
         }
       }
       case "collect-final": {
-        if (this.hasRecoveredExecutionAuthority(request.session.projectLocation) !== "windows")
+        const collectFinalAuthority = this.hasRecoveredExecutionAuthority(
+          request.session.projectLocation,
+        );
+        if (collectFinalAuthority !== "windows" && collectFinalAuthority !== "posix")
           throw new Error(
             this.refusedWslRecovery(request.session.projectLocation)
               ? "WSL final-output collection uses the wslexec recovery transport."
