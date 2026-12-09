@@ -304,3 +304,8 @@ multi-client behavior, crash at each handoff, stale commands, duplicate
 launches, orphaned children, backpressure, and target-specific fallback as
 applicable. A phase exits only with measured parity, explicit unsupported
 cases, documented rollback, and no second writer or unfenced resource owner.
+
+Program status, the binding endgame sequencing for phase 5, and the decisions
+the control-plane inventory left open are finalized in
+[rust-migration-endgame.md](rust-migration-endgame.md); that document is
+authoritative for status and sequencing, this contract for invariants.
