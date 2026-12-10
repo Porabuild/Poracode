@@ -17,6 +17,10 @@ internal val schema_513dd8593f33208a: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("projectLocation"), properties = mapOf("ghAccount" to schema_5646cf57ff3aebe0, "projectLocation" to schema_080f9cc154af9e27, "workflowId" to schema_f58a8b771657d037), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_5140bf77f442c36b: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("config", "kind"), properties = mapOf("config" to schema_3fa3b3f50516b8fe, "kind" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_515482d2104d1efa: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_36fea325bf1aca70, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -87,10 +91,6 @@ internal val schema_52dd882a20f0ac1f: RemoteSchema by lazy {
 
 internal val schema_52fb827fec8a0504: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_5cddec4454f9cd6a, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_5343b90499605432: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("kind", "snapshot"), properties = mapOf("kind" to schema_9e712b4f87e5beb0, "snapshot" to schema_6394b0cf4e6914ce), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_536ec91da82d55b6: RemoteSchema by lazy {

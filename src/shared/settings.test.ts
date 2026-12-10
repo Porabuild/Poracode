@@ -11,7 +11,7 @@ import {
   sharedSettingsSchema,
 } from "./settings";
 import { QWEN_RETIRED_PREVIEW_MODEL_ID } from "./agents/qwenModels";
-import { MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
+import { MAX_CREW_ROLE_PARALLEL, MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
 
 const validCrew = {
   id: "ship",
@@ -181,7 +181,7 @@ describe("shared settings crews", () => {
         ...validCrew.roles[0]!,
         id: `role-${role}`,
         label: `Role ${role}`,
-        parallel: role === 0 ? 32 : 1,
+        parallel: role === 0 ? MAX_CREW_ROLE_PARALLEL : 1,
       })),
     };
     const crews = [
@@ -195,7 +195,7 @@ describe("shared settings crews", () => {
     const normalized = normalizeSharedSettings({ crews, wslCrews: { Ubuntu: crews } });
     expect(normalized.crews).toHaveLength(30);
     expect(normalized.crews[0]?.roles).toHaveLength(7);
-    expect(normalized.crews[0]?.roles[0]?.parallel).toBe(32);
+    expect(normalized.crews[0]?.roles[0]?.parallel).toBe(MAX_CREW_ROLE_PARALLEL);
     expect(normalized.wslCrews.Ubuntu).toHaveLength(30);
     expect(normalizeSharedSettings(JSON.parse(JSON.stringify(normalized))).crews).toEqual(
       normalized.crews,

@@ -223,9 +223,11 @@ describe("remote v3 native binding generator", () => {
         // Protocol 16 raises the crew maxima (roles 6->64, role parallel 4->32, saved crews
         // 24->500), which the generated validators compile in; both hashes move and the
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
+        // Protocol 17 raises role parallel 32->64, moving the source hash and Kotlin
+        // shards 152->154 while the manifest hash and Swift shard count (182) stay unchanged.
         // Chunked attachment uploads, foreign-read eligibility, optional repliesFromCursor,
         // and Protocol 17 terminal generation boundaries combine in the merged contract.
-        sourceHash: "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
+        sourceHash: "sha256:46dfbdea8040b6c750e3a85450076fbcbea3b2de2bd646e817f316a08aefe07f",
         manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,
@@ -241,7 +243,7 @@ describe("remote v3 native binding generator", () => {
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
           swiftFiles: 182,
-          kotlinFiles: 152,
+          kotlinFiles: 154,
           stateMachines: 5,
         },
       });

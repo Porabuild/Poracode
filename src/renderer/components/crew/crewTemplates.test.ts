@@ -106,6 +106,17 @@ describe("crew templates", () => {
     ]);
   });
 
+  it("offers Swarm as a many-way parallel crew of low-cost workers", () => {
+    expect(CREW_TEMPLATE_DESCRIPTORS.find((template) => template.id === "swarm")).toMatchObject({
+      name: { message: "Swarm" },
+      policy: "crew-only",
+      roles: [{ roleId: "swarm", parallel: 24 }],
+    });
+    const swarmRole = CREW_ROLE_TEMPLATE_DESCRIPTORS.find((role) => role.id === "swarm");
+    expect(swarmRole).toMatchObject({ label: { message: "Swarm" }, tone: "builder" });
+    expect(swarmRole?.noEdits).toBeUndefined();
+  });
+
   it("starts Lead + Sidekick with the role a New crew uses", () => {
     expect(CREW_TEMPLATE_DESCRIPTORS.find((template) => template.id === "pair")).toMatchObject({
       name: { message: "Lead + Sidekick" },
@@ -125,6 +136,10 @@ describe("crew templates", () => {
 
     it("sidekick", () => {
       expect(crewRoleTone({ id: "sidekick" }, false)).toBe("builder");
+    });
+
+    it("swarm", () => {
+      expect(crewRoleTone({ id: "swarm" }, false)).toBe("builder");
     });
 
     it("investigator", () => {

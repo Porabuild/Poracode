@@ -1,7 +1,7 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_2a26bf476c> = .init(id: "route.thread-steer-set.request", schema: RemoteSchemas.schema_2a26bf476c36740d)
+  static let routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_7d5ef3f342> = .init(id: "route.thread-steer-set.request", schema: RemoteSchemas.schema_7d5ef3f342ae4f8a)
 }
 
 public extension RemoteRootCodecs {
@@ -9,11 +9,11 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_fc09365091> = .init(id: "route.thread-transfer-command.request", schema: RemoteSchemas.schema_fc09365091f748b2)
+  static let routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_5c6f88592e> = .init(id: "route.thread-transfer-command.request", schema: RemoteSchemas.schema_5c6f88592e81f2fd)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_3e652fea54> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_3e652fea54e9a51e)
+  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_7f35bace73> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_7f35bace73965f73)
 }
 
 public extension RemoteRootCodecs {

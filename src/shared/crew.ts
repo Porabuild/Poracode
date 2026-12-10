@@ -17,7 +17,7 @@ export const CREW_BINDING_V2_MAX_PARALLEL = 4;
 // The pre-protocol-16 saved-crew list limit. Older settings readers reject a longer list.
 export const LEGACY_MAX_SAVED_CREWS = 24;
 export const MAX_CREW_ROLES = 64;
-export const MAX_CREW_ROLE_PARALLEL = 32;
+export const MAX_CREW_ROLE_PARALLEL = 64;
 export const MAX_CREW_ROLE_FALLBACKS = 3;
 export const MAX_SAVED_CREWS = 500;
 export const CREW_NAME_MAX_LENGTH = 40;

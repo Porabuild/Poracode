@@ -85,7 +85,7 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertEqual(version(.init(roles: roles(64))), 3)
     XCTAssertEqual(version(.init(roles: roles(1, parallel: 4))), 1)
     XCTAssertEqual(version(.init(roles: roles(1, parallel: 5))), 3)
-    XCTAssertEqual(version(.init(roles: roles(1, parallel: 32))), 3)
+    XCTAssertEqual(version(.init(roles: roles(1, parallel: 64))), 3)
     // A v3 binding trimmed back within the legacy limits is written as v1 again.
     var trimmed = ThreadCrewBinding(roles: roles(7))
     XCTAssertEqual(trimmed.pinnedVersion, 3)
@@ -116,8 +116,8 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertNil(ThreadCrewBinding(wire: .object(widest)))
     widest["roles"] = .array([])
     XCTAssertNil(ThreadCrewBinding(wire: .object(widest)))
-    let wideRole = try XCTUnwrap(ThreadCrewBinding(roles: roles(1, parallel: 32)).wire)
-    XCTAssertEqual(ThreadCrewBinding(wire: wideRole)?.roles.first?.parallelCount, 32)
+    let wideRole = try XCTUnwrap(ThreadCrewBinding(roles: roles(1, parallel: 64)).wire)
+    XCTAssertEqual(ThreadCrewBinding(wire: wideRole)?.roles.first?.parallelCount, 64)
   }
 
   func testSavedCrewsAcceptUpToSixtyFourRoles() throws {
@@ -143,9 +143,9 @@ final class CrewModelsTests: XCTestCase {
     crew.name += "😀"
     XCTAssertFalse(crew.isValid)
     var role = saved().roles[0]
-    role.parallel = 33
+    role.parallel = 65
     XCTAssertFalse(role.isValid)
-    role.parallel = 32
+    role.parallel = 64
     XCTAssertTrue(role.isValid)
     role.parallel = 0
     XCTAssertFalse(role.isValid)
@@ -383,5 +383,17 @@ final class CrewModelsTests: XCTestCase {
     let selection = CrewMemberSelection(agentKind: "alpha", model: "model-pro")
     let binding = ThreadCrewBinding(policy: .crewOnly, roles: [backend!.role(selection: selection)])
     XCTAssertEqual(CrewTemplates.addingRole(to: binding, selection: selection).1, "reviewer")
+  }
+
+  func testSwarmTemplateAndRoleExistWithParallelTwentyFour() {
+    let swarm = CrewTemplates.all.first { $0.id == "swarm" }
+    XCTAssertNotNil(swarm)
+    XCTAssertEqual(swarm?.policy, .crewOnly)
+    XCTAssertEqual(swarm?.roles.count, 1)
+    XCTAssertEqual(swarm?.roles.first?.id, "swarm")
+    XCTAssertEqual(swarm?.roles.first?.parallel, 24)
+    let role = CrewTemplates.roles.first { $0.id == "swarm" }
+    XCTAssertNotNil(role)
+    XCTAssertEqual(role?.noEdits, false)
   }
 }

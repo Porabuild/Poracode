@@ -6,7 +6,7 @@ import Foundation
 /// A role label length (`CrewWire.text(label, maximum: 24)`) is not a count.
 enum CrewLimits {
   static let maxRoles = 64
-  static let maxParallel = 32
+  static let maxParallel = 64
   static let maxSavedCrews = 500
   static let v2MaxRoles = 6
   static let v2MaxParallel = 4

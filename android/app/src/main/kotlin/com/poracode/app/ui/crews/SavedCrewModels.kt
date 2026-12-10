@@ -75,7 +75,7 @@ data class SavedCrewRole(
 
     companion object {
         /** Mirrors `MAX_CREW_ROLE_PARALLEL` in `src/shared/crew.ts`. */
-        const val MAX_PARALLEL = 32
+        const val MAX_PARALLEL = 64
 
         fun fromJson(element: JsonElement?): SavedCrewRole? {
             val obj = element as? JsonObject ?: return null

@@ -50,26 +50,26 @@ class SavedCrewModelsTest {
     fun sharedCrewLimitsMatchTheSharedConstants() {
         assertEquals(500, SavedCrew.MAX_SAVED_CREWS)
         assertEquals(64, SavedCrew.MAX_ROLES)
-        assertEquals(32, SavedCrewRole.MAX_PARALLEL)
+        assertEquals(64, SavedCrewRole.MAX_PARALLEL)
         assertEquals(6, SavedCrew.LEGACY_MAX_ROLES)
         assertEquals(4, SavedCrew.LEGACY_MAX_PARALLEL)
     }
 
     @Test
-    fun validatesRolesUpToTheSharedLimitsAndParallelUpToThirtyTwo() {
+    fun validatesRolesUpToTheSharedLimitsAndParallelUpToSixtyFour() {
         assertTrue(crew(roles = 64).isValid)
         assertFalse(crew(roles = 65).isValid)
-        assertTrue(crew(roles = 1, parallel = 32).isValid)
-        assertFalse(crew(roles = 1, parallel = 33).isValid)
+        assertTrue(crew(roles = 1, parallel = 64).isValid)
+        assertFalse(crew(roles = 1, parallel = 65).isValid)
         assertFalse(crew(roles = 1, parallel = 0).isValid)
     }
 
     @Test
-    fun decodesParallelUpToThirtyTwoAndClampsAboveIt() {
+    fun decodesParallelUpToSixtyFourAndClampsAboveIt() {
         fun decodedParallel(parallel: Int): Int? = SavedCrew.fromJson(crew(roles = 1, parallel = parallel).toSavedJson())
             ?.roles?.single()?.parallel
-        assertEquals(32, decodedParallel(32))
-        assertEquals(32, decodedParallel(100))
+        assertEquals(64, decodedParallel(64))
+        assertEquals(64, decodedParallel(100))
         assertEquals(5, decodedParallel(5))
     }
 
@@ -82,7 +82,7 @@ class SavedCrewModelsTest {
         assertEquals(JsonPrimitive(3), version(crew(roles = 64)))
         assertEquals(JsonPrimitive(1), version(crew(roles = 1, parallel = 4)))
         assertEquals(JsonPrimitive(3), version(crew(roles = 1, parallel = 5)))
-        assertEquals(JsonPrimitive(3), version(crew(roles = 1, parallel = 32)))
+        assertEquals(JsonPrimitive(3), version(crew(roles = 1, parallel = 64)))
         // A crew trimmed back within the legacy limits is written as v1 again.
         val wide = crew(roles = 7)
         assertEquals(JsonPrimitive(3), version(wide))

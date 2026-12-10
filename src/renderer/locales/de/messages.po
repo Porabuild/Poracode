@@ -10845,6 +10845,10 @@ msgstr "Niedrig"
 msgid "Low contrast"
 msgstr "Niedriger Kontrast"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."
+msgstr "Günstiger Parallel-Worker: bearbeitet jeweils einen schmalen, abgeschlossenen Such-, Editier- oder Prüfslice und meldet exakte Pfade und Ergebnisse."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Verringert die Helligkeit unterstützter Displays, solange die Abdeckung sichtbar ist, und stellt die vorherige Helligkeit wieder her, sobald der Mac wieder gesperrt wird."
@@ -19174,6 +19178,11 @@ msgstr "Surface Pro 7"
 msgid "Swap notes and to-dos"
 msgstr "Notizen und Aufgaben tauschen"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "Swarm"
+msgstr "Schwarm"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Switch"
@@ -19927,6 +19936,10 @@ msgstr "Die installierte Anbieterversion wird nicht unterstützt. Aktualisiere s
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatComposer.tsx
 msgid "The last launch may already have started. Use Retry above before asking again."
 msgstr "Der letzte Start wurde möglicherweise bereits ausgeführt. Verwende oben „Erneut versuchen“, bevor du erneut fragst."
+
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies."
+msgstr "Das Leitmodell verteilt unabhängige Slices parallel auf viele günstige Schwarm-Worker, integriert dann und verifiziert."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "The lead plans and reviews; a cheaper sidekick explores, builds and verifies."

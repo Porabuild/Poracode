@@ -6806,6 +6806,255 @@
           }
         }
       }
+    },
+    "Swarm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swarm"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schwarm"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enjambre"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essaim"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スウォーム"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스웜"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rój"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enxame"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рой"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürü"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рій"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bầy đàn"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蜂群"
+          }
+        }
+      }
+    },
+    "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Günstig und parallel: übernimmt je einen schmalen, eigenständigen Such-, Edit- oder Prüfabschnitt und meldet exakte Pfade und Ergebnisse."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trabajador paralelo de bajo coste: toma un corte estrecho y autónomo de búsqueda, edición o comprobación y reporta rutas y resultados exactos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent parallèle peu coûteux : prend une seule tranche étroite et autonome de recherche, d’édition ou de contrôle et rapporte chemins et résultats exacts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低コストの並列ワーカー：検索、編集、確認の狭く自己完結したスライスを1つずつ担当し、正確なパスと結果を報告します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저렴한 병렬 작업자: 검색, 편집 또는 확인의 좁고 독립적인 슬라이스 하나를 맡아 정확한 경로와 결과를 보고합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tani pracownik równoległy: bierze jeden wąski, samodzielny wycinek wyszukiwania, edycji lub kontroli i raportuje dokładne ścieżki i wyniki."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trabalhador paralelo de baixo custo: pega uma fatia estreita e autônoma de busca, edição ou verificação por vez e reporta caminhos e resultados exatos."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Недорогой параллельный работник: берёт один узкий автономный срез поиска, правок или проверок и сообщает точные пути и результаты."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düşük maliyetli paralel çalışan: tek seferde dar ve bağımsız bir arama, düzenleme veya kontrol dilimini üstlenir ve kesin yolları ve sonuçları bildirir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Недорогий паралельний працівник: бере один вузький автономний зріз пошуку, редагування чи перевірок і повідомляє точні шляхи та результати."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhân viên song song chi phí thấp: nhận một lát hẹp, độc lập về tìm kiếm, chỉnh sửa hoặc kiểm tra mỗi lần và báo đường dẫn, kết quả chính xác."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低成本并行工作者：一次处理一个狭窄、自包含的搜索、编辑或检查切片，并报告确切路径与结果。"
+          }
+        }
+      }
+    },
+    "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Leitmodell verteilt unabhängige Abschnitte parallel an viele günstige Swarm-Worker und integriert und verifiziert dann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El principal distribuye cortes independientes en paralelo entre muchos workers económicos de enjambre y luego integra y verifica."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le principal répartit des tranches indépendantes en parallèle entre de nombreux agents essaim peu coûteux, puis intègre et vérifie."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主モデルが独立したスライスを多くの低コストのスワームワーカーに並列に割り当て、統合と検証を行います。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주 모델이 독립 슬라이스를 많은 저렴한 스웜 워커에 병렬로 분산하고 통합과 검증을 합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model główny rozdziela niezależne wycinki równolegle między wielu tanich pracowników roju, a potem integruje i weryfikuje."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O principal distribui fatias independentes em paralelo entre muitos workers enxame de baixo custo, depois integra e verifica."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основная модель параллельно распределяет независимые срезы между многими недорогими работниками роя, затем интегрирует и проверяет."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ana model bağımsız dilimleri paralel olarak birçok düşük maliyetli swarm çalışanına dağıtır, sonra entegre eder ve doğrular."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основна модель паралельно розподіляє незалежні зрізи між багатьма недорогими працівниками рою, потім інтегрує й перевіряє."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mô hình chính phân tán các lát độc lập song song cho nhiều nhân viên bầy chi phí thấp, rồi tích hợp và xác minh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主模型将独立切片并行分发给众多低成本群蜂工作者，然后整合与验证。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
