@@ -122,7 +122,7 @@ No ownership conflict was found for producing this report; the blocker is gate e
 
 - Phase definition: `.agents/docs/rust-migration.md:167-195, 256-289`
 - Slice-1 scope/non-goals: `.agents/docs/storage-plane-plan.md:13-50, 90-116`
-- Writer topology: `connection.ts:43-118, 328-399, 474-494`; `databaseWriteWorker.ts:45-137`; `asyncWrites.ts:46-167, 273-301`; `asyncReads.ts:15-53, 303-310`
+- Writer topology: `connection.ts:43-118, 328-399, 474-494`; `asyncWrites.ts:46-167, 273-301`; `asyncReads.ts:15-53, 303-310` (note: `databaseWriteWorker.ts` was subsequently removed)
 - Boot mutations: `BackendHostCore.ts:247-322`
 - Ownership: `hostOwnerLease.ts:94-218`; `hostDataFence.ts:27-131`; `HostOwnerController.ts:36-159`; `preparedDatabaseWriteAdmission.ts:25-74`
 - Quiesce/drain: `runtimePersistenceController.ts:80-95, 1014-1090, 1133-1152`; `runtimePersistenceRuntime.ts:146-160`; `BackendHostCore.ts:1286-1353`

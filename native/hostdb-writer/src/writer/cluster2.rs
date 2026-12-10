@@ -977,8 +977,8 @@ fn op_prune_reasoning(conn: &Connection, params: &Value) -> OpResult<Value> {
 // Port of `applyRuntimeEventBatchesNow` / `applyThreadRuntimeEventsNow`
 // (`runtimeItemsWriter.ts`) including SQLite inline-image externalization,
 // payload-origin custody, the schema-53 stream head/tail writer, and the
-// same-transaction usage ledger (`usageLedger.ts`, minus historical price
-// estimation, matching `cluster6`).
+// same-transaction usage ledger (`usageLedger.ts`, including historical
+// price estimation via `usage_ledger::finalize_sample`, matching `cluster6`).
 
 const RUNTIME_BUSY_TIMEOUT_MS: u64 = 250;
 const RUNTIME_REQUEST_ITEM_TYPE: &str = "pending_request";
@@ -2100,10 +2100,6 @@ where
     }
 }
 
-fn outcome_error_json(error: &OpError) -> Value {
-    error_json(error)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn append_runtime_item(
     conn: &Connection,
@@ -2465,10 +2461,10 @@ fn op_apply_runtime_event_batches(conn: &Connection, params: &Value) -> OpResult
         match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
             ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
             ImmediateOutcome::RolledBack(error) => {
-                serde_json::json!({"outcome": "rolled-back", "error": outcome_error_json(&error)})
+                serde_json::json!({"outcome": "rolled-back", "error": error_json(&error)})
             }
             ImmediateOutcome::Thrown(error) => {
-                serde_json::json!({"outcome": "thrown", "error": outcome_error_json(&error)})
+                serde_json::json!({"outcome": "thrown", "error": error_json(&error)})
             }
         },
     )
@@ -2491,7 +2487,7 @@ fn op_apply_thread_runtime_events(conn: &Connection, params: &Value) -> OpResult
         match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
             ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
             ImmediateOutcome::RolledBack(error) | ImmediateOutcome::Thrown(error) => {
-                serde_json::json!({"outcome": "failed", "error": outcome_error_json(&error)})
+                serde_json::json!({"outcome": "failed", "error": error_json(&error)})
             }
         },
     )

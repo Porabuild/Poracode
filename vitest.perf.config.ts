@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
-import babel from "@rolldown/plugin-babel";
 import { lingui } from "@lingui/vite-plugin";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
 
@@ -24,7 +23,7 @@ export default defineConfig({
         extends: true,
         // Same Lingui macro expansion as the renderer project in
         // vitest.config.ts — renderer perf tests import macro-using modules.
-        plugins: [babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }), lingui()],
+        plugins: [lingui({ macroTransform: true })],
         resolve: {
           alias: {
             "@": resolve(import.meta.dirname, "src"),

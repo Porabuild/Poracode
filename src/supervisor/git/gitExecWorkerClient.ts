@@ -63,18 +63,24 @@ export function setGitExecWorkerPathForTests(path: string | undefined): void {
  * staged `resources/wsl-helpers` / `PORACODE_GIT_HELPER_BIN` path from
  * `nativeGitHelperBinaryPath`, then cargo `target/{debug,release}` fallbacks
  * for bare `vitest` / CLI runs. Returns `undefined` when no binary exists.
- * Git execution applies its own unit-test safeguard before using this shared
- * resolution so project watchers can still run their real-helper integration
- * tests under Vitest.
+ * Candidates must also pass the cached `--hello` compatibility probe
+ * (`helperVersion >= 0.6.0`, exact protocol) so watcher/status paths reject
+ * stale helpers instead of spawning them. The test override keeps its
+ * existence-only check so unit tests stay fast, and there is no VITEST
+ * safeguard here: project watchers run their real-helper integration tests
+ * under Vitest through this resolution.
  */
 export function resolveGitNativeHelperBinary(): string | undefined {
   if (binaryPathOverrideForTests !== undefined) {
     return existsSync(binaryPathOverrideForTests) ? binaryPathOverrideForTests : undefined;
   }
   if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return undefined;
-  // An explicit binary is authoritative for watcher/status resolution too.
-  if (process.env.PORACODE_GIT_HELPER_BIN?.trim()) return nativeGitHelperBinaryPath();
-  return gitNativeHelperBinaryCandidates().find((candidate) => existsSync(candidate));
+  // An explicit binary is authoritative: never silently use a different
+  // helper when it is incompatible. Otherwise probe candidates in priority
+  // order so a stale staged bundle cannot mask a freshly built target.
+  const explicit = process.env.PORACODE_GIT_HELPER_BIN?.trim();
+  const candidates = explicit ? [explicit] : gitNativeHelperBinaryCandidates();
+  return candidates.find((candidate) => existsSync(candidate) && isCompatibleExecHelper(candidate));
 }
 
 /**
@@ -164,11 +170,6 @@ function resolveGitNativeHelperBinaryForExec(): string | undefined {
   return candidates.find((candidate) => existsSync(candidate) && isCompatibleExecHelper(candidate));
 }
 
-/** Legacy name kept for existing callers/tests; now resolves the native binary. */
-export function resolveGitExecWorkerPath(): string | undefined {
-  return resolveGitNativeHelperBinaryForExec();
-}
-
 interface PendingGitExec {
   readonly resolve: (result: { stdout: string; stderr: string }) => void;
   readonly reject: (error: Error) => void;
@@ -202,7 +203,9 @@ const JSON_ESCAPE_EXPANSION = 6;
 /**
  * `--exec-v1` failures carry stdout, stderr, and (for a non-zero exit) a
  * message that echoes stderr again, so one request can produce three full
- * `maxBuffer` payloads. Node 26 does not truncate the echoed stderr.
+ * `maxBuffer` payloads. Current helpers truncate the echoed stderr to a
+ * bounded preview, but budget for three copies so any 0.6.0 helper that
+ * echoes the full stderr stays compatible.
  */
 const RESPONSE_PAYLOAD_COPIES = 3;
 
@@ -520,12 +523,6 @@ export function execGitOnWorkerThread(input: {
   return gitExecWorkerClient.exec(input);
 }
 
-/** Alias matching the `--exec-v1` helper naming. */
-export const execGitInWorker = execGitOnWorkerThread;
-
 export async function disposeGitExecWorker(): Promise<void> {
   await gitExecWorkerClient.dispose();
 }
-
-/** Alias matching the `--exec-v1` helper naming. */
-export const closeGitExecWorker = disposeGitExecWorker;

@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { lingui } from "@lingui/vite-plugin";
-import babel from "@rolldown/plugin-babel";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin";
@@ -15,8 +14,7 @@ import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadPr
 export default defineConfig({
   plugins: [
     runtimePayloadProjectionVitePlugin(import.meta.dirname),
-    babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }),
-    lingui(),
+    lingui({ macroTransform: true }),
   ],
   resolve: {
     alias: {

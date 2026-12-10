@@ -128,7 +128,9 @@ describe("gitExecResponseLineCap", () => {
   it("covers stdout, stderr, and the echoed stderr message at the default maxBuffer", () => {
     const maxBuffer = 50 * 1024 * 1024;
     // Three maxBuffer copies (stdout, stderr, message stderr) can each expand
-    // sixfold when their bytes are JSON control escapes.
+    // sixfold when their bytes are JSON control escapes. Budgeting three
+    // copies keeps any 0.6.0 helper that echoes full stderr compatible, even
+    // though current helpers truncate the echoed preview.
     expect(gitExecResponseLineCap(maxBuffer)).toBeGreaterThanOrEqual(maxBuffer * 18);
   });
 

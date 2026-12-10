@@ -257,7 +257,7 @@ describe("ThreadSessionManager resume launch with a pending prompt", () => {
       "message that found the session gone",
       expect.objectContaining({ model: MODEL }),
       undefined,
-      { userMessageItemId: "user-renderer-optimistic" },
+      { onPromptSubmitted: expect.any(Function), userMessageItemId: "user-renderer-optimistic" },
     );
     // The renderer already painted this id; the supervisor reuses it so every
     // consumer dedupes to one bubble instead of a second user message.
@@ -276,6 +276,7 @@ describe("ThreadSessionManager resume launch with a pending prompt", () => {
     const painted = userMessageStarts(events);
     expect(painted).toHaveLength(1);
     expect(structured.startTurn).toHaveBeenCalledWith("from a tool", expect.anything(), undefined, {
+      onPromptSubmitted: expect.any(Function),
       userMessageItemId: painted[0],
     });
   });
@@ -321,7 +322,10 @@ describe("ThreadSessionManager resume launch with a pending prompt", () => {
         expect.objectContaining({ kind: "attachment", path: "C:\\repo\\shot.png" }),
       ]),
     );
-    expect(options).toEqual({ userMessageItemId: "user-with-attachment" });
+    expect(options).toEqual({
+      onPromptSubmitted: expect.any(Function),
+      userMessageItemId: "user-with-attachment",
+    });
     expect(userMessageStarts(events)).toEqual(["user-with-attachment"]);
   });
 
@@ -352,7 +356,7 @@ describe("ThreadSessionManager resume launch with a pending prompt", () => {
       "first message",
       expect.anything(),
       undefined,
-      { userMessageItemId: "user-first" },
+      { onPromptSubmitted: expect.any(Function), userMessageItemId: "user-first" },
     );
     expect(structured.steerTurn).toHaveBeenCalledOnce();
     expect(structured.steerTurn.mock.calls[0]?.[0]).toBe("second message");

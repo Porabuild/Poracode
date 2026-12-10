@@ -613,6 +613,7 @@ describe("startThreadInner initial dispatch", () => {
       cliHookPlugin: {
         resolveCliHookPluginExtras: async () => ({ extraArgs: [], env: {} }),
       },
+      markExecutorStartNotAttempted: vi.fn<() => void>(),
       retirement: { abandonLease: async () => undefined },
     } as unknown as SpawnPipelineContext;
     return { ctx, sessions, failStructuredSession };

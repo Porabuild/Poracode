@@ -19,6 +19,12 @@ use std::os::unix::process::CommandExt;
 use std::os::windows::process::CommandExt;
 
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// Bounded stderr preview echoed into failure messages. The full `stderr`
+/// field stays bounded by the request's `maxBuffer`; only the duplicated copy
+/// inside `message` is truncated. Must match `STDERR_MESSAGE_PREVIEW_BYTES`
+/// in `src/supervisor/git/gitExecWorkerClient.ts`.
+const STDERR_MESSAGE_PREVIEW_BYTES: usize = 4096;
+const STDERR_TRUNCATED_MARKER: &str = "... (truncated)";
 /// Prefix scanned for a leading `id` when a request line is truncated or
 /// otherwise invalid JSON. The client serializes `id` first.
 const ID_PREFIX_SCAN_BYTES: usize = 256;
@@ -257,6 +263,20 @@ fn display_command(params: &ExecParams) -> String {
     } else {
         format!("{} {}", params.command, params.args.join(" "))
     }
+}
+
+/// Stderr echoed into a failure message: at most
+/// [`STDERR_MESSAGE_PREVIEW_BYTES`] bytes (cut on a UTF-8 char boundary) plus a
+/// `... (truncated)` marker when the full stderr did not fit.
+fn stderr_preview(stderr: &str) -> String {
+    if stderr.len() <= STDERR_MESSAGE_PREVIEW_BYTES {
+        return stderr.to_string();
+    }
+    let mut end = STDERR_MESSAGE_PREVIEW_BYTES;
+    while !stderr.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &stderr[..end], STDERR_TRUNCATED_MARKER)
 }
 
 fn invalid_argument_response(params: &ExecParams, detail: &str) -> ExecResponse {
@@ -550,7 +570,7 @@ fn execute(params: ExecParams, shared: Arc<ExecShared>) -> ExecResponse {
                 let mut message = format!("Command failed: {}", display_command(&params));
                 if !stderr.is_empty() {
                     message.push('\n');
-                    message.push_str(&stderr);
+                    message.push_str(&stderr_preview(&stderr));
                 }
                 let mut response = ExecResponse::failure(id, message, stdout, stderr);
                 response.code = Some(serde_json::Value::from(code));
@@ -960,6 +980,55 @@ mod tests {
         assert!(!response.ok);
         assert_eq!(response.code, Some(serde_json::Value::from(3)));
         assert_eq!(response.stderr, "oops");
+    }
+
+    #[test]
+    fn stderr_preview_passes_short_stderr_through() {
+        assert_eq!(stderr_preview("oops"), "oops");
+        assert_eq!(
+            stderr_preview(&"a".repeat(STDERR_MESSAGE_PREVIEW_BYTES)),
+            "a".repeat(STDERR_MESSAGE_PREVIEW_BYTES)
+        );
+    }
+
+    #[test]
+    fn stderr_preview_truncates_on_a_char_boundary() {
+        let truncated = stderr_preview(&"a".repeat(STDERR_MESSAGE_PREVIEW_BYTES + 1));
+        assert_eq!(
+            truncated.len(),
+            STDERR_MESSAGE_PREVIEW_BYTES + STDERR_TRUNCATED_MARKER.len()
+        );
+        assert!(truncated.ends_with(STDERR_TRUNCATED_MARKER));
+
+        // '€' is 3 bytes; a 4096-byte cut must back off to 4095.
+        let preview = stderr_preview(&"€".repeat(2000));
+        assert_eq!(
+            preview.len(),
+            STDERR_MESSAGE_PREVIEW_BYTES - 1 + STDERR_TRUNCATED_MARKER.len()
+        );
+        assert!(preview.ends_with(STDERR_TRUNCATED_MARKER));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn large_stderr_is_truncated_in_message_but_kept_in_field() {
+        let script = format!("printf %s \"{}\" >&2; exit 7", "a".repeat(5000));
+        let response = run_params(params("sh", &["-c", &script]));
+        assert!(!response.ok);
+        assert_eq!(response.code, Some(serde_json::Value::from(7)));
+        // The stderr field keeps the full output bounded by maxBuffer...
+        assert_eq!(response.stderr.len(), 5000);
+        // ...while the message copy is preview-bounded.
+        let message = response.message.as_deref().unwrap_or_default();
+        let echoed = message.rsplit('\n').next().unwrap_or_default();
+        assert_eq!(
+            echoed,
+            format!(
+                "{}{}",
+                "a".repeat(STDERR_MESSAGE_PREVIEW_BYTES),
+                STDERR_TRUNCATED_MARKER
+            )
+        );
     }
 
     #[cfg(unix)]

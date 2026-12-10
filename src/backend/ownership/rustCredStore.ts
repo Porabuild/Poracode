@@ -87,7 +87,8 @@ export interface CredStoreRecordRequest extends CredStoreCallOptions {
 const CALL_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 65_536;
 
-const thisDirectory = dirname(fileURLToPath(import.meta.url));
+const thisDirectory =
+  typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
 
 function credStoreBinaryFileName(): string {
   return process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";

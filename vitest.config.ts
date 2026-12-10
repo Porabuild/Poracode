@@ -1,7 +1,6 @@
 import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { defineConfig, type TestProjectInlineConfiguration } from "vitest/config";
-import babel from "@rolldown/plugin-babel";
 import { lingui } from "@lingui/vite-plugin";
 import { rendererFastTestFiles } from "./scripts/renderer-fast-test-files.mjs";
 import { DurationShardSequencer } from "./src/build/durationShardSequencer.ts";
@@ -38,7 +37,7 @@ function rendererProject(
     extends: true,
     // Expand Lingui macros and resolve .po catalogs for renderer tests.
     // React Compiler remains a build-only optimization.
-    plugins: [babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }), lingui()],
+    plugins: [lingui({ macroTransform: true })],
     resolve: {
       alias: {
         "@": resolve(import.meta.dirname, "src"),

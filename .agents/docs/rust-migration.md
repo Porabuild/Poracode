@@ -33,8 +33,9 @@ the [host owner lease](../../src/backend/ownership/hostOwnerLease.ts), the
   primitives, not provider-name branches. Presentation continues to choose a
   real PTY for terminal threads and a structured runtime for GUI threads.
 - React, web, and PWA clients remain TypeScript; native iOS and Android remain
-  independent clients of the remote contract. SQLite authority and its
-  migration registry remain TypeScript until the late authority handoff.
+  independent clients of the remote contract. (Update: after #1593/#1594/#1596,
+  Rust `hostdb-writer` migrations + live `--serve` writes, `hostd`, and
+  `git-helper` `--exec-v1`/`--watch-v3` are now live.)
   A Rust GPUI UI client is a distant possible end goal, not current work or a
   dependency of the execution migration.
 
@@ -171,8 +172,10 @@ for each host data root. The authority may use worker processes or connections,
 but they act under its custody, ordering, and shutdown barrier; a helper must
 not open the database as an independent writer or run competing migrations.
 The TypeScript registry in [migrations.ts](../../src/host/db/migrations.ts)
-remains authoritative through shadowing. One owner decides schema version,
-transaction boundaries, rollback class, and all store-format migrations.
+remained authoritative through shadowing; after #1593/#1594/#1596, Rust
+`hostdb-writer` (migrations + live `--serve` writes) is now live under the
+single-owner fence. One owner decides schema version, transaction boundaries,
+rollback class, and all store-format migrations.
 
 Production reads cannot migrate independently of write fencing: a Rust reader
 that opens SQLite directly can observe a different transaction, WAL state,
@@ -277,13 +280,16 @@ capability or weaken the security boundary.
    for unsupported MCP modes and targets.
 4. **Storage shadowing.** Compare Rust projections against owner-supplied
    consistent snapshots, including old databases and crash/restart fixtures.
-   TS remains the sole production reader authority, writer, and migration
-   registry; shadow mismatches block promotion and cannot alter user state.
+   During shadowing, TS remained the sole production reader authority, writer,
+   and migration registry; shadow mismatches blocked promotion and could not alter
+   user state.
 5. **Authority handoff, late.** Only after parity, mixed-version, fence,
    migration, recovery, rollback, and target gates pass, transfer the complete
    writer and migration registry under the quiesced single-owner protocol.
    Keep both desktop and standalone compositions and all client contracts
    working. Do not promote reads or individual writers around that fence.
+   (Live after #1593/#1594/#1596: Rust `hostdb-writer` migrations + `--serve`
+   writes, `hostd`, and `git-helper` `--exec-v1`/`--watch-v3`.)
 6. **Possible Rust UI, much later.** A GPUI client requires a separate proposal
    and client-coverage decision after the preceding work; it is not part of
    the near-term roadmap or a prerequisite for the other phases.

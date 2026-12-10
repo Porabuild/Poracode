@@ -195,6 +195,7 @@ describe("ThreadSessionManager structured transport close", () => {
     });
     expect(dead.startTurn).toHaveBeenCalledOnce();
     expect(dead.startTurn).toHaveBeenCalledWith("original task", session.config, undefined, {
+      onPromptSubmitted: expect.any(Function),
       userMessageItemId: expect.stringMatching(/^user-/),
     });
     expect(session.sessionRef).toBeUndefined();
