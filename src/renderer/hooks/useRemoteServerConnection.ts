@@ -13,9 +13,10 @@ export type RemoteServerConnectionState = {
 
 /**
  * Hydrates saved remote servers, connects them once, and re-verifies them
- * when the page resumes: a tab switch probes live sockets, while a network
- * change or a long suspension replaces every transport. Desktop starts `checked` because it never shows
- * the browser connection gate.
+ * when the page resumes: a tab or window switch probes live sockets, a
+ * network change probes them and re-establishes non-live hosts on the new
+ * network, and a back/forward-cache restore replaces every transport.
+ * Desktop starts `checked` because it never shows the browser connection gate.
  */
 export function useRemoteServerConnection({
   autoConnect = true,
@@ -53,10 +54,10 @@ export function useRemoteServerConnection({
   useEffect(
     () =>
       autoConnect
-        ? installRemoteServerLifecycle(({ forceTransportReconnect }) =>
-            forceTransportReconnect
+        ? installRemoteServerLifecycle(({ reason }) =>
+            reason === "bfcache"
               ? connectAll({ forceTransportReconnect: true })
-              : verifyConnections(),
+              : verifyConnections({ forceNonLiveReconnect: reason === "online" }),
           )
         : undefined,
     [connectAll, verifyConnections, autoConnect],
