@@ -13,7 +13,10 @@ const lifecycle = vi.hoisted(() => ({
   dispose: vi.fn<() => void>(),
   reconnect: undefined as ResumeReconnect | undefined,
 }));
-type ResumeReconnect = (signal: { forceTransportReconnect: boolean }) => void | Promise<void>;
+type ResumeReconnect = (signal: {
+  reason: "visible" | "online" | "bfcache";
+  forceTransportReconnect: boolean;
+}) => void | Promise<void>;
 vi.mock("@/renderer/state/remoteServers/lifecycle", () => ({
   installRemoteServerLifecycle: (reconnect: ResumeReconnect) => {
     lifecycle.reconnect = reconnect;
@@ -135,19 +138,26 @@ describe("useRemoteServerConnection", () => {
     expect(result.current.checked).toBe(true);
   });
 
-  it("verifies on a tab switch, force-reconnects a suspended page, and disposes on unmount", () => {
+  it("verifies on visible, force-reconnects non-live on online, and replaces all on bfcache", () => {
     mockHydration(true);
     const { unmount } = renderHook(() => useRemoteServerConnection());
     expect(lifecycle.reconnect).toBeDefined();
     connectAll.mockClear();
 
-    void lifecycle.reconnect?.({ forceTransportReconnect: false });
+    void lifecycle.reconnect?.({ reason: "visible", forceTransportReconnect: false });
     expect(verifyConnections).toHaveBeenCalledTimes(1);
+    expect(verifyConnections).toHaveBeenLastCalledWith({ forceNonLiveReconnect: false });
     expect(connectAll).not.toHaveBeenCalled();
 
-    void lifecycle.reconnect?.({ forceTransportReconnect: true });
+    void lifecycle.reconnect?.({ reason: "online", forceTransportReconnect: false });
+    expect(verifyConnections).toHaveBeenCalledTimes(2);
+    expect(verifyConnections).toHaveBeenLastCalledWith({ forceNonLiveReconnect: true });
+    expect(connectAll).not.toHaveBeenCalled();
+
+    void lifecycle.reconnect?.({ reason: "bfcache", forceTransportReconnect: true });
+    expect(connectAll).toHaveBeenCalledTimes(1);
     expect(connectAll).toHaveBeenLastCalledWith({ forceTransportReconnect: true });
-    expect(verifyConnections).toHaveBeenCalledTimes(1);
+    expect(verifyConnections).toHaveBeenCalledTimes(2);
     expect(lifecycle.dispose).not.toHaveBeenCalled();
     unmount();
     expect(lifecycle.dispose).toHaveBeenCalledTimes(1);

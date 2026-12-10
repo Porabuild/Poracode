@@ -13,6 +13,7 @@ import { remoteProjectId } from "./remoteProjection";
 import { useSharedSettings } from "./sharedSettingsStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { installRemoteProjectWorkspaceSync } from "./remoteServers/appRows";
+import { installRemoteServerLifecycle } from "./remoteServers/lifecycle";
 import { resetRemoteHttpBridgeClientForTest } from "./remoteServers/remoteHttpBridgeClient";
 import type { RemoteSocketLike } from "./remoteServers/types";
 import { closeRemoteServerEventSocket } from "./remoteServers/sessionReconnect";
@@ -612,6 +613,348 @@ describe("useRemoteServersStore reconnect recovery", () => {
       expect(sockets).toHaveLength(1);
       return { sockets, control, store };
     }
+
+    /** Minimal window/document pair installRemoteServerLifecycle can drive. */
+    function lifecycleEnvironment() {
+      const window = new EventTarget();
+      const document = Object.assign(new EventTarget(), {
+        visibilityState: "visible" as DocumentVisibilityState,
+      });
+      return { window, document };
+    }
+
+    /** Records every status transition of one host. */
+    function recordStatuses(key: string) {
+      const statuses: string[] = [];
+      let previous = statusOf(key);
+      const unsubscribe = useRemoteServersStore.subscribe(() => {
+        const status = statusOf(key);
+        if (status === previous) return;
+        previous = status;
+        if (status) statuses.push(status);
+      });
+      return { statuses, unsubscribe };
+    }
+
+    function sentPings(socket: TestSocket) {
+      return socket.send.mock.calls
+        .map(([data]) => JSON.parse(data) as { type: string; id?: string })
+        .filter(
+          (frame): frame is { type: "ping"; id: string } =>
+            frame.type === "ping" && typeof frame.id === "string",
+        );
+    }
+
+    async function backgroundAndRestore(
+      environment: ReturnType<typeof lifecycleEnvironment>,
+      hiddenMs: number,
+    ) {
+      vi.useFakeTimers();
+      environment.document.visibilityState = "hidden";
+      environment.document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(hiddenMs);
+      environment.document.visibilityState = "visible";
+      environment.document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    }
+
+    function installLifecycle(store: ReturnType<typeof useRemoteServersStore.getState>) {
+      const environment = lifecycleEnvironment();
+      const dispose = installRemoteServerLifecycle(
+        ({ reason }) =>
+          reason === "bfcache"
+            ? store.connectAll({ forceTransportReconnect: true })
+            : store.verifyConnections({ forceNonLiveReconnect: reason === "online" }),
+        environment,
+      );
+      return { environment, dispose };
+    }
+
+    it("keeps a healthy remote host online without yellow connecting flash after returning from a long background period", async () => {
+      const { sockets, store } = await connectOnlineHost();
+      const { statuses, unsubscribe } = recordStatuses("d1");
+      const { environment, dispose } = installLifecycle(store);
+      try {
+        // Well past the old 60 s "long suspension" threshold; the page was
+        // merely occluded, and the socket never dropped.
+        await backgroundAndRestore(environment, 120_000);
+
+        expect(statusOf("d1")).toBe("online");
+        expect(statuses).not.toContain("connecting");
+        expect(sockets).toHaveLength(1);
+        expect(sockets[0]!.close).not.toHaveBeenCalled();
+
+        // The return only probes the live socket with a bounded ping.
+        const [ping] = sentPings(sockets[0]!);
+        expect(ping).toBeDefined();
+        sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "pong", id: ping!.id }) });
+        await vi.advanceTimersByTimeAsync(REMOTE_SOCKET_POLICY.resumeHealthPingTimeoutMs);
+
+        expect(statusOf("d1")).toBe("online");
+        expect(sockets).toHaveLength(1);
+      } finally {
+        unsubscribe();
+        dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("still detects and reconnects a half-open dead socket after returning from a long background period", async () => {
+      const { sockets, store } = await connectOnlineHost();
+      const { statuses, unsubscribe } = recordStatuses("d1");
+      const { environment, dispose } = installLifecycle(store);
+      try {
+        await backgroundAndRestore(environment, 120_000);
+
+        // The probe went out, but the peer is gone: no pong will answer it.
+        const [ping] = sentPings(sockets[0]!);
+        expect(ping).toBeDefined();
+        expect(sockets[0]!.close).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(
+          REMOTE_SOCKET_POLICY.resumeHealthPingTimeoutMs + REMOTE_SOCKET_POLICY.reconnectBaseMs,
+        );
+
+        expect(sockets[0]!.close).toHaveBeenCalled();
+        expect(statuses).toContain("connecting");
+        await vi.waitFor(() => expect(sockets).toHaveLength(2));
+        await vi.waitFor(() => expect(statusOf("d1")).toBe("online"));
+        expect(sockets).toHaveLength(2);
+      } finally {
+        unsubscribe();
+        dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a healthy remote host online on window online while force-reconnecting an offline host", async () => {
+      const d1Client = makeClient();
+      const d2Environment = vi
+        .fn<RemoteDesktopClient["environment"]>()
+        .mockRejectedValue(transportFailure());
+      const d2Snapshot = vi
+        .fn<RemoteDesktopClient["boundedShellSnapshot"]>()
+        .mockRejectedValue(transportFailure());
+      const d2Client = makeClient({
+        environment: d2Environment,
+        boundedShellSnapshot: d2Snapshot,
+      });
+      const sockets: TestSocket[] = [];
+      const store = useRemoteServersStore.getState();
+      store.setClientFactory((endpoint) => (endpoint.includes("d1.test") ? d1Client : d2Client));
+      store.setSocketFactory(() => {
+        const socket = testSocket(1);
+        sockets.push(socket);
+        return socket;
+      });
+      useRemoteServersStore.setState({ servers: [pairedServer("d1"), pairedServer("d2")] });
+      await store.connectAll();
+      expect(statusOf("d1")).toBe("online");
+      expect(statusOf("d2")).toBe("offline");
+      expect(sockets).toHaveLength(1);
+
+      const d1Statuses = recordStatuses("d1");
+      const d2Statuses = recordStatuses("d2");
+      const { environment, dispose } = installLifecycle(store);
+      try {
+        vi.useFakeTimers();
+        environment.window.dispatchEvent(new Event("online"));
+        await Promise.resolve();
+
+        // The online host is only probed: a network change is no reason to
+        // tear down a socket that never dropped.
+        expect(statusOf("d1")).toBe("online");
+        expect(d1Statuses.statuses).not.toContain("connecting");
+        expect(sockets).toHaveLength(1);
+        expect(sockets[0]!.close).not.toHaveBeenCalled();
+        expect(sentPings(sockets[0]!)).toHaveLength(1);
+
+        // The offline host is re-attempted on the new network without
+        // flashing the automatic pass as "connecting". A full connectServer
+        // attempt re-runs the snapshot read; a bare ladder nudge would not.
+        await vi.waitFor(() => expect(d2Environment).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(d2Snapshot).toHaveBeenCalledTimes(2));
+        expect(statusOf("d2")).toBe("offline");
+        expect(d2Statuses.statuses).not.toContain("connecting");
+      } finally {
+        d1Statuses.unsubscribe();
+        d2Statuses.unsubscribe();
+        dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("recovers a dead SSH tunnel automatically when its event socket fails and moves to the new loopback endpoint", async () => {
+      const connection = { id: "ssh-1", label: "Build host", target: "dev@build" };
+      bridge.sshConnect.mockReset();
+      bridge.sshConnect
+        .mockResolvedValueOnce({
+          connectionId: connection.id,
+          endpoint: "http://127.0.0.1:41001/",
+          remotePort: 38987,
+        })
+        .mockResolvedValueOnce({
+          connectionId: connection.id,
+          endpoint: "http://127.0.0.1:41002/",
+          remotePort: 38987,
+        });
+
+      const liveClient = makeClient();
+      const refused = () => new RemoteClientError("ECONNREFUSED", 0, "network");
+      let tunnelDead = false;
+      const liveEnvironment = liveClient.environment;
+      const liveSnapshot = liveClient.boundedShellSnapshot;
+      const oldClient = makeClient({
+        environment: (...args) =>
+          tunnelDead ? Promise.reject(refused()) : liveEnvironment(...args),
+        boundedShellSnapshot: (...args) =>
+          tunnelDead ? Promise.reject(refused()) : liveSnapshot(...args),
+      });
+      Object.assign(oldClient, {
+        websocketTicket: async () => {
+          if (tunnelDead) throw refused();
+          return "ticket-1";
+        },
+      });
+
+      const sockets: TestSocket[] = [];
+      const store = useRemoteServersStore.getState();
+      store.setClientFactory((endpoint) =>
+        endpoint.includes("127.0.0.1:41001") ? oldClient : liveClient,
+      );
+      store.setSocketFactory(() => {
+        const socket = testSocket(1);
+        sockets.push(socket);
+        return socket;
+      });
+      useRemoteServersStore.setState({
+        servers: [
+          {
+            desktopId: "d1",
+            label: "Build host",
+            endpoint: "http://127.0.0.1:41001/",
+            accessToken: "tok-1",
+            scopes: ["session:read"],
+            transport: { kind: "ssh", connection },
+          },
+        ],
+      });
+
+      await store.connectAll();
+      expect(statusOf("d1")).toBe("online");
+      expect(sockets).toHaveLength(1);
+      expect(bridge.sshConnect).toHaveBeenCalledTimes(1);
+
+      try {
+        vi.useFakeTimers();
+        // The tunnel dies: the socket drops and every call on the old
+        // loopback port is refused until the bridge hands out a new tunnel.
+        tunnelDead = true;
+        sockets[0]!.onclose?.();
+        expect(statusOf("d1")).toBe("connecting");
+
+        await vi.advanceTimersByTimeAsync(REMOTE_SOCKET_POLICY.reconnectBaseMs);
+
+        await vi.waitFor(() => expect(bridge.sshConnect).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() =>
+          expect(useRemoteServersStore.getState().servers[0]?.endpoint).toBe(
+            "http://127.0.0.1:41002/",
+          ),
+        );
+        await vi.waitFor(() => expect(sockets).toHaveLength(2));
+        await vi.waitFor(() => expect(statusOf("d1")).toBe("online"));
+        // The new session owns the host; the old dead-port ladder is fenced out.
+        expect(sockets[1]!.readyState).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not deadlock when the initial SSH connect fails to mint a ticket and recovers through a new tunnel on the ladder", async () => {
+      const connection = { id: "ssh-2", label: "Build host", target: "dev@build" };
+      bridge.sshConnect.mockReset();
+      bridge.sshConnect
+        .mockResolvedValueOnce({
+          connectionId: connection.id,
+          endpoint: "http://127.0.0.1:41001/",
+          remotePort: 38987,
+        })
+        .mockResolvedValueOnce({
+          connectionId: connection.id,
+          endpoint: "http://127.0.0.1:41002/",
+          remotePort: 38987,
+        });
+
+      const liveClient = makeClient();
+      const refused = () => new RemoteClientError("ECONNREFUSED", 0, "network");
+      let tunnelDead = false;
+      const liveEnvironment = liveClient.environment;
+      const liveSnapshot = liveClient.boundedShellSnapshot;
+      const oldClient = makeClient({
+        environment: (...args) =>
+          tunnelDead ? Promise.reject(refused()) : liveEnvironment(...args),
+        boundedShellSnapshot: (...args) =>
+          tunnelDead ? Promise.reject(refused()) : liveSnapshot(...args),
+      });
+      const tickets = vi
+        .fn<RemoteDesktopClient["websocketTicket"]>()
+        .mockRejectedValueOnce(refused())
+        .mockImplementation(async () => {
+          if (tunnelDead) throw refused();
+          return "ticket-1";
+        });
+      Object.assign(oldClient, { websocketTicket: tickets });
+
+      const sockets: TestSocket[] = [];
+      const store = useRemoteServersStore.getState();
+      store.setClientFactory((endpoint) =>
+        endpoint.includes("127.0.0.1:41001") ? oldClient : liveClient,
+      );
+      store.setSocketFactory(() => {
+        const socket = testSocket(1);
+        sockets.push(socket);
+        return socket;
+      });
+      useRemoteServersStore.setState({
+        servers: [
+          {
+            desktopId: "d1",
+            label: "Build host",
+            endpoint: "http://127.0.0.1:41001/",
+            accessToken: "tok-1",
+            scopes: ["session:read"],
+            transport: { kind: "ssh", connection },
+          },
+        ],
+      });
+
+      try {
+        vi.useFakeTimers();
+        // The initial pass runs inline inside its own connectServerEntry. It
+        // must settle after the ticket failure instead of awaiting its own
+        // in-flight recovery pass.
+        await store.connectAll();
+        expect(statusOf("d1")).toBe("offline");
+        expect(sockets).toHaveLength(0);
+        expect(tickets).toHaveBeenCalledTimes(1);
+
+        // The ladder retry cannot reach the old loopback port, so recovery
+        // rebuilds the tunnel and the host comes back on the new endpoint.
+        tunnelDead = true;
+        await vi.advanceTimersByTimeAsync(REMOTE_SOCKET_POLICY.reconnectBaseMs);
+
+        await vi.waitFor(() => expect(bridge.sshConnect).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() =>
+          expect(useRemoteServersStore.getState().servers[0]?.endpoint).toBe(
+            "http://127.0.0.1:41002/",
+          ),
+        );
+        await vi.waitFor(() => expect(sockets).toHaveLength(1));
+        await vi.waitFor(() => expect(statusOf("d1")).toBe("online"));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it("reports an unreachable host when a reconnect socket closes before it opens", async () => {
       const { sockets, control } = await connectOnlineHost();

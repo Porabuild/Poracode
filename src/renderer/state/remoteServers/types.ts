@@ -355,11 +355,14 @@ export interface RemoteServersState {
    */
   connectAll(options?: { readonly forceTransportReconnect?: boolean }): Promise<void>;
   /**
-   * Resume check for an ordinary tab or app switch: health-probes each live
-   * event socket (a dead one reconnects through its own monitor) and connects
-   * only the servers that are not live, without downgrading healthy ones.
+   * Resume check for a tab/window switch or a network change: health-probes
+   * each live event socket first (a dead one reconnects through its own
+   * monitor), so healthy connections never flash offline. Connects only the
+   * servers that are not live; `forceNonLiveReconnect: true` (used when the
+   * network comes back) fences and force-reconnects non-live/offline hosts on
+   * the new network.
    */
-  verifyConnections(): Promise<void>;
+  verifyConnections(options?: { readonly forceNonLiveReconnect?: boolean }): Promise<void>;
   reconnectServer(desktopId: string): Promise<void>;
   getHostUpdateState(desktopId: string): ReturnType<RemoteDesktopClient["hostUpdateState"]>;
   checkHostUpdate(desktopId: string): ReturnType<RemoteDesktopClient["checkHostUpdate"]>;

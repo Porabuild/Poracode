@@ -70,6 +70,13 @@ export interface StartRemoteServerEventStreamDeps {
   readonly options?: {
     readonly resyncInterestedThreads?: boolean;
     readonly deferInitialConnect?: boolean;
+    /**
+     * Rebuilds the server's transport (for example an SSH tunnel on a new
+     * local loopback port) after a transport failure on a reconnect attempt.
+     * A successful rebuild starts a fresh event stream session, so this
+     * session is no longer current and its dead-endpoint ladder exits.
+     */
+    readonly recoverTransport?: () => Promise<void>;
   };
   readonly set: (
     partial:
@@ -371,7 +378,12 @@ export async function startRemoteServerEventStream(
   // Consume a freshly fetched descriptor only for the first socket;
   // later automatic reconnects revalidate capabilities from the host.
   let connectionCapabilitiesSeed = initialCapabilities;
-  const connect = async () => {
+  /**
+   * The initial inline attempt runs inside the caller's own connect pass, so
+   * recovering the transport from there would re-enter that in-flight pass
+   * and deadlock waiting on itself. Only ladder retries recover the transport.
+   */
+  const connect = async (isInitial = false) => {
     if (!isCurrent() || entry.connecting || entry.socket) return;
     entry.connecting = true;
     try {
@@ -594,6 +606,19 @@ export async function startRemoteServerEventStream(
         transportFailure ? "offline" : "error",
         transportFailure ? sharedMsg("remote.server.unreachable") : friendlyError(error),
       );
+      if (!isInitial && transportFailure && options.recoverTransport) {
+        // The server's transport itself may be gone (an SSH tunnel whose local
+        // loopback port no longer answers). Rebuild it instead of retrying a
+        // dead endpoint forever. A successful rebuild starts a fresh session
+        // and this ladder exits through isCurrent(); a failed one keeps this
+        // session current, so the normal backoff ladder schedules the retry.
+        try {
+          await options.recoverTransport();
+        } catch {
+          // The tunnel could not be rebuilt; the ladder below retries.
+        }
+        if (!isCurrent()) return;
+      }
       scheduleReconnect();
     } finally {
       entry.connecting = false;
@@ -625,5 +650,5 @@ export async function startRemoteServerEventStream(
     scheduleReconnect(REMOTE_SOCKET_POLICY.reconnectBaseMs);
     return;
   }
-  await connect();
+  await connect(true);
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   installRemoteServerLifecycle,
-  REMOTE_SERVER_LONG_SUSPEND_MS,
   type RemoteServerLifecycleEnvironment,
   type RemoteServerResumeSignal,
 } from "./lifecycle";
@@ -29,14 +28,12 @@ function fixture(): {
   environment: RemoteServerLifecycleEnvironment;
   window: EventTargetFixture;
   document: EventTargetFixture & { visibilityState: DocumentVisibilityState };
-  clock: { now: number };
 } {
   const window = new EventTargetFixture();
   const document = Object.assign(new EventTargetFixture(), {
     visibilityState: "visible" as DocumentVisibilityState,
   });
-  const clock = { now: 1_000 };
-  return { environment: { window, document, now: () => clock.now }, window, document, clock };
+  return { environment: { window, document }, window, document };
 }
 
 function reconnectSpy() {
@@ -44,7 +41,7 @@ function reconnectSpy() {
 }
 
 describe("remote server lifecycle", () => {
-  it("coalesces resume signals into one pass carrying the strongest signal", async () => {
+  it("coalesces a bfcache restore with other resume signals into one strongest-signal pass", async () => {
     const test = fixture();
     const reconnect = reconnectSpy();
     const dispose = installRemoteServerLifecycle(reconnect, test.environment);
@@ -54,7 +51,10 @@ describe("remote server lifecycle", () => {
     test.document.emit("visibilitychange");
     await Promise.resolve();
     expect(reconnect).toHaveBeenCalledOnce();
-    expect(reconnect).toHaveBeenLastCalledWith({ forceTransportReconnect: true });
+    expect(reconnect).toHaveBeenLastCalledWith({
+      reason: "bfcache",
+      forceTransportReconnect: true,
+    });
 
     dispose();
     test.window.emit("online");
@@ -62,38 +62,77 @@ describe("remote server lifecycle", () => {
     expect(reconnect).toHaveBeenCalledOnce();
   });
 
-  it("only verifies live transports after an ordinary tab switch", async () => {
+  it("coalesces a network change with a visibility return into an online pass", async () => {
     const test = fixture();
     const reconnect = reconnectSpy();
     installRemoteServerLifecycle(reconnect, test.environment);
 
-    test.document.visibilityState = "hidden";
-    test.document.emit("visibilitychange");
-    test.clock.now += REMOTE_SERVER_LONG_SUSPEND_MS - 1;
-    test.document.visibilityState = "visible";
+    test.window.emit("online");
     test.document.emit("visibilitychange");
     await Promise.resolve();
     expect(reconnect).toHaveBeenCalledOnce();
-    expect(reconnect).toHaveBeenLastCalledWith({ forceTransportReconnect: false });
+    expect(reconnect).toHaveBeenLastCalledWith({
+      reason: "online",
+      forceTransportReconnect: false,
+    });
   });
 
-  it("replaces transports after a long suspension or a network change", async () => {
+  it("only probes live transports after being hidden, however long", async () => {
+    vi.useFakeTimers();
+    try {
+      const test = fixture();
+      const reconnect = reconnectSpy();
+      installRemoteServerLifecycle(reconnect, test.environment);
+
+      test.document.visibilityState = "hidden";
+      test.document.emit("visibilitychange");
+      await vi.advanceTimersByTimeAsync(5_000);
+      test.document.visibilityState = "visible";
+      test.document.emit("visibilitychange");
+      await Promise.resolve();
+      expect(reconnect).toHaveBeenCalledOnce();
+      expect(reconnect).toHaveBeenLastCalledWith({
+        reason: "visible",
+        forceTransportReconnect: false,
+      });
+
+      // A long background period is still only an occlusion: live sockets
+      // must be probed, never replaced.
+      test.document.visibilityState = "hidden";
+      test.document.emit("visibilitychange");
+      await vi.advanceTimersByTimeAsync(120_000);
+      test.document.visibilityState = "visible";
+      test.document.emit("visibilitychange");
+      await Promise.resolve();
+      expect(reconnect).toHaveBeenCalledTimes(2);
+      expect(reconnect).toHaveBeenLastCalledWith({
+        reason: "visible",
+        forceTransportReconnect: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("probes on a network change and replaces transports only on a bfcache restore", async () => {
     const test = fixture();
     const reconnect = reconnectSpy();
     installRemoteServerLifecycle(reconnect, test.environment);
 
-    test.document.visibilityState = "hidden";
-    test.document.emit("visibilitychange");
-    test.clock.now += REMOTE_SERVER_LONG_SUSPEND_MS;
-    test.document.visibilityState = "visible";
-    test.document.emit("visibilitychange");
-    await Promise.resolve();
-    expect(reconnect).toHaveBeenLastCalledWith({ forceTransportReconnect: true });
-
     test.window.emit("online");
     await Promise.resolve();
+    expect(reconnect).toHaveBeenLastCalledWith({
+      reason: "online",
+      forceTransportReconnect: false,
+    });
+
+    test.window.emit("pageshow", { persisted: true });
+    await Promise.resolve();
     expect(reconnect).toHaveBeenCalledTimes(2);
-    expect(reconnect).toHaveBeenLastCalledWith({ forceTransportReconnect: true });
+    expect(reconnect).toHaveBeenLastCalledWith({
+      reason: "bfcache",
+      forceTransportReconnect: true,
+    });
   });
 
   it("ignores the pageshow of a fresh load, which the initial mount already connects", async () => {
@@ -120,8 +159,12 @@ describe("remote server lifecycle", () => {
     test.document.emit("visibilitychange");
     await Promise.resolve();
     expect(reconnect).toHaveBeenCalledOnce();
-    // The network change seen while hidden still forces the visible pass.
-    expect(reconnect).toHaveBeenLastCalledWith({ forceTransportReconnect: true });
+    // The network change seen while hidden is carried to the visible pass
+    // without escalating into a transport replacement.
+    expect(reconnect).toHaveBeenLastCalledWith({
+      reason: "online",
+      forceTransportReconnect: false,
+    });
 
     dispose();
     test.window.emit("online");
