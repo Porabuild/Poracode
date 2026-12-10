@@ -14,6 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "../src/shared/contracts/execd.ts";
 import { SUPPORTED_LOCALES } from "../src/shared/locale.ts";
 import {
   ARCH_LINUX_DESKTOP_DEPENDS,
@@ -80,15 +84,13 @@ void test("desktop packaging verifies every selected execd target and includes o
   const execd = join(root, "execd");
   const manifest = {
     formatVersion: 1,
-    protocolVersion: 2,
-    helperVersion: "0.2.0",
+    protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+    helperVersion: EXECD_SERVICE_HELPER_VERSION,
     sourceSha256: "a".repeat(64),
     targets: {},
   };
-  for (const [target, machine] of [
-    ["win32-x64", 0x8664],
-    ["win32-arm64", 0xaa64],
-  ]) {
+  const fixtureBytes = (target, machine) => {
+    if (machine === undefined) return Buffer.from(`execd fixture ${target}`);
     const bytes = Buffer.alloc(512);
     bytes.writeUInt16LE(0x5a4d, 0);
     bytes.writeUInt32LE(64, 0x3c);
@@ -97,8 +99,21 @@ void test("desktop packaging verifies every selected execd target and includes o
     bytes.writeUInt16LE(240, 84);
     bytes.writeUInt16LE(0x20b, 88);
     bytes.writeUInt16LE(2, 156);
+    return bytes;
+  };
+  for (const [target, machine] of [
+    ["win32-x64", 0x8664],
+    ["win32-arm64", 0xaa64],
+    ["darwin-x64", undefined],
+    ["darwin-arm64", undefined],
+    ["linux-x64", undefined],
+    ["linux-arm64", undefined],
+  ]) {
+    const bytes = fixtureBytes(target, machine);
     mkdirSync(join(execd, target), { recursive: true });
-    const relativePath = `${target}/execd-v1.exe`;
+    const relativePath = target.startsWith("win32-")
+      ? `${target}/execd-v1.exe`
+      : `${target}/execd-v1`;
     writeFileSync(join(execd, relativePath), bytes);
     manifest.targets[target] = {
       relativePath,
@@ -109,6 +124,18 @@ void test("desktop packaging verifies every selected execd target and includes o
   const manifestPath = join(execd, "manifest.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
   verifyDesktopExecdTargets(root, ["x64", "arm64"]);
+  verifyDesktopExecdTargets(root, ["x64", "arm64"], "mac");
+  verifyDesktopExecdTargets(root, ["arm64"], "darwin");
+  verifyDesktopExecdTargets(root, ["x64", "arm64"], "linux");
+  const linuxArm64 = manifest.targets["linux-arm64"];
+  delete manifest.targets["linux-arm64"];
+  rmSync(join(execd, "linux-arm64"), { recursive: true });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.throws(() => verifyDesktopExecdTargets(root, ["x64", "arm64"], "linux"), /linux-arm64/u);
+  manifest.targets["linux-arm64"] = linuxArm64;
+  mkdirSync(join(execd, "linux-arm64"), { recursive: true });
+  writeFileSync(join(execd, linuxArm64.relativePath), Buffer.from("execd fixture linux-arm64"));
+  writeFileSync(manifestPath, JSON.stringify(manifest));
   const selected = manifest.targets["win32-arm64"];
   delete manifest.targets["win32-arm64"];
   rmSync(join(execd, "win32-arm64"), { recursive: true });
@@ -131,6 +158,40 @@ void test("desktop packaging verifies every selected execd target and includes o
     ),
   );
   assert.ok(!omitted.extraResources.some((entry) => entry.from === "resources/execd"));
+  // Execd staging defaults on for macOS/Linux too, not only Windows.
+  for (const platform of ["mac", "linux"]) {
+    const defaulted = parse(buildElectronBuilderConfig("branded", platform));
+    assert.ok(
+      defaulted.extraResources.some(
+        (entry) => entry.from === "resources/execd" && entry.to === "execd",
+      ),
+      platform,
+    );
+  }
+});
+
+void test("desktop packaging includes staged native helper resources only when present", () => {
+  const included = parse(
+    buildElectronBuilderConfig("branded", "win", true, "x64", true, {
+      includeCredstore: true,
+      includeHostdbWriter: true,
+      includeHostd: true,
+    }),
+  );
+  for (const [from, to] of [
+    ["resources/credstore", "credstore"],
+    ["resources/hostdb-writer", "hostdb-writer"],
+    ["resources/hostd", "hostd"],
+  ]) {
+    assert.ok(
+      included.extraResources.some((entry) => entry.from === from && entry.to === to),
+      from,
+    );
+  }
+  const omitted = parse(buildElectronBuilderConfig("branded", "win", true, "x64", true));
+  for (const from of ["resources/credstore", "resources/hostdb-writer", "resources/hostd"]) {
+    assert.ok(!omitted.extraResources.some((entry) => entry.from === from), from);
+  }
 });
 
 void test("pins runtime, required peers and packaging tools to installed versions", (t) => {

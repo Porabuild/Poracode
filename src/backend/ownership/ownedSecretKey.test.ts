@@ -153,6 +153,54 @@ describe("owned credential mode and provenance", () => {
     expect(readFileSync(join(value.paths.dataRoot, "secret-key.headless"), "utf8")).toBe(key);
   });
 
+  it("refuses an existing database without explicit activation, then mints a fresh key when authorized", async () => {
+    const value = ownedKeyFixture("desktop");
+    const database = join(value.paths.dataRoot, "state.sqlite");
+    writeFileSync(database, "synthetic promoted database");
+    const codec = syntheticNativeCodec();
+
+    // Default (no opt-in): the guard still refuses and creates nothing.
+    await expect(
+      getOwnedSecretStorageKey(value.lease, { mode: "os-sealed", codec }),
+    ).rejects.toThrow(/explicit ownership activation/u);
+    expect(existsSync(join(value.paths.dataRoot, HOST_CREDENTIAL_STATE_FILE))).toBe(false);
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(false);
+
+    // Explicit activation for a promoted root with no key file: mint fresh.
+    const key = await getOwnedSecretStorageKey(value.restart(), {
+      mode: "os-sealed",
+      codec,
+      allowExistingUnclaimedDatabase: true,
+    });
+    expect(Buffer.from(key, "base64")).toHaveLength(32);
+    expect(readHostCredentialState(value.lease)?.mode).toBe("os-sealed");
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(true);
+
+    // Once credential state exists, the guard no longer applies.
+    expect(await getOwnedSecretStorageKey(value.restart(), { mode: "os-sealed", codec })).toBe(key);
+  });
+
+  it("does not let unclaimed authorization infer provenance from an existing key file", async () => {
+    const value = ownedKeyFixture("desktop");
+    writeFileSync(join(value.paths.dataRoot, "state.sqlite"), "synthetic promoted database");
+    const sealed = Buffer.from(`sealed:${Buffer.alloc(32, 5).toString("base64")}`).toString(
+      "base64",
+    );
+    writeFileSync(join(value.paths.dataRoot, "secret-key.safe"), sealed);
+    const codec = syntheticNativeCodec();
+
+    await expect(
+      getOwnedSecretStorageKey(value.lease, {
+        mode: "os-sealed",
+        codec,
+        allowExistingUnclaimedDatabase: true,
+      }),
+    ).rejects.toThrow(/explicit ownership activation/u);
+    expect(existsSync(join(value.paths.dataRoot, HOST_CREDENTIAL_STATE_FILE))).toBe(false);
+    expect(readFileSync(join(value.paths.dataRoot, "secret-key.safe"), "utf8")).toBe(sealed);
+    expect(codec.unseal).not.toHaveBeenCalled();
+  });
+
   it("keeps session-only keys within an owner lifetime and stores no persistent key", async () => {
     const value = ownedKeyFixture("desktop");
     const first = await getOwnedSecretStorageKey(value.lease, { mode: "session-only" });
@@ -385,5 +433,37 @@ describe("OS-native credential custody (real poracode-credstore binary)", () => 
     const restarted = value.restart();
     const recovered = await getOwnedSecretStorageKey(restarted, { mode: "os-native", credStore });
     expect(recovered).toBe(original);
+  }, 60_000);
+
+  it("boots a promoted root whose database exists with no credential state or key file only when authorized", async () => {
+    const value = ownedKeyFixture("desktop");
+    writeFileSync(join(value.paths.dataRoot, "state.sqlite"), "synthetic promoted database");
+    const credStore = makeCredStore();
+
+    // Without explicit activation the guard refuses and creates nothing.
+    await expect(
+      getOwnedSecretStorageKey(value.lease, { mode: "os-native", credStore }),
+    ).rejects.toThrow(/explicit ownership activation/u);
+    expect(existsSync(join(value.paths.dataRoot, HOST_CREDENTIAL_STATE_FILE))).toBe(false);
+
+    // The desktop promotion's fresh-key outcome: explicitly authorized,
+    // a fresh os-native key is minted and reused across restarts.
+    const first = await getOwnedSecretStorageKey(value.restart(), {
+      mode: "os-native",
+      credStore,
+      allowExistingUnclaimedDatabase: true,
+    });
+    expect(Buffer.from(first, "base64")).toHaveLength(32);
+    expect(readHostCredentialState(value.lease)?.mode).toBe("os-sealed");
+    expect(
+      readdirSync(value.paths.dataRoot).filter((name) => name.startsWith("secret-key.")),
+    ).toEqual([]);
+    expect(
+      await getOwnedSecretStorageKey(value.restart(), {
+        mode: "os-native",
+        credStore,
+        allowExistingUnclaimedDatabase: true,
+      }),
+    ).toBe(first);
   }, 60_000);
 });

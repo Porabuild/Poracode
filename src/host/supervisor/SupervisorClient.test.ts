@@ -35,6 +35,9 @@ import {
 } from "@/backend/executionCustody/ExecutionCustodyJournal";
 
 const forkMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+const resolveSupervisorExecdMock = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => string | undefined>(() => undefined),
+);
 const setPriorityMock = vi.hoisted(() => vi.fn<(pid: number, priority: number) => void>());
 const terminateChildProcessTreeMock = vi.hoisted(() => vi.fn<() => void>());
 
@@ -50,6 +53,10 @@ vi.mock("node:os", async (importOriginal) => {
 
 vi.mock("@/shared/processTree", () => ({
   terminateChildProcessTree: terminateChildProcessTreeMock,
+}));
+
+vi.mock("@/supervisor/pty/ptyFactory", () => ({
+  resolveSupervisorExecdPath: resolveSupervisorExecdMock,
 }));
 
 import {
@@ -186,6 +193,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       fault: (point) => fault?.(point),
     });
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+    resolveSupervisorExecdMock.mockReset();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
   });
 
   afterEach(() => {
@@ -444,8 +453,10 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it("journals a POSIX controlled launch, records its pgid identity, and readopts it after restart", async () => {
     Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
     vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
-    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "1");
-    vi.stubEnv("PORACODE_EXECD_BIN", "/fake/poracode-execd");
+    // Default-on: no PORACODE_EXECD_BIN opt-in is required when the binary
+    // resolves (here the resolver reports a packaged/staged/dev binary).
+    vi.stubEnv("PORACODE_EXECD_BIN", "");
+    resolveSupervisorExecdMock.mockReturnValue("/fake/poracode-execd");
     const posixCapabilities = [
       "posix-pty-v1",
       "executor-inventory-v2",
@@ -575,11 +586,11 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
   });
 
-  it("does not journal a POSIX controlled launch when only the POSIX flag is set", async () => {
+  it("does not journal a POSIX controlled launch when no execd binary resolves", async () => {
     Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
     vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
-    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "1");
     vi.stubEnv("PORACODE_EXECD_BIN", "");
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const posixLaunch = {
       ...launch,
       projectLocation: { kind: "posix" as const, path: "/repo" },
@@ -593,8 +604,8 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
       launch: posixLaunch,
     });
     // No executor negotiation is attempted and no custody claim is journaled:
-    // the launch is dispatched without an executor identity, matching the
-    // supervisor's unmanaged POSIX route when no executor binary is configured.
+    // the launch is dispatched without an executor identity when no executor
+    // binary is resolvable on this host.
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
     expect(f.requests[0]!.type).toBe("controlThreadExecution");
     f.reply(f.requests[0]!, {
@@ -605,6 +616,38 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     });
     await starting;
     expect(journal.getClaim(operationId)).toBeUndefined();
+  });
+
+  it("does not journal a POSIX controlled launch when PORACODE_CONTROLLED_POSIX_EXECD=0 disables custody", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
+    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "0");
+    vi.stubEnv("PORACODE_EXECD_BIN", "/fake/poracode-execd");
+    // Even a resolvable binary must not enable custody when explicitly off.
+    resolveSupervisorExecdMock.mockReturnValue("/fake/poracode-execd");
+    const posixLaunch = {
+      ...launch,
+      projectLocation: { kind: "posix" as const, path: "/repo" },
+    };
+    const f = fixture();
+    const operationId = randomUUID();
+    const starting = f.client.call("controlThreadExecution", {
+      version: 2,
+      action: "start",
+      operationId,
+      launch: posixLaunch,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    expect(f.requests[0]!.type).toBe("controlThreadExecution");
+    f.reply(f.requests[0]!, {
+      version: 2,
+      operationId,
+      threadId: launch.threadId,
+      state: "started",
+    });
+    await starting;
+    expect(journal.getClaim(operationId)).toBeUndefined();
+    expect(resolveSupervisorExecdMock).not.toHaveBeenCalled();
   });
 
   function finalRecordItem(input: {

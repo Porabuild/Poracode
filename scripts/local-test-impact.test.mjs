@@ -612,7 +612,6 @@ await test("test configuration, runtime entries, and test infrastructure force t
     "src/main/main.ts",
     "src/backend/index.ts",
     "src/server/cli.ts",
-    "src/supervisor/pty/ptyBroker.ts",
     "src/supervisor/wsl/staging/worker.ts",
   ];
   for (const path of full) write(root, path, "// configuration\n");

@@ -64,6 +64,9 @@ export class HostOwnerController {
                 unseal: (request) => this.transformNative(() => options.codec.unseal(request)),
               },
               ...(options.credStore ? { credStore: options.credStore } : {}),
+              ...(options.allowExistingUnclaimedDatabase === true
+                ? { allowExistingUnclaimedDatabase: true }
+                : {}),
             }
           : options;
       const secretStorageKey = await getOwnedSecretStorageKey(this.lease, guardedOptions);

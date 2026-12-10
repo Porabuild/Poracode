@@ -51,10 +51,32 @@ function devBinaryCandidates(): string[] {
   return candidates;
 }
 
+function packagedBinaryPath(target: ExecdTarget): string | undefined {
+  const resourcesPath = process.resourcesPath;
+  if (typeof resourcesPath !== "string" || resourcesPath.length === 0) return undefined;
+  const root = join(resourcesPath, "execd");
+  try {
+    execdResource(root);
+    return readExecdArtifact(root, target).path;
+  } catch {
+    // A packaged layout without the staged manifest still resolves below.
+  }
+  const names =
+    process.platform === "win32"
+      ? ["poracode-execd.exe", "execd-v1.exe"]
+      : ["poracode-execd", "execd-v1"];
+  for (const name of names) {
+    const candidate = join(root, target, name);
+    if (isFile(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /**
- * Resolve the staged or developer `poracode-execd` binary used by both the
- * custody daemon and the `--pty` bridge. Explicit environment configuration
- * wins, then the staged runtime artifact, then a cargo debug build.
+ * Resolve the `poracode-execd` binary used by both the custody daemon and
+ * the `--pty` bridge, in order: explicit environment configuration, the
+ * packaged `process.resourcesPath/execd/<target>/<bin>` artifact, the staged
+ * runtime artifact, then a cargo debug build.
  */
 export function resolveExecdBinaryPath(assets: ExecdPtyAssets = {}): string | undefined {
   for (const key of ["PORACODE_EXECD_BIN", "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH"]) {
@@ -65,6 +87,10 @@ export function resolveExecdBinaryPath(assets: ExecdPtyAssets = {}): string | un
     }
   }
   const target = execdTargetForHost();
+  if (target) {
+    const packaged = packagedBinaryPath(target);
+    if (packaged) return packaged;
+  }
   const helpers = resolveWslHelpersDir();
   const resources = assets.resourcesDirectory ?? (helpers ? dirname(helpers) : undefined);
   if (target && resources) {

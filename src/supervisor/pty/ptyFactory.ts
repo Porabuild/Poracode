@@ -4,7 +4,7 @@ import { readExecdArtifact } from "@/shared/execdArtifact";
 import { execdResource } from "@/shared/runtimeResourceInventory";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
 import type { WslExecPtyHost } from "../wsl/wslexec/pty";
-import { spawnExecdPty, execdTargetForHost } from "./execdPtySpawn";
+import { spawnExecdPty, execdTargetForHost, resolveExecdBinaryPath } from "./execdPtySpawn";
 import type { ExecdExecutorService } from "./execdExecutorService";
 import type { TerminalPtyFactory } from "./managedPty";
 
@@ -15,8 +15,44 @@ interface PtyAssets {
 }
 
 function executorEnabled(): boolean {
-  if (process.env.PORACODE_CONTROLLED_WINDOWS_EXECD === "1") return true;
-  return process.platform !== "win32" && Boolean(process.env.PORACODE_EXECD_BIN);
+  if (process.platform === "win32") {
+    return process.env.PORACODE_CONTROLLED_WINDOWS_EXECD === "1";
+  }
+  if (process.platform === "darwin" || process.platform === "linux") {
+    // POSIX custody is on by default when a binary resolves; the explicit
+    // opt-out is PORACODE_CONTROLLED_POSIX_EXECD=0.
+    return process.env.PORACODE_CONTROLLED_POSIX_EXECD !== "0";
+  }
+  return false;
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function packagedExecdPath(target: string): string | undefined {
+  const resourcesPath = process.resourcesPath;
+  if (typeof resourcesPath !== "string" || resourcesPath.length === 0) return undefined;
+  const root = join(resourcesPath, "execd");
+  try {
+    execdResource(root);
+    return readExecdArtifact(root, target as Parameters<typeof readExecdArtifact>[1]).path;
+  } catch {
+    // A packaged layout without the staged manifest still resolves below.
+  }
+  const names =
+    process.platform === "win32"
+      ? ["poracode-execd.exe", "execd-v1.exe"]
+      : ["poracode-execd", "execd-v1"];
+  for (const name of names) {
+    const candidate = join(root, target, name);
+    if (isFile(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 export function resolveSupervisorExecdPath(assets: PtyAssets = {}): string | undefined {
@@ -25,25 +61,33 @@ export function resolveSupervisorExecdPath(assets: PtyAssets = {}): string | und
     const executorPath = process.env[key];
     if (executorPath) {
       const executable = resolve(executorPath);
-      try {
-        if (statSync(executable).isFile()) return executable;
-      } catch {
-        // Check the staged artifact before giving up.
-      }
+      if (isFile(executable)) return executable;
+      // Check the packaged/staged/dev artifacts before giving up.
     }
   }
   const target = execdTargetForHost();
   if (!target) return undefined;
+  if (process.platform !== "win32") {
+    const packaged = packagedExecdPath(target);
+    if (packaged) return packaged;
+  }
   const helpers = resolveWslHelpersDir();
   const resources = assets.resourcesDirectory ?? (helpers ? dirname(helpers) : undefined);
-  if (!resources) return undefined;
-  try {
-    const root = join(resources, "execd");
-    execdResource(root);
-    return readExecdArtifact(root, target).path;
-  } catch {
-    return undefined;
+  if (resources) {
+    try {
+      const root = join(resources, "execd");
+      execdResource(root);
+      return readExecdArtifact(root, target).path;
+    } catch {
+      // Fall through to the dev fallback on POSIX below.
+    }
   }
+  if (process.platform !== "win32") {
+    // Packaged/dev resolution (including a cargo debug build) is the last
+    // POSIX fallback; Windows keeps the strict staged-artifact refusal.
+    return resolveExecdBinaryPath(assets);
+  }
+  return undefined;
 }
 
 export function createSupervisorPtyFactory(
@@ -84,14 +128,10 @@ export function createSupervisorPtyFactory(
         throw new Error("Executor authority was not established before admission.");
       return service.openPty(command, args, options, execution);
     }
-    if (process.platform !== "win32") {
-      // POSIX hosts without a configured custody daemon keep the previous
-      // direct-spawn behavior through the bridge instead of refusing to
-      // launch; custody begins once the executor is configured above.
-      return spawnExecdPty(command, args, options);
-    }
     throw new Error(
-      "The controlled terminal executor is not configured for this runtime. Enable the executor (PORACODE_CONTROLLED_WINDOWS_EXECD=1) with a staged poracode-execd, or rebuild this runtime; no provider was started.",
+      process.platform === "win32"
+        ? "The controlled terminal executor is not configured for this runtime. Enable the executor (PORACODE_CONTROLLED_WINDOWS_EXECD=1) with a staged poracode-execd, or rebuild this runtime; no provider was started."
+        : "The controlled terminal executor is not configured for this runtime. POSIX custody is enabled by default when poracode-execd resolves (unset PORACODE_CONTROLLED_POSIX_EXECD=0), or rebuild this runtime; no provider was started.",
     );
   };
 }

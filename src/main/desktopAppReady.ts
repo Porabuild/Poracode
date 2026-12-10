@@ -67,7 +67,7 @@ export async function startDesktopApp(): Promise<void> {
 
   // Seam 2: native shell bootstrap (protocol handlers, session, job object,
   // secret key, bundled resource directories).
-  const shell = prepareDesktopNativeShell();
+  const shell = await prepareDesktopNativeShell();
   const dirs = shell.dirs;
 
   // The browser-panel control is composed in seam 4, but the backend host's

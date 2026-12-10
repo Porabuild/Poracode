@@ -6,7 +6,8 @@
 // bundled resource directories — plus the power-save and shared-settings
 // reactions the backend host event path reuses.
 
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { app, session as electronSession } from "electron";
 import { BROWSER_SESSION_PARTITION } from "@/shared/browserPartition";
 import type { PoracodePaths } from "@/shared/poracodePaths";
@@ -20,8 +21,28 @@ import { startUsageLoginCookieMirror } from "./usageLogin/UsageLoginCookieMirror
 import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupSettings";
 import { shouldPreventScreenLock, shouldPreventSystemSleep } from "./sleepPolicy";
-import { readOrCreateSafeStorageSecretKey } from "./secretStorageKey";
+import { safeStorageHealth } from "./safeStorageHealth";
+import { transformNativeCredentialKey } from "./backend/nativeCredentialCodec";
 import { desktopApp, isDev, requirePoracodePaths } from "./desktopAppState";
+import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
+import {
+  getOwnedSecretStorageKey,
+  type NativeSecretCodec,
+} from "@/backend/ownership/ownedSecretKey";
+import {
+  credStoreStatus,
+  tryResolveCredStoreBinary,
+  type CredStoreCallOptions,
+} from "@/backend/ownership/rustCredStore";
+import {
+  cutoverCredentialsToNativeOnly,
+  migrateCredentialsToDualReady,
+} from "@/backend/ownership/credentialMigration";
+import { readCredentialMigrationJournal } from "@/backend/ownership/credentialMigrationJournal";
+import {
+  readHostCredentialState,
+  writeHostCredentialState,
+} from "@/backend/ownership/hostCredentialState";
 import type { NativeThreadActivityChange } from "@/shared/backendHostProtocol";
 
 // setLoginItemSettings writes the HKCU Run registry key on Windows; skip it
@@ -185,12 +206,226 @@ export interface DesktopNativeShellBootstrap {
   readonly dirs: DesktopResourceDirs;
 }
 
+const LEGACY_SAFE_STORAGE_KEY_FILE = "secret-key.safe";
+
+/**
+ * Electron `safeStorage` as the owned-key codec. `transformNativeCredentialKey`
+ * fences every transform to the lease generation and the latched health
+ * probe; this is the ONLY legacy-custody surface left in desktop startup.
+ */
+function electronSecretCodec(lease: HostOwnerLease): NativeSecretCodec {
+  const generation = lease.generation;
+  return {
+    seal: async (request) => transformNativeCredentialKey("seal", request, generation),
+    unseal: async (request) => transformNativeCredentialKey("unseal", request, generation),
+  };
+}
+
+function unsealLegacyBlobWithSafeStorage(lease: HostOwnerLease): (sealedBase64: string) => string {
+  const generation = lease.generation;
+  return (sealedBase64) =>
+    transformNativeCredentialKey(
+      "unseal",
+      { ownerGeneration: generation, value: sealedBase64 },
+      generation,
+    ).value;
+}
+
+/**
+ * Whether the desktop may explicitly activate a fresh credential key for
+ * this owned root despite its existing database. Desktop admission already
+ * promoted/activated the root under this lease (`ensureDesktopOwnedRoot`);
+ * the promotion's `fresh-key-sign-in-again` outcome deliberately leaves a
+ * database with neither a credential-state file nor any `secret-key.*`
+ * file, expecting the shell to mint the first key moments later. That —
+ * and only that — shape is authorized here; the owned-key guard itself
+ * re-checks the no-key-file condition, and headless/unclaimed roots are
+ * never authorized by the desktop shell.
+ */
+function desktopAllowsExistingUnclaimedDatabase(lease: HostOwnerLease): boolean {
+  if (readHostCredentialState(lease)) return false;
+  try {
+    return readdirSync(lease.paths.dataRoot).every((name) => !name.startsWith("secret-key."));
+  } catch {
+    return false;
+  }
+}
+
+const MOCK_CREDSTORE_VAULT_DIRNAME = "credstore-test-vault";
+
+/**
+ * Credstore call options for desktop startup. Real launches use the real
+ * OS store. Mock-agent launches (`PORACODE_MOCK_AGENTS=1`, the smoke
+ * profile) instead seal into a disposable file-backed test vault inside
+ * the owned root, so a smoke session can never write a record into the
+ * developer's real macOS Keychain; the vault disappears with the
+ * disposable smoke root. An explicitly selected
+ * `PORACODE_CREDSTORE_TEST_VAULT_DIR` always wins.
+ */
+function desktopCredStoreOptions(lease: HostOwnerLease, binaryPath: string): CredStoreCallOptions {
+  const explicitVaultDir = process.env.PORACODE_CREDSTORE_TEST_VAULT_DIR;
+  if (explicitVaultDir) {
+    return { binaryPath, env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: explicitVaultDir } };
+  }
+  if (process.env.PORACODE_MOCK_AGENTS === "1") {
+    return {
+      binaryPath,
+      env: {
+        PORACODE_CREDSTORE_TEST_VAULT_DIR: resolve(
+          lease.paths.dataRoot,
+          MOCK_CREDSTORE_VAULT_DIRNAME,
+        ),
+      },
+    };
+  }
+  return { binaryPath };
+}
+
+/**
+ * Legacy desktop roots created by the old shell carry `secret-key.safe`
+ * without a credential-state file (or with the promotion's session-only
+ * placeholder). Migration requires an initialized `os-sealed` state, so
+ * settle that provenance first: unseal the sole legacy blob through
+ * safeStorage and record its fingerprint. Any other recorded custody is
+ * left untouched; a failed unseal propagates and preserves the blob.
+ */
+async function ensureOsSealedStateForLegacySecretKey(lease: HostOwnerLease): Promise<void> {
+  const state = readHostCredentialState(lease);
+  if (state?.mode === "os-sealed") return;
+  if (state && state.mode !== "session-only") return;
+  const health = safeStorageHealth(process.platform);
+  if (health.kind === "inspection-failed") {
+    throw new Error("Unable to inspect OS-backed secret storage.");
+  }
+  if (health.kind === "unavailable") {
+    throw new Error(
+      "OS-backed secret storage is unavailable; the existing sealed credential key was preserved.",
+    );
+  }
+  const sealed = readFileSync(
+    join(lease.paths.dataRoot, LEGACY_SAFE_STORAGE_KEY_FILE),
+    "utf8",
+  ).trim();
+  const key = unsealLegacyBlobWithSafeStorage(lease)(sealed);
+  lease.assertActive();
+  writeHostCredentialState(lease, "os-sealed", key);
+}
+
+async function resolveSecretKeyWithCredStore(
+  lease: HostOwnerLease,
+  credStore: CredStoreCallOptions,
+): Promise<string> {
+  const journal = readCredentialMigrationJournal(lease.paths);
+  const legacyExists = existsSync(join(lease.paths.dataRoot, LEGACY_SAFE_STORAGE_KEY_FILE));
+  if (legacyExists && journal?.phase !== "native-only") {
+    await ensureOsSealedStateForLegacySecretKey(lease);
+    const deps = { ...credStore, unsealLegacyBlob: unsealLegacyBlobWithSafeStorage(lease) };
+    if (journal?.phase !== "dual-ready" && journal?.phase !== "cutover-prepared") {
+      await migrateCredentialsToDualReady(lease, deps);
+    }
+    await cutoverCredentialsToNativeOnly(lease, deps);
+  }
+  return getOwnedSecretStorageKey(lease, {
+    mode: "os-native",
+    credStore,
+    ...(desktopAllowsExistingUnclaimedDatabase(lease)
+      ? { allowExistingUnclaimedDatabase: true }
+      : {}),
+  });
+}
+
+/**
+ * Fallback for launches where `poracode-credstore` is genuinely unavailable
+ * (headless Linux without Secret Service, test environments without native
+ * binaries): keep the previous safeStorage custody through the owned-key
+ * machinery instead of crashing startup.
+ */
+async function resolveLegacyDesktopSecretKey(lease: HostOwnerLease): Promise<string> {
+  const health = safeStorageHealth(process.platform);
+  if (health.kind === "inspection-failed") {
+    throw new Error("Unable to inspect OS-backed secret storage.");
+  }
+  const state = readHostCredentialState(lease);
+  if (state?.mode === "headless-file" || state?.mode === "headless-environment") {
+    const environmentKey = process.env.PORACODE_SECRET_STORAGE_KEY?.trim();
+    return getOwnedSecretStorageKey(lease, {
+      mode: "headless",
+      ...(environmentKey ? { environmentKey } : {}),
+    });
+  }
+  const legacyExists = existsSync(join(lease.paths.dataRoot, LEGACY_SAFE_STORAGE_KEY_FILE));
+  const allowUnclaimed = desktopAllowsExistingUnclaimedDatabase(lease)
+    ? { allowExistingUnclaimedDatabase: true as const }
+    : {};
+  if (health.kind === "unavailable") {
+    return getOwnedSecretStorageKey(lease, { mode: "session-only", ...allowUnclaimed });
+  }
+  if (state?.mode === "session-only" && !legacyExists) {
+    return getOwnedSecretStorageKey(lease, { mode: "session-only", ...allowUnclaimed });
+  }
+  if (legacyExists && (!state || state.mode === "session-only")) {
+    await ensureOsSealedStateForLegacySecretKey(lease);
+  }
+  return getOwnedSecretStorageKey(lease, {
+    mode: "os-sealed",
+    codec: electronSecretCodec(lease),
+    // Recomputed after any legacy state settlement above: a just-written
+    // state makes this false, and the guard then passes on the state alone.
+    ...(desktopAllowsExistingUnclaimedDatabase(lease)
+      ? { allowExistingUnclaimedDatabase: true }
+      : {}),
+  });
+}
+
+/**
+ * Mock-agent launches (the smoke runtime) run the built bundle from a
+ * staged app root whose `resources/credstore` sits two levels above this
+ * bundle directory — a layout the shared resolver's source-relative
+ * candidates do not reach, and `process.resourcesPath` only covers
+ * packaged apps. Probe that staged helper as a last resort, gated to mock
+ * mode so non-mock binary resolution is unchanged (packaged apps resolve
+ * through `process.resourcesPath`; dev launches keep the legacy fallback).
+ */
+function stagedCredStoreBinaryNearBundle(): string | undefined {
+  const platformDir =
+    process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
+  const fileName = process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
+  const candidate = join(__dirname, "..", "..", "resources", "credstore", platformDir, fileName);
+  return existsSync(candidate) ? candidate : undefined;
+}
+
+async function resolveDesktopSecretStorageKey(lease: HostOwnerLease): Promise<string> {
+  const binaryPath =
+    tryResolveCredStoreBinary() ??
+    (process.env.PORACODE_MOCK_AGENTS === "1" ? stagedCredStoreBinaryNearBundle() : undefined);
+  if (binaryPath) {
+    const credStore = desktopCredStoreOptions(lease, binaryPath);
+    let available = false;
+    try {
+      const status = await credStoreStatus({ ...credStore, rootDir: lease.paths.dataRoot });
+      available = status.available;
+    } catch {
+      // A failed probe is an availability verdict, not a custody failure:
+      // fall through to the legacy fallback. Once the store reports
+      // available, custody errors below propagate loudly.
+      available = false;
+    }
+    if (available) {
+      return resolveSecretKeyWithCredStore(lease, credStore);
+    }
+  }
+  return resolveLegacyDesktopSecretKey(lease);
+}
+
 /**
  * Install the native shell (protocol handlers, browser session, cookie
  * mirror, launch registration, job object, secret key) after the owner lease
- * is admitted. Pure native-shell setup: no backend process starts here.
+ * is admitted. Pure native-shell setup: no backend process starts here. The
+ * secret-storage key resolves asynchronously through `poracode-credstore`
+ * OS-native custody (with one-time legacy safeStorage migration), so callers
+ * must await this bootstrap.
  */
-export function prepareDesktopNativeShell(): DesktopNativeShellBootstrap {
+export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBootstrap> {
   installLocalFileProtocolHandler();
   installPickerProtocolHandler();
   // Keep the pre-rebrand partition so browser cookies and sign-ins survive.
@@ -226,7 +461,13 @@ export function prepareDesktopNativeShell(): DesktopNativeShellBootstrap {
     });
   }
 
-  const secretStorageKey = readOrCreateSafeStorageSecretKey(paths.baseDir);
+  const lease = desktopApp.desktopOwnerLease;
+  if (!lease) {
+    throw new Error(
+      "The desktop host owner lease is required before secret-storage initialization.",
+    );
+  }
+  const secretStorageKey = await resolveDesktopSecretStorageKey(lease);
   // Configure the same key in main so it can seal captured secrets (e.g. usage
   // login cookies); the supervisor configures it from the env var it receives.
   configureSecretStorageKey(secretStorageKey);
