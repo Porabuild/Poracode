@@ -9,16 +9,15 @@ import {
 } from "@/shared/contracts/sessionExport";
 import { HostSessionExports } from "./hostSessionExport";
 
-type SendFrame = { kind: string; exportId: string };
-type Send = (frame: SendFrame, callback?: (error: Error | null) => void) => boolean;
 const mocks = vi.hoisted(() => ({
-  fork: vi.fn<
-    (
-      path: string,
-      args: string[],
-      options: { execArgv: string[]; env: NodeJS.ProcessEnv; windowsHide: boolean },
-    ) => unknown
-  >(),
+  spawn:
+    vi.fn<
+      (
+        path: string,
+        args: string[],
+        options: { env: NodeJS.ProcessEnv; windowsHide: boolean; stdio: string[] },
+      ) => unknown
+    >(),
   exists: vi.fn<() => boolean>(() => true),
   begin: vi.fn<(threadId: string) => unknown>(),
   flush: vi.fn<(token: unknown) => Promise<{ kind: string }>>(),
@@ -26,8 +25,12 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn<(token: unknown) => void>(),
   notice: vi.fn<() => null>(() => null),
 }));
-vi.mock("node:child_process", () => ({ fork: mocks.fork }));
+vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("node:fs", () => ({ existsSync: mocks.exists }));
+vi.mock("@/host/db/shadow/rustWriter", () => ({
+  resolveHostDbWriterBinary: vi.fn<() => string>(() => "resolved-writer"),
+  tryResolveHostDbWriterBinary: vi.fn<() => string | undefined>(() => undefined),
+}));
 vi.mock("@/host/db", () => ({ getRuntimeThreadGapNotice: mocks.notice }));
 vi.mock("@/host/db/runtimeItems", () => ({ fenceRefusalError: () => new Error("Fence refused") }));
 vi.mock("@/host/db/runtimePersistenceRuntime", () => ({
@@ -36,6 +39,57 @@ vi.mock("@/host/db/runtimePersistenceRuntime", () => ({
   readRuntimeFenceAsync: mocks.read,
   releaseRuntimeFence: mocks.release,
 }));
+
+interface FakeChild extends EventEmitter {
+  stdout: PassThrough;
+  stderr: PassThrough;
+  stdin: PassThrough;
+  exitCode: number | null;
+  signalCode: string | null;
+  kill: ReturnType<typeof vi.fn<() => boolean>>;
+}
+
+function fakeChild(options: { closeOnKill?: boolean } = {}): FakeChild {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as string | null,
+    kill: vi.fn<() => boolean>(),
+  }) as FakeChild;
+  child.kill.mockImplementation(() => {
+    if (options.closeOnKill !== false) queueMicrotask(() => child.emit("close", null));
+    return true;
+  });
+  return child;
+}
+
+/** Drive one fake `--export-session` child on the stderr/stdout protocol. */
+function driveChild(
+  child: FakeChild,
+  options: { ready?: boolean; data?: Buffer; finish?: boolean; tamper?: boolean },
+) {
+  queueMicrotask(() => {
+    if (options.ready === false) return;
+    child.stderr.write('{"kind":"ready"}\n');
+    if (options.finish !== false) {
+      const data = options.data ?? Buffer.from('{"fixture":"🦉"}\n');
+      child.stderr.write(
+        `${JSON.stringify({
+          kind: "complete",
+          bytes: data.length,
+          sha256: options.tamper
+            ? createHash("sha256").update("tampered").digest("hex")
+            : createHash("sha256").update(data).digest("hex"),
+        })}\n`,
+      );
+      child.stdout.end(data);
+      child.exitCode = 0;
+      queueMicrotask(() => child.emit("close", 0));
+    }
+  });
+}
 
 const hosts: HostSessionExports[] = [];
 function fixture(
@@ -52,45 +106,12 @@ function fixture(
   mocks.begin.mockReturnValue({ threadId: "thread" });
   mocks.flush.mockResolvedValue({ kind: "committed" });
   mocks.read.mockImplementation(async (_token, read: () => Promise<void>) => read());
-  const child = Object.assign(new EventEmitter(), {
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
-    exitCode: null as number | null,
-    signalCode: null as string | null,
-    kill: vi.fn<() => boolean>(),
-    send: vi.fn<Send>(),
+  const child = fakeChild(options);
+  mocks.spawn.mockImplementation(() => {
+    driveChild(child, options);
+    return child;
   });
-  let id = "";
-  child.kill.mockImplementation(() => {
-    if (options.closeOnKill !== false) queueMicrotask(() => child.emit("close", null));
-    return true;
-  });
-  child.send.mockImplementation(
-    (frame: { kind: string; exportId: string }, callback?: (error: Error | null) => void) => {
-      id = frame.exportId;
-      if (frame.kind === "initialize" && options.ready !== false)
-        queueMicrotask(() => child.emit("message", { kind: "ready", version: 1, exportId: id }));
-      if (frame.kind === "continue" && options.finish !== false) {
-        const data = options.data ?? Buffer.from('{"fixture":"🦉"}\n');
-        child.stdout.end(data);
-        child.emit("message", {
-          kind: "complete",
-          version: 1,
-          exportId: id,
-          bytes: data.length,
-          sha256: options.tamper
-            ? createHash("sha256").update("tampered").digest("hex")
-            : createHash("sha256").update(data).digest("hex"),
-        });
-        child.exitCode = 0;
-        queueMicrotask(() => child.emit("close", 0));
-      }
-      callback?.(null);
-      return true;
-    },
-  );
-  mocks.fork.mockReturnValue(child);
-  const host = new HostSessionExports({ path: "owned-worker.cjs", dbPath: "owned.sqlite" });
+  const host = new HostSessionExports({ writerBinary: "owned-writer", dbPath: "owned.sqlite" });
   hosts.push(host);
   const controller = new AbortController();
   const context = {
@@ -99,7 +120,7 @@ function fixture(
   };
   const start = () =>
     host.execute({ action: "sessions-export-start", threadId: "thread" }, context);
-  return { host, child, controller, context, start, id: () => id };
+  return { host, child, controller, context, start };
 }
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.dispose();
@@ -219,7 +240,7 @@ describe("owned session export lifecycle", () => {
     flush.resolve({ kind: "committed" });
     expect(await rejection).toMatchObject({ message: expect.stringMatching(/cancelled|expired/) });
     await disposal;
-    expect(mocks.fork).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it("aborts a held snapshot read and waits for owned process closure", async () => {
@@ -263,13 +284,13 @@ describe("owned session export lifecycle", () => {
     expect(f.child.kill).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses a missing worker and an uncommitted prefix before spawn", async () => {
+  it("refuses a missing writer binary and an uncommitted prefix before spawn", async () => {
     const f = fixture();
     mocks.exists.mockReturnValueOnce(false);
     await expect(f.start()).rejects.toThrow("Upgrade");
     mocks.flush.mockResolvedValue({ kind: "degraded" });
     await expect(f.start()).rejects.toThrow("Fence refused");
-    expect(mocks.fork).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it("admits a replacement after the idle lease and refuses the absolute deadline despite recent reads", async () => {
@@ -279,27 +300,13 @@ describe("owned session export lifecycle", () => {
     const f = fixture({ finish: false });
     const first = sessionExportStartSchema.parse(await f.start());
     vi.setSystemTime(Date.now() + 120_001);
-    // Replacement uses a fresh worker stream after exact prior retirement.
+    // Replacement uses a fresh spawned writer stream after exact prior retirement.
     const originalChild = f.child;
-    const replacement = Object.assign(new EventEmitter(), {
-      stdout: new PassThrough(),
-      stderr: new PassThrough(),
-      exitCode: null,
-      signalCode: null,
-      kill: vi.fn<() => boolean>(() => {
-        queueMicrotask(() => replacement.emit("close", null));
-        return true;
-      }),
-      send: vi.fn<Send>((frame, done) => {
-        if (frame.kind === "initialize")
-          queueMicrotask(() =>
-            replacement.emit("message", { version: 1, kind: "ready", exportId: frame.exportId }),
-          );
-        done?.(null);
-        return true;
-      }),
+    const replacement = fakeChild();
+    mocks.spawn.mockImplementation(() => {
+      driveChild(replacement, { finish: false });
+      return replacement;
     });
-    mocks.fork.mockReturnValue(replacement);
     const next = sessionExportStartSchema.parse(await f.start());
     expect(next.exportId).not.toBe(first.exportId);
     expect(originalChild.kill).toHaveBeenCalledOnce();
@@ -331,7 +338,7 @@ describe("owned session export lifecycle", () => {
     expect(replacement.kill).toHaveBeenCalledOnce();
   });
 
-  it("retires a worker which never confirms its snapshot before the fence deadline", async () => {
+  it("retires a writer which never confirms its snapshot before the fence deadline", async () => {
     vi.useFakeTimers({
       toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
     });
@@ -345,7 +352,7 @@ describe("owned session export lifecycle", () => {
       message: expect.stringContaining("export worker failed"),
     });
     expect(f.child.kill).toHaveBeenCalledOnce();
-    expect(f.child.send.mock.calls.map(([frame]) => frame.kind)).toEqual(["initialize"]);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
   it("does not forward provider, host, device credentials or Node injection flags", async () => {
@@ -354,14 +361,22 @@ describe("owned session export lifecycle", () => {
     vi.stubEnv("PORACODE_DEVICE_SIGNING_KEY", "private");
     const f = fixture();
     await f.start();
-    const options = mocks.fork.mock.calls[0]![2];
-    expect(options.execArgv).toEqual([]);
+    const [binary, args, options] = mocks.spawn.mock.calls[0]!;
+    expect(binary).toBe("owned-writer");
+    expect(args).toEqual([
+      "--export-session",
+      "--database",
+      "owned.sqlite",
+      "--thread-id",
+      "thread",
+    ]);
     for (const name of ["PRIVATE_PROVIDER_KEY", "NODE_OPTIONS", "PORACODE_DEVICE_SIGNING_KEY"])
       expect(options.env).not.toHaveProperty(name);
     expect(options.windowsHide).toBe(true);
+    expect(options).not.toHaveProperty("execArgv");
   });
 
-  it("rejects completion when the worker checksum does not match the streamed bytes", async () => {
+  it("rejects completion when the writer checksum does not match the streamed bytes", async () => {
     const f = fixture({ tamper: true });
     const started = sessionExportStartSchema.parse(await f.start());
     const chunk = sessionExportReadSchema.parse(
@@ -400,16 +415,15 @@ describe("owned session export lifecycle", () => {
     ).rejects.toThrow("unknown or has expired");
   });
 
-  it("cancels a spawned worker that has not confirmed its snapshot", async () => {
+  it("cancels a spawned writer that has not confirmed its snapshot", async () => {
     const f = fixture({ ready: false });
     const rejected = f.start().catch((error: unknown) => error);
-    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalled());
     f.controller.abort(new Error("request cancelled"));
     expect(await rejected).toMatchObject({
       message: expect.stringMatching(/cancelled/),
     });
     expect(f.child.kill).toHaveBeenCalledOnce();
-    expect(f.child.send.mock.calls.map(([frame]) => frame.kind)).toEqual(["initialize"]);
     expect(mocks.release).toHaveBeenCalledTimes(1);
   });
 });

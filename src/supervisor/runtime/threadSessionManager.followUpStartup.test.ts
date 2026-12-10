@@ -166,11 +166,13 @@ it.each(["direct", "queued", "restarted"] as const)(
 it("settles a failed follow-up instead of leaving the optimistic timer running", async () => {
   const { manager, session, startTurn, events } = await createHarness();
   startTurn.mockRejectedValue(new Error("admission rejected"));
-  await manager.sendThreadInput({
-    threadId: session.threadId,
-    prompt: "follow-up",
-    config: session.config,
-  });
+  await expect(
+    manager.sendThreadInput({
+      threadId: session.threadId,
+      prompt: "follow-up",
+      config: session.config,
+    }),
+  ).rejects.toThrow("Thread prompt was not admitted by the provider.");
   await vi.waitFor(() => expect(session.status).toBe("error"));
   expect(
     events.some(
@@ -282,7 +284,14 @@ it.each(["direct", "queued", "initial", "restarted"] as const)(
       });
       await manager.interruptThread({ threadId: session.threadId });
       harness.listener.onUpdate({ status: "idle", attention: "none", config: session.config });
-      await submitting;
+      const stoppedBeforeDelivery = delivery === "direct" || delivery === "restarted";
+      const submissionOutcome = await Promise.resolve(submitting).then(
+        () => "resolved",
+        (error: unknown) => (error instanceof Error ? error.message : "rejected without an Error"),
+      );
+      expect(submissionOutcome).toBe(
+        stoppedBeforeDelivery ? "Thread was stopped before the prompt was delivered." : "resolved",
+      );
       await vi.waitFor(() => expect(dispose).toHaveBeenCalled());
       expect(session.status).toBe("idle");
       expect(session.structuredSession).toBeUndefined();
@@ -299,7 +308,7 @@ it.each(["direct", "queued", "initial", "restarted"] as const)(
       expect(queue?.paused).toBe(delivery === "queued" ? true : undefined);
     } finally {
       admission.resolve();
-      await submitting;
+      await submitting?.catch(() => undefined);
     }
   },
 );

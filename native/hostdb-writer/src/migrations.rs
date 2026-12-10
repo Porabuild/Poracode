@@ -395,7 +395,7 @@ pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
 /// journal mode or deleting `-wal`/`-shm`/`-journal` under those readers can
 /// discard committed pages, so shutdown only checkpoints what this connection
 /// wrote. SQLite removes the sidecars itself on the true last close.
-pub fn clean_shutdown(conn: &Connection, _db_path: &Path) {
+pub fn clean_shutdown(conn: &Connection) {
     let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
 }
 
@@ -664,7 +664,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(mode, "wal");
 
-        clean_shutdown(&writer, &db_path);
+        clean_shutdown(&writer);
 
         assert!(wal.exists(), "writer shutdown must not unlink the live WAL");
         let mode_after: String = reader

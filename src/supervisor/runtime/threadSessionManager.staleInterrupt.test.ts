@@ -487,7 +487,11 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
       "redirect with this image\n\n@/tmp/reference.png ",
       { model: `${AGENT_KIND}/model` },
       segments,
-      { userMessageItemId: optimisticItemId, questionAnswer },
+      {
+        onPromptSubmitted: expect.any(Function),
+        userMessageItemId: optimisticItemId,
+        questionAnswer,
+      },
     );
     expect(session.pendingSteer).toBeUndefined();
     expect(events).toContainEqual({

@@ -158,6 +158,8 @@ pub fn is_reserved(path: &str) -> bool {
         || path.starts_with("/api/")
         || path == "/oauth"
         || path.starts_with("/oauth/")
+        || path == "/.well-known"
+        || path.starts_with("/.well-known/")
 }
 
 fn content_type_for(relative: &str) -> &'static str {
@@ -204,7 +206,12 @@ mod tests {
         let dir = web_root("app-shell");
         let web = StaticWeb::new(dir.path()).expect("web root");
         assert!(matches!(web.serve("GET", "/"), StaticOutcome::Found { .. }));
-        for path in ["/ws/", "/healthz/", "/metrics/"] {
+        for path in [
+            "/ws/",
+            "/healthz/",
+            "/metrics/",
+            "/.well-known/poracode/environment",
+        ] {
             assert!(
                 matches!(web.serve("GET", path), StaticOutcome::NotFound),
                 "{path} must not fall back to the app shell"

@@ -1,6 +1,5 @@
 import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
-import babel from "@rolldown/plugin-babel";
 import { lingui } from "@lingui/vite-plugin";
 import { runtimePayloadProjectionVitePlugin } from "../../src/build/runtimePayloadProjectionVitePlugin.ts";
 
@@ -10,11 +9,7 @@ export default defineConfig({
   root: import.meta.dirname,
   // Foundation suites import both host projection registries and renderer
   // taxonomy helpers. Keep their build-only imports on the real transforms.
-  plugins: [
-    runtimePayloadProjectionVitePlugin(repoRoot),
-    babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }),
-    lingui(),
-  ],
+  plugins: [runtimePayloadProjectionVitePlugin(repoRoot), lingui({ macroTransform: true })],
   resolve: {
     alias: { "@": fileURLToPath(new URL("../../src", import.meta.url)) },
   },

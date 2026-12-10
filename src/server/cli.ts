@@ -283,7 +283,6 @@ async function serve(
       baseDir: profileNamespace(),
       supervisorPath: join(__dirname, "supervisor.cjs"),
       databaseReadWorkerPath: join(__dirname, "databaseReadWorker.cjs"),
-      sessionExportWorkerPath: join(__dirname, "sessionExportWorker.cjs"),
       wslHelpersDir: resources.wslHelpersDir,
       buildIdentity,
       staging,

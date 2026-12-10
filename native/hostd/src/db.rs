@@ -5,26 +5,65 @@
 //! writes dispatch through the writer's `execute_op`, and reads run directly
 //! against the migrated schema. One `Mutex<Connection>` serializes the single
 //! embedded connection (SQLite itself is the lock); [`EmbeddedDb::clean_shutdown`]
-//! checkpoints and restores DELETE journaling before the owner lease is
-//! released, mirroring the standalone writer's clean close.
+//! TRUNCATE-checkpoints the WAL — deliberately keeping WAL mode, since SQLite
+//! removes the sidecars itself on the true last close — before the owner lease
+//! is released, mirroring the standalone writer's clean close.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
 use poracode_hostdb_writer::writer::{OpError, execute_op};
+
+use crate::events::EventBus;
 
 /// Default row cap applied to each conversation-search query. Bounded so a
 /// broad term cannot materialize the whole database per request.
 pub const SEARCH_LIMIT: usize = 50;
 
+/// `app_state` key holding the merged shared-settings object.
+pub const SETTINGS_KEY: &str = "shared-settings";
+/// `app_state` key holding the shared-settings CAS version (decimal text).
+/// Hidden from the settings map; surfaced as `version`/`settingsVersion`.
+pub const SETTINGS_VERSION_KEY: &str = "shared-settings-version";
+/// Prompt-index bounds, mirroring `PROMPT_INDEX_MAX_PROMPTS` /
+/// `PROMPT_INDEX_TEXT_LENGTH` in `src/shared/ipc/schemas.ts` (chars here;
+/// the wire schema allows twice this many UTF-16 units).
+pub const PROMPT_INDEX_MAX_PROMPTS: usize = 2_000;
+pub const PROMPT_INDEX_TEXT_LENGTH: usize = 300;
+
+/// Why a shared-settings update was refused.
+#[derive(Debug, Clone)]
+pub enum SettingsUpdateError {
+    /// The caller's expected version is stale.
+    Conflict { current_version: i64 },
+    /// The patch (or the write itself) was invalid.
+    Invalid(String),
+}
+
+/// Outcome of a compare-and-set project-notes save.
+#[derive(Debug, Clone)]
+pub enum ProjectNotesSave {
+    ProjectMissing,
+    Conflict,
+    Saved(Value),
+}
+
+/// Outcome of a single-history-item lookup.
+#[derive(Debug, Clone)]
+pub enum SingleHistoryItem {
+    ThreadMissing,
+    ItemMissing,
+    Found(Value),
+}
+
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
-    path: PathBuf,
 }
 
 impl EmbeddedDb {
@@ -33,7 +72,6 @@ impl EmbeddedDb {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
-            path: path.to_path_buf(),
         })
     }
 
@@ -41,11 +79,6 @@ impl EmbeddedDb {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The database path this handle owns.
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     /// Current `app_state.schema_version` (0 when unreadable).
@@ -62,11 +95,12 @@ impl EmbeddedDb {
         execute_op(&conn, op, params)
     }
 
-    /// Clean shutdown: TRUNCATE-checkpoint the WAL and restore DELETE
-    /// journaling so the next open sees a quiescent file.
+    /// Clean shutdown: TRUNCATE-checkpoint the WAL so the next open sees a
+    /// quiescent file. WAL mode is deliberately kept (see `migrations::
+    /// clean_shutdown`); SQLite removes the sidecars on the true last close.
     pub fn clean_shutdown(&self) {
         let conn = self.lock();
-        poracode_hostdb_writer::migrations::clean_shutdown(&conn, &self.path);
+        poracode_hostdb_writer::migrations::clean_shutdown(&conn);
     }
 
     /// Whether a thread row exists (history endpoints 404 without one).
@@ -151,7 +185,9 @@ impl EmbeddedDb {
     }
 
     /// Shared settings read from `app_state`: every key maps to its parsed
-    /// JSON value when the stored text parses, else the raw string.
+    /// JSON value when the stored text parses, else the raw string. The
+    /// internal settings-version CAS key is hidden from the map and reported
+    /// as the top-level `version`/`settingsVersion` fields instead.
     pub fn settings(&self) -> Result<Value, String> {
         let conn = self.lock();
         let rows = query_rows(
@@ -160,6 +196,7 @@ impl EmbeddedDb {
             &[],
         )?;
         let mut settings = Map::new();
+        let mut version: i64 = 0;
         for row in rows {
             let Some(key) = row.get("key").and_then(Value::as_str).map(str::to_owned) else {
                 continue;
@@ -170,13 +207,366 @@ impl EmbeddedDb {
                 Some(other) => other.clone(),
                 None => Value::Null,
             };
+            if key == SETTINGS_VERSION_KEY {
+                if let Value::String(text) = &value {
+                    version = text.trim().parse().unwrap_or(0);
+                } else if let Value::Number(number) = &value {
+                    version = number.as_i64().unwrap_or(0);
+                }
+                continue;
+            }
             settings.insert(key, value);
         }
         Ok(json!({
             "settings": Value::Object(settings.clone()),
             "appState": Value::Object(settings),
+            "version": version,
+            "settingsVersion": version,
             "schemaVersion": poracode_hostdb_writer::migrations::read_stored_schema_version(&conn),
         }))
+    }
+
+    /// Current shared-settings CAS version (0 when never written via PUT).
+    pub fn settings_version(&self) -> i64 {
+        let conn = self.lock();
+        settings_version_locked(&conn)
+    }
+
+    /// Merge a settings patch into `shared-settings` under an optional
+    /// expected-version CAS check, persisting through the writer's
+    /// `set_state` op on the locked connection. The `settings-updated`
+    /// event is published to `events` while the connection lock is still
+    /// held, so concurrent writers can never publish out of commit order.
+    /// Returns the merged settings object and the new version on success.
+    pub fn update_shared_settings(
+        &self,
+        patch: &Value,
+        expected_version: Option<i64>,
+        events: &EventBus,
+    ) -> Result<(Value, i64), SettingsUpdateError> {
+        let Some(patch_map) = patch.as_object() else {
+            return Err(SettingsUpdateError::Invalid(
+                "settings patch must be a JSON object".to_owned(),
+            ));
+        };
+        let conn = self.lock();
+        let current_version = settings_version_locked(&conn);
+        if let Some(expected) = expected_version
+            && expected != current_version
+        {
+            return Err(SettingsUpdateError::Conflict { current_version });
+        }
+        let mut merged = settings_object_locked(&conn);
+        for (key, value) in patch_map {
+            merged.insert(key.clone(), value.clone());
+        }
+        let merged_value = Value::Object(merged);
+        let new_version = current_version + 1;
+        execute_op(
+            &conn,
+            "set_state",
+            &json!({
+                "key": SETTINGS_KEY,
+                "value": merged_value.to_string(),
+            }),
+        )
+        .map_err(|error| SettingsUpdateError::Invalid(error.message))?;
+        execute_op(
+            &conn,
+            "set_state",
+            &json!({
+                "key": SETTINGS_VERSION_KEY,
+                "value": new_version.to_string(),
+            }),
+        )
+        .map_err(|error| SettingsUpdateError::Invalid(error.message))?;
+        // Publish under the connection lock: the event seq order is the
+        // commit order even when two PUTs race.
+        events.publish(json!({
+            "type": "settings-updated",
+            "kind": "settings-updated",
+            "version": new_version,
+            "settings": merged_value.clone(),
+        }));
+        Ok((merged_value, new_version))
+    }
+
+    /// Compare-and-set project notes under one lock acquisition: read the
+    /// current revision, check the caller's base revision (when supplied),
+    /// dispatch the writer's `compare_and_set_project_notes` op, and publish
+    /// `project-notes-updated` — all before releasing the lock, so the
+    /// published event order is the commit order. `caller_base: None` is
+    /// last-writer-wins against the just-read revision.
+    pub fn compare_and_set_project_notes(
+        &self,
+        project_id: &str,
+        caller_base: Option<Value>,
+        replacement: &Value,
+        updated_at: &str,
+        events: &EventBus,
+    ) -> Result<ProjectNotesSave, String> {
+        let conn = self.lock();
+        if !project_row_exists_locked(&conn, project_id)? {
+            return Ok(ProjectNotesSave::ProjectMissing);
+        }
+        let current = project_notes_locked(&conn, project_id);
+        let current_revision = current.get("revision").cloned().unwrap_or(Value::Null);
+        if let Some(base) = &caller_base
+            && *base != current_revision
+        {
+            return Ok(ProjectNotesSave::Conflict);
+        }
+        let effective_base = caller_base.unwrap_or_else(|| current_revision.clone());
+        let saved = execute_op(
+            &conn,
+            "compare_and_set_project_notes",
+            &json!({
+                "projectId": project_id,
+                "baseRevision": effective_base,
+                "replacement": replacement,
+                "updatedAt": updated_at,
+            }),
+        )
+        .map_err(|error| error.message)?;
+        if saved.get("status").and_then(Value::as_str) == Some("conflict") {
+            return Ok(ProjectNotesSave::Conflict);
+        }
+        let notes = saved.get("notes").cloned().unwrap_or(Value::Null);
+        events.publish(json!({
+            "type": "project-notes-updated",
+            "kind": "project-notes-updated",
+            "projectId": project_id,
+            "notes": notes.clone(),
+        }));
+        Ok(ProjectNotesSave::Saved(notes))
+    }
+
+    /// Whether a project row exists.
+    pub fn project_exists(&self, project_id: &str) -> bool {
+        let conn = self.lock();
+        conn.query_row("SELECT 1 FROM projects WHERE id = ?", [project_id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .is_ok()
+    }
+
+    /// Project notes for one project: the stored row rendered like the
+    /// writer's notes value, or an empty document when none was saved yet.
+    /// `None` when the project row is absent.
+    pub fn project_notes(&self, project_id: &str) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        if !project_row_exists_locked(&conn, project_id)? {
+            return Ok(None);
+        }
+        Ok(Some(project_notes_locked(&conn, project_id)))
+    }
+
+    /// Scheduled tasks (`scheduled_tasks`, id order).
+    pub fn schedules(&self) -> Result<Value, String> {
+        let conn = self.lock();
+        let rows = query_rows_opt(&conn, "SELECT * FROM scheduled_tasks ORDER BY id ASC", &[]);
+        Ok(json!({
+            "schedules": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// PR watches (`pr_watches`, project/pr order).
+    pub fn pr_watches(&self) -> Result<Value, String> {
+        let conn = self.lock();
+        let rows = query_rows_opt(
+            &conn,
+            "SELECT * FROM pr_watches ORDER BY project_id ASC, pr_number ASC",
+            &[],
+        );
+        Ok(json!({
+            "prWatches": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// One page of runtime items ending before `before_position` (newest
+    /// page when `None`), in ascending position order. `nextCursor` is the
+    /// first item's position when older items remain, else `null`. Each
+    /// item carries a `seq` alias of its canonical `position`.
+    pub fn thread_history_items_page(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        before_position: Option<i64>,
+    ) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        let limit = limit.clamp(1, 500);
+        let fetch_limit = (limit as i64 + 1).to_string();
+        let mut rows = match before_position {
+            Some(before) => {
+                let before_text = before.to_string();
+                query_rows(
+                    &conn,
+                    "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND position < ? \
+                     ORDER BY position DESC LIMIT ?",
+                    &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                )?
+            }
+            None => query_rows(
+                &conn,
+                "SELECT * FROM thread_runtime_items WHERE thread_id = ? \
+                 ORDER BY position DESC LIMIT ?",
+                &[thread_id, fetch_limit.as_str()],
+            )?,
+        };
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        rows.reverse();
+        let items: Vec<Value> = rows.into_iter().map(item_row_view).collect();
+        let next_cursor = if has_more {
+            items.first().and_then(|item| item.get("position").cloned())
+        } else {
+            None
+        };
+        Ok(Some(json!({
+            "threadId": thread_id,
+            "items": items,
+            "hasMore": has_more,
+            "nextCursor": next_cursor.unwrap_or(Value::Null),
+        })))
+    }
+
+    /// One runtime item by id. Distinguishes a missing thread from a missing
+    /// item so the HTTP layer can pick the right 404 code.
+    pub fn thread_history_item(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+    ) -> Result<SingleHistoryItem, String> {
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(SingleHistoryItem::ThreadMissing);
+        }
+        let rows = query_rows(
+            &conn,
+            "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
+            &[thread_id, item_id],
+        )?;
+        Ok(match rows.into_iter().next() {
+            Some(row) => SingleHistoryItem::Found(item_row_view(row)),
+            None => SingleHistoryItem::ItemMissing,
+        })
+    }
+
+    /// The thread's user-prompt index (newest prompts, transcript order),
+    /// bounded like the canonical `dbGetThreadPromptIndex` read.
+    pub fn thread_prompt_index(&self, thread_id: &str) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        // One extra row detects truncation; SQL caps the block scan loosely
+        // and Rust keeps the newest window and per-prompt cap.
+        let fetch_limit = (PROMPT_INDEX_MAX_PROMPTS + 1).to_string();
+        let rows = query_rows(
+            &conn,
+            "SELECT item_id, position, type, payload FROM thread_runtime_items \
+             WHERE thread_id = ? AND type = 'user_message' ORDER BY position DESC LIMIT ?",
+            &[thread_id, fetch_limit.as_str()],
+        )?;
+        let truncated = rows.len() > PROMPT_INDEX_MAX_PROMPTS;
+        let mut prompts: Vec<Value> = Vec::new();
+        for row in rows.iter().take(PROMPT_INDEX_MAX_PROMPTS) {
+            let item_id = row
+                .get("item_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if item_id.is_empty() {
+                continue;
+            }
+            let position = row.get("position").and_then(Value::as_i64).unwrap_or(0);
+            let text = prompt_text_from_payload(row.get("payload"));
+            prompts.push(json!({
+                "itemId": item_id,
+                "position": position,
+                "text": cap_prompt_text(&text),
+            }));
+        }
+        prompts.reverse();
+        Ok(Some(json!({
+            "threadId": thread_id,
+            "prompts": prompts,
+            "truncated": truncated,
+        })))
+    }
+
+    /// One page of completed turns ending before `before_turn_id` (the
+    /// newest page when `None`), ascending. The cursor is a turn `idx`
+    /// (numeric) or an `anchor_item_id`; `nextCursor` is the first turn's
+    /// `idx` when older turns remain.
+    pub fn thread_history_turns_page(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        before_turn_id: Option<&str>,
+    ) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        let limit = limit.clamp(1, 500);
+        let before_idx: Option<i64> = match before_turn_id {
+            None => None,
+            Some(raw) => match raw.trim().parse::<i64>() {
+                Ok(idx) => Some(idx),
+                Err(_) => {
+                    let rows = query_rows(
+                        &conn,
+                        "SELECT idx FROM thread_completed_turns \
+                         WHERE thread_id = ? AND anchor_item_id = ? ORDER BY idx ASC LIMIT 1",
+                        &[thread_id, raw],
+                    )?;
+                    Some(
+                        rows.first()
+                            .and_then(|row| row.get("idx"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                    )
+                }
+            },
+        };
+        let fetch_limit = (limit as i64 + 1).to_string();
+        let mut rows = match before_idx {
+            Some(before) => {
+                let before_text = before.to_string();
+                query_rows(
+                    &conn,
+                    "SELECT * FROM thread_completed_turns WHERE thread_id = ? AND idx < ? \
+                     ORDER BY idx DESC LIMIT ?",
+                    &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                )?
+            }
+            None => query_rows(
+                &conn,
+                "SELECT * FROM thread_completed_turns WHERE thread_id = ? \
+                 ORDER BY idx DESC LIMIT ?",
+                &[thread_id, fetch_limit.as_str()],
+            )?,
+        };
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        rows.reverse();
+        let turns: Vec<Value> = rows.into_iter().map(turn_row_view).collect();
+        let next_cursor = if has_more {
+            turns.first().and_then(|turn| turn.get("idx").cloned())
+        } else {
+            None
+        };
+        Ok(Some(json!({
+            "threadId": thread_id,
+            "turns": turns.clone(),
+            "completedTurns": turns,
+            "hasMore": has_more,
+            "nextCursor": next_cursor.unwrap_or(Value::Null),
+        })))
     }
 
     /// Conversation search: thread titles, runtime item payloads, and the
@@ -407,6 +797,253 @@ fn query_rows_opt(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Value> {
     query_rows(conn, sql, params).unwrap_or_default()
 }
 
+/// `app_state` settings-version read on the caller's locked connection.
+fn settings_version_locked(conn: &Connection) -> i64 {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?",
+            [SETTINGS_VERSION_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    value
+        .and_then(|text| text.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+/// The parsed `shared-settings` object (empty when absent or not an object).
+fn settings_object_locked(conn: &Connection) -> Map<String, Value> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?",
+            [SETTINGS_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    value
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|parsed| parsed.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn project_row_exists_locked(conn: &Connection, project_id: &str) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE id = ?",
+            [project_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// Notes rendering on the caller's locked connection. The revision digest
+/// replicates the writer's `notes_row_revision` so a CAS `baseRevision`
+/// round-trips between GET and the compare-and-set op.
+fn project_notes_locked(conn: &Connection, project_id: &str) -> Value {
+    let has_revision = poracode_hostdb_writer::migrations::column_names(conn, "project_notes")
+        .contains("revision");
+    let sql = if has_revision {
+        "SELECT project_id, doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?"
+    } else {
+        "SELECT project_id, doc, todos, updated_at FROM project_notes WHERE project_id = ?"
+    };
+    let row = query_rows(conn, sql, &[project_id])
+        .ok()
+        .and_then(|rows| rows.into_iter().next());
+    let Some(row) = row else {
+        return json!({
+            "projectId": project_id,
+            "doc": Value::Null,
+            "todos": [],
+            "updatedAt": "",
+            "revision": Value::Null,
+        });
+    };
+    let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    let doc_raw = text("doc");
+    let todos_raw = text("todos").unwrap_or_else(|| "[]".to_owned());
+    let updated_at = text("updated_at").unwrap_or_default();
+    let stored_revision = text("revision");
+    let doc = doc_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    let todos = serde_json::from_str::<Value>(&todos_raw)
+        .ok()
+        .filter(Value::is_array)
+        .unwrap_or_else(|| Value::Array(vec![]));
+    let payload = Value::Array(vec![
+        stored_revision.clone().map_or(Value::Null, Value::String),
+        Value::String(updated_at.clone()),
+        doc_raw.clone().map_or(Value::Null, Value::String),
+        Value::String(todos_raw),
+    ]);
+    let mut hasher = Sha256::new();
+    hasher.update(payload.to_string().as_bytes());
+    let revision = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    json!({
+        "projectId": project_id,
+        "doc": doc,
+        "todos": todos,
+        "updatedAt": updated_at,
+        "revision": revision,
+    })
+}
+
+/// Runtime-item row view: camelCase aliases plus `id` (= `item_id`) and
+/// `seq` (= canonical `position`) aliases for page cursors.
+fn item_row_view(row: Value) -> Value {
+    let mut view = with_camel_aliases(row);
+    if let Some(map) = view.as_object_mut() {
+        if let Some(item_id) = map.get("item_id").cloned() {
+            map.insert("id".to_owned(), item_id);
+        }
+        if let Some(position) = map.get("position").cloned() {
+            map.insert("seq".to_owned(), position);
+        }
+    }
+    view
+}
+
+/// Completed-turn row view: camelCase aliases plus numeric `turnId`/`id`.
+fn turn_row_view(row: Value) -> Value {
+    let mut view = with_camel_aliases(row);
+    if let Some(map) = view.as_object_mut()
+        && let Some(idx) = map.get("idx").cloned()
+    {
+        map.insert("turnId".to_owned(), idx.clone());
+        map.insert("id".to_owned(), idx);
+    }
+    view
+}
+
+/// Extract a user prompt's preview text from a stored payload column (JSON
+/// text). Mirrors the canonical index: `content` blocks contribute their
+/// text (chips contribute `@name`), falling back to a plain `text` field.
+fn prompt_text_from_payload(payload: Option<&Value>) -> String {
+    let Some(Value::String(raw)) = payload else {
+        return payload
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default();
+    };
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => return raw.clone(),
+    };
+    if let Some(content) = parsed.get("content") {
+        if let Some(text) = content.as_str() {
+            return text.to_owned();
+        }
+        if let Some(blocks) = content.as_array() {
+            let mut text = String::new();
+            for block in blocks {
+                match block.get("kind").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(part) = block.get("text").and_then(Value::as_str) {
+                            text.push_str(part);
+                        }
+                    }
+                    Some("skill") => {
+                        let name = block
+                            .get("pluginName")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| block.get("invocation").and_then(Value::as_str))
+                            .unwrap_or("");
+                        text.push('@');
+                        text.push_str(name);
+                    }
+                    Some("mcp") => {
+                        text.push('@');
+                        text.push_str(block.get("name").and_then(Value::as_str).unwrap_or(""));
+                    }
+                    Some("thread") => {
+                        let name = block
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| block.get("threadId").and_then(Value::as_str))
+                            .unwrap_or("");
+                        text.push('@');
+                        text.push_str(name);
+                    }
+                    _ => {
+                        if let Some(part) = block.get("text").and_then(Value::as_str) {
+                            text.push_str(part);
+                        }
+                    }
+                }
+            }
+            if !text.trim().is_empty() {
+                return text;
+            }
+        }
+    }
+    parsed
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn cap_prompt_text(text: &str) -> String {
+    text.chars().take(PROMPT_INDEX_TEXT_LENGTH * 2).collect()
+}
+
+/// Recursively find the first forbidden secret-bearing settings key, if any.
+/// Keys are compared normalized (lowercase, `-`/`_` removed) so spellings
+/// like `api-key` and `apiKey` are both caught; `providerConfigs` (raw
+/// provider secrets, never part of remote settings) is always forbidden.
+pub fn find_forbidden_setting_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (key, nested) in map {
+                if is_forbidden_setting_key(key) {
+                    return Some(key.clone());
+                }
+                if let Some(found) = find_forbidden_setting_key(nested) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_forbidden_setting_key),
+        _ => None,
+    }
+}
+
+fn is_forbidden_setting_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|ch| *ch != '-' && *ch != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    normalized == "providerconfigs"
+        || normalized == "privacy"
+        || normalized == "sdkapikey"
+        || normalized == "secret"
+        || normalized == "secrets"
+        || normalized == "password"
+        || normalized == "passwd"
+        || normalized == "credential"
+        || normalized == "credentials"
+        || normalized == "privatekey"
+        || normalized == "accesstoken"
+        || normalized == "refreshtoken"
+        || normalized == "authtoken"
+        || normalized.ends_with("apikey")
+        || normalized.contains("secret")
+        || normalized.contains("password")
+        || normalized.contains("credential")
+        || normalized.contains("privatekey")
+}
+
 /// Add camelCase aliases for snake_case keys (`project_id` -> `projectId`)
 /// and, for project rows, a structured `location` object. Raw columns are
 /// kept verbatim so no stored field is hidden.
@@ -455,7 +1092,7 @@ fn snake_to_camel(key: &str) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -539,5 +1176,57 @@ mod tests {
         assert_eq!(ids.last().copied(), Some("t049"));
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn settings_update_merges_under_version_cas_and_rejects_stale_version() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        let (merged, version) = db
+            .update_shared_settings(&json!({ "theme": "light" }), Some(0), &bus)
+            .expect("first settings update");
+        assert_eq!(version, 1);
+        assert_eq!(merged["theme"], "light");
+        let (merged, version) = db
+            .update_shared_settings(&json!({ "fontSize": 14 }), Some(1), &bus)
+            .expect("cas settings update");
+        assert_eq!(version, 2);
+        assert_eq!(merged["theme"], "light");
+        assert_eq!(merged["fontSize"], 14);
+        match db.update_shared_settings(&json!({ "theme": "dark" }), Some(1), &bus) {
+            Err(SettingsUpdateError::Conflict { current_version }) => {
+                assert_eq!(current_version, 2);
+            }
+            other => panic!("stale version must conflict, got {other:?}"),
+        }
+        // The version key never leaks into the settings map.
+        let settings = db.settings().expect("settings read");
+        assert_eq!(settings["version"], 2);
+        assert!(
+            settings["settings"]
+                .get("shared-settings-version")
+                .is_none()
+        );
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn forbidden_setting_keys_are_found_recursively() {
+        assert_eq!(
+            find_forbidden_setting_key(&json!({ "providerConfigs": {} })).as_deref(),
+            Some("providerConfigs")
+        );
+        assert_eq!(
+            find_forbidden_setting_key(
+                &json!({ "agentSettings": { "grok": { "sdkApiKey": "x" } } })
+            )
+            .as_deref(),
+            Some("sdkApiKey")
+        );
+        assert!(
+            find_forbidden_setting_key(&json!({ "theme": "dark", " nested": [{ "fontSize": 1 }] }))
+                .is_none()
+        );
     }
 }

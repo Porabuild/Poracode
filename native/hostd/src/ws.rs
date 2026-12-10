@@ -3,9 +3,13 @@
 //! The upgrade is validated and the single-use ticket consumed by the HTTP
 //! layer before this module runs; here we answer `101 Switching Protocols`
 //! with `Sec-WebSocket-Accept` computed by a small pure-Rust SHA-1 (no new
-//! crates), immediately send `{"type":"ready","seq":0}`, then serve masked
-//! client frames on the connection's thread: text `{"type":"ping"}` gets
-//! `{"type":"pong","receivedAt":<ms>}` (echoing `id`/`sentAt` when present),
+//! crates), subscribe to the [`EventBus`](crate::events::EventBus), and send
+//! `{"type":"ready","seq":N,"epoch":E}`. A reconnect declaring
+//! `afterSeq`/`epoch` then receives replayed `{"type":"event",...}` frames
+//! or one `resync-required`; live bus events are flushed between client
+//! frames. Text `{"type":"ping"}` gets `{"type":"pong","receivedAt":<ms>}`
+//! (echoing `id`/`sentAt` when present), interest frames
+//! (`thread-item-interests` / `git-state-interests`) are recorded on the bus,
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
@@ -15,7 +19,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::json;
+use serde_json::{Value, json};
+
+use crate::events::{EventBus, ReplayPlan};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -94,12 +100,23 @@ pub fn compute_accept(key: &str) -> String {
 /// active-connection slot (acquired by the HTTP dispatcher); it is released on
 /// every exit path, including a failed handshake write, Close, EOF, error, or
 /// `shutdown` (answered with a 1001 Close so the handler thread exits).
+/// Replay cursor declared by a reconnecting client (`afterSeq` + `epoch`
+/// query parameters; both-wire-optional for legacy clients).
+#[derive(Debug, Default)]
+pub(crate) struct ReplayCursor {
+    pub after_seq: Option<u64>,
+    pub declared_epoch: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection(
     mut stream: TcpStream,
     leftover: Vec<u8>,
     key: &str,
     _reservation: WsReservation,
     shutdown: &AtomicBool,
+    bus: &Arc<EventBus>,
+    cursor: ReplayCursor,
 ) {
     let accept = compute_accept(key);
     let handshake = format!(
@@ -120,11 +137,43 @@ pub(crate) fn serve_connection(
         stream,
         buffer: leftover,
         pos: 0,
+        events_rx: None,
+        events_sent_seq: 0,
     };
+    // Subscribe before taking the replay snapshot so a live publish racing
+    // the replay is either in the snapshot or queued on the channel (the
+    // handler dedups by seq), never lost between the two.
+    let (connection_id, events_rx) = bus.subscribe();
+    reader.events_rx = Some(events_rx);
+    let current_seq = bus.current_seq();
+    let epoch = bus.epoch();
     let _ = write_text_frame(
         &mut reader.stream,
-        &json!({"type": "ready", "seq": 0}).to_string(),
+        &json!({"type": "ready", "seq": current_seq, "epoch": epoch}).to_string(),
     );
+    match bus.replay_plan(cursor.after_seq, cursor.declared_epoch.as_deref()) {
+        ReplayPlan::Replay(missed) => {
+            for (seq, event) in &missed {
+                let frame = json!({ "type": "event", "seq": seq, "event": event });
+                if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
+                    // Reader is gone; fall through to the loop, which will
+                    // observe the closed socket and exit (unsubscribing).
+                    break;
+                }
+                reader.events_sent_seq = *seq;
+            }
+        }
+        ReplayPlan::ResyncRequired { reason } => {
+            let frame = json!({
+                "type": "resync-required",
+                "seq": current_seq,
+                "epoch": epoch,
+                "reason": reason,
+            });
+            let _ = write_text_frame(&mut reader.stream, &frame.to_string());
+            reader.events_sent_seq = current_seq;
+        }
+    }
     let mut fragment_opcode: Option<u8> = None;
     let mut fragment_data: Vec<u8> = Vec::new();
     'outer: loop {
@@ -166,7 +215,8 @@ pub(crate) fn serve_connection(
                         break 'outer;
                     }
                     if frame.opcode == OP_TEXT
-                        && handle_text(&mut reader.stream, &frame.payload).is_err()
+                        && handle_text(&mut reader.stream, &frame.payload, bus, &connection_id)
+                            .is_err()
                     {
                         break 'outer;
                     }
@@ -194,7 +244,9 @@ pub(crate) fn serve_connection(
                         let _ = write_close(&mut reader.stream, CLOSE_INVALID_PAYLOAD);
                         break 'outer;
                     }
-                    if opcode == OP_TEXT && handle_text(&mut reader.stream, &fragment_data).is_err()
+                    if opcode == OP_TEXT
+                        && handle_text(&mut reader.stream, &fragment_data, bus, &connection_id)
+                            .is_err()
                     {
                         break 'outer;
                     }
@@ -205,6 +257,7 @@ pub(crate) fn serve_connection(
             _ => break 'outer,
         }
     }
+    bus.unsubscribe(&connection_id);
 }
 
 fn is_valid_utf8(payload: &[u8]) -> bool {
@@ -216,12 +269,44 @@ fn write_close(stream: &mut TcpStream, code: u16) -> std::io::Result<()> {
     write_frame(stream, OP_CLOSE, &code.to_be_bytes())
 }
 
-fn handle_text(stream: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+fn handle_text(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    bus: &EventBus,
+    connection_id: &str,
+) -> std::io::Result<()> {
     let text = String::from_utf8_lossy(payload);
     let parsed: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(_) => return Ok(()),
     };
+    match parsed.get("type").and_then(serde_json::Value::as_str) {
+        Some("thread-item-interests") => {
+            let thread_ids: Vec<String> = parsed
+                .get("threadIds")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            bus.record_thread_interests(connection_id, thread_ids);
+            return Ok(());
+        }
+        Some("git-state-interests") => {
+            let interests: Vec<Value> = parsed
+                .get("interests")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            bus.record_git_interests(connection_id, interests);
+            return Ok(());
+        }
+        _ => {}
+    }
     if parsed.get("type").and_then(serde_json::Value::as_str) == Some("ping") {
         let mut pong = serde_json::Map::new();
         pong.insert("type".to_owned(), json!("pong"));
@@ -248,6 +333,11 @@ struct FrameReader {
     stream: TcpStream,
     buffer: Vec<u8>,
     pos: usize,
+    /// Live event-bus subscription: `(seq, frame JSON)` pairs published
+    /// while this connection is open, flushed between client frames.
+    events_rx: Option<std::sync::mpsc::Receiver<(u64, String)>>,
+    /// Highest event seq already written to this socket (replay + live).
+    events_sent_seq: u64,
 }
 
 enum ReadOutcome {
@@ -257,6 +347,27 @@ enum ReadOutcome {
 }
 
 impl FrameReader {
+    /// Write any queued live event frames (seq above `events_sent_seq`).
+    /// Returns `false` when the socket write fails (connection is done).
+    fn flush_pending_events(&mut self) -> bool {
+        let mut pending: Vec<(u64, String)> = Vec::new();
+        if let Some(receiver) = &self.events_rx {
+            while let Ok(item) = receiver.try_recv() {
+                pending.push(item);
+            }
+        }
+        for (seq, frame) in pending {
+            if seq <= self.events_sent_seq {
+                continue;
+            }
+            if write_text_frame(&mut self.stream, &frame).is_err() {
+                return false;
+            }
+            self.events_sent_seq = seq;
+        }
+        true
+    }
+
     /// Fill `out` fully, retrying read timeouts so the shutdown flag stays
     /// observable; returns `Closed` on EOF/error.
     fn read_exact(&mut self, out: &mut [u8], shutdown: &AtomicBool) -> ReadOutcome {
@@ -282,6 +393,11 @@ impl FrameReader {
                         if error.kind() == std::io::ErrorKind::WouldBlock
                             || error.kind() == std::io::ErrorKind::TimedOut =>
                     {
+                        // Idle tick: deliver live event-bus frames before
+                        // blocking again on the client socket.
+                        if !self.flush_pending_events() {
+                            return ReadOutcome::Closed;
+                        }
                         continue;
                     }
                     Err(_) => return ReadOutcome::Closed,
@@ -505,6 +621,7 @@ mod tests {
         handle: Option<std::thread::JoinHandle<()>>,
         active: Arc<AtomicU64>,
         shutdown: Arc<AtomicBool>,
+        bus: Arc<EventBus>,
         read_buf: Vec<u8>,
         read_pos: usize,
     }
@@ -545,6 +662,14 @@ mod tests {
     }
 
     fn spawn_pair() -> TestPair {
+        spawn_pair_with(Arc::new(EventBus::new()), None, None)
+    }
+
+    fn spawn_pair_with(
+        bus: Arc<EventBus>,
+        after_seq: Option<u64>,
+        declared_epoch: Option<String>,
+    ) -> TestPair {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
         let client = TcpStream::connect(addr).expect("connect pair");
@@ -556,6 +681,7 @@ mod tests {
         let active = Arc::new(AtomicU64::new(0));
         let active_thread = Arc::clone(&active);
         let _ = server.set_nodelay(true);
+        let bus_thread = Arc::clone(&bus);
         let handle = std::thread::spawn(move || {
             let reservation =
                 WsReservation::try_acquire(&active_thread, crate::http::MAX_WS_HANDLERS)
@@ -566,6 +692,11 @@ mod tests {
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 reservation,
                 &shutdown_thread,
+                &bus_thread,
+                ReplayCursor {
+                    after_seq,
+                    declared_epoch,
+                },
             );
         });
         let mut pair = TestPair {
@@ -573,6 +704,7 @@ mod tests {
             handle: Some(handle),
             active,
             shutdown,
+            bus,
             read_buf: Vec::new(),
             read_pos: 0,
         };
@@ -848,6 +980,8 @@ mod tests {
             "dGhlIHNhbXBsZSBub25jZQ==",
             reservation,
             &shutdown,
+            &Arc::new(EventBus::new()),
+            ReplayCursor::default(),
         );
         assert_eq!(active.load(Ordering::SeqCst), 0);
         drop(client);
@@ -858,6 +992,92 @@ mod tests {
         let mut pair = spawn_pair();
         pair.shutdown.store(true, Ordering::SeqCst);
         pair.expect_close(CLOSE_GOING_AWAY);
+        pair.join();
+    }
+
+    #[test]
+    fn live_bus_events_are_broadcast_to_connected_clients() {
+        let mut pair = spawn_pair();
+        pair.bus
+            .publish(json!({ "type": "settings-updated", "version": 3 }));
+        let (opcode, payload) = pair.read_server_frame();
+        assert_eq!(opcode, OP_TEXT);
+        let frame: serde_json::Value = serde_json::from_slice(&payload).expect("event frame");
+        assert_eq!(frame["type"], json!("event"));
+        assert_eq!(frame["seq"], json!(1));
+        assert_eq!(frame["event"]["type"], json!("settings-updated"));
+        assert_eq!(frame["event"]["version"], json!(3));
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
+        pair.join();
+    }
+
+    #[test]
+    fn reconnect_replays_missed_events_after_ready() {
+        let bus = Arc::new(EventBus::new());
+        bus.publish(json!({ "n": 1 }));
+        bus.publish(json!({ "n": 2 }));
+        bus.publish(json!({ "n": 3 }));
+        let epoch = bus.epoch();
+        let mut pair = spawn_pair_with(bus, Some(1), Some(epoch.clone()));
+        // spawn_pair drained the ready frame; replay frames follow in order.
+        for expected_seq in [2u64, 3] {
+            let (opcode, payload) = pair.read_server_frame();
+            assert_eq!(opcode, OP_TEXT);
+            let frame: serde_json::Value = serde_json::from_slice(&payload).expect("replay frame");
+            assert_eq!(frame["type"], json!("event"));
+            assert_eq!(frame["seq"].as_u64(), Some(expected_seq));
+            assert_eq!(frame["event"]["n"].as_u64(), Some(expected_seq));
+        }
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
+        pair.join();
+    }
+
+    #[test]
+    fn reconnect_with_stale_epoch_gets_resync_required() {
+        let bus = Arc::new(EventBus::new());
+        bus.publish(json!({ "n": 1 }));
+        let mut pair = spawn_pair_with(bus, Some(0), Some("stale-epoch".to_owned()));
+        let (opcode, payload) = pair.read_server_frame();
+        assert_eq!(opcode, OP_TEXT);
+        let frame: serde_json::Value = serde_json::from_slice(&payload).expect("resync frame");
+        assert_eq!(frame["type"], json!("resync-required"));
+        assert_eq!(frame["reason"], json!("epoch_mismatch"));
+        assert_eq!(frame["seq"], json!(1));
+        assert!(
+            frame["epoch"]
+                .as_str()
+                .is_some_and(|epoch| !epoch.is_empty())
+        );
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
+        pair.join();
+    }
+
+    #[test]
+    fn interest_frames_are_recorded_without_closing_the_socket() {
+        let mut pair = spawn_pair();
+        pair.send(&masked_frame(
+            true,
+            OP_TEXT,
+            br#"{"type":"thread-item-interests","threadIds":["t1","t2"]}"#,
+            true,
+        ));
+        pair.send(&masked_frame(
+            true,
+            OP_TEXT,
+            br#"{"type":"git-state-interests","interests":[{"threadId":"t1"}]}"#,
+            true,
+        ));
+        // The socket stays live: a ping still earns its pong.
+        pair.send(&masked_frame(true, OP_TEXT, br#"{"type":"ping"}"#, true));
+        let (opcode, payload) = pair.read_server_frame();
+        assert_eq!(opcode, OP_TEXT);
+        let pong: serde_json::Value = serde_json::from_slice(&payload).expect("pong JSON");
+        assert_eq!(pong["type"], json!("pong"));
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
         pair.join();
     }
 }

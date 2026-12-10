@@ -412,6 +412,9 @@ impl ManagedChild {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
+            // Own process group (pgid == pid) so `close` can terminate the
+            // child's whole tree, grandchildren included, with kill(-pid).
+            cmd.process_group(0);
             unsafe {
                 cmd.pre_exec(|| {
                     let mut empty: libc::sigset_t = std::mem::zeroed();
@@ -529,8 +532,14 @@ fn terminate_child_tree(child: &mut Child) {
     {
         let pid = child.id() as i32;
         if pid > 0 {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
+            // The child leads its own process group (see `spawn`), so the
+            // negative pid reaches grandchildren too; fall back to the
+            // child pid when no such group exists.
+            let group_signalled = unsafe { libc::kill(-pid, libc::SIGTERM) } == 0;
+            if !group_signalled {
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
             }
             let deadline = Instant::now() + Duration::from_secs(1);
             while Instant::now() < deadline {
@@ -539,8 +548,10 @@ fn terminate_child_tree(child: &mut Child) {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
+            if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
             }
         }
     }
@@ -1244,5 +1255,50 @@ mod tests {
         assert_eq!(certs.len(), 1);
         assert!(extra_root_certificates_from_pem(b"no pem here").is_empty());
         assert!(extra_root_certificates_from_pem(b"").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_terminates_grandchildren_in_child_process_group() {
+        // The managed child backgrounds a grandchild and records its pid;
+        // `close` must reap the whole process group, not just the child.
+        let pid_file = std::env::temp_dir().join(format!(
+            "poracode-managed-child-group-test-{}.pid",
+            std::process::id()
+        ));
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let (child, _stdout) =
+            ManagedChild::spawn("/bin/sh", &["-c".to_string(), script], None, &[]).unwrap();
+        let grandchild_pid: i32 = {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                {
+                    break pid;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "grandchild pid file never appeared"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        child.close();
+        let _ = std::fs::remove_file(&pid_file);
+        // The grandchild may need a moment to be reaped after the group
+        // signal lands.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let alive = unsafe { libc::kill(grandchild_pid, 0) } == 0;
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "grandchild {grandchild_pid} survived close()"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

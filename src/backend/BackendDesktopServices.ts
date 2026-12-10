@@ -74,6 +74,7 @@ import {
 import { appLocalPortsResultSchema } from "@/shared/contracts/appLocalPorts";
 import { appProviderLoginResultSchema } from "@/shared/contracts/appProviderAuth";
 import { runDesktopAppExperiment } from "./desktopAppExperiment";
+import { tryResolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
 
 export interface BackendDesktopServicesOptions {
   initialize: BackendHostInitializePayload;
@@ -610,8 +611,10 @@ export class BackendDesktopServices {
               await callDatabaseRpc({ name: "dbGetThreadsPage", payload }),
             ),
         },
+        // Legacy `path` field now carries the hostdb-writer binary spawned
+        // with `--export-session`; empty defers to lazy resolution at start.
         sessionExportWorker: {
-          path: join(dirname(initialize.supervisor.supervisorPath), "sessionExportWorker.cjs"),
+          path: tryResolveHostDbWriterBinary() ?? "",
           dbPath: initialize.dbPath,
         },
         resolveMcpLaunchSnapshot: (projectId) =>

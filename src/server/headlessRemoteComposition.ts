@@ -14,6 +14,7 @@ import {
 } from "@/host/db";
 import { resolveWorktreePlacement } from "@/shared/worktree";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
+import { tryResolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
 import { persistedThreadPageSchema } from "@/shared/ipc/schemas";
 import {
   BackendHostCore,
@@ -804,9 +805,14 @@ export async function composeHeadlessRemoteHost(
         backendHost.executionRetirementStatus(threadId, operationId),
       resolveMcpLaunchSnapshot: (projectId) =>
         resolveMcpLaunchSnapshot(getSharedSettings(), dbGetProject(projectId)),
-      ...(options.sessionExportWorkerPath
-        ? { sessionExportWorker: { path: options.sessionExportWorkerPath, dbPath: paths.dbPath } }
-        : {}),
+      // Session export spawns `poracode-hostdb-writer --export-session`;
+      // `options.sessionExportWorkerPath` is deprecated and ignored. The
+      // legacy `path` field carries the writer binary (empty defers to lazy
+      // resolution at export start).
+      sessionExportWorker: {
+        path: tryResolveHostDbWriterBinary() ?? "",
+        dbPath: paths.dbPath,
+      },
       sessions: {
         readThread: dbGetThread,
         readPage: async (payload) =>
