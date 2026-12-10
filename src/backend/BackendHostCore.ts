@@ -1,5 +1,5 @@
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   pendingInterruptedTurn,
@@ -163,8 +163,6 @@ export interface BackendHostCoreOptions {
   assertOwnerActive?(): void;
   /** Packaged read-only worker; direct/offline database harnesses omit it. */
   databaseReadWorkerPath?: string;
-  /** Packaged SQLite runtime-write worker; defaults beside `databaseReadWorkerPath`. */
-  databaseWriteWorkerPath?: string;
   databaseReadImagePreviews?: boolean;
   databaseSchemaMode?: "migrate" | "validate";
   markLiveThreadsInactiveOnOpen?: boolean;
@@ -290,13 +288,12 @@ export class BackendHostCore {
         warmAsyncDatabaseReads();
       }
       if (options.databaseSchemaMode !== "validate") {
-        const writeWorkerPath =
-          options.databaseWriteWorkerPath ??
-          (options.databaseReadWorkerPath
-            ? join(dirname(options.databaseReadWorkerPath), "databaseWriteWorker.cjs")
-            : undefined);
-        if (writeWorkerPath) {
-          enableAsyncDatabaseWrites(options.dbPath, writeWorkerPath);
+        // The Rust hostdb writer serves runtime-event batches when its binary
+        // resolves; without one the controller falls back to the sync writer.
+        // Unit tests construct hosts over fake paths with a mocked database
+        // layer and must not spawn the real writer process.
+        if (!process.env.VITEST) {
+          enableAsyncDatabaseWrites(options.dbPath);
         }
       }
       this.preparedDatabaseWriteAdmission = capturePreparedDatabaseWriteAdmission(

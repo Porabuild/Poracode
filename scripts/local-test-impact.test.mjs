@@ -659,13 +659,8 @@ await test("worker dependency closures propagate to the consumers that bundle th
   assert.equal(connection.mode, "related");
   assert.ok(connection.paths.includes("src/host/db/asyncReads.test.ts"));
 
-  const writeWorker = planReal("src/host/db/databaseWriteWorker.ts");
-  assert.ok(writeWorker.paths.includes("src/host/db/asyncWrites.test.ts"));
-  assert.ok(writeWorker.paths.includes("src/host/db/asyncWrites.lifecycle.test.ts"));
-
   const shared = planReal("src/shared/processTree.ts");
   assert.equal(shared.mode, "related");
-  assert.ok(shared.paths.includes("src/supervisor/git/gitExecWorker.test.ts"));
 });
 
 await test("ordinary source raw-read from another subdirectory is found relative to the test", (t) => {

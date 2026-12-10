@@ -1,45 +1,96 @@
-import type { EventEmitter } from "node:events";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DatabaseWriteWorkerRequest } from "./databaseWriteProtocol";
 import { AsyncDatabaseWrites } from "./asyncWrites";
 import { RuntimeWriteQueue, type RuntimeWriteFlush } from "./runtimeWriteQueue";
 
-interface WorkerFixture extends EventEmitter {
-  requests: DatabaseWriteWorkerRequest[];
-  postMessage: ReturnType<typeof vi.fn<(request: DatabaseWriteWorkerRequest) => void>>;
-  terminate: ReturnType<typeof vi.fn<() => Promise<number>>>;
+interface FakeWriterRequest {
+  readonly id: number;
+  readonly op: string;
+  readonly params: Record<string, unknown>;
 }
 
-const state = vi.hoisted(() => ({ workers: [] as WorkerFixture[] }));
+const state = vi.hoisted(() => ({
+  children: [] as Array<{
+    requests: FakeWriterRequest[];
+    respond: (id: number, result: unknown) => void;
+    stdinWrite: ReturnType<
+      typeof vi.fn<(chunk: string, callback?: (error?: Error) => void) => boolean>
+    >;
+    kill: ReturnType<typeof vi.fn>;
+    emit: (event: string, ...args: unknown[]) => boolean;
+    isReady: () => boolean;
+    stderr: { emit: (event: string, payload: unknown) => boolean };
+  }>,
+}));
+
 vi.mock("./connection", () => ({ bumpProfileDataGeneration: vi.fn<() => void>() }));
-vi.mock("node:worker_threads", async () => {
+const resolverState = vi.hoisted(() => ({
+  binary: "/fixture/poracode-hostdb-writer" as string | undefined,
+}));
+vi.mock("./shadow/rustWriter", () => ({
+  tryResolveHostDbWriterBinary: () => resolverState.binary,
+}));
+vi.mock("node:child_process", async () => {
   const { EventEmitter } = await import("node:events");
-  return {
-    Worker: class extends EventEmitter {
-      requests: DatabaseWriteWorkerRequest[] = [];
-      ref = vi.fn<() => void>();
-      unref = vi.fn<() => void>();
-      terminate = vi.fn<() => Promise<number>>(async () => 0);
-      postMessage = vi.fn<(request: DatabaseWriteWorkerRequest) => void>((request) => {
+  class FakeChild extends EventEmitter {
+    requests: FakeWriterRequest[] = [];
+    ref = vi.fn<() => void>();
+    unref = vi.fn<() => void>();
+    kill = vi.fn<(signal?: string) => boolean>((_signal?: string) => {
+      this.emit("exit", 0, null);
+      return true;
+    });
+    stdinWrite = vi.fn<(chunk: string, callback?: (error?: Error) => void) => boolean>(
+      (chunk, callback) => {
+        const request = JSON.parse(chunk) as FakeWriterRequest;
         this.requests.push(request);
-        if (request.kind === "close") {
-          queueMicrotask(() => this.emit("message", { v: 1, id: request.id, kind: "closed" }));
+        callback?.();
+        if (request.op === "ping") {
+          queueMicrotask(() => this.respond(request.id, { pong: true }));
+        } else if (request.op === "shutdown") {
+          queueMicrotask(() => {
+            this.respond(request.id, null);
+            this.emit("exit", 0, null);
+          });
         }
-      });
-      constructor() {
-        super();
-        state.workers.push(this);
-      }
-    },
+        return true;
+      },
+    );
+    stdin = Object.assign(new EventEmitter(), {
+      write: (chunk: string, callback?: (error?: Error) => void) =>
+        this.stdinWrite(chunk, callback),
+    });
+    stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
+    stderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
+    respond(id: number, result: unknown): void {
+      this.stdout.emit("data", `${JSON.stringify({ id, ok: true, result })}\n`);
+    }
+    respondRaw(line: string): void {
+      this.stdout.emit("data", `${line}\n`);
+    }
+  }
+  return {
+    spawn: vi.fn<() => unknown>(() => {
+      const child = new FakeChild();
+      state.children.push(child as never);
+      return child;
+    }),
+    spawnSync: vi.fn<() => unknown>(),
   };
 });
 
-const workerPath = fileURLToPath(new URL("./databaseWriteWorker.ts", import.meta.url));
-function startWrite(batch = false) {
-  const writer = new AsyncDatabaseWrites("fixture.sqlite", workerPath);
-  const worker = state.workers.at(-1)!;
-  worker.emit("message", { v: 1, kind: "ready" });
+async function createReadyWriter(): Promise<{
+  writer: AsyncDatabaseWrites;
+  child: (typeof state.children)[number];
+}> {
+  const writer = new AsyncDatabaseWrites("fixture.sqlite");
+  const child = state.children.at(-1)!;
+  await vi.waitFor(() => {
+    if (!writer.isReady) throw new Error("writer not ready");
+  });
+  return { writer, child };
+}
+
+function startWrite(writer: AsyncDatabaseWrites, batch = false) {
   const syncWrite = vi.fn<RuntimeWriteFlush>();
   const queue = new RuntimeWriteQueue(syncWrite);
   queue.enqueue("t", [
@@ -69,11 +120,15 @@ function startWrite(batch = false) {
       atomicBatchWriterAsync: (batches) => writer.writeBatches(batches),
     },
   );
-  return { writer, worker, queue, syncWrite, flushing };
+  return { queue, syncWrite, flushing };
+}
+
+function writeRequestOf(child: (typeof state.children)[number]) {
+  return child.requests.find((request) => request.op.startsWith("apply_"))!;
 }
 
 afterEach(() => {
-  state.workers.length = 0;
+  state.children.length = 0;
   vi.useRealTimers();
 });
 
@@ -81,44 +136,46 @@ describe("async database write custody", () => {
   it.each([false, true])(
     "waits beyond four seconds for the actual commit receipt before closing (batch=%s)",
     async (batch) => {
+      const { writer, child } = await createReadyWriter();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const { writer, worker, queue, syncWrite, flushing } = startWrite(batch);
+      const { queue, syncWrite, flushing } = startWrite(writer, batch);
       const settled = vi.fn<() => void>();
       const closing = writer.close();
       void closing.then(settled);
       await vi.advanceTimersByTimeAsync(4_100);
       expect(settled).not.toHaveBeenCalled();
-      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
       expect(queue.pendingEvents("t")).toBe(1);
-      const request = worker.requests[0]!;
-      worker.emit("message", {
-        v: 1,
-        id: request.id,
-        kind: batch ? "batches-result" : "single-result",
-        outcome: { kind: "committed" },
-      });
+      child.respond(writeRequestOf(child).id, { outcome: "committed" });
       await flushing;
       await closing;
       expect(queue.flushThreadThrough("t", Number.MAX_SAFE_INTEGER).kind).toBe("empty");
       expect(syncWrite).not.toHaveBeenCalled();
       expect(queue.hasPending()).toBe(false);
-      expect(worker.requests.map((sent) => sent.kind)).toEqual([
-        batch ? "write-batches" : "write-single",
-        "close",
+      expect(child.requests.map((sent) => sent.op)).toEqual([
+        "ping",
+        batch ? "apply_runtime_event_batches" : "apply_thread_runtime_events",
+        "shutdown",
       ]);
-      expect(worker.terminate).toHaveBeenCalledOnce();
     },
   );
 
   it.each(["error", "exit", "unexpected-response"])(
-    "keeps unconfirmed writes reserved after worker %s and refuses close/replay",
+    "keeps unconfirmed writes reserved after writer %s and refuses close/replay",
     async (failure) => {
-      const { writer, worker, queue, syncWrite, flushing } = startWrite();
+      const { writer, child } = await createReadyWriter();
+      const { queue, syncWrite, flushing } = startWrite(writer);
       const settled = vi.fn<() => void>();
       void flushing.then(settled);
-      if (failure === "error") worker.emit("error", new Error("worker failure"));
-      else if (failure === "exit") worker.emit("exit", 1);
-      else worker.emit("message", { v: 1, id: worker.requests[0]!.id, kind: "closed" });
+      // Let the queue post the write before failing the writer.
+      await vi.waitFor(() => {
+        if (!child.requests.some((request) => request.op.startsWith("apply_"))) {
+          throw new Error("write not posted");
+        }
+      });
+      if (failure === "error") child.emit("error", new Error("writer failure"));
+      else if (failure === "exit") child.emit("exit", 1, null);
+      else child.respond(writeRequestOf(child).id, { outcome: "bogus" });
       await expect(writer.close()).rejects.toThrow("write outcomes are unconfirmed");
       expect(() => writer.terminateSync()).toThrow("must join");
       expect(queue.hasAsyncWriteInFlight("t")).toBe(true);
@@ -135,9 +192,11 @@ describe("async database write custody", () => {
   it("retains the registered writer when synchronous release or close cannot join it", async () => {
     vi.resetModules();
     const writes = await import("./asyncWrites");
-    writes.enableAsyncDatabaseWrites("fixture.sqlite", workerPath);
-    const worker = state.workers.at(-1)!;
-    worker.emit("message", { v: 1, kind: "ready" });
+    writes.enableAsyncDatabaseWrites("fixture.sqlite");
+    const child = state.children.at(-1)!;
+    await vi.waitFor(() => {
+      if (!writes.getAsyncDatabaseWrites()) throw new Error("writer not ready");
+    });
     const writer = writes.getAsyncDatabaseWrites()!;
     void writer.writeSingle("t", [
       {
@@ -150,22 +209,44 @@ describe("async database write custody", () => {
     ]);
     expect(() => writes.releaseAsyncDatabaseWritesSync()).toThrow("must join");
     expect(writes.getAsyncDatabaseWrites()).toBe(writer);
-    worker.emit("exit", 1);
+    child.emit("exit", 1, null);
     await expect(writes.closeAsyncDatabaseWrites()).rejects.toThrow(
       "write outcomes are unconfirmed",
     );
     expect(() => writes.releaseAsyncDatabaseWritesSync()).toThrow("must join");
-    expect(() => writes.enableAsyncDatabaseWrites("successor.sqlite", workerPath)).toThrow(
-      "must join",
-    );
+    expect(() => writes.enableAsyncDatabaseWrites("successor.sqlite")).toThrow("must join");
   });
 
-  it("allows replay only when postMessage failed before transferring write custody", async () => {
-    const writer = new AsyncDatabaseWrites("fixture.sqlite", workerPath);
-    const worker = state.workers.at(-1)!;
-    worker.emit("message", { v: 1, kind: "ready" });
-    worker.postMessage.mockImplementationOnce(() => {
-      throw new Error("clone failed");
+  it("logs once when the writer binary cannot be resolved", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    resolverState.binary = undefined;
+    const writer = new AsyncDatabaseWrites("fixture.sqlite");
+    expect(writer.isReady).toBe(false);
+    expect(errorSpy.mock.calls.length).toBe(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain("not found");
+    errorSpy.mockRestore();
+    resolverState.binary = "/fixture/poracode-hostdb-writer";
+    await writer.close();
+  });
+
+  it("includes the writer stderr tail in the unconfirmed-outcomes error", async () => {
+    const { writer, child } = await createReadyWriter();
+    const { flushing } = startWrite(writer);
+    await vi.waitFor(() => {
+      if (!child.requests.some((request) => request.op.startsWith("apply_"))) {
+        throw new Error("write not posted");
+      }
+    });
+    child.stderr.emit("data", "writer exploded\n");
+    child.emit("exit", 1, null);
+    await expect(writer.close()).rejects.toThrow(/writer exploded/);
+    void flushing.catch(() => {});
+  });
+
+  it("allows replay only when the stdin write failed before transferring write custody", async () => {
+    const { writer, child } = await createReadyWriter();
+    child.stdinWrite.mockImplementationOnce(() => {
+      throw new Error("write failed");
     });
     const queue = new RuntimeWriteQueue(vi.fn<RuntimeWriteFlush>());
     queue.enqueue("t", [

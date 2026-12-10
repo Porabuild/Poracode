@@ -101,12 +101,6 @@ const IMPLICIT_ENTRY_CONSUMERS = new Map([
     ["src/host/db/asyncReads.test.ts", "src/host/db/conversationSearch.test.ts"],
   ],
   ["src/host/db/databaseReadWorker.testFixtures.ts", ["src/host/db/asyncReads.test.ts"]],
-  [
-    "src/host/db/databaseWriteWorker.ts",
-    ["src/host/db/asyncWrites.test.ts", "src/host/db/asyncWrites.lifecycle.test.ts"],
-  ],
-  ["src/supervisor/git/gitExecWorker.ts", ["src/supervisor/git/gitExecWorker.test.ts"]],
-  ["src/supervisor/projectWatcherWorker.ts", ["src/supervisor/projectWatcherWorker.test.ts"]],
   ["src/supervisor/mcp/mcpStdioWorker.ts", ["src/supervisor/mcp/mcpStdioWorker.test.ts"]],
   ["src/server/sessionExportWorker.ts", ["src/server/sessionExportWorker.test.ts"]],
   [

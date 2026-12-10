@@ -7,30 +7,13 @@ import type { ProjectWatchCommand, ProjectWatchScope } from "./projectWatcherPro
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn<(...args: unknown[]) => unknown>(),
-  workers: [] as FakeWorker[],
 }));
 
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
-vi.mock("./git/gitNativeHelperClient", () => ({ nativeGitHelperBinaryPath: () => undefined }));
-vi.mock("node:worker_threads", () => ({
-  Worker: class extends EventEmitter {
-    postMessage = vi.fn<(command: ProjectWatchCommand) => void>();
-    terminate = vi.fn<() => Promise<number>>(async () => {
-      this.emit("exit", 0);
-      return 0;
-    });
-    unref = vi.fn<() => void>();
-    constructor() {
-      super();
-      mocks.workers.push(this);
-    }
-  },
+vi.mock("./git/gitNativeHelperClient", () => ({
+  nativeGitHelperBinaryPath: () => undefined,
+  nativeGitHelperTargetId: () => undefined,
 }));
-
-interface FakeWorker extends EventEmitter {
-  postMessage: ReturnType<typeof vi.fn>;
-  terminate: ReturnType<typeof vi.fn>;
-}
 
 function childHarness() {
   const child = Object.assign(new EventEmitter(), {
@@ -57,22 +40,23 @@ function childHarness() {
   };
 }
 
+type Harness = ReturnType<typeof childHarness>;
+
+function spawnQueue(...harnesses: Harness[]): void {
+  for (const harness of harnesses) mocks.spawn.mockReturnValueOnce(harness.child);
+}
+
 const clients: ProjectWatcherClient[] = [];
 function client(native = true) {
   const instance = new ProjectWatcherClient({
     nativeBinaryPath: native ? "/helper" : false,
-    workerPath: "/worker.cjs",
   });
   clients.push(instance);
   return instance;
 }
-function workerReply(worker: FakeWorker, message: object) {
-  worker.emit("message", { protocolVersion: GIT_HELPER_PROTOCOL_VERSION, ...message });
-}
 
 beforeEach(() => {
   mocks.spawn.mockReset();
-  mocks.workers.length = 0;
 });
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((entry) => entry.dispose()));
@@ -98,85 +82,86 @@ describe("ProjectWatcherClient", () => {
     "recovers after a stable replacement with clean close %s",
     async (cleanClose) => {
       vi.useFakeTimers();
-      const instance = client(false);
+      const first = childHarness();
+      const replacement = childHarness();
+      const third = childHarness();
+      const fourth = childHarness();
+      spawnQueue(first, replacement, third, fourth);
+      const instance = client();
       const changed = vi.fn<(scope: ProjectWatchScope) => void>();
       const failed = vi.fn<(error: Error) => void>();
       const subscription = instance.watch("/repo", changed, failed);
-      const first = mocks.workers[0]!;
-      workerReply(first, { kind: "ready", id: 0 });
-      workerReply(first, { kind: "ready", id: 1 });
+      first.reply({ kind: "ready", id: 0 });
+      first.reply({ kind: "ready", id: 1 });
       await subscription.ready;
-      first.emit("exit", 1);
-      const replacement = mocks.workers[1]!;
-      workerReply(replacement, { kind: "ready", id: 0 });
-      workerReply(replacement, { kind: "ready", id: 1 });
+      first.child.emit("close", 1);
+      replacement.reply({ kind: "ready", id: 0 });
+      replacement.reply({ kind: "ready", id: 1 });
       await vi.advanceTimersByTimeAsync(30_000);
       let nextId = 1;
-      let expectedWorkers = 3;
-      let failingWorker = replacement;
+      let failing = replacement;
       if (cleanClose) {
         subscription.unsubscribe();
         await Promise.resolve();
         const next = instance.watch("/next", changed, failed);
         nextId = 2;
-        expectedWorkers = 4;
-        failingWorker = mocks.workers[2]!;
-        workerReply(failingWorker, { kind: "ready", id: 0 });
-        workerReply(failingWorker, { kind: "ready", id: nextId });
+        failing = third;
+        failing.reply({ kind: "ready", id: 0 });
+        failing.reply({ kind: "ready", id: nextId });
         await next.ready;
       }
-      failingWorker.emit("exit", 1);
-      expect(mocks.workers).toHaveLength(expectedWorkers);
-      const recovered = mocks.workers[expectedWorkers - 1]!;
-      workerReply(recovered, { kind: "ready", id: 0 });
-      workerReply(recovered, { kind: "ready", id: nextId });
+      failing.child.emit("close", 1);
+      const recovered = cleanClose ? fourth : third;
+      expect(mocks.spawn).toHaveBeenCalledTimes(cleanClose ? 4 : 3);
+      recovered.reply({ kind: "ready", id: 0 });
+      recovered.reply({ kind: "ready", id: nextId });
       changed.mockClear();
-      workerReply(recovered, { kind: "changed", id: nextId, scope: "git" });
+      recovered.reply({ kind: "changed", id: nextId, scope: "git" });
       expect(changed).toHaveBeenCalledExactlyOnceWith("git");
       expect(failed).not.toHaveBeenCalled();
     },
   );
 
-  it("stops a worker crash loop even when each replacement acknowledges the watch", async () => {
-    const instance = client(false);
+  it("stops a native crash loop even when each replacement acknowledges the watch", async () => {
+    const first = childHarness();
+    const replacement = childHarness();
+    spawnQueue(first, replacement);
+    const instance = client();
     const failed = vi.fn<(error: Error) => void>();
     const subscription = instance.watch("/repo", () => {}, failed);
-    const first = mocks.workers[0]!;
-    workerReply(first, { kind: "ready", id: 0 });
-    workerReply(first, { kind: "ready", id: 1 });
+    first.reply({ kind: "ready", id: 0 });
+    first.reply({ kind: "ready", id: 1 });
     await subscription.ready;
-    first.emit("exit", 1);
-    const replacement = mocks.workers[1]!;
-    workerReply(replacement, { kind: "ready", id: 0 });
-    workerReply(replacement, { kind: "ready", id: 1 });
-    replacement.emit("exit", 1);
-    expect(mocks.workers).toHaveLength(2);
-    expect(failed).toHaveBeenCalledExactlyOnceWith(new Error("Project watcher worker exited (1)"));
+    first.child.emit("close", 1);
+    replacement.reply({ kind: "ready", id: 0 });
+    replacement.reply({ kind: "ready", id: 1 });
+    replacement.child.emit("close", 1);
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(new Error("Project watcher exited (1)"));
   });
 
-  it("isolates repeated subscription failures from healthy worker watches", async () => {
-    const instance = client(false);
+  it("isolates repeated subscription failures from healthy native watches", async () => {
+    const native = childHarness();
+    mocks.spawn.mockReturnValue(native.child);
+    const instance = client();
     const failed = vi.fn<(error: Error) => void>();
     const healthyChanged = vi.fn<(scope: ProjectWatchScope) => void>();
     const a = instance.watch("/a", () => {}, failed);
     const b = instance.watch("/b", () => {}, failed);
     const healthy = instance.watch("/healthy", healthyChanged);
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    for (const id of [1, 2, 3]) workerReply(worker, { kind: "ready", id });
+    native.reply({ kind: "ready", id: 0 });
+    for (const id of [1, 2, 3]) native.reply({ kind: "ready", id });
     await Promise.all([a.ready, b.ready, healthy.ready]);
     for (const id of [1, 2]) {
-      workerReply(worker, { kind: "error", id, error: "root removed" });
-      expect(worker.postMessage).toHaveBeenLastCalledWith(
-        expect.objectContaining({ kind: "watch", id }),
-      );
-      workerReply(worker, { kind: "error", id, error: "root absent on retry" });
+      native.reply({ kind: "error", id, error: "root removed" });
+      expect(native.writes.at(-1)).toMatchObject({ kind: "watch", id });
+      native.reply({ kind: "error", id, error: "root absent on retry" });
     }
-    workerReply(worker, { kind: "changed", id: 3, scope: "worktree" });
+    native.reply({ kind: "changed", id: 3, scope: "worktree" });
     expect(healthyChanged).toHaveBeenCalledExactlyOnceWith("worktree");
     expect(failed).toHaveBeenCalledTimes(2);
-    expect(mocks.workers).toHaveLength(1);
-    expect(worker.terminate).not.toHaveBeenCalled();
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(native.child.kill).not.toHaveBeenCalled();
   });
 
   it("rejects a missing native root without downgrading healthy subscriptions", async () => {
@@ -195,7 +180,7 @@ describe("ProjectWatcherClient", () => {
     native.reply({ kind: "changed", id: 1, scope: "git" });
     expect(changed).toHaveBeenCalledExactlyOnceWith("git");
     expect(native.child.kill).not.toHaveBeenCalled();
-    expect(mocks.workers).toHaveLength(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
   it("shares one native watch process and only delivers acknowledged scoped notifications", async () => {
@@ -247,47 +232,50 @@ describe("ProjectWatcherClient", () => {
     expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
-  it("rejects the previous v3 helper and installs an off-supervisor fallback", async () => {
-    const native = childHarness();
-    mocks.spawn.mockReturnValue(native.child);
+  it("rejects the previous v3 helper protocol and recovers on a replacement helper", async () => {
+    const stale = childHarness();
+    const current = childHarness();
+    spawnQueue(stale, current);
     const instance = client();
     const changed = vi.fn<(scope: ProjectWatchScope) => void>();
     const subscription = instance.watch("/repo", changed);
-    native.reply({ protocolVersion: 3, kind: "ready", id: 0 });
-    expect(native.child.kill).toHaveBeenCalledOnce();
-    expect(mocks.workers).toHaveLength(1);
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    expect(worker.postMessage).toHaveBeenCalledWith({
-      protocolVersion: 4,
-      kind: "watch",
-      id: 1,
-      rootPath: "/repo",
-    });
-    workerReply(worker, { kind: "ready", id: 1 });
+    stale.reply({ protocolVersion: 3, kind: "ready", id: 0 });
+    expect(stale.child.kill).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    current.reply({ kind: "ready", id: 0 });
+    expect(current.writes).toEqual([
+      {
+        protocolVersion: 4,
+        kind: "watch",
+        id: 1,
+        rootPath: "/repo",
+      },
+    ]);
+    current.reply({ kind: "ready", id: 1 });
     await subscription.ready;
-    workerReply(worker, { kind: "changed", id: 1, scope: "worktree" });
+    current.reply({ kind: "changed", id: 1, scope: "worktree" });
     expect(changed).toHaveBeenCalledExactlyOnceWith("worktree");
-    native.reply({ kind: "changed", id: 1, scope: "git" });
+    stale.reply({ kind: "changed", id: 1, scope: "git" });
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back when a v2 executable refuses the new watch mode", async () => {
-    const native = childHarness();
-    mocks.spawn.mockReturnValue(native.child);
+  it("recovers when a v2 executable refuses the new watch mode", async () => {
+    const stale = childHarness();
+    const current = childHarness();
+    spawnQueue(stale, current);
     const instance = client();
     const subscription = instance.watch("/repo", vi.fn<(scope: ProjectWatchScope) => void>());
-    native.child.emit("close", 2);
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    workerReply(worker, { kind: "ready", id: 1 });
+    stale.child.emit("close", 2);
+    current.reply({ kind: "ready", id: 0 });
+    current.reply({ kind: "ready", id: 1 });
     await subscription.ready;
-    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
   });
 
   it("recovers every live scope after native failure and discards retired ones", async () => {
     const native = childHarness();
-    mocks.spawn.mockReturnValue(native.child);
+    const replacement = childHarness();
+    spawnQueue(native, replacement);
     const instance = client();
     const onA = vi.fn<(scope: ProjectWatchScope) => void>(),
       onB = vi.fn<(scope: ProjectWatchScope) => void>();
@@ -299,48 +287,45 @@ describe("ProjectWatcherClient", () => {
     await Promise.all([a.ready, b.ready]);
     b.unsubscribe();
     native.child.emit("close", 1);
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    expect(worker.postMessage).toHaveBeenCalledTimes(1);
-    workerReply(worker, { kind: "ready", id: 1 });
+    replacement.reply({ kind: "ready", id: 0 });
+    expect(replacement.writes).toHaveLength(1);
+    expect(replacement.writes[0]).toMatchObject({ kind: "watch", id: 1, rootPath: "/a" });
+    replacement.reply({ kind: "ready", id: 1 });
     expect(onA.mock.calls).toEqual([["git"], ["worktree"]]);
     expect(onB).not.toHaveBeenCalled();
     await instance.dispose();
-    expect(worker.terminate).toHaveBeenCalledOnce();
-    expect(mocks.workers).toHaveLength(1);
+    expect(replacement.child.kill).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
   });
 
   it("times out native startup once and does not leave a helper behind", async () => {
     vi.useFakeTimers();
-    const native = childHarness();
-    mocks.spawn.mockReturnValue(native.child);
+    const stale = childHarness();
+    const current = childHarness();
+    spawnQueue(stale, current);
     const instance = client();
     const subscription = instance.watch("/repo", vi.fn<(scope: ProjectWatchScope) => void>());
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(native.child.kill).toHaveBeenCalledOnce();
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    workerReply(worker, { kind: "ready", id: 1 });
+    expect(stale.child.kill).toHaveBeenCalledOnce();
+    current.reply({ kind: "ready", id: 0 });
+    current.reply({ kind: "ready", id: 1 });
     await subscription.ready;
-    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the worker directly without a binary and stops after the final unwatch", async () => {
+  it("reports a clean unavailable state when no native binary exists", async () => {
     const instance = client(false);
-    const subscription = instance.watch("/repo", vi.fn<(scope: ProjectWatchScope) => void>());
-    const worker = mocks.workers[0]!;
-    workerReply(worker, { kind: "ready", id: 0 });
-    workerReply(worker, { kind: "ready", id: 1 });
-    await subscription.ready;
-    subscription.unsubscribe();
-    await Promise.resolve();
+    const failed = vi.fn<(error: Error) => void>();
+    const subscription = instance.watch(
+      "/repo",
+      vi.fn<(scope: ProjectWatchScope) => void>(),
+      failed,
+    );
+    await expect(subscription.ready).rejects.toThrow(/unavailable: poracode-git-helper/);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(
+      new Error("Project watcher unavailable: poracode-git-helper --watch-v3 binary not found"),
+    );
     expect(mocks.spawn).not.toHaveBeenCalled();
-    expect(worker.postMessage).toHaveBeenLastCalledWith({
-      protocolVersion: 4,
-      kind: "unwatch",
-      id: 1,
-    });
-    expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
   it("tears down startup without allowing late readiness to recreate subscriptions", async () => {
@@ -352,6 +337,6 @@ describe("ProjectWatcherClient", () => {
     await subscription.ready;
     native.reply({ kind: "ready", id: 0 });
     expect(native.writes).toEqual([]);
-    expect(mocks.workers).toHaveLength(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 });

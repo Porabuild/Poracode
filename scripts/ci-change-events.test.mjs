@@ -58,6 +58,9 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const foundation = commit("native/crates/poracode-terminal/src/lib.rs");
   const execdCrate = commit("native/execd/src/windows_runtime.rs");
   const execdPrepare = commit("scripts/prepare-execd.mjs");
+  const hostWriterSource = commit("native/hostdb-writer/src/main.rs");
+  const hostdSource = commit("native/hostd/src/main.rs");
+  const hostWriterPrepare = commit("scripts/prepare-hostdb-writer.mjs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -129,6 +132,33 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     "windows-latest",
     "macos-latest",
   ]);
+  const hostWriterRust = classify(
+    "pull_request",
+    "refs/pull/42/merge",
+    execdPrepare,
+    hostWriterSource,
+  );
+  assert.equal(hostWriterRust.host_services, "true");
+  assert.deepEqual(JSON.parse(hostWriterRust.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  const hostdRust = classify("pull_request", "refs/pull/42/merge", hostWriterSource, hostdSource);
+  assert.equal(hostdRust.host_services, "true");
+  assert.deepEqual(JSON.parse(hostdRust.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  const hostWriterPrepareOnly = classify(
+    "pull_request",
+    "refs/pull/42/merge",
+    hostdSource,
+    hostWriterPrepare,
+  );
+  assert.equal(hostWriterPrepareOnly.host_services, "true");
+  assert.deepEqual(JSON.parse(hostWriterPrepareOnly.host_services_runners), ["ubuntu-latest"]);
   for (const [before, after] of [
     [shim, workspace],
     [workspace, foundation],
@@ -137,7 +167,12 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     assert.equal(shared.rust_helper, "true");
     assert.equal(shared.mcp_relay, "true");
     assert.equal(shared.git_helper, "true");
-    for (const runners of [shared.mcp_relay_runners, shared.git_helper_runners])
+    assert.equal(shared.host_services, "true");
+    for (const runners of [
+      shared.mcp_relay_runners,
+      shared.git_helper_runners,
+      shared.host_services_runners,
+    ])
       assert.deepEqual(JSON.parse(runners), ["ubuntu-latest", "windows-latest", "macos-latest"]);
   }
   for (const [before, after] of [
@@ -152,6 +187,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
         rust_helper: "true",
         mcp_relay: "false",
         git_helper: "false",
+        host_services: "false",
       });
     }
   }
@@ -186,6 +222,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       native_android: "true",
       native_shared: "true",
       rust_helper: "true",
+      host_services: "true",
       native_ios_ui: "false",
     });
   }
@@ -230,8 +267,10 @@ void test("both classifiers receive PR and push bounds, and mobile release calls
     "rust_helper",
     "mcp_relay",
     "git_helper",
+    "host_services",
     "mcp_relay_runners",
     "git_helper_runners",
+    "host_services_runners",
   ]) {
     assert.equal(core.jobs.changes.outputs[name], `\${{ steps.scope.outputs.${name} }}`);
   }
@@ -247,7 +286,7 @@ void test("both classifiers receive PR and push bounds, and mobile release calls
     native.jobs.changes.steps.find((step) => step.id === "scope").env.CI_QUALIFICATION,
     "${{ inputs.qualification }}",
   );
-  for (const job of ["mcp_relay", "git_helper"]) {
+  for (const job of ["mcp_relay", "git_helper", "host_services"]) {
     assert.equal(
       core.jobs[job].strategy.matrix.os,
       `\${{ fromJSON(needs.changes.outputs.${job}_runners) }}`,

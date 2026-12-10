@@ -8,13 +8,12 @@ use std::process::ExitCode;
 
 use poracode_hostdb_writer::migrations::{
     LATEST_SCHEMA_VERSION, clean_shutdown, migrate_database, open_and_migrate, registry_digest,
-    remove_sidecars,
 };
-use poracode_hostdb_writer::writer::{OpError, execute_op};
+use poracode_hostdb_writer::writer::{error_json, execute_op};
 use serde_json::{Value, json};
 
 const HELPER_NAME: &str = "poracode-hostdb-writer";
-const HELPER_VERSION: &str = "0.1.0";
+const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: i64 = 1;
 
 fn hello_json() -> Value {
@@ -122,7 +121,6 @@ fn serve(database: &Path) -> Result<(), String> {
             writer.flush().map_err(|e| e.to_string())?;
             clean_shutdown(&conn, database);
             drop(conn);
-            remove_sidecars(database);
             return Ok(());
         }
         let response = if op == "ping" {
@@ -140,8 +138,7 @@ fn serve(database: &Path) -> Result<(), String> {
             match execute_op(&conn, &op, &params) {
                 Ok(result) => json!({"id": id, "ok": true, "result": result}),
                 Err(error) => {
-                    let OpError { code, message } = error;
-                    json!({"id": id, "ok": false, "error": {"code": code, "message": message}})
+                    json!({"id": id, "ok": false, "error": error_json(&error)})
                 }
             }
         };
@@ -150,7 +147,6 @@ fn serve(database: &Path) -> Result<(), String> {
     }
     clean_shutdown(&conn, database);
     drop(conn);
-    remove_sidecars(database);
     Ok(())
 }
 
@@ -212,8 +208,7 @@ fn serve_batch(database: &Path) -> Result<(), String> {
             match execute_op(&conn, &op, &params) {
                 Ok(result) => json!({"id": id, "ok": true, "result": result}),
                 Err(error) => {
-                    let OpError { code, message } = error;
-                    json!({"id": id, "ok": false, "error": {"code": code, "message": message}})
+                    json!({"id": id, "ok": false, "error": error_json(&error)})
                 }
             }
         };
@@ -222,7 +217,6 @@ fn serve_batch(database: &Path) -> Result<(), String> {
     }
     clean_shutdown(&conn, database);
     drop(conn);
-    remove_sidecars(database);
     Ok(())
 }
 

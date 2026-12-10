@@ -2676,7 +2676,6 @@
   "src/supervisor/projectWatcher.test.ts": 50,
   "src/supervisor/projectWatcherClient.test.ts": 50,
   "src/supervisor/projectWatcherWorker.test.ts": 5900,
-  "src/supervisor/projectWatcherWorkerRuntime.test.ts": 150,
   "src/supervisor/pty/nodePtyTeardown.test.ts": 50,
   "src/supervisor/pty/ptyBroker.test.ts": 1950,
   "src/supervisor/pty/ptyFactory.test.ts": 50,

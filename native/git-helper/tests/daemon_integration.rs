@@ -124,6 +124,10 @@ fn previous_protocol_cannot_accept_list_tree() {
     );
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "poracode-paths containment has no backend on this platform"
+)]
 #[test]
 fn lists_directories_without_git_and_refuses_traversal() {
     let fixture = TempDir::new("list-tree");
@@ -178,6 +182,10 @@ fn lists_directories_without_git_and_refuses_traversal() {
     assert!(child.wait().expect("exit").success());
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "poracode-paths containment has no backend on this platform"
+)]
 #[test]
 fn concurrent_tree_requests_keep_ids_and_child_presence_isolated() {
     let fixture = TempDir::new("concurrent-trees");
@@ -246,6 +254,10 @@ fn concurrent_tree_requests_keep_ids_and_child_presence_isolated() {
     assert!(child.wait().expect("exit").success());
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "poracode-paths containment has no backend on this platform"
+)]
 #[test]
 fn contained_symlinks_and_root_replacement_are_resolved_on_each_listing() {
     use poracode_git_helper::service::GitHelperService;
@@ -379,6 +391,10 @@ fn native_status_succeeds_without_git_in_path() {
     assert!(child.wait().expect("exit").success());
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "poracode-paths containment has no backend on this platform"
+)]
 #[test]
 fn walk_lists_symlinks_as_files_without_traversing_targets() {
     let temp = TempDir::new("symlinks");
@@ -625,6 +641,10 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
     assert!(exit.success());
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "poracode-paths containment has no backend on this platform"
+)]
 #[test]
 fn invalidates_both_search_caches_by_root_and_globally() {
     fn assert_searches(
