@@ -11,11 +11,15 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use poracode_hostd::auth::AuthStore;
+use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::ownership::{DataFence, OwnerLease};
+use poracode_hostd::static_web::StaticWeb;
 use serde_json::json;
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -59,6 +63,9 @@ struct ServeOptions {
     execd: Option<PathBuf>,
     mcp_relay: Option<PathBuf>,
     credstore: Option<PathBuf>,
+    database: Option<PathBuf>,
+    web_root: Option<PathBuf>,
+    mint_pairing_token: bool,
 }
 
 fn flag_value(
@@ -91,6 +98,9 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         execd: None,
         mcp_relay: None,
         credstore: None,
+        database: None,
+        web_root: None,
+        mint_pairing_token: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -154,6 +164,28 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     "--credstore",
                 )?));
             }
+            "--database" => {
+                options.database = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--database",
+                )?));
+            }
+            "--web-root" => {
+                options.web_root = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--web-root",
+                )?));
+            }
+            "--mint-pairing-token" => {
+                if inline.is_some() {
+                    return Err("--mint-pairing-token does not take a value".to_owned());
+                }
+                options.mint_pairing_token = true;
+            }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
@@ -183,6 +215,34 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
 
+    // Embedded host database: opened and migrated in-process; the owner
+    // lease above already guarantees this process is the sole owner.
+    let database_path = options
+        .database
+        .clone()
+        .unwrap_or_else(|| root.join("state.sqlite"));
+    let db = match EmbeddedDb::open(&database_path) {
+        Ok(db) => Arc::new(db),
+        Err(error) => {
+            fence.release();
+            lease.release();
+            return Err(format!("embedded database refused: {error}"));
+        }
+    };
+    let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+    let web = match &options.web_root {
+        Some(web_root) => match StaticWeb::new(web_root) {
+            Ok(web) => Some(Arc::new(web)),
+            Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(format!("static web root refused: {error}"));
+            }
+        },
+        None => None,
+    };
+
     let mut supervisor = HelperSupervisor::new();
     let configured: [(&str, &Option<PathBuf>); 4] = [
         ("hostdb-writer", &options.hostdb_writer),
@@ -194,6 +254,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         if let Some(path) = path
             && let Err(error) = supervisor.probe(slot, path)
         {
+            db.clean_shutdown();
             fence.release();
             lease.release();
             return Err(format!("helper {slot} verification failed: {error}"));
@@ -215,10 +276,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         });
     }
 
-    let state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json());
+    let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
+        .with_db(Arc::clone(&db))
+        .with_auth(Arc::clone(&auth));
+    if let Some(web) = web {
+        state = state.with_web(web);
+    }
     let server = match HttpServer::bind(&options.host, options.port, state) {
         Ok(server) => server,
         Err(error) => {
+            db.clean_shutdown();
             fence.release();
             lease.release();
             return Err(format!(
@@ -230,25 +297,52 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let addr = match server.local_addr() {
         Ok(addr) => addr,
         Err(error) => {
+            db.clean_shutdown();
             fence.release();
             lease.release();
             return Err(format!("failed to read bound address: {error}"));
         }
     };
 
-    let ready = json!({
+    let mut ready = json!({
         "type": "ready",
         "host": addr.ip().to_string(),
         "port": addr.port(),
         "ownerGeneration": lease.generation(),
         "helpers": supervisor.infos_json(),
+        "schemaVersion": db.schema_version(),
     });
+    if options.mint_pairing_token {
+        match auth.mint_pairing() {
+            Ok((pairing_token, pairing_expires_at, _id)) => {
+                if let Some(object) = ready.as_object_mut() {
+                    object.insert("pairingToken".to_owned(), json!(pairing_token));
+                    object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
+                }
+            }
+            Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(format!("pairing token mint refused: {error}"));
+            }
+        }
+    }
     println!("{ready}");
     let _ = std::io::stdout().flush();
 
     server.serve(&SHUTDOWN_REQUESTED);
 
+    // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
+    // briefly for them to drain so the WAL checkpoint below cannot race a
+    // live connection.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while server.ws_active() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     supervisor.shutdown(options.shutdown_drain_ms);
+    // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
+    db.clean_shutdown();
     fence.release();
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.

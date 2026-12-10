@@ -11,6 +11,7 @@ import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const protocolPath = join(repoRoot, "src", "supervisor", "git", "gitNativeHelperProtocol.ts");
+const crateManifestPath = join(repoRoot, "native", "git-helper", "Cargo.toml");
 
 function gitHelperProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
@@ -21,7 +22,17 @@ function gitHelperProtocolVersion() {
   return Number(match[1]);
 }
 
+function gitHelperCrateVersion() {
+  const source = readFileSync(crateManifestPath, "utf8");
+  const match = /^version\s*=\s*"([^"]+)"/mu.exec(source);
+  if (!match) {
+    throw new Error(`Could not read the git helper version from ${crateManifestPath}`);
+  }
+  return match[1];
+}
+
 const expectedProtocolVersion = gitHelperProtocolVersion();
+const expectedHelperVersion = gitHelperCrateVersion();
 
 export const spec = {
   scriptName: "prepare-git-helper",
@@ -54,19 +65,30 @@ export const spec = {
       );
     }
   },
-  manifestFields: (hello, expectedVersion) => ({
-    helper: hello.helper,
-    helperVersion: hello.helperVersion,
-    protocolVersion: hello.protocolVersion,
-    clientProtocolVersion: expectedVersion,
-  }),
+  manifestFields: (hello, expectedVersion) => {
+    // The shared driver's validateHello stays protocol-focused; staging owns
+    // the behavior-version gate. A just-built helper must report this crate's
+    // version, so an ambient 0.5.x binary can never be recorded as staged.
+    if (hello.helperVersion !== expectedHelperVersion) {
+      throw new Error(
+        `Git helper reports helperVersion ${hello.helperVersion}; this build requires ${expectedHelperVersion}`,
+      );
+    }
+    return {
+      helper: hello.helper,
+      helperVersion: hello.helperVersion,
+      protocolVersion: hello.protocolVersion,
+      clientProtocolVersion: expectedVersion,
+    };
+  },
   verifyManifest(manifest, expectedVersion) {
     if (
+      manifest.helperVersion !== expectedHelperVersion ||
       manifest.protocolVersion !== expectedVersion ||
       manifest.clientProtocolVersion !== expectedVersion
     ) {
       throw new Error(
-        `Git helper manifest is incompatible with protocol version ${expectedVersion}`,
+        `Git helper manifest is incompatible with helper version ${expectedHelperVersion} and protocol version ${expectedVersion}`,
       );
     }
   },

@@ -7,5 +7,6 @@
 //! level.
 
 pub mod base_schema;
+pub mod js_json;
 pub mod migrations;
 pub mod writer;

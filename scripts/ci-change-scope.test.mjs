@@ -30,6 +30,7 @@ void test("documentation-only changes skip expensive CI lanes", () => {
       rustHelper: false,
       mcpRelay: false,
       gitHelper: false,
+      hostServices: false,
       nativeContract: false,
       nativeAndroid: false,
       nativeIos: false,
@@ -60,6 +61,7 @@ void test("platform-only changes run only the affected native clients", () => {
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: true,
     nativeIos: false,
@@ -73,6 +75,7 @@ void test("platform-only changes run only the affected native clients", () => {
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: true,
@@ -86,6 +89,7 @@ void test("platform-only changes run only the affected native clients", () => {
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: true,
     nativeIos: true,
@@ -135,6 +139,7 @@ void test("protocol and native workflow changes run native contract, foundation,
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: true,
     nativeAndroid: true,
     nativeIos: true,
@@ -148,6 +153,7 @@ void test("protocol and native workflow changes run native contract, foundation,
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: true,
     nativeAndroid: true,
     nativeIos: true,
@@ -164,6 +170,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -177,6 +184,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -190,6 +198,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -203,6 +212,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: true,
     nativeAndroid: false,
     nativeIos: false,
@@ -216,6 +226,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: true,
     gitHelper: true,
+    hostServices: true,
     nativeContract: true,
     nativeAndroid: false,
     nativeIos: false,
@@ -229,6 +240,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     rustHelper: false,
     mcpRelay: true,
     gitHelper: true,
+    hostServices: true,
     nativeContract: true,
     nativeAndroid: true,
     nativeIos: false,
@@ -259,6 +271,7 @@ void test("workspace inputs trigger every Rust helper lane", () => {
     assert.equal(scope.rustHelper, true, path);
     assert.equal(scope.mcpRelay, true, path);
     assert.equal(scope.gitHelper, true, path);
+    assert.equal(scope.hostServices, true, path);
   }
 });
 
@@ -278,6 +291,7 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     assert.equal(scope.rustHelper, true, path);
     assert.equal(scope.mcpRelay, false, path);
     assert.equal(scope.gitHelper, false, path);
+    assert.equal(scope.hostServices, false, path);
   }
   assert.deepEqual(classifyChanges(["native/computer-use-helper/src/lib.rs"]), {
     core: true,
@@ -287,6 +301,7 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     rustHelper: true,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -300,6 +315,7 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     rustHelper: false,
     mcpRelay: true,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -313,6 +329,7 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     rustHelper: false,
     mcpRelay: true,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -326,6 +343,7 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     rustHelper: false,
     mcpRelay: false,
     gitHelper: true,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -339,11 +357,61 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     rustHelper: false,
     mcpRelay: false,
     gitHelper: true,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
     nativeShared: true,
   });
+  for (const path of [
+    "src/supervisor/projectWatcher.ts",
+    "src/supervisor/projectWatcherClient.ts",
+    "src/supervisor/projectWatcherWorker.test.ts",
+    "src/host/remote/server/projectWatchLeases.http.test.ts",
+  ]) {
+    const scope = classifyChanges([path]);
+    assert.equal(scope.gitHelper, true, path);
+    assert.equal(scope.hostServices, false, path);
+  }
+});
+
+void test("host service source and preparation changes run only the host services lane", () => {
+  for (const path of [
+    "native/hostdb-writer/src/main.rs",
+    "native/hostdb-writer/src/writer/cluster2.rs",
+    "native/hostd/src/http.rs",
+    "src/host/db/asyncWrites.ts",
+    "src/host/db/shadow/rustWriter.ts",
+    "src/host/db/shadow/slice5cParity.test.ts",
+    "src/host/db/writerHandoffExecutor.test.ts",
+    "src/backend/quiesce/writerQuiesce.ts",
+    "packages/agents-usage/src/openRouterPricing.ts",
+    "scripts/prepare-hostdb-writer.mjs",
+    "scripts/prepare-hostdb-writer.test.mjs",
+    "scripts/prepare-hostd.mjs",
+    "scripts/generate-hostdb-usage-pricing.mjs",
+  ]) {
+    const scope = classifyChanges([path]);
+    assert.equal(scope.hostServices, true, path);
+    assert.equal(scope.rustHelper, false, path);
+    assert.equal(scope.mcpRelay, false, path);
+    assert.equal(scope.gitHelper, false, path);
+  }
+  assert.deepEqual(classifyChanges(["native/hostd/src/main.rs"]), {
+    core: true,
+    tui: false,
+    testPerf: false,
+    testProjects: "node",
+    rustHelper: false,
+    mcpRelay: false,
+    gitHelper: false,
+    hostServices: true,
+    nativeContract: false,
+    nativeAndroid: false,
+    nativeIos: false,
+    nativeShared: true,
+  });
+  assert.equal(classifyChanges(["native/hostdb-writer/Cargo.toml"]).hostServices, true);
 });
 
 void test("renderer and separately shipped surfaces do not start native clients or Rust helpers", () => {
@@ -362,6 +430,7 @@ void test("renderer and separately shipped surfaces do not start native clients 
         rustHelper: false,
         mcpRelay: false,
         gitHelper: false,
+        hostServices: false,
         nativeContract: false,
         nativeAndroid: false,
         nativeIos: false,
@@ -378,6 +447,7 @@ void test("renderer and separately shipped surfaces do not start native clients 
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -391,6 +461,7 @@ void test("renderer and separately shipped surfaces do not start native clients 
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
+    hostServices: false,
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
@@ -413,6 +484,7 @@ void test("required gates remain present and validate intentionally skipped jobs
     ["rust_helper", "rust_helper"],
     ["mcp_relay", "mcp_relay"],
     ["git_helper", "git_helper"],
+    ["host_services", "host_services"],
   ]) {
     assert.equal(core.jobs[name].needs, "changes", name);
     assert.match(core.jobs[name].if, new RegExp(`needs\\.changes\\.outputs\\.${output}`), name);

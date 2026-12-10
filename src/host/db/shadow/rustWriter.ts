@@ -4,7 +4,7 @@
  * parity suite against the TypeScript oracle.
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
@@ -54,23 +54,75 @@ function packagedBinaryPaths(): string[] {
   return stagedTargetIds().map((id) => join(resourcesPath, "hostdb-writer", id, executableName()));
 }
 
-function candidateBinaryPaths(): string[] {
+function cargoTargetDirectory(): string {
   const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
-  const target = targetDirectory
-    ? isAbsolute(targetDirectory)
-      ? targetDirectory
-      : resolve(nativeDirectory(), targetDirectory)
-    : join(nativeDirectory(), "target");
+  if (!targetDirectory) return join(nativeDirectory(), "target");
+  return isAbsolute(targetDirectory)
+    ? targetDirectory
+    : resolve(nativeDirectory(), targetDirectory);
+}
+
+function repoDebugBinaryPath(): string {
+  return join(cargoTargetDirectory(), "debug", executableName());
+}
+
+function candidateBinaryPaths(): string[] {
   // Dev cargo build first (freshest while iterating), then the staged
   // release artifact under resources/hostdb-writer/<target>/ staged by
   // `bun run prepare:hostdb-writer`, then the packaged Electron resources
   // copy. The PORACODE_HOSTDB_WRITER_BIN override in
   // resolveHostDbWriterBinary() still wins over all of these.
-  const debugBinary = join(target, "debug", executableName());
+  const debugBinary = repoDebugBinaryPath();
   const stagedBinaries = stagedTargetIds().map((id) =>
     resolve("resources", "hostdb-writer", id, executableName()),
   );
   return [debugBinary, ...stagedBinaries, ...packagedBinaryPaths()];
+}
+
+function collectInputFiles(directory: string, files: string[]): void {
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) collectInputFiles(fullPath, files);
+    else if (entry.isFile()) files.push(fullPath);
+  }
+}
+
+/**
+ * True when the repo `native/target/debug` writer predates an input that
+ * feeds it. Cargo fingerprints handle incremental builds, but this resolver
+ * hands the executable to a long-lived test writer; without a freshness check
+ * an edited crate could silently run an older binary. Only used for the repo
+ * debug artifact: staged/packaged copies and the explicit env override are
+ * authoritative as-is.
+ */
+function repoDebugBinaryIsStale(binaryPath: string): boolean {
+  let binaryMtimeMs: number;
+  try {
+    binaryMtimeMs = statSync(binaryPath).mtimeMs;
+  } catch {
+    return false;
+  }
+  const inputs: string[] = [];
+  const crateDirectory = join(nativeDirectory(), "hostdb-writer");
+  collectInputFiles(join(crateDirectory, "src"), inputs);
+  inputs.push(join(crateDirectory, "Cargo.toml"), join(crateDirectory, ".cargo", "config.toml"));
+  for (const shared of ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]) {
+    inputs.push(join(nativeDirectory(), shared));
+  }
+  for (const input of inputs) {
+    try {
+      if (statSync(input).mtimeMs > binaryMtimeMs) return true;
+    } catch {
+      // Optional workspace files may be absent in a trimmed checkout.
+    }
+  }
+  return false;
 }
 
 function buildWriterBinary(): string {
@@ -113,10 +165,13 @@ export function resolveHostDbWriterBinary(options?: { readonly resetCache?: bool
     return resolvedBinary;
   }
   for (const candidate of candidateBinaryPaths()) {
-    if (existsSync(candidate)) {
-      resolvedBinary = candidate;
+    if (!existsSync(candidate)) continue;
+    if (candidate === repoDebugBinaryPath() && repoDebugBinaryIsStale(candidate)) {
+      resolvedBinary = buildWriterBinary();
       return resolvedBinary;
     }
+    resolvedBinary = candidate;
+    return resolvedBinary;
   }
   resolvedBinary = buildWriterBinary();
   return resolvedBinary;
@@ -147,10 +202,16 @@ export function runRustDatabaseMigrateSync(binaryPath: string, dbPath: string): 
     throw new Error(
       `Failed to run ${binaryPath} --migrate for database ${dbPath}: ${result.error.message}`,
     );
-  if (result.status !== 0)
+  if (result.status !== 0) {
+    const stderr = result.stderr?.toString("utf8") ?? "";
+    // Migration failures carry the in-process migrator's message; surface it
+    // verbatim so callers see the same contract whichever engine ran.
+    const migrationFailure = /^error\[migration-failed\]: (.+)$/m.exec(stderr);
+    if (migrationFailure?.[1]) throw new Error(migrationFailure[1].trim());
     throw new Error(
-      `poracode-hostdb-writer --migrate exited ${String(result.status)} for database ${dbPath}: ${result.stderr?.toString("utf8") ?? ""}`,
+      `poracode-hostdb-writer --migrate exited ${String(result.status)} for database ${dbPath}: ${stderr}`,
     );
+  }
 }
 
 /** Read one binary's `--hello` handshake document. */

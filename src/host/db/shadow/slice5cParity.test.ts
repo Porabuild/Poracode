@@ -67,6 +67,7 @@ import {
   type PersistedRuntimeItem,
 } from "../runtimeItems";
 import {
+  applyThreadRuntimeEventsNow,
   pruneTrailingInterruptedReasoningItems,
   replaceThreadContextUsageInSqlite,
 } from "../runtimeItemsWriter";
@@ -376,6 +377,11 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
       db.prepare(
         "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at) VALUES ('t-bad', 'project-v7', 'D', 'claude', '{}', 'inactive', 'none', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
       ).run();
+      // Former schema-6 probe: the byte before `]` is a multi-byte scalar, so
+      // the suffix matcher must reject it without splitting a UTF-8 boundary.
+      db.prepare(
+        "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at) VALUES ('t-utf8', 'project-v7', 'E', 'claude', ?, 'inactive', 'none', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+      ).run('{"model":"foo[1μ]"}');
       db.prepare("UPDATE projects SET last_draft_config = ?").run('{"model":"draft[200k]"}');
     });
     expect(expectMigrationParity(seedDir).ok).toBe(true);
@@ -1294,6 +1300,121 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
     });
     expect(result.mismatches).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+
+  it("matches on non-ASCII runtime payloads and historical usage estimates", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c2u");
+    });
+    const occurredAt = Date.parse("2026-10-16T12:00:00Z");
+    const events: RuntimeEvent[] = [
+      {
+        type: "item.started",
+        threadId: "thread-c2u",
+        itemId: "unicode-1",
+        itemType: "assistant_message",
+        payload: {
+          content: [{ kind: "text", text: "Привет, мир 👋" }],
+        },
+      },
+      {
+        type: "content.delta",
+        threadId: "thread-c2u",
+        itemId: "unicode-1",
+        stream: "assistant_text",
+        delta: "Продолжение 👋",
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c2u",
+        usage: {
+          counterKind: "per-call",
+          counter: 1_600_000,
+          scopeId: "unicode-scope",
+          epoch: 0,
+          sampleId: "unicode-sample-1",
+          occurredAt,
+          model: "claude-sonnet-4-6",
+          tokens: { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 0 },
+        },
+      },
+    ];
+
+    const result = runDualWriteParity(seedDir, {
+      applyOracle: (_dir, dbPath) => {
+        initDatabase(dbPath);
+        try {
+          applyThreadRuntimeEventsNow("thread-c2u", events);
+          getSqlite().pragma("wal_checkpoint(TRUNCATE)");
+        } finally {
+          closeDatabase();
+        }
+        normalizeMintedColumns(dbPath);
+      },
+      applyCandidate: (_dir, dbPath) => {
+        runRustWriterBatchSync(dbPath, [
+          {
+            op: "apply_thread_runtime_events",
+            params: { threadId: "thread-c2u", events },
+          },
+        ]);
+        normalizeMintedColumns(dbPath);
+      },
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("serializes SQLite extended error codes from both writer error paths", () => {
+    const seedDir = createLatestSeedDir((db) => {
+      seedProjectThread(db, "c2e");
+    });
+    const dbPath = join(seedDir, "state.sqlite");
+    const db = new Database(dbPath);
+    try {
+      db.exec(`
+        CREATE TRIGGER fail_runtime_insert BEFORE INSERT ON thread_runtime_items
+          BEGIN SELECT RAISE(ABORT, 'forced runtime constraint'); END;
+        CREATE TRIGGER fail_app_state_insert BEFORE INSERT ON app_state
+          BEGIN SELECT RAISE(ABORT, 'forced app_state constraint'); END;
+      `);
+    } finally {
+      db.close();
+    }
+
+    const results = runRustWriterBatchSync(dbPath, [
+      {
+        op: "apply_thread_runtime_events",
+        params: {
+          threadId: "thread-c2e",
+          events: [
+            {
+              type: "item.started",
+              threadId: "thread-c2e",
+              itemId: "blocked-1",
+              itemType: "assistant_message",
+            },
+          ],
+        },
+      },
+    ]);
+    const outcome = results[0] as {
+      outcome?: string;
+      error?: { code?: string; name?: string };
+    };
+    expect(outcome.outcome).toBe("failed");
+    expect(outcome.error?.code).toBe("SQLITE_CONSTRAINT_TRIGGER");
+    expect(outcome.error?.name).toBe("SqliteError");
+
+    let topLevel: { code?: string } | undefined;
+    try {
+      runRustWriterBatchSync(dbPath, [
+        { op: "set_state", params: { key: "blocked", value: "yes" } },
+      ]);
+    } catch (error) {
+      topLevel = error as { code?: string };
+    }
+    expect(topLevel?.code).toBe("SQLITE_CONSTRAINT_TRIGGER");
   });
 
   // ── Cluster 3: memory store ──────────────────────────────────────
@@ -2234,6 +2355,48 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
           occurredAt: 3200,
           tokens: { input: 15, output: 40, cacheRead: 0, cacheWrite: 0 },
           cost: { amount: 0.25, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 100,
+          scopeId: "scope-c6-tiny",
+          epoch: 1,
+          sampleId: "call-c6-tiny-3e-6",
+          occurredAt: 3300,
+          tokens: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 0.000003, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 100,
+          scopeId: "scope-c6-tiny",
+          epoch: 1,
+          sampleId: "call-c6-tiny-4e-6",
+          occurredAt: 3400,
+          tokens: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0 },
+          cost: { amount: 0.000004, currency: "USD" },
+        },
+      },
+      {
+        type: "usage.spent",
+        threadId: "thread-c6",
+        usage: {
+          counterKind: "per-call",
+          counter: 1_600_000,
+          scopeId: "scope-c6-priced",
+          epoch: 1,
+          sampleId: "call-c6-priced",
+          occurredAt: Date.parse("2026-10-16T12:00:00Z"),
+          model: "claude-sonnet-4-6",
+          tokens: { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 0 },
         },
       },
     ];

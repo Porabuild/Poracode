@@ -505,3 +505,12 @@ export function openRouterListRate(
   }
   return undefined;
 }
+
+/**
+ * Read-only keyed catalog snapshot for generated native pricing data. Keys are
+ * the full `vendor/model` route plus the first-seen bare model alias, matching
+ * {@link openRouterListRate}. Does not change lookup behavior.
+ */
+export function openRouterCatalogEntries(): readonly (readonly [string, OpenRouterListRate])[] {
+  return [...BY_KEY.entries()];
+}

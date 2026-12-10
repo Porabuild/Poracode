@@ -1,17 +1,11 @@
-import { existsSync } from "node:fs";
-import { Worker } from "node:worker_threads";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { extractAdmittedBatchOriginTuples } from "@/shared/runtimePayloadOriginProtocol";
 import { bumpProfileDataGeneration } from "./connection";
 import { notifyRuntimeItemsCommitted } from "./runtimeItemCommitListeners";
 import type { RuntimeWriteBatch } from "./runtimeWriteQueue";
-import {
-  DATABASE_WRITE_WORKER_PROTOCOL_VERSION,
-  type DatabaseWriteWorkerData,
-  type DatabaseWriteWorkerRequest,
-  type DatabaseWriteWorkerResponse,
-  type SerializedStorageError,
-} from "./databaseWriteProtocol";
+import type { SerializedStorageError } from "./databaseWriteProtocol";
+import { tryResolveHostDbWriterBinary } from "./shadow/rustWriter";
 
 export type AsyncBatchWriteOutcome =
   | { readonly kind: "committed" }
@@ -25,6 +19,20 @@ function reviveStorageError(serialized: SerializedStorageError): Error {
   return error;
 }
 
+function readSerializedError(value: unknown): SerializedStorageError {
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.message === "string") {
+      return {
+        message: record.message,
+        ...(typeof record.name === "string" ? { name: record.name } : {}),
+        ...(typeof record.code === "string" ? { code: record.code } : {}),
+      };
+    }
+  }
+  return { message: "Database writer failed." };
+}
+
 function noteCommittedHostSideEffects(batches: readonly RuntimeWriteBatch[]): void {
   let hasUsageSpent = false;
   for (const batch of batches) {
@@ -36,61 +44,102 @@ function noteCommittedHostSideEffects(batches: readonly RuntimeWriteBatch[]): vo
   if (hasUsageSpent) bumpProfileDataGeneration();
 }
 
+type WriterJobKind = "write-batches" | "write-single" | "ping" | "shutdown";
+
+interface WriterResponse {
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: SerializedStorageError;
+}
+
 interface PendingJob {
-  readonly kind: DatabaseWriteWorkerRequest["kind"];
+  readonly kind: WriterJobKind;
   readonly settled: Promise<void>;
-  readonly resolve: (response: DatabaseWriteWorkerResponse) => void;
+  readonly resolve: (response: WriterResponse) => void;
   readonly reject: (error: Error) => void;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The response a pending job expects. A shape mismatch is a protocol failure:
+ * the write's outcome is unconfirmed, so write jobs stay reserved (never
+ * settled) exactly as they did when the outcome arrived over a worker port.
+ */
+function matchesExpectedResponse(kind: WriterJobKind, response: WriterResponse): boolean {
+  if (!response.ok) return true;
+  const result = response.result;
+  switch (kind) {
+    case "ping":
+      return isRecord(result) && result.pong === true;
+    case "shutdown":
+      return true;
+    case "write-batches":
+      return (
+        isRecord(result) &&
+        (result.outcome === "committed" ||
+          result.outcome === "rolled-back" ||
+          result.outcome === "thrown")
+      );
+    case "write-single":
+      return isRecord(result) && (result.outcome === "committed" || result.outcome === "failed");
+  }
+}
+
 export class AsyncDatabaseWrites {
-  private worker: Worker | null = null;
+  private child: ChildProcessWithoutNullStreams | null = null;
   private ready = false;
   private closing = false;
   private closePromise: Promise<void> | null = null;
   private nextId = 1;
+  private buffer = "";
+  private stderrTail = "";
+  private exitPromise: Promise<void> = Promise.resolve();
   private readonly pending = new Map<number, PendingJob>();
   private readonly workerFailure = Promise.withResolvers<Error>();
 
   constructor(
     private readonly dbPath: string,
-    private readonly workerPath: string,
+    private readonly binaryPathOverride?: string,
   ) {
     this.spawn();
   }
 
   get isReady(): boolean {
-    return !this.closing && this.worker !== null && this.ready;
+    return !this.closing && this.child !== null && this.ready;
   }
 
   async writeBatches(batches: readonly RuntimeWriteBatch[]): Promise<AsyncBatchWriteOutcome> {
     if (!this.isReady) {
       return { kind: "thrown", error: new Error("Async database writer is not ready.") };
     }
-    const id = this.nextId++;
     const wireBatches: RuntimeWriteBatch[] = batches.map((batch) => ({
       threadId: batch.threadId,
       events: batch.events,
     }));
     const origins = extractAdmittedBatchOriginTuples(wireBatches);
-    const response = await this.send({
-      v: DATABASE_WRITE_WORKER_PROTOCOL_VERSION,
-      id,
-      kind: "write-batches",
-      batches: wireBatches,
-      ...(origins.length > 0 ? { origins } : {}),
-    });
-    if (response.kind !== "batches-result") {
-      return { kind: "thrown", error: new Error("Unexpected response from databaseWriteWorker.") };
+    const response = await this.request(
+      "apply_runtime_event_batches",
+      {
+        batches: wireBatches,
+        ...(origins.length > 0 ? { origins } : {}),
+      },
+      "write-batches",
+    );
+    if (!response.ok) {
+      return { kind: "thrown", error: reviveStorageError(response.error!) };
     }
-    if (response.outcome.kind === "committed") {
+    const result = response.result as Record<string, unknown>;
+    if (result.outcome === "committed") {
       noteCommittedHostSideEffects(batches);
       return { kind: "committed" };
     }
-    if (response.outcome.kind === "rolled-back") {
-      return { kind: "rolled-back", error: reviveStorageError(response.outcome.error) };
+    if (result.outcome === "rolled-back") {
+      return { kind: "rolled-back", error: reviveStorageError(readSerializedError(result.error)) };
     }
-    return { kind: "thrown", error: reviveStorageError(response.outcome.error) };
+    return { kind: "thrown", error: reviveStorageError(readSerializedError(result.error)) };
   }
 
   async writeSingle(threadId: string, events: readonly RuntimeEvent[]): Promise<void> {
@@ -98,21 +147,25 @@ export class AsyncDatabaseWrites {
     if (!this.isReady) {
       throw new Error("Async database writer is not ready.");
     }
-    const id = this.nextId++;
     const origins = extractAdmittedBatchOriginTuples([{ events }]);
-    const response = await this.send({
-      v: DATABASE_WRITE_WORKER_PROTOCOL_VERSION,
-      id,
-      kind: "write-single",
-      threadId,
-      events,
-      ...(origins.length > 0 ? { origins } : {}),
-    });
-    if (response.kind !== "single-result") {
-      throw new Error("Unexpected response from databaseWriteWorker.");
+    const response = await this.request(
+      "apply_thread_runtime_events",
+      {
+        threadId,
+        events,
+        ...(origins.length > 0 ? { origins } : {}),
+      },
+      "write-single",
+    );
+    if (!response.ok) {
+      throw reviveStorageError(response.error!);
     }
-    if (response.outcome.kind === "failed") {
-      throw reviveStorageError(response.outcome.error);
+    const result = response.result as Record<string, unknown>;
+    if (result.outcome === "failed") {
+      throw reviveStorageError(readSerializedError(result.error));
+    }
+    if (result.outcome !== "committed") {
+      throw new Error("Unexpected response from database writer.");
     }
     noteCommittedHostSideEffects([{ threadId, events }]);
   }
@@ -126,7 +179,7 @@ export class AsyncDatabaseWrites {
 
   private async performClose(): Promise<void> {
     if (this.pending.size > 0) {
-      // Only a worker receipt releases write custody. A deadline or worker exit
+      // Only a writer receipt releases write custody. A deadline or writer exit
       // cannot establish rollback; the process owner supplies the hard deadline.
       await Promise.race([
         Promise.all([...this.pending.values()].map((job) => job.settled)),
@@ -138,18 +191,17 @@ export class AsyncDatabaseWrites {
     // Let queue callers acknowledge even a receipt received just before close.
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    const worker = this.worker;
-    if (!worker) return;
+    const child = this.child;
+    if (!child) return;
+    let shutdownFailed = false;
     try {
-      await this.send({
-        v: DATABASE_WRITE_WORKER_PROTOCOL_VERSION,
-        id: this.nextId++,
-        kind: "close",
-      });
+      await this.request("shutdown", {}, "shutdown");
+    } catch {
+      shutdownFailed = true;
     } finally {
-      this.worker = null;
+      this.child = null;
       this.ready = false;
-      await worker.terminate();
+      await this.drainChildExit(child, shutdownFailed);
     }
   }
 
@@ -158,71 +210,141 @@ export class AsyncDatabaseWrites {
       throw new Error("Async database writes must join before closing SQLite.");
     }
     this.closing = true;
-    const worker = this.worker;
-    this.worker = null;
+    const child = this.child;
+    this.child = null;
     this.ready = false;
-    if (worker) {
-      void worker.terminate().catch(() => 0);
+    if (child) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
     }
   }
 
   private spawn(): void {
-    if (!existsSync(this.workerPath)) return;
-    try {
-      const worker = new Worker(this.workerPath, {
-        workerData: {
-          version: DATABASE_WRITE_WORKER_PROTOCOL_VERSION,
-          dbPath: this.dbPath,
-        } satisfies DatabaseWriteWorkerData,
-      });
-      worker.unref();
-      worker.on("message", (message: DatabaseWriteWorkerResponse) => {
-        if (!message || message.v !== DATABASE_WRITE_WORKER_PROTOCOL_VERSION) return;
-        if (message.kind === "ready") {
-          this.ready = true;
-          return;
-        }
-        if ("id" in message) {
-          const job = this.pending.get(message.id);
-          if (!job) return;
-          if (
-            (job.kind === "write-batches" && message.kind !== "batches-result") ||
-            (job.kind === "write-single" && message.kind !== "single-result") ||
-            (job.kind === "close" && message.kind !== "closed")
-          ) {
-            this.failWorker(new Error("Unexpected response from databaseWriteWorker."));
-            return;
-          }
-          this.pending.delete(message.id);
-          this.updateRef();
-          job.resolve(message);
-        }
-      });
-      worker.on("error", (error) => {
-        this.failWorker(error instanceof Error ? error : new Error(String(error)));
-      });
-      worker.on("exit", (code) => {
-        if (this.worker === worker) {
-          this.worker = null;
-          this.failWorker(new Error(`Database write worker exited (${code}).`));
-        }
-      });
-      this.worker = worker;
-    } catch {
-      this.worker = null;
-      this.ready = false;
+    const binary = this.binaryPathOverride ?? tryResolveHostDbWriterBinary();
+    if (!binary) {
+      console.error(
+        "Async database writer binary not found; writes will fail until a writer is staged. " +
+          "Set PORACODE_HOSTDB_WRITER_BIN or stage poracode-hostdb-writer via prepare:hostdb-writer.",
+      );
+      return;
     }
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(binary, ["--serve", "--database", this.dbPath], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      console.error(
+        `Async database writer failed to start (${binary}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+      this.child = null;
+      this.ready = false;
+      return;
+    }
+    this.child = child;
+    this.exitPromise = new Promise<void>((resolveExit) => {
+      child.once("exit", (code) => {
+        resolveExit();
+        if (this.child === child) {
+          this.child = null;
+          this.failWorker(new Error(`Database writer exited (${String(code)}).`));
+        }
+      });
+    });
+    child.on("error", (error) => {
+      if (this.child === child) {
+        this.failWorker(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    child.stdin.on("error", (error) => {
+      if (this.child === child) {
+        this.failWorker(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-8192);
+    });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      this.buffer += chunk;
+      let newline = this.buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = this.buffer.slice(0, newline);
+        this.buffer = this.buffer.slice(newline + 1);
+        if (line.trim()) this.handleLine(line);
+        newline = this.buffer.indexOf("\n");
+      }
+    });
+    this.updateRef();
+    void this.request("ping", {}, "ping")
+      .then((response) => {
+        if (this.child === child && response.ok) {
+          this.ready = true;
+        }
+      })
+      .catch(() => {
+        this.ready = false;
+      });
   }
 
-  private send(request: DatabaseWriteWorkerRequest): Promise<DatabaseWriteWorkerResponse> {
-    const worker = this.worker;
-    if (!worker) {
+  private handleLine(line: string): void {
+    let parsed: {
+      id?: unknown;
+      ok?: unknown;
+      result?: unknown;
+      error?: { code?: unknown; message?: unknown; name?: unknown };
+    };
+    try {
+      parsed = JSON.parse(line) as typeof parsed;
+    } catch {
+      return;
+    }
+    if (typeof parsed.id !== "number") return;
+    const job = this.pending.get(parsed.id);
+    if (!job) return;
+    const response: WriterResponse =
+      parsed.ok === true
+        ? { ok: true, result: parsed.result ?? null }
+        : {
+            ok: false,
+            error: {
+              message:
+                typeof parsed.error?.message === "string"
+                  ? parsed.error.message
+                  : "Database writer request failed.",
+              ...(typeof parsed.error?.name === "string" ? { name: parsed.error.name } : {}),
+              ...(typeof parsed.error?.code === "string" ? { code: parsed.error.code } : {}),
+            },
+          };
+    if (!matchesExpectedResponse(job.kind, response)) {
+      // The receipt cannot be trusted: keep write custody reserved.
+      this.failWorker(new Error("Unexpected response from database writer."));
+      return;
+    }
+    this.pending.delete(parsed.id);
+    this.updateRef();
+    job.resolve(response);
+  }
+
+  private request(
+    op: string,
+    params: Record<string, unknown>,
+    kind: WriterJobKind,
+  ): Promise<WriterResponse> {
+    const child = this.child;
+    if (!child) {
       return Promise.reject(new Error("Async database writer is unavailable."));
     }
-    return new Promise<DatabaseWriteWorkerResponse>((resolve, reject) => {
+    const id = this.nextId++;
+    return new Promise<WriterResponse>((resolve, reject) => {
       const settled = Promise.withResolvers<void>();
-      this.pending.set(request.id, {
-        kind: request.kind,
+      this.pending.set(id, {
+        kind,
         settled: settled.promise,
         resolve: (response) => {
           resolve(response);
@@ -235,9 +357,18 @@ export class AsyncDatabaseWrites {
       });
       this.updateRef();
       try {
-        worker.postMessage(request);
+        child.stdin.write(`${JSON.stringify({ id, op, params })}\n`, (error) => {
+          if (error) {
+            const job = this.pending.get(id);
+            if (job) {
+              this.pending.delete(id);
+              this.updateRef();
+              job.reject(error instanceof Error ? error : new Error(String(error)));
+            }
+          }
+        });
       } catch (error) {
-        this.pending.delete(request.id);
+        this.pending.delete(id);
         this.updateRef();
         settled.resolve();
         reject(error instanceof Error ? error : new Error(String(error)));
@@ -245,23 +376,64 @@ export class AsyncDatabaseWrites {
     });
   }
 
+  private raceChildExit(timeoutMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolveRace) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolveRace(false);
+      }, timeoutMs);
+      void this.exitPromise.then(() => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolveRace(true);
+      });
+    });
+  }
+
+  private async drainChildExit(
+    child: ChildProcessWithoutNullStreams,
+    force: boolean,
+  ): Promise<void> {
+    if (force) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
+    if (await this.raceChildExit(5_000)) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    await this.raceChildExit(1_000);
+  }
+
   private updateRef(): void {
-    if (!this.worker) return;
-    if (this.pending.size > 0) this.worker.ref();
-    else this.worker.unref();
+    if (!this.child) return;
+    if (this.pending.size > 0) this.child.ref();
+    else this.child.unref();
   }
 
   private failWorker(error: Error): void {
     this.ready = false;
+    const stderrTail = this.stderrTail.trim();
     this.workerFailure.resolve(
-      new Error("Database write worker failed; outstanding write outcomes are unconfirmed.", {
-        cause: error,
-      }),
+      new Error(
+        `Database write worker failed; outstanding write outcomes are unconfirmed.${stderrTail ? ` Writer stderr (tail): ${stderrTail}` : ""}`,
+        {
+          cause: error,
+        },
+      ),
     );
     for (const [id, job] of this.pending) {
       // Posted writes keep their queue reservations: replay could duplicate a
-      // COMMIT whose receipt was lost. A close request owns no canonical data.
-      if (job.kind !== "close") continue;
+      // COMMIT whose receipt was lost. A ping/shutdown owns no canonical data.
+      if (job.kind === "write-batches" || job.kind === "write-single") continue;
       this.pending.delete(id);
       job.reject(error);
     }
@@ -270,12 +442,12 @@ export class AsyncDatabaseWrites {
 
 let currentWrites: AsyncDatabaseWrites | null = null;
 
-export function enableAsyncDatabaseWrites(dbPath: string, workerPath: string): void {
+export function enableAsyncDatabaseWrites(dbPath: string, binaryPathOverride?: string): void {
   if (currentWrites) {
     currentWrites.terminateSync();
     currentWrites = null;
   }
-  currentWrites = new AsyncDatabaseWrites(dbPath, workerPath);
+  currentWrites = new AsyncDatabaseWrites(dbPath, binaryPathOverride);
 }
 
 export function getAsyncDatabaseWrites(): AsyncDatabaseWrites | null {

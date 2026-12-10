@@ -3,16 +3,29 @@
 //! `runtimeItemsWriter.ts` (including the schema-53 stream head/tail store in
 //! `runtimeStreamStore.ts` / `runtimeStreamHeadStore.ts`).
 //!
-//! Inline-image externalization (>= 8 KiB canonical images) and payload-origin
-//! custody rows are not reproduced here: payloads are stored verbatim. Stream
-//! heads/tails, durable-gap clearing, completed-turn dedupe, truncation, and
-//! trailing-reasoning pruning mirror the TypeScript writers row-for-row.
+//! `apply_runtime_event_batches` / `apply_thread_runtime_events` port
+//! `applyRuntimeEventBatchesNow` / `applyThreadRuntimeEventsNow` from
+//! `runtimeItemsWriter.ts` (inline-image externalization, payload-origin
+//! custody, same-transaction usage ledger). Stream heads/tails, durable-gap
+//! clearing, completed-turn dedupe, truncation, and trailing-reasoning pruning
+//! mirror the TypeScript writers row-for-row. Historical list-price estimation
+//! is shared with Cluster 6 from `usage_pricing`.
+
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value};
 
+use super::usage_ledger::{account_sample, finalize_sample, parse_money, parse_tokens};
 use super::{
-    OpResult, failed, json_string, opt_str_value, req_str, req_value, sql_failed, str_field,
+    OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
+    sql_failed, str_field,
+};
+use crate::migrations::transforms::{
+    collect_deep_locations, extract_canonical_inline_image, is_persisted_stub, is_valid_owner_key,
+    parse_stored_path, read_at_path, read_item_refs, read_runtime_payload_origin, set_at_path,
+    sync_item_image_refs,
 };
 
 const HEAD_CHARS: i64 = 256_000;
@@ -29,6 +42,8 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
         "replace_thread_completed_turns" => Some(op_replace_turns(conn, params)),
         "replace_thread_context_usage" => Some(op_replace_context_usage(conn, params)),
         "prune_trailing_interrupted_reasoning_items" => Some(op_prune_reasoning(conn, params)),
+        "apply_runtime_event_batches" => Some(op_apply_runtime_event_batches(conn, params)),
+        "apply_thread_runtime_events" => Some(op_apply_thread_runtime_events(conn, params)),
         _ => None,
     }
 }
@@ -182,24 +197,25 @@ struct HeadMeta {
 }
 
 fn read_head_by_id(conn: &Connection, head_id: i64) -> OpResult<HeadMeta> {
-    conn.query_row(
-        "SELECT head_chars, next_seq, open_seq, open_chars, \
-         head_wire_bytes, head_json_units, head_has_content, head_last_unit \
-         FROM thread_runtime_item_stream_heads WHERE head_id = ?",
-        [head_id],
-        |row| {
-            Ok(HeadMeta {
-                head_chars: row.get(0)?,
-                next_seq: row.get(1)?,
-                open_seq: row.get(2)?,
-                open_chars: row.get(3)?,
-                head_wire_bytes: row.get(4)?,
-                head_json_units: row.get(5)?,
-                head_has_content: row.get(6)?,
-                head_last_unit: row.get(7)?,
-            })
-        },
-    )
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT head_chars, next_seq, open_seq, open_chars, \
+             head_wire_bytes, head_json_units, head_has_content, head_last_unit \
+             FROM thread_runtime_item_stream_heads WHERE head_id = ?",
+        )
+        .map_err(sql_failed)?;
+    stmt.query_row([head_id], |row| {
+        Ok(HeadMeta {
+            head_chars: row.get(0)?,
+            next_seq: row.get(1)?,
+            open_seq: row.get(2)?,
+            open_chars: row.get(3)?,
+            head_wire_bytes: row.get(4)?,
+            head_json_units: row.get(5)?,
+            head_has_content: row.get(6)?,
+            head_last_unit: row.get(7)?,
+        })
+    })
     .map_err(|_| failed("Runtime stream head is missing."))
 }
 
@@ -346,12 +362,16 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
         let mut data = block_data;
         data.extend_from_slice(&utf16le_bytes(&accepted[..addition_len as usize]));
         open_chars += addition_len;
-        conn.execute(
-            "UPDATE thread_runtime_item_stream_head_blocks SET chars = ?, data = ? \
-             WHERE head_id = ? AND seq = ?",
-            params![open_chars, data, head_id, seq],
-        )
-        .map_err(sql_failed)?;
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "UPDATE thread_runtime_item_stream_head_blocks SET chars = ?, data = ? \
+                     WHERE head_id = ? AND seq = ?",
+                )
+                .map_err(sql_failed)?;
+            stmt.execute(params![open_chars, data, head_id, seq])
+                .map_err(sql_failed)?;
+        }
         offset = addition_len;
         if open_chars == HEAD_BLOCK_CHARS {
             open_seq = None;
@@ -363,12 +383,16 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
         let text = &accepted[offset as usize..end as usize];
         let seq = next_seq;
         next_seq += 1;
-        conn.execute(
-            "INSERT INTO thread_runtime_item_stream_head_blocks (head_id, seq, chars, data) \
-             VALUES (?, ?, ?, ?)",
-            params![head_id, seq, text.len(), utf16le_bytes(text)],
-        )
-        .map_err(sql_failed)?;
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "INSERT INTO thread_runtime_item_stream_head_blocks (head_id, seq, chars, data) \
+                     VALUES (?, ?, ?, ?)",
+                )
+                .map_err(sql_failed)?;
+            stmt.execute(params![head_id, seq, text.len(), utf16le_bytes(text)])
+                .map_err(sql_failed)?;
+        }
         if (text.len() as i64) < HEAD_BLOCK_CHARS {
             open_seq = Some(seq);
             open_chars = text.len() as i64;
@@ -382,11 +406,15 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
         open_seq = None;
         open_chars = 0;
     }
-    conn.execute(
-        "UPDATE thread_runtime_item_stream_heads SET head_chars = ?, next_seq = ?, \
-         open_seq = ?, open_chars = ?, head_wire_bytes = ?, head_json_units = ?, \
-         head_has_content = ?, head_last_unit = ? WHERE head_id = ?",
-        params![
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE thread_runtime_item_stream_heads SET head_chars = ?, next_seq = ?, \
+                 open_seq = ?, open_chars = ?, head_wire_bytes = ?, head_json_units = ?, \
+                 head_has_content = ?, head_last_unit = ? WHERE head_id = ?",
+            )
+            .map_err(sql_failed)?;
+        stmt.execute(params![
             counters.head_chars,
             next_seq,
             open_seq,
@@ -396,9 +424,9 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
             counters.head_has_content,
             counters.head_last_unit,
             head_id,
-        ],
-    )
-    .map_err(sql_failed)?;
+        ])
+        .map_err(sql_failed)?;
+    }
     Ok(units_to_string(&units[head_end as usize..]))
 }
 
@@ -413,14 +441,19 @@ fn append_tail(
         return Ok(());
     }
     let units = utf16_units(delta);
-    let state: (i64, i64, i64) = conn
-        .query_row(
+    let state: (i64, i64, i64) = {
+        let mut stmt = match conn.prepare_cached(
             "SELECT next_seq, tail_chars, elided_chars FROM thread_runtime_item_stream_state \
              WHERE thread_id = ? AND item_id = ? AND stream = ?",
-            params![thread_id, item_id, stream],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap_or((0, 0, 0));
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return Ok(()),
+        };
+        stmt.query_row(params![thread_id, item_id, stream], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap_or((0, 0, 0))
+    };
     let mut next_seq = state.0;
     let mut tail_chars = state.1;
     let mut elided_chars = state.2;
@@ -428,12 +461,23 @@ fn append_tail(
     while offset < units.len() as i64 {
         let end = utf16_safe_slice_end(&units, (units.len() as i64).min(offset + CHUNK_MAX_CHARS));
         let text = units_to_string(&units[offset as usize..end as usize]);
-        conn.execute(
-            "INSERT INTO thread_runtime_item_stream_chunks \
-             (thread_id, item_id, stream, seq, chars, text) VALUES (?, ?, ?, ?, ?, ?)",
-            params![thread_id, item_id, stream, next_seq, end - offset, text],
-        )
-        .map_err(sql_failed)?;
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "INSERT INTO thread_runtime_item_stream_chunks \
+                     (thread_id, item_id, stream, seq, chars, text) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .map_err(sql_failed)?;
+            stmt.execute(params![
+                thread_id,
+                item_id,
+                stream,
+                next_seq,
+                end - offset,
+                text
+            ])
+            .map_err(sql_failed)?;
+        }
         next_seq += 1;
         tail_chars += end - offset;
         offset = end;
@@ -479,15 +523,26 @@ fn append_tail(
             }
         }
     }
-    conn.execute(
-        "INSERT INTO thread_runtime_item_stream_state \
-         (thread_id, item_id, stream, next_seq, tail_chars, elided_chars) VALUES (?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(thread_id, item_id, stream) DO UPDATE SET \
-           next_seq = excluded.next_seq, tail_chars = excluded.tail_chars, \
-           elided_chars = excluded.elided_chars",
-        params![thread_id, item_id, stream, next_seq, tail_chars, elided_chars],
-    )
-    .map_err(sql_failed)?;
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO thread_runtime_item_stream_state \
+                 (thread_id, item_id, stream, next_seq, tail_chars, elided_chars) VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(thread_id, item_id, stream) DO UPDATE SET \
+                   next_seq = excluded.next_seq, tail_chars = excluded.tail_chars, \
+                   elided_chars = excluded.elided_chars",
+            )
+            .map_err(sql_failed)?;
+        stmt.execute(params![
+            thread_id,
+            item_id,
+            stream,
+            next_seq,
+            tail_chars,
+            elided_chars
+        ])
+        .map_err(sql_failed)?;
+    }
     Ok(())
 }
 
@@ -896,8 +951,7 @@ fn op_replace_context_usage(conn: &Connection, params: &Value) -> OpResult<Value
     Ok(Value::Null)
 }
 
-fn op_prune_reasoning(conn: &Connection, params: &Value) -> OpResult<Value> {
-    let thread_id = req_str(params, "threadId")?;
+fn prune_trailing_reasoning(conn: &Connection, thread_id: &str) -> OpResult<()> {
     conn.execute(
         "DELETE FROM thread_runtime_items \
          WHERE thread_id = ? AND type = 'reasoning' AND parent_item_id IS NULL \
@@ -909,7 +963,1538 @@ fn op_prune_reasoning(conn: &Connection, params: &Value) -> OpResult<Value> {
         params![thread_id, thread_id],
     )
     .map_err(sql_failed)?;
+    Ok(())
+}
+
+fn op_prune_reasoning(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    prune_trailing_reasoning(conn, &thread_id)?;
     Ok(Value::Null)
+}
+
+// ── apply_runtime_event_batches / apply_thread_runtime_events ────────
+//
+// Port of `applyRuntimeEventBatchesNow` / `applyThreadRuntimeEventsNow`
+// (`runtimeItemsWriter.ts`) including SQLite inline-image externalization,
+// payload-origin custody, the schema-53 stream head/tail writer, and the
+// same-transaction usage ledger (`usageLedger.ts`, minus historical price
+// estimation, matching `cluster6`).
+
+const RUNTIME_BUSY_TIMEOUT_MS: u64 = 250;
+const RUNTIME_REQUEST_ITEM_TYPE: &str = "pending_request";
+const PAYLOAD_ORIGIN_FORMAT_VERSION: i64 = 1;
+
+#[derive(Clone, Debug)]
+struct PayloadOrigin {
+    format_owner_key: String,
+    origin_format_version: i64,
+}
+
+fn make_origin(format_owner_key: &str) -> Option<PayloadOrigin> {
+    if is_valid_owner_key(format_owner_key) {
+        Some(PayloadOrigin {
+            format_owner_key: format_owner_key.to_string(),
+            origin_format_version: PAYLOAD_ORIGIN_FORMAT_VERSION,
+        })
+    } else {
+        None
+    }
+}
+
+fn owns_payload(event: &Value) -> bool {
+    let Some(map) = event.as_object() else {
+        return false;
+    };
+    match str_field(map, "type").unwrap_or("") {
+        "item.started" => {
+            str_field(map, "itemType").unwrap_or("") != "user_message"
+                && map.contains_key("payload")
+        }
+        "item.updated" | "item.completed" => map.contains_key("payload"),
+        _ => false,
+    }
+}
+
+fn build_origin_map(
+    batches: &[ParsedBatch],
+    origins: Option<&Value>,
+) -> HashMap<(usize, usize), PayloadOrigin> {
+    let mut out: HashMap<(usize, usize), PayloadOrigin> = HashMap::new();
+    let Some(entries) = origins.and_then(Value::as_array) else {
+        return out;
+    };
+    for entry in entries {
+        let Some(parts) = entry.as_array() else {
+            continue;
+        };
+        if parts.len() != 3 {
+            continue;
+        }
+        let (Some(batch_idx), Some(event_idx), Some(key)) =
+            (parts[0].as_u64(), parts[1].as_u64(), parts[2].as_str())
+        else {
+            continue;
+        };
+        let Some(origin) = make_origin(key) else {
+            continue;
+        };
+        let Some(event) = batches
+            .get(batch_idx as usize)
+            .and_then(|batch| batch.events.get(event_idx as usize))
+        else {
+            continue;
+        };
+        if !owns_payload(event) {
+            continue;
+        }
+        out.insert((batch_idx as usize, event_idx as usize), origin);
+    }
+    out
+}
+
+struct ParsedBatch {
+    thread_id: String,
+    events: Vec<Value>,
+}
+
+fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch>> {
+    let Some(batch_values) = params.get("batches").and_then(Value::as_array) else {
+        return Err(failed("params.batches must be an array"));
+    };
+    let mut batches = Vec::with_capacity(batch_values.len());
+    for batch in batch_values {
+        let Some(map) = batch.as_object() else {
+            return Err(failed("params.batches entries must be objects"));
+        };
+        let thread_id = str_field(map, "threadId")
+            .ok_or_else(|| failed("batch.threadId must be a string"))?
+            .to_string();
+        let Some(events) = map.get("events").and_then(Value::as_array) else {
+            return Err(failed("batch.events must be an array"));
+        };
+        batches.push(ParsedBatch {
+            thread_id,
+            events: events.clone(),
+        });
+    }
+    Ok(batches)
+}
+
+struct ItemRow {
+    item_type: String,
+    state: String,
+    payload: Option<String>,
+}
+
+fn read_item_row(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<Option<ItemRow>> {
+    match conn.query_row(
+        "SELECT type, state, payload FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
+        params![thread_id, item_id],
+        |row| {
+            Ok(ItemRow {
+                item_type: row.get(0)?,
+                state: row.get(1)?,
+                payload: row.get(2)?,
+            })
+        },
+    ) {
+        Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(sql_failed(error)),
+    }
+}
+
+fn update_runtime_item(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    state: &str,
+    payload: Option<&str>,
+) -> OpResult<usize> {
+    conn.execute(
+        "UPDATE thread_runtime_items SET state = ?, payload = ? WHERE thread_id = ? AND item_id = ?",
+        params![state, payload, thread_id, item_id],
+    )
+    .map_err(sql_failed)
+}
+
+fn previous_payload(row: &ItemRow) -> Option<Value> {
+    match &row.payload {
+        Some(raw) if !raw.is_empty() => serde_json::from_str(raw).ok(),
+        _ => None,
+    }
+}
+
+fn existing_item_refs(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    row: &ItemRow,
+) -> OpResult<Vec<(String, String)>> {
+    match &row.payload {
+        Some(raw) if !raw.is_empty() => read_item_refs(conn, thread_id, item_id).map_err(failed),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn is_json_object(value: &Value) -> bool {
+    value.is_object() || value.is_array()
+}
+
+fn object_entries(value: &Value) -> Vec<(String, Value)> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.clone()))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (index.to_string(), entry.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `mergePayload`: shallow object merge; either side non-object replaces.
+fn merge_payload(previous: &Option<Value>, next: Option<&Value>) -> Option<Value> {
+    match (previous, next) {
+        (Some(prev), Some(next_value)) if is_json_object(prev) && is_json_object(next_value) => {
+            let mut merged = Map::new();
+            for (key, entry) in object_entries(prev) {
+                merged.insert(key, entry);
+            }
+            for (key, entry) in object_entries(next_value) {
+                merged.insert(key, entry);
+            }
+            Some(Value::Object(merged))
+        }
+        (_, Some(next_value)) => Some(next_value.clone()),
+        (_, None) => None,
+    }
+}
+
+type ItemImageRefs = Vec<(String, String)>;
+type RetainedImageRefs<'a> = (&'a Option<Value>, &'a ItemImageRefs);
+type ExternalizedPayload = (Option<String>, ItemImageRefs);
+
+/// `externalizeRuntimeItemPayload`: returns `(persisted_json, refs)`.
+/// `retained` is `(previous_payload, existing_refs)` for merge writes.
+fn externalize_payload(
+    conn: &Connection,
+    payload: Option<&Value>,
+    retained: Option<RetainedImageRefs<'_>>,
+) -> OpResult<ExternalizedPayload> {
+    let Some(payload) = payload else {
+        return Ok((None, Vec::new()));
+    };
+    let mut next_payload = payload.clone();
+    let mut refs: Vec<(String, String)> = Vec::new();
+    let push_ref = |refs: &mut Vec<(String, String)>, path_json: String, hash: String| {
+        if let Some(existing) = refs.iter_mut().find(|(path, _)| *path == path_json) {
+            existing.1 = hash;
+        } else {
+            refs.push((path_json, hash));
+        }
+    };
+    if let Some((previous, existing_refs)) = retained
+        && !existing_refs.is_empty()
+    {
+        for (path_json, blob_hash) in existing_refs {
+            let Some(path) = parse_stored_path(path_json) else {
+                continue;
+            };
+            let previous_value = previous.as_ref().and_then(|prev| read_at_path(prev, &path));
+            let current_value = read_at_path(&next_payload, &path);
+            if let (Some(prev_value), Some(cur_value)) = (previous_value, current_value)
+                && prev_value == cur_value
+                && let Some(stub) = is_persisted_stub(cur_value)
+                && stub.get("hash").and_then(Value::as_str) == Some(blob_hash.as_str())
+            {
+                push_ref(&mut refs, path_json.clone(), blob_hash.clone());
+            }
+        }
+    }
+    let mut locations: Vec<(
+        Vec<Value>,
+        String,
+        crate::migrations::transforms::ImageClassification,
+    )> = Vec::new();
+    collect_deep_locations(&next_payload, &mut Vec::new(), 0, &mut locations);
+    for (path, value, classification) in locations {
+        if path.is_empty() {
+            continue;
+        }
+        let Some(extracted) = extract_canonical_inline_image(&value, &classification) else {
+            continue;
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO runtime_inline_image_blobs
+               (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                extracted.hash,
+                extracted.encoding,
+                extracted.header,
+                extracted.mime,
+                extracted.raw_bytes,
+                extracted.inline_utf8_bytes,
+                extracted.width,
+                extracted.height
+            ],
+        )
+        .map_err(sql_failed)?;
+        let mut stub = Map::new();
+        stub.insert("$poracodeInlineImageBlob".to_string(), Value::from(1));
+        stub.insert("hash".to_string(), Value::String(extracted.hash.clone()));
+        stub.insert("mime".to_string(), Value::String(extracted.mime.clone()));
+        stub.insert(
+            "bytes".to_string(),
+            Value::from(extracted.inline_utf8_bytes),
+        );
+        if extracted.width.is_some() && extracted.height.is_some() {
+            stub.insert(
+                "width".to_string(),
+                Value::from(extracted.width.unwrap_or_default()),
+            );
+            stub.insert(
+                "height".to_string(),
+                Value::from(extracted.height.unwrap_or_default()),
+            );
+            stub.insert("oriented".to_string(), Value::from(1));
+        }
+        let path_json = json_string(&Value::Array(path.clone()));
+        set_at_path(&mut next_payload, &path, Value::Object(stub));
+        push_ref(&mut refs, path_json, extracted.hash);
+    }
+    Ok((Some(json_string(&next_payload)), refs))
+}
+
+fn sync_item_refs(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    refs: &[(String, String)],
+    existing_refs: &[(String, String)],
+) -> OpResult<()> {
+    sync_item_image_refs(conn, thread_id, item_id, refs, existing_refs).map_err(failed)
+}
+
+fn read_stored_origin(conn: &Connection, thread_id: &str, item_id: &str) -> Option<PayloadOrigin> {
+    read_runtime_payload_origin(conn, thread_id, item_id).map(|(key, version)| PayloadOrigin {
+        format_owner_key: key,
+        origin_format_version: version,
+    })
+}
+
+/// `originForRuntimePayloadMerge` (runtimePayloadOriginWriteCustody.ts).
+fn origin_for_payload_merge(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    current: Option<PayloadOrigin>,
+    previous: &Option<Value>,
+    next: Option<&Value>,
+) -> Option<PayloadOrigin> {
+    let current = current?;
+    let previous_is_object = previous.as_ref().is_some_and(is_json_object);
+    let next_is_object = next.is_some_and(is_json_object);
+    if !previous_is_object || !next_is_object {
+        return Some(current);
+    }
+    let prior = read_stored_origin(conn, thread_id, item_id)?;
+    if prior.format_owner_key == current.format_owner_key
+        && prior.origin_format_version == current.origin_format_version
+    {
+        Some(current)
+    } else {
+        None
+    }
+}
+
+/// `installRuntimeItemPayloadOrigin`: runs after the item SQL write, inside
+/// the same transaction; the update trigger has already cleared stale proof.
+fn install_payload_origin(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    item_type: &str,
+    installed_payload: Option<&str>,
+    sql_changes: usize,
+    origin: Option<&PayloadOrigin>,
+) -> OpResult<()> {
+    if sql_changes != 1 || item_type == "user_message" {
+        return Ok(());
+    }
+    let Some(origin) = origin else {
+        return Ok(());
+    };
+    if origin.origin_format_version != PAYLOAD_ORIGIN_FORMAT_VERSION
+        || !is_valid_owner_key(&origin.format_owner_key)
+    {
+        return Err(failed(
+            "Unsupported payload origin format version or format owner key.",
+        ));
+    }
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(sql_failed)?;
+    if foreign_keys != 1 {
+        return Err(failed(
+            "Payload origin installation requires foreign-key enforcement.",
+        ));
+    }
+    let row = read_item_row(conn, thread_id, item_id)?;
+    let Some(row) = row else {
+        return Err(failed(
+            "Payload origin installation requires an existing runtime item.",
+        ));
+    };
+    if row.item_type != item_type || row.payload.as_deref() != installed_payload {
+        return Err(failed(
+            "Payload origin installation does not match the installed type and payload.",
+        ));
+    }
+    conn.execute(
+        "INSERT INTO thread_runtime_item_payload_origins
+           (thread_id, item_id, format_owner_key, origin_format_version)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(thread_id, item_id) DO UPDATE SET
+           format_owner_key = excluded.format_owner_key,
+           origin_format_version = excluded.origin_format_version",
+        params![
+            thread_id,
+            item_id,
+            origin.format_owner_key,
+            origin.origin_format_version
+        ],
+    )
+    .map_err(sql_failed)?;
+    Ok(())
+}
+
+// ── RuntimeItemStreamWriter (content.delta) ──────────────────────────
+
+enum PreparedHead {
+    Missing,
+    Legacy {
+        state: String,
+        streams: Option<String>,
+    },
+    Ready {
+        state: String,
+        head_id: Option<i64>,
+    },
+}
+
+fn peek_head_id(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+) -> OpResult<Option<(i64, i64)>> {
+    let row: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT head_id, head_has_content FROM thread_runtime_item_stream_heads \
+             WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
+            params![
+                thread_id,
+                item_id,
+                json_string(&Value::String(stream.to_string()))
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    Ok(row)
+}
+
+fn item_stream_indexed(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<bool> {
+    let indexed: i64 = conn
+        .query_row(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM thread_runtime_item_stream_heads \
+             WHERE thread_id = ? AND item_id = ?) THEN 1 ELSE 0 END",
+            params![thread_id, item_id],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    Ok(indexed != 0)
+}
+
+fn is_stream_head_seed(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    map.iter().all(|(key, entry)| {
+        is_head_key_eligible(key)
+            && entry
+                .as_str()
+                .is_some_and(|text| utf16_len(text) <= HEAD_CHARS + 1)
+    })
+}
+
+fn read_effective_heads(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    seed_raw: Option<&str>,
+) -> OpResult<Map<String, Value>> {
+    let seed: Value = match seed_raw {
+        None | Some("") => Value::Object(Map::new()),
+        Some(raw) => serde_json::from_str(raw)
+            .map_err(|_| failed("Invalid indexed runtime stream head seed."))?,
+    };
+    if !is_stream_head_seed(&seed) {
+        return Err(failed("Invalid indexed runtime stream head seed."));
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT head_id, stream_key, seed_chars, next_seq \
+             FROM thread_runtime_item_stream_heads \
+             WHERE thread_id = ? AND item_id = ? ORDER BY stream_order ASC",
+        )
+        .map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params![thread_id, item_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    let mut heads = Vec::new();
+    for row in mapped {
+        heads.push(row.map_err(sql_failed)?);
+    }
+    drop(stmt);
+    let mut result = Map::new();
+    for (head_id, stream_key, seed_chars, next_seq) in heads {
+        let stream: String = serde_json::from_str::<Value>(&stream_key)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .ok_or_else(|| failed("Invalid runtime stream head key."))?;
+        let mut text = String::new();
+        if seed_chars > 0 {
+            let visible = seed
+                .as_object()
+                .and_then(|map| map.get(&stream))
+                .and_then(Value::as_str)
+                .ok_or_else(|| failed("Invalid runtime stream head seed length."))?;
+            if utf16_len(visible) != seed_chars {
+                return Err(failed("Invalid runtime stream head seed length."));
+            }
+            text.push_str(visible);
+        }
+        for seq in 0..next_seq {
+            let data: Vec<u8> = conn
+                .query_row(
+                    "SELECT data FROM thread_runtime_item_stream_head_blocks \
+                     WHERE head_id = ? AND seq = ?",
+                    params![head_id, seq],
+                    |row| row.get(0),
+                )
+                .map_err(|_| failed("Runtime stream head block is missing."))?;
+            let units: Vec<u16> = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_le_bytes(*chunk))
+                .collect();
+            text.push_str(&String::from_utf16_lossy(&units));
+        }
+        result.insert(stream, Value::String(text));
+    }
+    Ok(result)
+}
+
+fn prepare_stream_head(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+    create_stream: bool,
+) -> OpResult<PreparedHead> {
+    let item: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT state, streams FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
+            params![thread_id, item_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    let Some((state, streams_raw)) = item else {
+        return Ok(PreparedHead::Missing);
+    };
+    let indexed = item_stream_indexed(conn, thread_id, item_id)?;
+    if !is_head_key_eligible(stream) {
+        if !indexed {
+            return Ok(PreparedHead::Legacy {
+                state,
+                streams: streams_raw,
+            });
+        }
+        let effective = read_effective_heads(conn, thread_id, item_id, streams_raw.as_deref())?;
+        return Ok(PreparedHead::Legacy {
+            state,
+            streams: Some(json_string(&Value::Object(effective))),
+        });
+    }
+    if !indexed {
+        let seed: Option<Value> = match streams_raw.as_deref() {
+            None | Some("") => Some(Value::Object(Map::new())),
+            Some(raw) => serde_json::from_str(raw).ok(),
+        };
+        match &seed {
+            Some(seed_value) if is_stream_head_seed(seed_value) => {
+                let mut ordinal: i64 = 0;
+                if let Some(seed_map) = seed_value.as_object() {
+                    for (key, text) in seed_map {
+                        if let Some(text) = text.as_str() {
+                            insert_head(conn, thread_id, item_id, key, ordinal, text)?;
+                            ordinal += 1;
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Ok(PreparedHead::Legacy {
+                    state,
+                    streams: streams_raw,
+                });
+            }
+        }
+    }
+    let existing = peek_head_id(conn, thread_id, item_id, stream)?;
+    if let Some((head_id, _)) = existing {
+        return Ok(PreparedHead::Ready {
+            state,
+            head_id: Some(head_id),
+        });
+    }
+    if create_stream {
+        let ordinal: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(stream_order), -1) + 1 FROM thread_runtime_item_stream_heads \
+                 WHERE thread_id = ? AND item_id = ?",
+                params![thread_id, item_id],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)?;
+        let head_id = insert_head(conn, thread_id, item_id, stream, ordinal, "")?;
+        return Ok(PreparedHead::Ready {
+            state,
+            head_id: Some(head_id),
+        });
+    }
+    Ok(PreparedHead::Ready {
+        state,
+        head_id: None,
+    })
+}
+
+fn legacy_head_map(streams: Option<&str>) -> OpResult<Map<String, Value>> {
+    match streams {
+        None | Some("") => Ok(Map::new()),
+        Some(raw) => {
+            let parsed: Value = serde_json::from_str(raw)
+                .map_err(|_| failed("Invalid runtime stream head seed."))?;
+            match parsed {
+                Value::Object(map) => Ok(map),
+                _ => Ok(Map::new()),
+            }
+        }
+    }
+}
+
+fn clear_item_stream(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+) -> OpResult<()> {
+    for table in [
+        "thread_runtime_item_stream_chunks",
+        "thread_runtime_item_stream_state",
+    ] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE thread_id = ? AND item_id = ? AND stream = ?"),
+            params![thread_id, item_id, stream],
+        )
+        .map_err(sql_failed)?;
+    }
+    Ok(())
+}
+
+fn reset_stream_head(conn: &Connection, head_id: i64) -> OpResult<()> {
+    conn.execute(
+        "DELETE FROM thread_runtime_item_stream_head_blocks WHERE head_id = ?",
+        [head_id],
+    )
+    .map_err(sql_failed)?;
+    conn.execute(
+        "UPDATE thread_runtime_item_stream_heads SET seed_chars = 0, head_chars = 0, \
+         next_seq = 0, open_seq = NULL, open_chars = 0, head_wire_bytes = 0, \
+         head_json_units = 0, head_has_content = 0, head_last_unit = -1 WHERE head_id = ?",
+        [head_id],
+    )
+    .map_err(sql_failed)?;
+    Ok(())
+}
+
+enum CachedStream {
+    Indexed {
+        item_id: String,
+        stream: String,
+        state: String,
+        head_id: Option<i64>,
+    },
+    Legacy {
+        item_id: String,
+        stream: String,
+        state: String,
+        head: Map<String, Value>,
+    },
+}
+
+/// Port of `RuntimeItemStreamWriter`: one consecutive stream cached per
+/// transaction prefix; invalidated by every non-`content.delta` event.
+struct StreamWriter {
+    cached: Option<CachedStream>,
+}
+
+impl StreamWriter {
+    fn new() -> Self {
+        Self { cached: None }
+    }
+
+    fn invalidate(&mut self) {
+        self.cached = None;
+    }
+
+    fn append(&mut self, conn: &Connection, thread_id: &str, event: &Value) -> OpResult<()> {
+        let Some(event_map) = event.as_object() else {
+            return Err(failed("content.delta event must be an object"));
+        };
+        let item_id = str_field(event_map, "itemId")
+            .ok_or_else(|| failed("content.delta itemId must be a string"))?
+            .to_string();
+        let stream = str_field(event_map, "stream")
+            .ok_or_else(|| failed("content.delta stream must be a string"))?
+            .to_string();
+        let delta = str_field(event_map, "delta")
+            .ok_or_else(|| failed("content.delta delta must be a string"))?
+            .to_string();
+        let replace = event_map
+            .get("replace")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if replace {
+            self.invalidate();
+        }
+        let create_stream = replace || !delta.is_empty();
+        let needs_prepare = match &self.cached {
+            None => true,
+            Some(CachedStream::Indexed {
+                item_id: cached_item,
+                stream: cached_stream,
+                head_id,
+                ..
+            }) => {
+                cached_item != &item_id
+                    || cached_stream != &stream
+                    || (head_id.is_none() && create_stream)
+            }
+            Some(CachedStream::Legacy {
+                item_id: cached_item,
+                stream: cached_stream,
+                ..
+            }) => cached_item != &item_id || cached_stream != &stream,
+        };
+        if needs_prepare {
+            match prepare_stream_head(conn, thread_id, &item_id, &stream, create_stream)? {
+                PreparedHead::Missing => {
+                    self.cached = None;
+                    return Ok(());
+                }
+                PreparedHead::Ready { state, head_id } => {
+                    self.cached = Some(CachedStream::Indexed {
+                        item_id: item_id.clone(),
+                        stream: stream.clone(),
+                        state,
+                        head_id,
+                    });
+                }
+                PreparedHead::Legacy { state, streams } => {
+                    let head = legacy_head_map(streams.as_deref())?;
+                    self.cached = Some(CachedStream::Legacy {
+                        item_id: item_id.clone(),
+                        stream: stream.clone(),
+                        state,
+                        head,
+                    });
+                }
+            }
+        }
+        let Some(cached) = self.cached.take() else {
+            return Ok(());
+        };
+        match cached {
+            CachedStream::Indexed { state, head_id, .. } => {
+                let next_state = if state == "completed" {
+                    "completed"
+                } else {
+                    "updated"
+                };
+                if replace {
+                    clear_item_stream(conn, thread_id, &item_id, &stream)?;
+                    let head_id =
+                        head_id.ok_or_else(|| failed("Runtime stream head is missing."))?;
+                    reset_stream_head(conn, head_id)?;
+                }
+                if let Some(head_id) = head_id
+                    && !delta.is_empty()
+                {
+                    let remainder = append_head(conn, head_id, &delta)?;
+                    append_tail(conn, thread_id, &item_id, &stream, &remainder)?;
+                }
+                if state != next_state {
+                    conn.execute(
+                        "UPDATE thread_runtime_items SET state = ? WHERE thread_id = ? AND item_id = ?",
+                        params![next_state, thread_id, item_id],
+                    )
+                    .map_err(sql_failed)?;
+                }
+                self.cached = Some(CachedStream::Indexed {
+                    item_id,
+                    stream,
+                    state: next_state.to_string(),
+                    head_id,
+                });
+            }
+            CachedStream::Legacy {
+                state, mut head, ..
+            } => {
+                let next_state = if state == "completed" {
+                    "completed"
+                } else {
+                    "updated"
+                };
+                if replace {
+                    clear_item_stream(conn, thread_id, &item_id, &stream)?;
+                    head.insert(stream.clone(), Value::String(String::new()));
+                }
+                let current_head = head
+                    .get(&stream)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let appended =
+                    append_stream_delta(conn, thread_id, &item_id, &stream, &delta, &current_head)?;
+                if appended.is_none() && !replace {
+                    if state != next_state {
+                        conn.execute(
+                            "UPDATE thread_runtime_items SET state = ? WHERE thread_id = ? AND item_id = ?",
+                            params![next_state, thread_id, item_id],
+                        )
+                        .map_err(sql_failed)?;
+                    }
+                } else {
+                    head.insert(stream.clone(), Value::String(appended.unwrap_or_default()));
+                    conn.execute(
+                        "UPDATE thread_runtime_items SET state = ?, streams = ? \
+                         WHERE thread_id = ? AND item_id = ?",
+                        params![
+                            next_state,
+                            json_string(&Value::Object(head.clone())),
+                            thread_id,
+                            item_id
+                        ],
+                    )
+                    .map_err(sql_failed)?;
+                }
+                self.cached = Some(CachedStream::Legacy {
+                    item_id,
+                    stream,
+                    state: next_state.to_string(),
+                    head,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn js_text_has_content(text: &str) -> bool {
+    text.encode_utf16().any(|unit| !is_js_whitespace(unit))
+}
+
+fn tail_has_content(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+) -> OpResult<bool> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT text FROM thread_runtime_item_stream_chunks \
+             WHERE thread_id = ? AND item_id = ? AND stream = ?",
+        )
+        .map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params![thread_id, item_id, stream], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql_failed)?;
+    for row in mapped {
+        if js_text_has_content(&row.map_err(sql_failed)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `runtimeWriterStreamHasContent`: indexed heads answer from counters plus
+/// tails; legacy seeds keep the writer's refusal on malformed shapes.
+fn writer_stream_has_content(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+) -> OpResult<bool> {
+    let peeked = peek_head_id(conn, thread_id, item_id, stream)?;
+    if let Some((_, has_content)) = peeked
+        && has_content == 1
+    {
+        return Ok(true);
+    }
+    if peeked.is_some() || item_stream_indexed(conn, thread_id, item_id)? {
+        return tail_has_content(conn, thread_id, item_id, stream);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT streams FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
+            params![thread_id, item_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    let seed: Value = match raw.as_deref() {
+        None | Some("") => Value::Object(Map::new()),
+        Some(text) => {
+            serde_json::from_str(text).map_err(|_| failed("Invalid runtime stream head seed."))?
+        }
+    };
+    let value = match &seed {
+        Value::Object(map) => map.get(stream).cloned(),
+        Value::Array(_) => None,
+        _ => return Err(failed("Invalid runtime stream head seed.")),
+    };
+    match value {
+        None | Some(Value::Null) => tail_has_content(conn, thread_id, item_id, stream),
+        Some(Value::String(text)) => {
+            Ok(js_text_has_content(&text) || tail_has_content(conn, thread_id, item_id, stream)?)
+        }
+        Some(_) => Err(failed("Invalid runtime stream head seed.")),
+    }
+}
+
+// ── Usage ledger (same transaction as the runtime items) ─────────────
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+struct UiEventRow {
+    ts: i64,
+    provider: String,
+    model: Option<String>,
+    value: i64,
+    cost_details: String,
+}
+
+fn process_usage_event(
+    conn: &Connection,
+    thread_id: &str,
+    thread_provider: &str,
+    thread_model: Option<&str>,
+    event: &Value,
+) -> OpResult<Option<UiEventRow>> {
+    let Some(usage) = event.get("usage").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let helper = usage.get("helper").and_then(Value::as_object).cloned();
+    let provider = helper
+        .as_ref()
+        .and_then(|map| map.get("agentKind").and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| thread_provider.to_string());
+    let ts = usage
+        .get("occurredAt")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(now_ms);
+    let counter = usage
+        .get("counter")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| failed("usage.counter must be a number"))?;
+    let scope_id = usage
+        .get("scopeId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let epoch = usage.get("epoch").and_then(Value::as_i64).unwrap_or(0);
+    let fresh = usage.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+    let cumulative = usage
+        .get("counterKind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind == "cumulative");
+    let sample_id = usage
+        .get("sampleId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let tokens = parse_tokens(usage.get("tokens"));
+    let observed = usage.get("cost").and_then(|value| parse_money(Some(value)));
+
+    let Some(outcome) = account_sample(
+        conn, &provider, &scope_id, epoch, counter, fresh, cumulative, &sample_id, ts, tokens,
+        observed,
+    )?
+    else {
+        return Ok(None);
+    };
+    let usage_model = usage
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let accounted = finalize_sample(
+        conn,
+        thread_id,
+        &provider,
+        usage_model.as_deref(),
+        thread_model,
+        helper.as_ref(),
+        outcome,
+        ts,
+    )?;
+    Ok(Some(UiEventRow {
+        ts,
+        provider,
+        model: accounted.model,
+        value: accounted.amount,
+        cost_details: accounted.cost_details,
+    }))
+}
+
+fn record_usage_spent(conn: &Connection, thread_id: &str, events: &[Value]) -> OpResult<()> {
+    let spent: Vec<&Value> = events
+        .iter()
+        .filter(|event| {
+            event
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind == "usage.spent")
+        })
+        .collect();
+    if spent.is_empty() {
+        return Ok(());
+    }
+    let thread: Option<(String, String)> = conn
+        .query_row(
+            "SELECT agent_kind, config FROM threads WHERE id = ?",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    let Some((thread_provider, config_raw)) = thread else {
+        return Ok(());
+    };
+    let thread_model: Option<String> =
+        serde_json::from_str::<Value>(&config_raw)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+    let mut rows: Vec<UiEventRow> = Vec::new();
+    for event in spent {
+        if let Some(row) = process_usage_event(
+            conn,
+            thread_id,
+            &thread_provider,
+            thread_model.as_deref(),
+            event,
+        )? {
+            rows.push(row);
+        }
+    }
+    for row in rows {
+        conn.execute(
+            "INSERT INTO usage_events (ts, kind, provider, model, mode, fast, effort, name, value, cost_details) \
+             VALUES (?, 'tokens_v2', ?, ?, NULL, 0, NULL, NULL, ?, ?)",
+            params![row.ts, row.provider, row.model, row.value, row.cost_details],
+        )
+        .map_err(sql_failed)?;
+    }
+    Ok(())
+}
+
+// ── Transaction runner (scoped busy_timeout, certified rollback) ─────
+
+enum ImmediateOutcome {
+    Committed,
+    RolledBack(OpError),
+    Thrown(OpError),
+}
+
+fn restore_busy_timeout(conn: &Connection, previous_ms: i64) {
+    let _ = conn.busy_timeout(Duration::from_millis(previous_ms.max(0) as u64));
+}
+
+fn run_immediate<F>(conn: &Connection, body: F) -> ImmediateOutcome
+where
+    F: FnOnce(&Connection) -> OpResult<()>,
+{
+    let previous_busy: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap_or(5_000);
+    let _ = conn.busy_timeout(Duration::from_millis(RUNTIME_BUSY_TIMEOUT_MS));
+    if let Err(error) = conn.execute_batch("BEGIN IMMEDIATE") {
+        let outcome = if conn.is_autocommit() {
+            ImmediateOutcome::RolledBack(sql_failed(error))
+        } else {
+            ImmediateOutcome::Thrown(sql_failed(error))
+        };
+        restore_busy_timeout(conn, previous_busy);
+        return outcome;
+    }
+    match body(conn) {
+        Ok(()) => match conn.execute_batch("COMMIT") {
+            Ok(()) => {
+                restore_busy_timeout(conn, previous_busy);
+                ImmediateOutcome::Committed
+            }
+            Err(error) => {
+                let rolled_back = conn.execute_batch("ROLLBACK").is_ok() || conn.is_autocommit();
+                restore_busy_timeout(conn, previous_busy);
+                if rolled_back && conn.is_autocommit() {
+                    ImmediateOutcome::RolledBack(sql_failed(error))
+                } else {
+                    ImmediateOutcome::Thrown(sql_failed(error))
+                }
+            }
+        },
+        Err(op_error) => {
+            let rolled_back = conn.execute_batch("ROLLBACK").is_ok() || conn.is_autocommit();
+            restore_busy_timeout(conn, previous_busy);
+            if rolled_back && conn.is_autocommit() {
+                ImmediateOutcome::RolledBack(op_error)
+            } else {
+                ImmediateOutcome::Thrown(op_error)
+            }
+        }
+    }
+}
+
+fn outcome_error_json(error: &OpError) -> Value {
+    error_json(error)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_runtime_item(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    item_type: &str,
+    state: &str,
+    payload: Option<&Value>,
+    parent_item_id: Option<String>,
+    origin: Option<PayloadOrigin>,
+    next_position: &mut Option<i64>,
+) -> OpResult<()> {
+    let position = match *next_position {
+        Some(position) => position,
+        None => {
+            let position: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM thread_runtime_items \
+                     WHERE thread_id = ?",
+                    [thread_id],
+                    |row| row.get(0),
+                )
+                .map_err(sql_failed)?;
+            *next_position = Some(position);
+            position
+        }
+    };
+    let (installed_payload, refs) = externalize_payload(conn, payload, None)?;
+    let changes = conn
+        .execute(
+            "INSERT OR IGNORE INTO thread_runtime_items
+               (thread_id, item_id, position, type, state, payload, streams, parent_item_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                thread_id,
+                item_id,
+                position,
+                item_type,
+                state,
+                installed_payload,
+                "{}",
+                parent_item_id
+            ],
+        )
+        .map_err(sql_failed)?;
+    if changes == 1 && !refs.is_empty() {
+        sync_item_refs(conn, thread_id, item_id, &refs, &[])?;
+    }
+    install_payload_origin(
+        conn,
+        thread_id,
+        item_id,
+        item_type,
+        installed_payload.as_deref(),
+        changes,
+        origin.as_ref(),
+    )?;
+    *next_position = Some(position + 1);
+    Ok(())
+}
+
+fn apply_thread_events(
+    conn: &Connection,
+    thread_id: &str,
+    events: &[Value],
+    batch_idx: usize,
+    origins: &HashMap<(usize, usize), PayloadOrigin>,
+) -> OpResult<()> {
+    if !thread_exists(conn, thread_id) {
+        return Ok(());
+    }
+    let mut stream_writer = StreamWriter::new();
+    let mut next_position: Option<i64> = None;
+    for (event_idx, event) in events.iter().enumerate() {
+        let event_type = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if event_type != "content.delta" {
+            stream_writer.invalidate();
+        }
+        let admitted = origins.get(&(batch_idx, event_idx)).cloned();
+        match event_type.as_str() {
+            "item.started" => {
+                let Some(map) = event.as_object() else {
+                    return Err(failed("item.started event must be an object"));
+                };
+                let item_id = str_field(map, "itemId")
+                    .ok_or_else(|| failed("item.started itemId must be a string"))?
+                    .to_string();
+                let item_type = str_field(map, "itemType")
+                    .ok_or_else(|| failed("item.started itemType must be a string"))?
+                    .to_string();
+                let parent_item_id = opt_str_value(map.get("parentItemId"));
+                append_runtime_item(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    &item_type,
+                    "started",
+                    map.get("payload"),
+                    parent_item_id,
+                    admitted,
+                    &mut next_position,
+                )?;
+            }
+            "item.updated" => {
+                let Some(map) = event.as_object() else {
+                    return Err(failed("item.updated event must be an object"));
+                };
+                let item_id = str_field(map, "itemId")
+                    .ok_or_else(|| failed("item.updated itemId must be a string"))?
+                    .to_string();
+                let Some(row) = read_item_row(conn, thread_id, &item_id)? else {
+                    continue;
+                };
+                let previous = previous_payload(&row);
+                let existing_refs = existing_item_refs(conn, thread_id, &item_id, &row)?;
+                let origin = origin_for_payload_merge(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    admitted,
+                    &previous,
+                    map.get("payload"),
+                );
+                let merged = merge_payload(&previous, map.get("payload"));
+                let (installed_payload, refs) =
+                    externalize_payload(conn, merged.as_ref(), Some((&previous, &existing_refs)))?;
+                let state = if row.state == "completed" {
+                    "completed"
+                } else {
+                    "updated"
+                };
+                let changes = update_runtime_item(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    state,
+                    installed_payload.as_deref(),
+                )?;
+                sync_item_refs(conn, thread_id, &item_id, &refs, &existing_refs)?;
+                install_payload_origin(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    &row.item_type,
+                    installed_payload.as_deref(),
+                    changes,
+                    origin.as_ref(),
+                )?;
+            }
+            "item.completed" => {
+                let Some(map) = event.as_object() else {
+                    return Err(failed("item.completed event must be an object"));
+                };
+                let item_id = str_field(map, "itemId")
+                    .ok_or_else(|| failed("item.completed itemId must be a string"))?
+                    .to_string();
+                let Some(row) = read_item_row(conn, thread_id, &item_id)? else {
+                    continue;
+                };
+                if row.item_type == "reasoning"
+                    && !writer_stream_has_content(conn, thread_id, &item_id, "reasoning_text")?
+                {
+                    conn.execute(
+                        "DELETE FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
+                        params![thread_id, item_id],
+                    )
+                    .map_err(sql_failed)?;
+                    continue;
+                }
+                let previous = previous_payload(&row);
+                let existing_refs = existing_item_refs(conn, thread_id, &item_id, &row)?;
+                let event_has_payload = map.contains_key("payload");
+                let payload = if event_has_payload {
+                    merge_payload(&previous, map.get("payload"))
+                } else {
+                    previous.clone()
+                };
+                let (installed_payload, refs) =
+                    externalize_payload(conn, payload.as_ref(), Some((&previous, &existing_refs)))?;
+                let origin = if event_has_payload {
+                    origin_for_payload_merge(
+                        conn,
+                        thread_id,
+                        &item_id,
+                        admitted,
+                        &previous,
+                        map.get("payload"),
+                    )
+                } else if previous.is_some()
+                    || installed_payload.as_deref() == row.payload.as_deref()
+                {
+                    read_stored_origin(conn, thread_id, &item_id)
+                } else {
+                    None
+                };
+                let changes = update_runtime_item(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    "completed",
+                    installed_payload.as_deref(),
+                )?;
+                sync_item_refs(conn, thread_id, &item_id, &refs, &existing_refs)?;
+                install_payload_origin(
+                    conn,
+                    thread_id,
+                    &item_id,
+                    &row.item_type,
+                    installed_payload.as_deref(),
+                    changes,
+                    origin.as_ref(),
+                )?;
+            }
+            "content.delta" => {
+                stream_writer.append(conn, thread_id, event)?;
+            }
+            "context.updated" => {
+                let previous_text: Option<String> = conn
+                    .query_row(
+                        "SELECT usage FROM thread_context_usage WHERE thread_id = ?",
+                        [thread_id],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                    .flatten();
+                let previous_value: Option<Value> = previous_text.as_deref().and_then(|raw| {
+                    serde_json::from_str::<Value>(raw)
+                        .ok()
+                        .filter(|value| value.is_object() || value.is_array())
+                });
+                let mut merged = Map::new();
+                if let Some(previous_value) = &previous_value {
+                    for (key, entry) in object_entries(previous_value) {
+                        merged.insert(key, entry);
+                    }
+                }
+                if let Some(usage) = event.get("usage")
+                    && (usage.is_object() || usage.is_array())
+                {
+                    for (key, entry) in object_entries(usage) {
+                        merged.insert(key, entry);
+                    }
+                }
+                conn.execute(
+                    "INSERT INTO thread_context_usage (thread_id, usage) VALUES (?, ?) \
+                     ON CONFLICT(thread_id) DO UPDATE SET usage = excluded.usage",
+                    params![thread_id, json_string(&Value::Object(merged))],
+                )
+                .map_err(sql_failed)?;
+            }
+            "turn.completed" => {
+                let state = event.get("state").and_then(Value::as_str).unwrap_or("");
+                if state == "interrupted" || state == "cancelled" {
+                    prune_trailing_reasoning(conn, thread_id)?;
+                }
+                conn.execute(
+                    "UPDATE thread_runtime_items SET state = 'completed' \
+                     WHERE thread_id = ? AND type = ? AND state != 'completed'",
+                    params![thread_id, RUNTIME_REQUEST_ITEM_TYPE],
+                )
+                .map_err(sql_failed)?;
+            }
+            "usage.spent" => {}
+            "request.opened" => {
+                let Some(map) = event.as_object() else {
+                    return Err(failed("request.opened event must be an object"));
+                };
+                let request_id = str_field(map, "requestId")
+                    .ok_or_else(|| failed("request.opened requestId must be a string"))?
+                    .to_string();
+                let item_id = format!("{RUNTIME_REQUEST_ITEM_TYPE}:{request_id}");
+                let mut payload_map = Map::new();
+                payload_map.insert("requestId".to_string(), Value::String(request_id.clone()));
+                payload_map.insert(
+                    "requestType".to_string(),
+                    Value::String(str_field(map, "requestType").unwrap_or("").to_string()),
+                );
+                if let Some(payload) = map.get("payload") {
+                    payload_map.insert("payload".to_string(), payload.clone());
+                }
+                let payload = Value::Object(payload_map);
+                match read_item_row(conn, thread_id, &item_id)? {
+                    Some(row) => {
+                        let previous = previous_payload(&row);
+                        let existing_refs = existing_item_refs(conn, thread_id, &item_id, &row)?;
+                        let (installed_payload, refs) = externalize_payload(
+                            conn,
+                            Some(&payload),
+                            Some((&previous, &existing_refs)),
+                        )?;
+                        update_runtime_item(
+                            conn,
+                            thread_id,
+                            &item_id,
+                            "started",
+                            installed_payload.as_deref(),
+                        )?;
+                        sync_item_refs(conn, thread_id, &item_id, &refs, &existing_refs)?;
+                    }
+                    None => {
+                        append_runtime_item(
+                            conn,
+                            thread_id,
+                            &item_id,
+                            RUNTIME_REQUEST_ITEM_TYPE,
+                            "started",
+                            Some(&payload),
+                            None,
+                            None,
+                            &mut next_position,
+                        )?;
+                    }
+                }
+            }
+            "request.resolved" => {
+                let Some(map) = event.as_object() else {
+                    return Err(failed("request.resolved event must be an object"));
+                };
+                let request_id = str_field(map, "requestId")
+                    .ok_or_else(|| failed("request.resolved requestId must be a string"))?
+                    .to_string();
+                let item_id = format!("{RUNTIME_REQUEST_ITEM_TYPE}:{request_id}");
+                if let Some(row) = read_item_row(conn, thread_id, &item_id)? {
+                    update_runtime_item(
+                        conn,
+                        thread_id,
+                        &item_id,
+                        "completed",
+                        row.payload.as_deref(),
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    record_usage_spent(conn, thread_id, events)?;
+    Ok(())
+}
+
+fn apply_batches_inner(
+    conn: &Connection,
+    batches: &[ParsedBatch],
+    origins: &HashMap<(usize, usize), PayloadOrigin>,
+) -> OpResult<()> {
+    for (batch_idx, batch) in batches.iter().enumerate() {
+        apply_thread_events(conn, &batch.thread_id, &batch.events, batch_idx, origins)?;
+    }
+    Ok(())
+}
+
+fn op_apply_runtime_event_batches(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let batches = parse_batches(params)?;
+    let origins = build_origin_map(&batches, params.get("origins"));
+    Ok(
+        match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
+            ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
+            ImmediateOutcome::RolledBack(error) => {
+                serde_json::json!({"outcome": "rolled-back", "error": outcome_error_json(&error)})
+            }
+            ImmediateOutcome::Thrown(error) => {
+                serde_json::json!({"outcome": "thrown", "error": outcome_error_json(&error)})
+            }
+        },
+    )
+}
+
+fn op_apply_thread_runtime_events(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let Some(events) = params.get("events").and_then(Value::as_array) else {
+        return Err(failed("params.events must be an array"));
+    };
+    if events.is_empty() {
+        return Ok(serde_json::json!({"outcome": "committed"}));
+    }
+    let batches = vec![ParsedBatch {
+        thread_id,
+        events: events.clone(),
+    }];
+    let origins = build_origin_map(&batches, params.get("origins"));
+    Ok(
+        match run_immediate(conn, |tx| apply_batches_inner(tx, &batches, &origins)) {
+            ImmediateOutcome::Committed => serde_json::json!({"outcome": "committed"}),
+            ImmediateOutcome::RolledBack(error) | ImmediateOutcome::Thrown(error) => {
+                serde_json::json!({"outcome": "failed", "error": outcome_error_json(&error)})
+            }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1017,6 +2602,407 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(usage, "{\"usedTokens\":5}");
         op(&conn, "integrity_check", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    fn seed_thread(conn: &Connection) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, created_at) \
+             VALUES ('p1', 'P', 'posix', '/tmp/p1', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at) \
+             VALUES ('t1', 'p1', 'T', 'claude', '{\"model\":\"m\"}', 'inactive', 'none', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn scalar_i64(conn: &Connection, sql: &str) -> Result<i64, String> {
+        conn.query_row(sql, [], |row| row.get(0))
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn apply_batches_externalizes_images_origins_and_usage_in_one_tx() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let mut diagram =
+            String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 80\">");
+        for _ in 0..400 {
+            diagram.push_str("<rect width=\"10\" height=\"10\" />");
+        }
+        diagram.push_str("</svg>");
+        assert!(diagram.len() > 8 * 1024);
+        let result = op(
+            &conn,
+            "apply_runtime_event_batches",
+            serde_json::json!({
+                "batches": [{
+                    "threadId": "t1",
+                    "events": [
+                        {"type": "item.started", "threadId": "t1", "itemId": "tool-1", "itemType": "command_execution", "payload": {"command": "echo hi", "diagram": diagram}},
+                        {"type": "usage.spent", "threadId": "t1", "usage": {"counterKind": "per-call", "counter": 150, "scopeId": "t1", "epoch": 0, "sampleId": "sample-1", "occurredAt": 1000, "tokens": {"input": 100, "output": 50, "cacheRead": 0, "cacheWrite": 0}}}
+                    ]
+                }],
+                "origins": [[0, 0, "codex"]]
+            }),
+        )?;
+        assert_eq!(
+            result.get("outcome").and_then(Value::as_str),
+            Some("committed"),
+            "{result}"
+        );
+        let payload_text: String = conn
+            .query_row(
+                "SELECT payload FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'tool-1'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let payload: Value = serde_json::from_str(&payload_text).map_err(|e| e.to_string())?;
+        let expected_hash = crate::migrations::transforms::sha256_hex(diagram.as_bytes());
+        let stub = payload
+            .get("diagram")
+            .ok_or_else(|| "missing diagram stub".to_string())?;
+        assert_eq!(
+            stub.get("$poracodeInlineImageBlob").and_then(Value::as_i64),
+            Some(1)
+        );
+        assert_eq!(
+            stub.get("hash").and_then(Value::as_str),
+            Some(expected_hash.as_str())
+        );
+        assert_eq!(
+            stub.get("bytes").and_then(Value::as_i64),
+            Some(diagram.len() as i64)
+        );
+        let (encoding, mime, inline_bytes): (String, String, i64) = conn
+            .query_row(
+                "SELECT encoding, mime, inline_utf8_bytes FROM runtime_inline_image_blobs WHERE blob_hash = ?",
+                [&expected_hash],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(encoding, "raw_svg");
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(inline_bytes, diagram.len() as i64);
+        let ref_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM thread_runtime_item_image_refs \
+                 WHERE thread_id = 't1' AND item_id = 'tool-1' AND path_json = ? AND blob_hash = ?",
+                params!["[\"diagram\"]", expected_hash],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(ref_count, 1);
+        let (owner_key, version): (String, i64) = conn
+            .query_row(
+                "SELECT format_owner_key, origin_format_version FROM thread_runtime_item_payload_origins WHERE thread_id = 't1' AND item_id = 'tool-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(owner_key, "codex");
+        assert_eq!(version, 1);
+        // usage.spent committed in the same transaction as the item.
+        assert_eq!(scalar_i64(&conn, "SELECT count(*) FROM usage_events")?, 1);
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT total FROM thread_token_usage WHERE thread_id = 't1'"
+            )?,
+            150
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM usage_token_samples WHERE sample_id = 'sample-1'"
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_non_ascii_payload_and_historical_usage_estimate() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "UPDATE threads SET config = ? WHERE id = 't1'",
+            [r#"{"model":"claude-sonnet-4-6"}"#],
+        )
+        .map_err(|e| e.to_string())?;
+        let result = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {
+                        "type": "item.started",
+                        "threadId": "t1",
+                        "itemId": "unicode-1",
+                        "itemType": "assistant_message",
+                        "payload": {"content": [{"kind": "text", "text": "Привет, мир 👋"}]}
+                    },
+                    {
+                        "type": "content.delta",
+                        "threadId": "t1",
+                        "itemId": "unicode-1",
+                        "stream": "assistant_text",
+                        "delta": "Продолжение 👋"
+                    },
+                    {
+                        "type": "usage.spent",
+                        "threadId": "t1",
+                        "usage": {
+                            "counterKind": "per-call",
+                            "counter": 1_600_000,
+                            "scopeId": "unicode-scope",
+                            "epoch": 0,
+                            "sampleId": "unicode-sample-1",
+                            "occurredAt": 1_792_152_000_000_i64,
+                            "model": "claude-sonnet-4-6",
+                            "tokens": {"input": 1_000_000, "output": 100_000, "cacheRead": 500_000, "cacheWrite": 0}
+                        }
+                    }
+                ]
+            }),
+        )?;
+        assert_eq!(
+            result.get("outcome").and_then(Value::as_str),
+            Some("committed"),
+            "{result}"
+        );
+
+        let payload_text: String = conn
+            .query_row(
+                "SELECT payload FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'unicode-1'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(payload_text.contains("Привет, мир 👋"), "{payload_text}");
+        let stream_head_chars: i64 = conn
+            .query_row(
+                "SELECT head_chars FROM thread_runtime_item_stream_heads \
+                 WHERE thread_id = 't1' AND item_id = 'unicode-1'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            stream_head_chars,
+            "Продолжение 👋".encode_utf16().count() as i64
+        );
+
+        let cost_details: String = conn
+            .query_row(
+                "SELECT cost_details FROM usage_events WHERE kind = 'tokens_v2'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let cost_json: Value = serde_json::from_str(&cost_details).map_err(|e| e.to_string())?;
+        let estimate = cost_json
+            .get("estimate")
+            .ok_or_else(|| format!("missing estimate in {cost_details}"))?;
+        let amount = estimate
+            .get("amount")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "estimate.amount missing".to_string())?;
+        assert!((amount - 4.65).abs() < 1e-12, "{cost_details}");
+        assert_eq!(
+            estimate
+                .get("pricing")
+                .and_then(|pricing| pricing.get("id"))
+                .and_then(Value::as_str),
+            Some("claude-sonnet-4-6:2026-10-16")
+        );
+
+        let (cost_usd, priced_total): (f64, i64) = conn
+            .query_row(
+                "SELECT cost_usd, priced_total FROM thread_token_usage WHERE thread_id = 't1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert!((cost_usd - 4.65).abs() < 1e-12, "{cost_usd}");
+        assert_eq!(priced_total, 1_600_000);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_single_merge_origin_rules_and_stream_replace() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        // Cross-owner shallow merge must not replace the stored origin.
+        let first = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {"type": "item.started", "threadId": "t1", "itemId": "m1", "itemType": "assistant_message", "payload": {"a": 1, "b": 2}},
+                    {"type": "content.delta", "threadId": "t1", "itemId": "m1", "stream": "assistant_text", "delta": "abc"},
+                    {"type": "content.delta", "threadId": "t1", "itemId": "m1", "stream": "assistant_text", "delta": "xy", "replace": true}
+                ],
+                "origins": [[0, 0, "codex"]]
+            }),
+        )?;
+        assert_eq!(
+            first.get("outcome").and_then(Value::as_str),
+            Some("committed")
+        );
+        let head_chars = scalar_i64(
+            &conn,
+            "SELECT head_chars FROM thread_runtime_item_stream_heads WHERE thread_id = 't1' AND item_id = 'm1'",
+        )?;
+        assert_eq!(head_chars, 2);
+        let second = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {"type": "item.updated", "threadId": "t1", "itemId": "m1", "payload": {"b": 3}},
+                    {"type": "request.opened", "threadId": "t1", "requestId": "r1", "requestType": "permission", "payload": {"summary": "ok?"}}
+                ],
+                "origins": [[0, 0, "other-owner"]]
+            }),
+        )?;
+        assert_eq!(
+            second.get("outcome").and_then(Value::as_str),
+            Some("committed")
+        );
+        // The payload UPDATE trigger clears the prior proof and a cross-owner
+        // merge installs nothing, so the origin row is gone (TS parity).
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_item_payload_origins WHERE thread_id = 't1' AND item_id = 'm1'"
+            )?,
+            0
+        );
+        let payload_text: String = conn
+            .query_row(
+                "SELECT payload FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'm1'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(payload_text, "{\"a\":1,\"b\":3}");
+        // turn.completed retires the open request item.
+        let third = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {"type": "turn.completed", "threadId": "t1", "turnId": "turn-1", "state": "completed"}
+                ]
+            }),
+        )?;
+        assert_eq!(
+            third.get("outcome").and_then(Value::as_str),
+            Some("committed")
+        );
+        let request_state: String = conn
+            .query_row(
+                "SELECT state FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'pending_request:r1'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(request_state, "completed");
+        // Reasoning item completed without stream content is deleted.
+        let fourth = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {"type": "item.started", "threadId": "t1", "itemId": "reason-1", "itemType": "reasoning"},
+                    {"type": "item.completed", "threadId": "t1", "itemId": "reason-1"}
+                ]
+            }),
+        )?;
+        assert_eq!(
+            fourth.get("outcome").and_then(Value::as_str),
+            Some("committed")
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'reason-1'"
+            )?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_batches_rolls_back_certified_on_failure() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let result = op(
+            &conn,
+            "apply_runtime_event_batches",
+            serde_json::json!({
+                "batches": [{
+                    "threadId": "t1",
+                    "events": [
+                        {"type": "item.started", "threadId": "t1", "itemId": "gone-1", "itemType": "assistant_message"},
+                        {"type": "item.started", "threadId": "t1", "itemId": 123, "itemType": "assistant_message"}
+                    ]
+                }]
+            }),
+        )?;
+        assert_eq!(
+            result.get("outcome").and_then(Value::as_str),
+            Some("rolled-back"),
+            "{result}"
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'gone-1'"
+            )?,
+            0
+        );
+        assert!(conn.is_autocommit());
+        let busy: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_ne!(busy, 250);
+        // Single-thread form reports `failed` and rolls back too.
+        let single = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({
+                "threadId": "t1",
+                "events": [
+                    {"type": "item.started", "threadId": "t1", "itemId": "gone-2", "itemType": "assistant_message"},
+                    {"type": "content.delta", "threadId": "t1", "itemId": "gone-2"}
+                ]
+            }),
+        )?;
+        assert_eq!(
+            single.get("outcome").and_then(Value::as_str),
+            Some("failed"),
+            "{single}"
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'gone-2'"
+            )?,
+            0
+        );
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "poracode-hostd"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,9 +15,11 @@ name = "poracode-hostd"
 path = "src/main.rs"
 
 [dependencies]
-rusqlite = { version = "=0.37.0", features = ["bundled"] }
+poracode-hostdb-writer = { path = "../hostdb-writer" }
+rusqlite = { version = "=0.37.0", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]

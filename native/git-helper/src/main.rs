@@ -4,6 +4,7 @@
 //!   `protocolVersion`, `platform`, `arch`) and exits 0.
 //! - `--serve-v3` runs the bounded worker-pool request loop until stdin EOF.
 //! - `--watch-v3` owns filesystem callbacks, filtering and scoped debounce.
+//! - `--exec-v1` runs arbitrary commands over NDJSON with cancel/timeout/maxBuffer.
 //! - Any unknown argument or mismatched `protocolVersion` fails closed.
 
 use poracode_git_helper::protocol::{
@@ -17,6 +18,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
+
+mod exec_server;
 
 const MAX_REQUEST_WORKERS: usize = 4;
 const MAX_QUEUE_CAPACITY: usize = 64;
@@ -281,10 +284,11 @@ fn main() -> ExitCode {
         }
         [flag] if flag == "--serve-v3" => run_daemon(),
         [flag] if flag == "--watch-v3" => poracode_git_helper::watch::run(),
+        [flag] if flag == "--exec-v1" => exec_server::run(),
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "Usage: poracode-git-helper (--hello | --serve-v3 | --watch-v3)"
+                "Usage: poracode-git-helper (--hello | --serve-v3 | --watch-v3 | --exec-v1)"
             );
             ExitCode::from(2)
         }

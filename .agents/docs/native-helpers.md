@@ -34,19 +34,21 @@ workload and again after an idle minute, because V8 heaps shrink late.
 
 ## Existing helpers
 
-| Crate                        | Binary                  | Role                                                                                    | Staged at                                    | Without a binary                                       |
-| ---------------------------- | ----------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------ |
-| `native/computer-use-helper` | `poracode-computer-use` | `computer_use` backends ([computer-use.md](computer-use.md))                            | `resources/computer-use-helper/<target>/`    | legacy foreground driver (Windows, macOS)              |
-| `native/mcp-relay`           | `poracode-mcp-relay`    | MCP HTTP relay, stdio cwd launcher, and tool-filter/schema proxy for stdio & plain HTTP | `resources/wsl-helpers/mcp-relay/<target>/`  | `mcp-relay.mjs`, `mcp-stdio.mjs`, and `mcp-filter.mjs` |
-| `native/git-helper`          | `poracode-git-helper`   | in-process local Git status, scoped filesystem watching, and project search             | `resources/wsl-helpers/git-helper/<target>/` | TypeScript status/search and bundled watcher worker    |
+| Crate                        | Binary                   | Role                                                                                             | Staged at                                    | Without a binary                                                                                             |
+| ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `native/computer-use-helper` | `poracode-computer-use`  | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`    | legacy foreground driver (Windows, macOS)                                                                    |
+| `native/mcp-relay`           | `poracode-mcp-relay`     | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, and tool-filter/schema proxy                       | `resources/wsl-helpers/mcp-relay/<target>/`  | MCP relay action fails closed; the app still launches                                                        |
+| `native/git-helper`          | `poracode-git-helper`    | local Git status/search/listing, command execution (`--exec-v1`), and scoped filesystem watching | `resources/wsl-helpers/git-helper/<target>/` | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed) |
+| `native/hostdb-writer`       | `poracode-hostdb-writer` | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`          | TypeScript migrations and synchronous writes remain the fallback                                             |
+| `native/hostd`               | `poracode-hostd`         | experimental standalone host daemon: auth/HTTP/WebSocket/static web plus embedded hostdb reads   | `resources/hostd/<target>/`                  | TypeScript host remains the control plane                                                                    |
 
 Targets are `darwin-universal` (lipo of x86_64 and aarch64), `win32-x64`,
 `win32-arm64`, `linux-x64`, and `linux-arm64` (static musl). The Linux x64 MCP
 relay is also packaged into Windows desktop builds for x64 WSL distros and
 Linux SSH runtime archives. Standalone server tarballs currently bundle the
-`linux-x64` helpers; arm64 WSL distros, `https:`/SSE/failure-isolated MCP
-upstreams, and macOS SSH hosts use the MCP `.mjs` fallbacks. Git operations in
-WSL continue through the existing bridge.
+`linux-x64` helpers. MCP relay modes have no JavaScript fallback: a missing or
+incompatible relay fails that MCP operation closed without preventing app
+launch. Git operations in WSL continue through the existing bridge.
 
 The crates share `native/Cargo.toml`, `native/Cargo.lock`, the pinned Rust
 toolchain, and the default `native/target` build directory. Git history retains
@@ -60,8 +62,8 @@ Run a helper's Cargo commands from its crate directory, or pass its
 The shared preparation driver fingerprints the native workspace, prepare
 scripts, and staged binary under the Cargo target directory; a missing or changed
 fingerprint rebuilds the helper. Packaging cache keys include workspace sources
-and root configuration, and the shared workspace CI scope runs all three helper
-lanes.
+and root configuration, and each helper lane runs the crate-specific Cargo checks plus
+the TypeScript parity tests that need its freshly built binary.
 
 ## Adding a helper
 
@@ -94,9 +96,11 @@ lanes.
    --check`, `clippy -D warnings`, `test`, `doc`, and `cargo deny` on Linux,
    Windows, and macOS, and add it to `ci_gate`. Packaging workflows run only for
    nightly and release builds, so run the prepare script locally before pushing.
-6. **Runtime.** Resolve the staged binary for the host target, and keep a
-   fallback for every target without one: a missing binary must never fail a
-   launch.
+6. **Runtime.** Resolve the staged binary for the host target, and define the
+   no-binary behavior explicitly. A missing binary must never fail application
+   launch. Prefer a qualified fallback for core behavior; where no fallback can
+   preserve the same correctness or custody contract, fail only that feature
+   closed and document the refusal in the helper table and versioning inventory.
 7. **Versioning.** Add the helper to the deployed-helper inventory in
    [versioning.md](versioning.md).
 8. **Tests.** Write Rust unit tests and integration tests that run the built

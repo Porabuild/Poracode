@@ -1,9 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
-import { nativeGitHelperBinaryPath } from "./git/gitNativeHelperClient";
+import { resolveGitNativeHelperBinary } from "./git/gitExecWorkerClient";
 import { GIT_HELPER_PROTOCOL_VERSION } from "./git/gitNativeHelperProtocol";
 import type {
   ProjectWatchCommand,
@@ -22,27 +18,11 @@ interface Subscription {
 }
 
 interface Backend {
-  kind: "native" | "worker";
   ready: boolean;
   readySince?: number;
   post: (command: ProjectWatchCommand) => void;
   close: () => Promise<void>;
   startupTimer?: ReturnType<typeof setTimeout>;
-}
-
-function resolveWorkerPath(): string {
-  const directory =
-    typeof __dirname === "string" ? __dirname : dirname(fileURLToPath(import.meta.url));
-  const unpacked = directory.replace(/([\\/])app\.asar([\\/])/u, "$1app.asar.unpacked$2");
-  const candidates = [
-    "projectWatcherWorker.cjs",
-    "projectWatcherWorker.mjs",
-    "projectWatcherWorker.js",
-  ].flatMap((name) => [join(unpacked, name), join(directory, name)]);
-  // Direct source/CLI tests on Node 26 use native TypeScript stripping. Packaged
-  // desktop, standalone and SSH hosts carry the self-contained CJS entry.
-  candidates.push(join(directory, "projectWatcherWorker.ts"));
-  return candidates.find((path) => existsSync(path)) ?? candidates[0]!;
 }
 
 function isWatchMessage(value: unknown): value is ProjectWatchMessage {
@@ -66,14 +46,11 @@ export class ProjectWatcherClient {
   private readonly subscriptions = new Map<number, Subscription>();
   private nextId = 1;
   private backend: Backend | undefined;
-  private nativeFailed = false;
-  private workerRestarts = 0;
+  private nativeRestarts = 0;
   private disposed = false;
   private readonly closing = new Set<Promise<void>>();
 
-  constructor(
-    private readonly options: { nativeBinaryPath?: string | false; workerPath?: string } = {},
-  ) {}
+  constructor(private readonly options: { nativeBinaryPath?: string | false } = {}) {}
 
   watch(
     rootPath: string,
@@ -128,17 +105,22 @@ export class ProjectWatcherClient {
 
   private ensureBackend(): void {
     if (this.backend || this.disposed || this.subscriptions.size === 0) return;
-    const binary = this.options.nativeBinaryPath ?? nativeGitHelperBinaryPath();
+    const binary =
+      this.options.nativeBinaryPath === false
+        ? undefined
+        : (this.options.nativeBinaryPath ?? resolveGitNativeHelperBinary());
+    if (!binary) {
+      this.rejectSubscriptions(
+        new Error("Project watcher unavailable: poracode-git-helper --watch-v3 binary not found"),
+      );
+      return;
+    }
     try {
-      if (!this.nativeFailed && binary) this.startNative(binary);
-      else this.startWorker();
+      this.startNative(binary);
     } catch (error) {
       const backend = this.backend;
       if (backend) this.failBackend(backend, error);
-      else if (!this.nativeFailed && binary) {
-        this.nativeFailed = true;
-        this.ensureBackend();
-      } else this.rejectSubscriptions(error);
+      else this.rejectSubscriptions(error);
     }
   }
 
@@ -157,7 +139,6 @@ export class ProjectWatcherClient {
     });
     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const backend: Backend = {
-      kind: "native",
       ready: false,
       post: (command) => {
         child.stdin.write(`${JSON.stringify(command)}\n`);
@@ -202,26 +183,6 @@ export class ProjectWatcherClient {
     child.on("close", (code) =>
       this.failBackend(backend, new Error(`Project watcher exited (${code})`)),
     );
-    this.armStartup(backend);
-  }
-
-  private startWorker(): void {
-    const worker = new Worker(this.options.workerPath ?? resolveWorkerPath());
-    const backend: Backend = {
-      kind: "worker",
-      ready: false,
-      post: (command) => worker.postMessage(command),
-      close: async () => {
-        await worker.terminate();
-      },
-    };
-    this.backend = backend;
-    worker.on("message", (message: unknown) => this.receive(backend, message));
-    worker.on("error", (error) => this.failBackend(backend, error));
-    worker.on("exit", (code) =>
-      this.failBackend(backend, new Error(`Project watcher worker exited (${code})`)),
-    );
-    worker.unref();
     this.armStartup(backend);
   }
 
@@ -300,13 +261,11 @@ export class ProjectWatcherClient {
       entry.recovering ||= entry.ready;
       entry.ready = false;
     }
-    if (backend.kind === "native") this.nativeFailed = true;
-    else {
-      if (this.workerRestarts++ >= 1) {
-        this.rejectSubscriptions(error);
-        console.warn("[watcher] Off-supervisor watcher failed:", error);
-        return;
-      }
+    if (this.subscriptions.size === 0) return;
+    if (this.nativeRestarts++ >= 1) {
+      this.rejectSubscriptions(error);
+      console.warn("[watcher] Off-supervisor watcher failed:", error);
+      return;
     }
     this.ensureBackend();
   }
@@ -315,18 +274,15 @@ export class ProjectWatcherClient {
     if (this.backend === backend) this.backend = undefined;
     clearTimeout(backend.startupTimer);
     // Credit healthy runs on failure and on a clean final unwatch.
-    if (
-      backend.kind === "worker" &&
-      backend.readySince !== undefined &&
-      Date.now() - backend.readySince >= 30_000
-    ) {
-      this.workerRestarts = 0;
+    if (backend.readySince !== undefined && Date.now() - backend.readySince >= 30_000) {
+      this.nativeRestarts = 0;
     }
     const closing = backend
       .close()
       .catch(() => {})
       .finally(() => this.closing.delete(closing));
     this.closing.add(closing);
+    void closing;
   }
 
   private rejectSubscriptions(error: unknown): void {

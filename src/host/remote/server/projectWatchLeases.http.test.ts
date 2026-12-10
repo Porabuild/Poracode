@@ -23,12 +23,18 @@ import {
 } from "@/shared/remote";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { ProjectWatcher } from "@/supervisor/projectWatcher";
+import { setGitExecWorkerPathForTests } from "@/supervisor/git/gitExecWorkerClient";
+import { findCompatibleGitHelper } from "@/supervisor/git/gitHelperFixture";
 import { createPersistentRemoteAuthStore } from "../auth";
 import {
   RemoteAccessServer,
   type RemoteAccessServerInfo,
   type RemoteAccessServerOptions,
 } from "../RemoteAccessServer";
+
+/** Real filesystem events need a compatible native watcher; HTTP lease logic does not. */
+const localWatchHelper = findCompatibleGitHelper();
+const localWatchAvailable = localWatchHelper !== undefined;
 
 interface Session {
   readonly accessToken: string;
@@ -176,12 +182,16 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     });
     leases = new ProjectWatchLeases({ call: supervisorFor(watcher), getProject: dbGetProject });
     servers = [];
+    // Pin ProjectWatcher's internal client to the compatible binary selected by
+    // the shared fixture; resolution alone can pick an ambient stale helper.
+    if (localWatchHelper) setGitExecWorkerPathForTests(localWatchHelper);
   });
 
   afterEach(async () => {
     await Promise.all(servers.map((server) => server.dispose()));
     await leases.dispose();
     await watcher.dispose();
+    setGitExecWorkerPathForTests(undefined);
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -239,42 +249,48 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     });
   }
 
-  it("keeps the managed window watched through a paired client's unwatch, re-watch and narrower set", async () => {
-    const { server, info } = await startServer();
-    const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
-    const paired = await exchange(info.pairingUrl);
-    await managedWindowWatches(info, managed);
+  it.skipIf(!localWatchAvailable)(
+    "keeps the managed window watched through a paired client's unwatch, re-watch and narrower set",
+    async () => {
+      const { server, info } = await startServer();
+      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const paired = await exchange(info.pairingUrl);
+      await managedWindowWatches(info, managed);
 
-    await expectOk(call(info, paired, "gitUnwatchProject", { projectId: "project-1" }));
-    await expectOk(
-      call(info, paired, "gitWatchProject", {
+      await expectOk(call(info, paired, "gitUnwatchProject", { projectId: "project-1" }));
+      await expectOk(
+        call(info, paired, "gitWatchProject", {
+          projectId: "project-1",
+          projectLocation: locationFor(repo),
+        }),
+      );
+      await expectOk(
+        call(info, paired, "gitWatchWorktrees", { projectId: "project-1", worktreePaths: [] }),
+      );
+
+      expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
+      await touchAndWaitForTree(repo, "tree:project-1");
+      await touchAndWaitForTree(worktree, `tree:project-1@${worktree}`);
+    },
+  );
+
+  it.skipIf(!localWatchAvailable)(
+    "derives the owner from the bearer session, never from the payload",
+    async () => {
+      const { server, info } = await startServer();
+      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const paired = await exchange(info.pairingUrl);
+      await managedWindowWatches(info, managed);
+
+      const spoofed = await call(info, paired, "gitUnwatchProject", {
         projectId: "project-1",
-        projectLocation: locationFor(repo),
-      }),
-    );
-    await expectOk(
-      call(info, paired, "gitWatchWorktrees", { projectId: "project-1", worktreePaths: [] }),
-    );
+        owner: "managed-renderer",
+      });
 
-    expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
-    await touchAndWaitForTree(repo, "tree:project-1");
-    await touchAndWaitForTree(worktree, `tree:project-1@${worktree}`);
-  });
-
-  it("derives the owner from the bearer session, never from the payload", async () => {
-    const { server, info } = await startServer();
-    const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
-    const paired = await exchange(info.pairingUrl);
-    await managedWindowWatches(info, managed);
-
-    const spoofed = await call(info, paired, "gitUnwatchProject", {
-      projectId: "project-1",
-      owner: "managed-renderer",
-    });
-
-    expect(spoofed.status).toBe(200);
-    expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
-  });
+      expect(spoofed.status).toBe(200);
+      expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
+    },
+  );
 
   it("binds gitWatchProject to the project's own registered root", async () => {
     const { info } = await startServer();
@@ -314,124 +330,136 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
   });
 
-  it("lets a re-bootstrapped managed window release what its predecessor registered", async () => {
-    const { server, info } = await startServer();
-    const first = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
-    await managedWindowWatches(info, first);
-    const successor = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
-    expect(successor.sessionId).not.toBe(first.sessionId);
+  it.skipIf(!localWatchAvailable)(
+    "lets a re-bootstrapped managed window release what its predecessor registered",
+    async () => {
+      const { server, info } = await startServer();
+      const first = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      await managedWindowWatches(info, first);
+      const successor = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      expect(successor.sessionId).not.toBe(first.sessionId);
 
-    await expectOk(call(info, successor, "gitUnwatchProject", { projectId: "project-1" }));
+      await expectOk(call(info, successor, "gitUnwatchProject", { projectId: "project-1" }));
 
-    expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
-  });
+      expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
+    },
+  );
 
-  it("releases a revoked paired session's leases but keeps the managed window's", async () => {
-    const { server, info } = await startServer();
-    const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
-    const paired = await exchange(info.pairingUrl);
-    await managedWindowWatches(info, managed);
-    for (const [projectId, path] of [
-      ["project-1", repo],
-      ["project-2", otherRepo],
-    ] as const) {
+  it.skipIf(!localWatchAvailable)(
+    "releases a revoked paired session's leases but keeps the managed window's",
+    async () => {
+      const { server, info } = await startServer();
+      const managed = await exchange(server.mintLoopbackRendererCredential()!.pairingUrl);
+      const paired = await exchange(info.pairingUrl);
+      await managedWindowWatches(info, managed);
+      for (const [projectId, path] of [
+        ["project-1", repo],
+        ["project-2", otherRepo],
+      ] as const) {
+        await expectOk(
+          call(info, paired, "gitWatchProject", { projectId, projectLocation: locationFor(path) }),
+        );
+      }
+
+      expect(server.revokeAccessSession(paired.sessionId)).toBe(true);
+      await expect.poll(() => watched(watcher).roots).toEqual(["project-1"]);
+      expect(server.revokeAccessSession(managed.sessionId)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
+    },
+  );
+
+  it.skipIf(!localWatchAvailable)(
+    "keeps leases through a socket close and a server replacement",
+    async () => {
+      const first = await startServer();
+      const managed = await exchange(first.server.mintLoopbackRendererCredential()!.pairingUrl);
+      const paired = await exchange(first.info.pairingUrl);
+      await managedWindowWatches(first.info, managed);
       await expectOk(
-        call(info, paired, "gitWatchProject", { projectId, projectLocation: locationFor(path) }),
+        call(first.info, paired, "gitWatchProject", {
+          projectId: "project-2",
+          projectLocation: locationFor(otherRepo),
+        }),
       );
-    }
-
-    expect(server.revokeAccessSession(paired.sessionId)).toBe(true);
-    await expect.poll(() => watched(watcher).roots).toEqual(["project-1"]);
-    expect(server.revokeAccessSession(managed.sessionId)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
-  });
-
-  it("keeps leases through a socket close and a server replacement", async () => {
-    const first = await startServer();
-    const managed = await exchange(first.server.mintLoopbackRendererCredential()!.pairingUrl);
-    const paired = await exchange(first.info.pairingUrl);
-    await managedWindowWatches(first.info, managed);
-    await expectOk(
-      call(first.info, paired, "gitWatchProject", {
-        projectId: "project-2",
-        projectLocation: locationFor(otherRepo),
-      }),
-    );
-    const ticket = await fetch(new URL("/api/auth/websocket-ticket", first.info.httpBaseUrl), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${paired.accessToken}`,
-        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-      },
-    }).then((response) => response.json() as Promise<{ ticket: string }>);
-    const socketUrl = new URL("/ws", first.info.wsBaseUrl);
-    socketUrl.searchParams.set("ticket", ticket.ticket);
-    const socket = new WebSocket(socketUrl);
-    await new Promise<void>((resolve, reject) => {
-      socket.once("open", () => resolve());
-      socket.once("error", reject);
-    });
-    socket.close();
-    await new Promise((resolve) => socket.once("close", resolve));
-    await first.server.dispose();
-
-    const second = await startServer();
-    expect(watched(watcher)).toEqual({
-      roots: ["project-1", "project-2"],
-      worktrees: [worktree],
-    });
-    // The paired session is persisted, so it keeps its owner on the new server.
-    await expectOk(call(second.info, paired, "gitUnwatchProject", { projectId: "project-2" }));
-    expect(watched(watcher).roots).toEqual(["project-1"]);
-    // The managed window's memory-only session died with the old server; its
-    // re-bootstrapped successor still releases the shared managed lease.
-    expect((await call(second.info, managed, "gitUnwatchProject", { projectId: "x" })).status).toBe(
-      401,
-    );
-    const successor = await exchange(second.server.mintLoopbackRendererCredential()!.pairingUrl);
-    await expectOk(call(second.info, successor, "gitUnwatchProject", { projectId: "project-1" }));
-    expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
-  });
-
-  it("pins host-prepared worktrees through client set changes until the host removes them", async () => {
-    const { info } = await startServer();
-    const paired = await exchange(info.pairingUrl);
-    const command = (threadId: string, body: Record<string, unknown>) =>
-      fetch(new URL(`/api/threads/${threadId}/command`, info.httpBaseUrl), {
+      const ticket = await fetch(new URL("/api/auth/websocket-ticket", first.info.httpBaseUrl), {
         method: "POST",
         headers: {
           authorization: `Bearer ${paired.accessToken}`,
-          "content-type": "application/json",
           [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
         },
-        body: JSON.stringify(body),
+      }).then((response) => response.json() as Promise<{ ticket: string }>);
+      const socketUrl = new URL("/ws", first.info.wsBaseUrl);
+      socketUrl.searchParams.set("ticket", ticket.ticket);
+      const socket = new WebSocket(socketUrl);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("open", () => resolve());
+        socket.once("error", reject);
       });
+      socket.close();
+      await new Promise((resolve) => socket.once("close", resolve));
+      await first.server.dispose();
 
-    await expectOk(
-      command("thread-9", {
-        kind: "prepare-worktree",
-        projectId: "project-1",
-        worktreePath: worktree,
-      }),
-    );
-    expect(watched(watcher).worktrees).toEqual([worktree]);
-    await expectOk(
-      call(info, paired, "gitWatchWorktrees", { projectId: "project-1", worktreePaths: [] }),
-    );
-    await expectOk(call(info, paired, "gitUnwatchProject", { projectId: "project-1" }));
-    expect(watched(watcher).worktrees).toEqual([worktree]);
+      const second = await startServer();
+      expect(watched(watcher)).toEqual({
+        roots: ["project-1", "project-2"],
+        worktrees: [worktree],
+      });
+      // The paired session is persisted, so it keeps its owner on the new server.
+      await expectOk(call(second.info, paired, "gitUnwatchProject", { projectId: "project-2" }));
+      expect(watched(watcher).roots).toEqual(["project-1"]);
+      // The managed window's memory-only session died with the old server; its
+      // re-bootstrapped successor still releases the shared managed lease.
+      expect(
+        (await call(second.info, managed, "gitUnwatchProject", { projectId: "x" })).status,
+      ).toBe(401);
+      const successor = await exchange(second.server.mintLoopbackRendererCredential()!.pairingUrl);
+      await expectOk(call(second.info, successor, "gitUnwatchProject", { projectId: "project-1" }));
+      expect(watched(watcher)).toEqual({ roots: [], worktrees: [] });
+    },
+  );
 
-    dbUpsertThread(worktreeThread("thread-9", worktree), 0);
-    await expectOk(
-      command("thread-9", {
-        kind: "delete-worktree-group",
-        projectId: "project-1",
-        worktreePath: worktree,
-        threadIds: ["thread-9"],
-      }),
-    );
-    expect(watched(watcher).worktrees).toEqual([]);
-  });
+  it.skipIf(!localWatchAvailable)(
+    "pins host-prepared worktrees through client set changes until the host removes them",
+    async () => {
+      const { info } = await startServer();
+      const paired = await exchange(info.pairingUrl);
+      const command = (threadId: string, body: Record<string, unknown>) =>
+        fetch(new URL(`/api/threads/${threadId}/command`, info.httpBaseUrl), {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${paired.accessToken}`,
+            "content-type": "application/json",
+            [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+          },
+          body: JSON.stringify(body),
+        });
+
+      await expectOk(
+        command("thread-9", {
+          kind: "prepare-worktree",
+          projectId: "project-1",
+          worktreePath: worktree,
+        }),
+      );
+      expect(watched(watcher).worktrees).toEqual([worktree]);
+      await expectOk(
+        call(info, paired, "gitWatchWorktrees", { projectId: "project-1", worktreePaths: [] }),
+      );
+      await expectOk(call(info, paired, "gitUnwatchProject", { projectId: "project-1" }));
+      expect(watched(watcher).worktrees).toEqual([worktree]);
+
+      dbUpsertThread(worktreeThread("thread-9", worktree), 0);
+      await expectOk(
+        command("thread-9", {
+          kind: "delete-worktree-group",
+          projectId: "project-1",
+          worktreePath: worktree,
+          threadIds: ["thread-9"],
+        }),
+      );
+      expect(watched(watcher).worktrees).toEqual([]);
+    },
+  );
 });

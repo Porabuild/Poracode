@@ -155,6 +155,11 @@ describe.skipIf(!sqliteAvailable)("writer handoff rehearsal", { timeout: 180_000
     expect(record?.target?.registryDigest).toBe(computeDatabaseRegistryDigest());
     expect(record?.note).toContain("backup-receipt.json");
 
+    // Inspect sidecar quiescence before read-only probes: opening a WAL-mode
+    // database legitimately recreates -wal/-shm even when the probe writes nothing.
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      expect(existsSync(`${dbPath}${suffix}`)).toBe(false);
+    }
     expect(readStateValue(dbPath, WRITER_HANDOFF_CANARY_KEY)).toBe("handoff-complete-1");
     expect(readStateValue(dbPath, "schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
     const db = new Database(dbPath, { readonly: true, fileMustExist: true });
@@ -164,9 +169,6 @@ describe.skipIf(!sqliteAvailable)("writer handoff rehearsal", { timeout: 180_000
       });
     } finally {
       db.close();
-    }
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      expect(existsSync(`${dbPath}${suffix}`)).toBe(false);
     }
   });
 

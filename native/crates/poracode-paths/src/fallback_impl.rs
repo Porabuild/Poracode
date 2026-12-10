@@ -13,6 +13,10 @@ fn unsupported<T>() -> Result<T, ContainmentError> {
     Err(ContainmentError::Refused(Refusal::UnsupportedPlatform))
 }
 
+fn refused(refusal: Refusal) -> ContainmentError {
+    ContainmentError::Refused(refusal)
+}
+
 pub(crate) struct RootHandle;
 
 pub(crate) struct DirHandle;
