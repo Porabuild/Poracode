@@ -6,6 +6,7 @@ import { restrictToOwner } from "@/shared/restrictToOwner";
 import {
   readHostCredentialState,
   secretKeyFingerprint,
+  writeHostCredentialState,
   type HostCredentialState,
 } from "./hostCredentialState";
 import type { HostOwnerLease } from "./hostOwnerLease";
@@ -59,7 +60,7 @@ export type { CredentialMigrationJournal };
 const LEGACY_SEALED_FILE = "secret-key.safe";
 const MAX_SEALED_BYTES = 16_384;
 
-function callOptions(deps: CredentialMigrationDeps): CredStoreCallOptions {
+function callOptions(deps: CredStoreCallOptions): CredStoreCallOptions {
   return {
     ...(deps.binaryPath ? { binaryPath: deps.binaryPath } : {}),
     ...(deps.env ? { env: deps.env } : {}),
@@ -81,7 +82,10 @@ function validateKey(keyBase64: string): Buffer {
   return key;
 }
 
-function fingerprintMatches(key: Buffer, state: HostCredentialState): boolean {
+function fingerprintMatches(
+  key: Buffer,
+  state: Pick<HostCredentialState, "keyFingerprint">,
+): boolean {
   if (!state.keyFingerprint) return false;
   const expected = Buffer.from(state.keyFingerprint, "hex");
   const actual = Buffer.from(secretKeyFingerprint(key.toString("base64")), "hex");
@@ -132,7 +136,7 @@ function requireOsSealedState(lease: HostOwnerLease): HostCredentialState {
 async function requireNativeBackend(
   lease: HostOwnerLease,
   generation: string,
-  deps: CredentialMigrationDeps,
+  deps: CredStoreCallOptions,
   expectedBackend?: CredStoreBackend,
 ): Promise<CredStoreBackend> {
   const options = callOptions(deps);
@@ -152,7 +156,7 @@ async function requireNativeBackend(
 async function unsealNativeKey(
   lease: HostOwnerLease,
   generation: string,
-  deps: CredentialMigrationDeps,
+  deps: CredStoreCallOptions,
   journal: CredentialMigrationJournal,
 ): Promise<Buffer> {
   const keyBase64 = await credStoreUnseal({
@@ -458,6 +462,160 @@ export async function rollbackCredentialsFromNativeOnly(
   }
 
   journal = transitionCredentialMigrationJournal(lease, "dual-ready");
+  lease.assertActive(generation);
+  return journal;
+}
+
+const HEADLESS_KEY_FILE = "secret-key.headless";
+
+/**
+ * Migrate an existing headless-file installation to OS-native-only custody:
+ * seal the plaintext headless key into `poracode-credstore` (create-if-absent,
+ * read back and compared), journal prepared → dual-ready → cutover-prepared,
+ * publish the layout-2 fence, journal `native-only`, and only then retire
+ * `secret-key.headless` and switch the recorded state to `os-sealed`. The
+ * key and every ciphertext stay byte-identical; no plaintext copy is archived
+ * (rollback re-derives the headless file from the native record if ever
+ * needed through the verified native read).
+ *
+ * The journal's `sourceSealedDigest` carries the key fingerprint here: a
+ * headless root has no sealed blob to digest, and the fingerprint is already
+ * the recorded comparison anchor in `host-credentials.json`.
+ *
+ * Returns the journal when this call migrated (or resumed) the root, and
+ * `undefined` when the root carries no headless-file evidence to migrate
+ * (brand-new, environment/session-only, or already cleanly OS-sealed/native).
+ * Throws before retiring anything when the OS store is unavailable or the
+ * native record collides, so callers can fail soft and keep headless custody.
+ * Resumable after a crash at any point: the native-only journal plus either
+ * the surviving headless file or the still-headless credential state
+ * re-identifies the root on the next boot.
+ */
+export async function migrateHeadlessCredentialsToNativeOnly(
+  lease: HostOwnerLease,
+  deps: CredStoreCallOptions,
+): Promise<CredentialMigrationJournal | undefined> {
+  const generation = lease.generation;
+  lease.assertActive(generation);
+  const dataRoot = lease.paths.dataRoot;
+  const headlessPath = join(dataRoot, HEADLESS_KEY_FILE);
+  const hasHeadlessFile = existsSync(headlessPath);
+  const state = readHostCredentialState(lease);
+  if (state?.mode === "headless-environment" || state?.mode === "session-only") {
+    return undefined;
+  }
+  if (!hasHeadlessFile && state?.mode !== "headless-file") {
+    return undefined;
+  }
+
+  let keyBase64: string | undefined;
+  let expectedFingerprint: string;
+  if (hasHeadlessFile) {
+    keyBase64 = readSealedFile(dataRoot, HEADLESS_KEY_FILE);
+    validateKey(keyBase64);
+    expectedFingerprint = secretKeyFingerprint(keyBase64);
+    if (
+      state &&
+      (state.mode === "headless-file" || state.mode === "os-sealed") &&
+      state.keyFingerprint !== expectedFingerprint
+    ) {
+      throw new Error(
+        "The headless credential key does not match the recorded fingerprint; nothing was changed.",
+      );
+    }
+  } else {
+    // Crash window after the headless file was retired but before the
+    // credential state switched: the recorded fingerprint is the anchor.
+    if (!state?.keyFingerprint) {
+      throw new Error("The recorded headless credential key is missing; nothing was changed.");
+    }
+    expectedFingerprint = state.keyFingerprint;
+  }
+
+  let journal = readCredentialMigrationJournal(lease.paths);
+  const backend = await requireNativeBackend(lease, generation, deps, journal?.backend);
+  if (journal) {
+    if (journal.sourceSealedDigest !== expectedFingerprint) {
+      throw new Error("The credential key changed since migration began; refusing.");
+    }
+  } else {
+    journal = createCredentialMigrationJournal(lease, {
+      backend,
+      sourceSealedDigest: expectedFingerprint,
+      phase: "prepared",
+    });
+  }
+
+  const options = callOptions(deps);
+  let nativeKey: Buffer;
+  if (journal.phase === "native-only") {
+    nativeKey = await unsealNativeKey(lease, generation, deps, journal);
+    if (!fingerprintMatches(nativeKey, { keyFingerprint: expectedFingerprint })) {
+      throw new Error("The native credential record does not match the recorded fingerprint.");
+    }
+    if (keyBase64 !== undefined && !keysEqual(nativeKey, Buffer.from(keyBase64, "base64"))) {
+      throw new Error("The native and headless credential copies differ; refusing.");
+    }
+  } else {
+    if (keyBase64 === undefined) {
+      throw new Error("The headless credential key is missing; it was not regenerated.");
+    }
+    const legacyKey = Buffer.from(keyBase64, "base64");
+    await credStoreSeal({
+      ...options,
+      service: CREDENTIAL_STORE_SERVICE,
+      recordId: journal.recordId,
+      keyBase64,
+      rootDir: dataRoot,
+      createIfAbsent: true,
+    });
+    lease.assertActive(generation);
+    nativeKey = await unsealNativeKey(lease, generation, deps, journal);
+    if (
+      !keysEqual(nativeKey, legacyKey) ||
+      !fingerprintMatches(nativeKey, { keyFingerprint: expectedFingerprint })
+    ) {
+      throw new Error("The native credential record does not match the headless key; refusing.");
+    }
+    if (journal.phase === "baseline-prepared" || journal.phase === "prepared") {
+      journal = transitionCredentialMigrationJournal(lease, "dual-ready");
+    }
+    if (journal.phase === "dual-ready") {
+      journal = transitionCredentialMigrationJournal(lease, "cutover-prepared");
+    }
+    const reverified = await unsealNativeKey(lease, generation, deps, journal);
+    if (!keysEqual(reverified, legacyKey)) {
+      throw new Error("Native custody could not be reverified; the headless copy was kept.");
+    }
+    const manifest = readHostRootManifest(lease.paths);
+    if (!manifest) {
+      throw new Error("The owned root has no host-root manifest to fence.");
+    }
+    if (manifest.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE) {
+      setHostRootLayoutVersion(lease.paths, lease, HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE);
+    }
+    lease.assertActive(generation);
+    if (
+      readHostRootManifest(lease.paths)?.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE
+    ) {
+      throw new Error("The old-reader fence was not published; the headless copy was kept.");
+    }
+    // Journal `native-only` before retiring the plaintext copy, mirroring
+    // the sealed cutover: a crash here resumes through the native-only arm.
+    journal = transitionCredentialMigrationJournal(lease, "native-only");
+    lease.assertActive(generation);
+  }
+
+  if (existsSync(headlessPath)) {
+    rmSync(headlessPath);
+  }
+  if (existsSync(headlessPath)) {
+    throw new Error("The active headless credential key could not be retired.");
+  }
+  lease.assertActive(generation);
+  if (state?.mode !== "os-sealed") {
+    writeHostCredentialState(lease, "os-sealed", keyBase64 ?? nativeKey.toString("base64"));
+  }
   lease.assertActive(generation);
   return journal;
 }

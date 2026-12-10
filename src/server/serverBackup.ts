@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import Database from "better-sqlite3";
 import { writeFileAtomic } from "@/shared/atomicFile";
@@ -20,7 +20,12 @@ import {
   finalizeExecutionCustodySnapshot,
 } from "@/backend/ownership/hostImportDatabase";
 import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { canonicalHostPath, resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import {
+  canonicalHostPath,
+  HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE,
+  HOST_ROOT_MANIFEST_FILE,
+  resolveHostRootPaths,
+} from "@/backend/ownership/hostRootPaths";
 
 /**
  * `backup`: a consistent, restorable copy of one owned server data root.
@@ -61,7 +66,11 @@ interface ServerBackupReceiptFields {
   readonly ownerGeneration: string | null;
   readonly ownerKind: string | null;
   readonly ownerPhase: string | null;
-  readonly credentialMode: "os-sealed-unverified" | "headless-file-unverified" | "unknown";
+  readonly credentialMode:
+    | "os-sealed-unverified"
+    | "headless-file-unverified"
+    | "os-native-unverified"
+    | "unknown";
   readonly databaseSchemaVersion: number;
   readonly databaseSha256: string;
   readonly fileInventorySha256: string;
@@ -101,7 +110,36 @@ function credentialModeFor(dataRoot: string): ServerBackupReceipt["credentialMod
   if (entries.length === 1 && entries[0] === "secret-key.headless") {
     return "headless-file-unverified";
   }
+  // OS-native-only custody has no legacy key file at all: the key lives in
+  // the OS credential store, and the root instead carries the layout-2
+  // fence (host-root.json) plus, for migrated roots, a native-only
+  // migration journal. Those custody metadata files are inventoried and
+  // copied like every other root file, so name the mode explicitly rather
+  // than reporting a missing legacy key as "unknown".
+  if (entries.length === 0 && isOsNativeOnlyRoot(dataRoot)) return "os-native-unverified";
   return "unknown";
+}
+
+function isOsNativeOnlyRoot(dataRoot: string): boolean {
+  try {
+    const manifestPath = join(dataRoot, HOST_ROOT_MANIFEST_FILE);
+    const manifestMeta = lstatSync(manifestPath);
+    if (!manifestMeta.isFile() || manifestMeta.size > 4_096) return false;
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    if (manifest.layoutVersion !== HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE) return false;
+    const journalPath = join(dataRoot, "credential-migration.json");
+    if (existsSync(journalPath)) {
+      const journalMeta = lstatSync(journalPath);
+      if (!journalMeta.isFile() || journalMeta.size > 8_192) return false;
+      const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Record<string, unknown>;
+      // A brand-new OS-native root has the fence but no journal yet; a
+      // migrated root must be at native-only for this classification.
+      if (journal.phase !== "native-only") return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function journalFilesPresent(dataRoot: string): boolean {

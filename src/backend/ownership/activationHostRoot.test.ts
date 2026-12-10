@@ -24,6 +24,7 @@ import {
   HOST_ACTIVATION_RECORD_FILE,
   HostActivationCooperationRequiredError,
   HostActivationInterruptedError,
+  HostActivationNativeCustodyError,
   HostStagedImportMissingError,
   activateStagedHostRoot,
   readHostActivationRecord,
@@ -483,6 +484,108 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
     ).rejects.toThrow(/unusable key material/u);
     expect(readHostRootManifest(paths)?.source.activation).toBe("required");
     expect(existsSync(join(paths.dataRoot, HOST_ACTIVATION_RECORD_FILE))).toBe(false);
+  });
+
+  /** An offline backup of an OS-native-only root: no key file, custody metadata only. */
+  function buildNativeOnlyBackup(root: string): string {
+    const source = buildOfflineBackup(root);
+    writeFileSync(
+      join(source, "credential-migration.json"),
+      `${JSON.stringify({
+        formatVersion: 1,
+        operationId: "11111111-1111-4111-8111-111111111111",
+        rootId: "/source/profile.host-v1",
+        phase: "native-only",
+        revision: 4,
+        recordId: "22222222-2222-4222-8222-222222222222",
+        backend: "macos-keychain",
+        recordFormatVersion: 1,
+        sourceSealedDigest: "a".repeat(64),
+        createdAt: "2026-09-16T00:00:00.000Z",
+        updatedAt: "2026-09-16T00:00:00.000Z",
+      })}\n`,
+    );
+    writeFileSync(join(source, "credential-legacy-archive-22222222.sealed"), "c2VhbGVkLWtleQ==\n");
+    writeFileSync(
+      join(source, "host-credentials.json"),
+      `${JSON.stringify({
+        formatVersion: 1,
+        profileNamespace: "/source/profile",
+        dataRoot: "/source/profile.host-v1",
+        mode: "os-sealed",
+        keyFingerprint: "b".repeat(64),
+      })}\n`,
+    );
+    return source;
+  }
+
+  it("refuses an OS-native-only staged root by default with an explicit diagnostic", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    await stageBackup(namespace, buildNativeOnlyBackup(root));
+    const paths = resolveHostRootPaths(namespace);
+
+    await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+      HostActivationNativeCustodyError,
+    );
+    await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+      /OS-native-only custody/u,
+    );
+    expect(readHostRootManifest(paths)?.source.activation).toBe("required");
+    expect(existsSync(join(paths.dataRoot, "credential-migration.json"))).toBe(true);
+    expect(existsSync(join(paths.dataRoot, "secret-key.headless"))).toBe(false);
+    expect(existsSync(join(paths.dataRoot, HOST_ACTIVATION_RECORD_FILE))).toBe(false);
+  });
+
+  it("activates an OS-native-only staged root on sign-in-again, archiving stale custody metadata", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    await stageBackup(namespace, buildNativeOnlyBackup(root));
+    const paths = resolveHostRootPaths(namespace);
+
+    const result = await activateStagedHostRoot({
+      profileNamespace: namespace,
+      fallback: "sign-in-again",
+    });
+
+    expect(result.credentialOutcome).toBe("fresh-key-sign-in-again");
+    expect(result.record.stagedCredentialMode).toBe("unknown");
+    expect(result.record.archivedKeyFiles).toEqual([
+      "credential-migration.json",
+      "credential-legacy-archive-22222222.sealed",
+    ]);
+    const freshKey = readFileSync(join(result.dataRoot, "secret-key.headless"), "utf8").trim();
+    expect(secretKeyFingerprint(freshKey)).toBe(result.keyFingerprint);
+    expect(existsSync(join(result.dataRoot, "credential-migration.json"))).toBe(false);
+    expect(
+      existsSync(join(result.dataRoot, HOST_ACTIVATION_ARCHIVE_DIR, "credential-migration.json")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(
+          result.dataRoot,
+          HOST_ACTIVATION_ARCHIVE_DIR,
+          "credential-legacy-archive-22222222.sealed",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(readFileSync(join(result.dataRoot, HOST_CREDENTIAL_STATE_FILE), "utf8")).mode,
+    ).toBe("headless-file");
+    const controller = HostOwnerController.acquire(namespace, "headless");
+    expect((await controller.initialize({ mode: "headless" })).secretStorageKey).toBe(freshKey);
+    await controller.close();
+    expect(readHostRootManifest(paths)?.source.activation).toBe("ready");
+  });
+
+  it("still refuses a staged root with no key file and no native custody evidence", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    await stageBackup(namespace, buildOfflineBackup(root));
+
+    await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+      /exactly one credential key file/u,
+    );
   });
 
   it("reports that nothing is staged instead of activating an empty root", async () => {

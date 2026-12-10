@@ -6,19 +6,11 @@ import { DraftRecoveryNotice } from "@/renderer/components/composer/DraftRecover
 import { composerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
 import { ThreadRuntimeInstallDock } from "./ThreadRuntimeInstallDock";
 import { mergeDraftContent } from "@/renderer/state/projectReferences";
-import {
-  useEffect,
-  useEffectEvent,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "@heroui/react";
-import { ChevronDown, Monitor, Settings2, Webhook } from "lucide-react";
+import { Monitor, Settings2, Webhook } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import type { AgentStatus, ProjectLocation, PromptSegment, Thread } from "@/shared/contracts";
+import type { PromptSegment, Thread } from "@/shared/contracts";
 import { isThreadTurnActive, resolveLaunchPluginOverrides } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { sendTerminalInput } from "../terminal/terminalInputQueue";
@@ -37,16 +29,13 @@ import {
   changeThreadConfig,
   clearThreadPendingSteer,
 } from "@/renderer/actions/threadRuntimeActions";
-import { openCrewsSettings, openMcpServersSettings } from "@/renderer/actions/panelActions";
+import { openCrewsSettings } from "@/renderer/actions/panelActions";
 import { trackThreadAttachmentImport } from "@/renderer/actions/threadWindowActions";
 import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
 import { AttachmentBar } from "../composer/AttachmentBar";
-import { ComposerAddMenu } from "../composer/ComposerAddMenu";
-import { sideChatAvailable, showSideChat } from "./SideChat/sideChatActions";
 import { useImplicitMcpServers } from "../composer/implicitMcpServers";
 import { useTurnClientContextCapture } from "../composer/turnClientContext";
-import { ComposerVoiceInput } from "../composer/ComposerVoiceInput";
-import { LiveVoiceButton, LiveVoiceSessionControls } from "../composer/LiveVoiceControls";
+import { LiveVoiceButton } from "../composer/LiveVoiceControls";
 import { liveVoice, useLiveVoice } from "@/renderer/speech/liveVoice";
 import {
   composerMcpServers,
@@ -89,15 +78,8 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
 import { useThread } from "@/renderer/state/useThread";
-import { ComposerBubbleRow } from "./ComposerBubbleRow";
-import { SideChatBubble } from "./SideChat/SideChatBubble";
-import { ThreadChangesBubble } from "./ThreadChangesBubble";
-import { ThreadBackgroundTasksBubble, ThreadDockBubbles } from "./ThreadDockBubbles";
-import { ThreadImagesBubble } from "./ThreadImagesBubble";
 import { useThreadDocksSummary } from "./useThreadDocksSummary";
-import { ThreadComposer, type ComposerControl } from "./ThreadComposer";
-import { isPlanModeControl } from "../providers/composerControlBuilders";
-import { ProviderSessionControls } from "../providers/providerSessionControls";
+import { ThreadComposer } from "./ThreadComposer";
 import { useThreadInterrupt } from "./useThreadInterrupt";
 import { useThreadHasBackgroundActivity } from "@/renderer/hooks/uiSelectors";
 import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
@@ -122,7 +104,6 @@ import {
   type ThreadCrewBinding,
 } from "@/shared/crew";
 import { useLeadHandoffConfirm } from "@/renderer/components/crew/LeadHandoffConfirm";
-import { ThreadContextIndicator } from "./ThreadContextIndicator";
 import { getApprovalDenyOption } from "./ThreadRuntimeRequestPanel/helpers";
 import { hasReportedContextUsage, resolveThreadContextUsageSummary } from "./threadContextUsage";
 import { buildControls, type ActiveComposerCrewHandlers } from "./buildModelPickerControls";
@@ -136,10 +117,7 @@ import {
 } from "./threadSlashCommands";
 import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { handleComposerControlShortcut } from "./threadComposerShortcuts";
-import { resolveThreadAuthState, type ThreadErrorDockState } from "./threadErrorState";
-import type { ThreadGoalDockState } from "./threadGoalState";
-import type { ThreadTodoDockState } from "./threadTodoState";
-import type { TerminalPaneHandle } from "./TerminalPane";
+import { resolveThreadAuthState } from "./threadErrorState";
 import { ThreadComposerDocks } from "./ThreadComposerDocks";
 import { selectPendingMessageReplyIds } from "./messageReplyForms";
 import { ThreadResumeUnavailableDock } from "./ThreadResumeUnavailableDock";
@@ -155,71 +133,17 @@ import {
 } from "@/renderer/components/skills/useSkills";
 import { useDelayedPendingSteer } from "./useDelayedPendingSteer";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
-import { ComposerActionDocks } from "@/renderer/components/mobileComposer/ComposerActionDocks";
 import { ComposerCompactSummary } from "@/renderer/components/mobileComposer/ComposerCompactSummary";
-import { ComposerInfoChips } from "@/renderer/components/mobileComposer/ComposerInfoChips";
-import { AdaptiveThreadComposerDock, ComposerAfterControls } from "./AdaptiveThreadComposerDock";
+import { AdaptiveThreadComposerDock } from "./AdaptiveThreadComposerDock";
 import { revertedPromptToDraft, useRevertedPromptStore } from "./revertedPrompt";
+import { sideChatAvailable } from "./SideChat/sideChatActions";
 import { usePromptRecall } from "./usePromptRecall";
-
-type ThreadComposerSectionProps = {
-  threadId: string;
-  fallbackThread: Thread;
-  agentStatus: AgentStatus | undefined;
-  projectLocation: ProjectLocation;
-  paneCount: number;
-  terminalPaneRef: RefObject<TerminalPaneHandle | null>;
-  todoDockCollapsed: boolean;
-  docksPlacement: "composer" | "right";
-  todoDockState: ThreadTodoDockState | null;
-  goalDockState: ThreadGoalDockState | null;
-  errorDockStates: ThreadErrorDockState[];
-  onGoalDockDismiss: () => void;
-  onDismissError: (sourceItemId: string) => void;
-  /** Optional override for the canonical thread-input submit action. */
-  onSubmitInput?: ((prompt: string, segments?: PromptSegment[]) => Promise<void>) | undefined;
-  /** Called after a send is accepted, including queued and steered sends. */
-  onSubmitSuccess?: (() => void) | undefined;
-  pickFiles?: (() => Promise<string[] | null>) | undefined;
-  importFiles?: ((files: readonly File[]) => Promise<string[]>) | undefined;
-
-  /** Optional surface-specific placeholder for the active-thread input. */
-  composerPlaceholder?: string | undefined;
-  /** Compact only: space the floating dock covers above the pane bottom. */
-  onComposerInsetChange?: ((inset: number) => void) | undefined;
-  /**
-   * Override whether unmodified Enter submits instead of inserting a newline.
-   * Defaults to submit on desktop (Electron and desktop PWA) and newline on
-   * compact/mobile PWA.
-   */
-  submitOnEnter?: boolean | undefined;
-  /**
-   * Override mount autofocus for the composer. Compact layouts suppress the
-   * default so opening a thread does not summon the software keyboard.
-   */
-  autoFocusComposer?: boolean | undefined;
-  /**
-   * Suppress the informational docks (subagents/crossagents/workflows, context,
-   * goal, plan, errors) inside the composer. Compact hosts set this and surface
-   * the same state as compact chips above the floating composer instead
-   * (ComposerInfoChips). The action docks are gated separately — see
-   * {@link ThreadComposerSectionProps.hideActionDocks}.
-   */
-  hideInfoDocks?: boolean | undefined;
-  /**
-   * Suppress the action docks (auth required, pending steer, runtime requests)
-   * because the host renders them itself. Compact layout sets this: its
-   * composer clips to a single control line, so those docks are hoisted into the
-   * floating dock above the bubble (ComposerActionDocks). The slash-command
-   * panel stays inline — it only appears while the user is typing, i.e. with the
-   * composer already expanded. Deny-with-feedback from the input keeps working
-   * either way: this gates the panels, not the open request.
-   */
-  hideActionDocks?: boolean | undefined;
-  onOpenProjectRelativePath?: ((path: string, lineNumber?: number) => void) | undefined;
-  onTodoDockCollapsedChange: (collapsed: boolean) => void;
-  onTodoDockRetire?: () => void;
-};
+import type { ThreadComposerSectionProps } from "./parts/ThreadComposerSectionProps";
+import { ThreadComposerBubbles } from "./parts/ThreadComposerBubbles";
+import { ThreadComposerCompactDocks } from "./parts/ThreadComposerCompactDocks";
+import { ThreadComposerCollapseToggle } from "./parts/ThreadComposerCollapseToggle";
+import { buildThreadComposerControlSlots } from "./parts/ThreadComposerControlSlots";
+import { withComposerControlOpenSignal } from "./parts/threadComposerControls";
 
 export function ThreadComposerSection(props: ThreadComposerSectionProps) {
   const thread = useThread(props.threadId) ?? props.fallbackThread;
@@ -791,18 +715,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
           ...(activeCrewModel ? { roster: activeCrewModel } : {}),
         })
       : rawControls;
-  const controlsWithOpenSignal = controls.map((control): ComposerControl => {
-    if (controlOpenRequest?.target === "model" && control.kind === "provider-model") {
-      return { ...control, openSignal: controlOpenRequest.nonce };
-    }
-    if (controlOpenRequest?.target === "effort" && control.kind === "effort-context") {
-      return { ...control, openSignal: controlOpenRequest.nonce };
-    }
-    if (controlOpenRequest?.target === "crew" && control.kind === "crew") {
-      return { ...control, openSignal: controlOpenRequest.nonce };
-    }
-    return control;
-  });
+  const controlsWithOpenSignal = withComposerControlOpenSignal(controls, controlOpenRequest);
   const isCliThread = usesTerminalPresentation;
   const canSubmit =
     (canSubmitServerInput || canSubmitTerminalInput) &&
@@ -1240,28 +1153,16 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
           data-compact-collapsed={(compactLayout && isComposerCollapsed) || undefined}
         >
           {!compactLayout ? (
-            /* Position an out-of-flow wrapper, not the tooltip triggers. HeroUI then
-               measures the real buttons without adding a line box above the composer. */
-            <ComposerBubbleRow threadId={thread.id}>
-              <SideChatBubble threadId={thread.id} />
-              {showDockBubbles ? (
-                <ThreadDockBubbles summary={docksSummary} threadId={thread.id} />
-              ) : null}
-              {!hideInfoDocks && canShowRuntimeChrome && docksInComposer ? (
-                <>
-                  {/* A hidden composer task dock keeps only its recovery bubble. */}
-                  <ThreadBackgroundTasksBubble threadId={thread.id} placement="composer" />
-                  <ThreadImagesBubble threadId={thread.id} />
-                </>
-              ) : null}
-              {awaitingWorktree ? null : (
-                <ThreadChangesBubble
-                  projectId={thread.projectId}
-                  {...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {})}
-                  {...(thread.worktreePath && branchName ? { worktreeName: branchName } : {})}
-                />
-              )}
-            </ComposerBubbleRow>
+            <ThreadComposerBubbles
+              thread={thread}
+              branchName={branchName}
+              showDockBubbles={showDockBubbles}
+              docksSummary={docksSummary}
+              hideInfoDocks={hideInfoDocks}
+              canShowRuntimeChrome={canShowRuntimeChrome}
+              docksInComposer={docksInComposer}
+              awaitingWorktree={awaitingWorktree}
+            />
           ) : null}
           <AdaptiveThreadComposerDock
             compact={compactLayout}
@@ -1293,47 +1194,27 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             }}
             aboveBubble={
               compactLayout ? (
-                <>
-                  <ComposerActionDocks
-                    thread={thread}
-                    agentStatus={agentStatus}
-                    notice={composerNotices}
-                    onRestoreComposerFocus={restoreComposerFocus}
-                    onSubmitInput={props.onSubmitInput}
-                    {...(props.onOpenProjectRelativePath
-                      ? {
-                          onOpenPlanFile: (path: string) => props.onOpenProjectRelativePath?.(path),
-                        }
-                      : {})}
-                  />
-                  <ComposerInfoChips
-                    threadId={thread.id}
-                    agentStatus={effectiveAgentStatus}
-                    project={project}
-                    projectLocation={projectLocation}
-                    contextSummary={hasContextUsage ? contextSummary : null}
-                    todoDockState={todoDockState}
-                    goalDockState={goalDockState}
-                    errorDockStates={errorDockStates}
-                    onGoalDockDismiss={props.onGoalDockDismiss}
-                    onDismissError={props.onDismissError}
-                    {...(props.onTodoDockRetire
-                      ? { onTodoDockRetire: props.onTodoDockRetire }
-                      : {})}
-                    hidden={false}
-                    leading={
-                      awaitingWorktree ? null : (
-                        <ThreadChangesBubble
-                          compact
-                          projectId={thread.projectId}
-                          {...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {})}
-                          {...(branchName ? { worktreeName: branchName } : {})}
-                        />
-                      )
-                    }
-                    usageThread={thread}
-                  />
-                </>
+                <ThreadComposerCompactDocks
+                  thread={thread}
+                  agentStatus={agentStatus}
+                  effectiveAgentStatus={effectiveAgentStatus}
+                  project={project}
+                  projectLocation={projectLocation}
+                  hasContextUsage={hasContextUsage}
+                  contextSummary={contextSummary}
+                  todoDockState={todoDockState}
+                  goalDockState={goalDockState}
+                  errorDockStates={errorDockStates}
+                  onGoalDockDismiss={props.onGoalDockDismiss}
+                  onDismissError={props.onDismissError}
+                  onTodoDockRetire={props.onTodoDockRetire}
+                  onSubmitInput={props.onSubmitInput}
+                  onOpenProjectRelativePath={props.onOpenProjectRelativePath}
+                  composerNotices={composerNotices}
+                  onRestoreComposerFocus={restoreComposerFocus}
+                  awaitingWorktree={awaitingWorktree}
+                  branchName={branchName}
+                />
               ) : null
             }
             summary={
@@ -1663,105 +1544,36 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                         : undefined
                     }
                     onStop={canInterruptStructuredTurn ? handleInterrupt : undefined}
-                    {...(() => {
-                      const contextIndicator = showContextIndicator ? (
-                        <ThreadContextIndicator
-                          summary={contextSummary}
-                          isOpen={contextDockOpen}
-                          onToggle={() => setContextDockOpen((open) => !open)}
-                        />
-                      ) : null;
-                      const addMenu = (
-                        <ProviderSessionControls
-                          thread={thread}
-                          presentationMode={presentationMode}
-                          isDisabled={authRequired || isSubmitting}
-                        >
-                          {(sessionActions) => (
-                            <ComposerAddMenu
-                              planControl={controlsWithOpenSignal.find(isPlanModeControl)}
-                              {...(sideChatAvailable(thread.id, presentationMode)
-                                ? {
-                                    onOpenSideChat: () => {
-                                      void showSideChat(thread.id).catch((error: unknown) =>
-                                        toast.danger(friendlyError(error)),
-                                      );
-                                    },
-                                  }
-                                : {})}
-                              sessionActions={sessionActions}
-                              mcpServers={mcpServers}
-                              customMcpServers={customMcpServers}
-                              onManageMcpServers={openMcpServersSettings}
-                              pluginLabels={composerPluginLabels}
-                              readOnly
-                              {...(thread.id ? { threadId: thread.id } : {})}
-                              computerUse={{
-                                enabled: effectiveMcpConfig?.computerUse === true,
-                                visible:
-                                  effectiveMcpConfig?.computerUse === true &&
-                                  projectLocation?.kind !== "wsl",
-                                onToggle: () => {},
-                              }}
-                              showFileOption={hostIsLocalToClient || props.pickFiles !== undefined}
-                              onPickFiles={() => {
-                                const originThreadId = thread.id;
-                                void trackThreadAttachmentImport(
-                                  originThreadId,
-                                  (props.pickFiles
-                                    ? props.pickFiles()
-                                    : readBridge().pickFiles({ attachmentThreadId: thread.id })
-                                  ).then((paths) => {
-                                    if (paths) attachPickedFiles(originThreadId, paths);
-                                  }),
-                                ).catch((error: unknown) => toast.danger(friendlyError(error)));
-                              }}
-                            />
-                          )}
-                        </ProviderSessionControls>
-                      );
-                      const renderExtras = () => (
-                        <>
-                          {compactLayout ? addMenu : contextIndicator}
-                          {compactLayout ? contextIndicator : addMenu}
-                        </>
-                      );
-                      const renderVoiceInput = () =>
-                        threadVoiceActive ? (
-                          <LiveVoiceSessionControls
-                            threadId={thread.id}
-                            hasDraft={hasContent || attachments.attachments.length > 0}
-                          />
-                        ) : (
-                          <ComposerVoiceInput
-                            key={thread.id}
-                            show={showVoiceInputButton && !liveVoiceActive}
-                            isDisabled={
-                              authRequired ||
-                              isSubmitting ||
-                              !(showServerComposer || showTerminalComposer)
-                            }
-                            mentionRef={mentionRef}
-                            voiceInputRef={voiceInputRef}
-                          />
-                        );
-                      return isCliThread || compactLayout
-                        ? {
-                            leadingControls: renderExtras,
-                            // Phone launcher: keep the + on the collapsed pill
-                            // so media can be attached without expanding first.
-                            ...(compactLayout ? { collapsedLeadingAction: addMenu } : {}),
-                            afterControls: renderVoiceInput,
-                          }
-                        : {
-                            afterControls: (
-                              <ComposerAfterControls
-                                renderExtras={renderExtras}
-                                renderVoiceInput={renderVoiceInput}
-                              />
-                            ),
-                          };
-                    })()}
+                    {...buildThreadComposerControlSlots({
+                      showContextIndicator,
+                      contextSummary,
+                      contextDockOpen,
+                      setContextDockOpen,
+                      thread,
+                      presentationMode,
+                      authRequired,
+                      isSubmitting,
+                      controlsWithOpenSignal,
+                      mcpServers,
+                      customMcpServers,
+                      composerPluginLabels,
+                      effectiveMcpConfig,
+                      projectLocation,
+                      hostIsLocalToClient,
+                      pickFiles: props.pickFiles,
+                      attachPickedFiles,
+                      compactLayout,
+                      isCliThread,
+                      threadVoiceActive,
+                      hasContent,
+                      attachmentCount: attachments.attachments.length,
+                      showVoiceInputButton,
+                      liveVoiceActive,
+                      mentionRef,
+                      voiceInputRef,
+                      showServerComposer,
+                      showTerminalComposer,
+                    })}
                     onPromptChange={setPrompt}
                     // Dropped files are paths on this machine; only a host that runs
                     // here can read them.
@@ -1793,18 +1605,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             </div>
           </AdaptiveThreadComposerDock>
           {canCollapseComposer && !compactLayout ? (
-            <div className="poracode-thread-composer-toggle-host relative z-10 flex h-0 justify-center">
-              <button
-                type="button"
-                aria-label={isComposerCollapsed ? t`Show composer` : t`Collapse composer`}
-                className="absolute -top-[9px] flex items-center rounded-full border border-[var(--border)] bg-[var(--background)] px-2 py-0 text-muted transition-colors hover:text-foreground"
-                onClick={() => setComposerCollapsed(!composerCollapsed)}
-              >
-                <ChevronDown
-                  className={`size-3.5 transition-transform duration-150 ${isComposerCollapsed ? "rotate-180" : ""}`}
-                />
-              </button>
-            </div>
+            <ThreadComposerCollapseToggle
+              collapsed={isComposerCollapsed}
+              onToggle={() => setComposerCollapsed(!composerCollapsed)}
+            />
           ) : null}
         </div>
       ) : null}

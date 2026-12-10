@@ -18,6 +18,7 @@ import {
 import {
   cutoverCredentialsToNativeOnly,
   migrateCredentialsToDualReady,
+  migrateHeadlessCredentialsToNativeOnly,
   rollbackCredentialsFromNativeOnly,
   type CredentialMigrationDeps,
 } from "./credentialMigration";
@@ -244,6 +245,71 @@ describe("credential migration lifecycle against the real poracode-credstore bin
     expect(readHostRootManifest(fx.paths)?.layoutVersion).toBe(1);
     expect(readFileSync(join(fx.paths.dataRoot, "secret-key.safe"), "utf8")).toBe(fixture.sealed);
     expect(decrypts(fixture)).toBe("synthetic-provider-token-value");
+  }, 60_000);
+
+  it("migrates a headless-file installation to native-only and retires the plaintext key", async () => {
+    const fx = ownedKeyFixture("headless");
+    const vault = mkdtempSync(join(tmpdir(), "poracode-credstore-vault-"));
+    vaultDirs.push(vault);
+    writeFileSync(join(fx.paths.dataRoot, "secret-key.headless"), `${keyA}\n`);
+    writeHostCredentialState(fx.lease, "headless-file", keyA);
+    configureSecretStorageKey(keyA);
+    const ciphertext = encryptSecret(fx.paths.dataRoot, "synthetic-provider-token-value");
+    writeFileSync(
+      join(fx.paths.dataRoot, "settings.json"),
+      `${JSON.stringify({ secret: ciphertext })}\n`,
+    );
+    const deps = { binaryPath, env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: vault } };
+
+    const journal = await migrateHeadlessCredentialsToNativeOnly(fx.lease, deps);
+
+    expect(journal?.phase).toBe("native-only");
+    expect(journal?.revision).toBe(4);
+    expect(existsSync(join(fx.paths.dataRoot, "secret-key.headless"))).toBe(false);
+    expect(readHostRootManifest(fx.paths)?.layoutVersion).toBe(2);
+    const state = JSON.parse(
+      readFileSync(join(fx.paths.dataRoot, "host-credentials.json"), "utf8"),
+    ) as { mode: string; keyFingerprint: string };
+    expect(state.mode).toBe("os-sealed");
+    expect(state.keyFingerprint).toBe(
+      createHash("sha256").update(Buffer.from(keyA, "base64")).digest("hex"),
+    );
+    expect(
+      await credStoreUnseal({
+        ...deps,
+        service: CREDENTIAL_STORE_SERVICE,
+        recordId: journal!.recordId,
+        rootDir: fx.paths.dataRoot,
+      }),
+    ).toBe(keyA);
+    configureSecretStorageKey(keyA);
+    expect(decryptSecret(fx.paths.dataRoot, ciphertext)).toBe("synthetic-provider-token-value");
+    // A clean native-only root carries no headless evidence any more; the
+    // caller keeps OS-native custody through its normal eligibility path.
+    expect(await migrateHeadlessCredentialsToNativeOnly(fx.lease, deps)).toBeUndefined();
+  }, 60_000);
+
+  it("preserves the headless key untouched when the OS credential store is unavailable", async () => {
+    const fx = ownedKeyFixture("headless");
+    const vault = mkdtempSync(join(tmpdir(), "poracode-credstore-vault-"));
+    vaultDirs.push(vault);
+    writeFileSync(join(fx.paths.dataRoot, "secret-key.headless"), `${keyA}\n`);
+    writeHostCredentialState(fx.lease, "headless-file", keyA);
+
+    await expect(
+      migrateHeadlessCredentialsToNativeOnly(fx.lease, {
+        binaryPath: join(vault, "missing-poracode-credstore"),
+        env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: vault },
+      }),
+    ).rejects.toThrow(/unavailable/u);
+
+    expect(readFileSync(join(fx.paths.dataRoot, "secret-key.headless"), "utf8")).toBe(`${keyA}\n`);
+    const state = JSON.parse(
+      readFileSync(join(fx.paths.dataRoot, "host-credentials.json"), "utf8"),
+    ) as { mode: string };
+    expect(state.mode).toBe("headless-file");
+    expect(readCredentialMigrationJournal(fx.paths)).toBeUndefined();
+    expect(readHostRootManifest(fx.paths)?.layoutVersion).toBe(1);
   }, 60_000);
 
   it("idempotently retires a leftover secret-key.safe on a native-only cutover retry", async () => {
