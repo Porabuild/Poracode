@@ -3,10 +3,8 @@ import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
-import { Trans } from "@lingui/react/macro";
 import type {
   AgentStatus,
-  Project,
   ProjectDraftConfig,
   ProviderDraftConfig,
   ThreadConfig,
@@ -21,13 +19,11 @@ import { getConfigNormalizer } from "@/renderer/components/providers/providerCom
 import { composerRuntimeRequirement } from "@/renderer/components/providers/composerRuntimeRequirement";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { openCrewsSettings } from "@/renderer/actions/panelActions";
-import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
 import type { ProviderModelSelection } from "@/renderer/components/common/ProviderModelMenu/parts/types";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
-import type { DraftContent } from "@/renderer/state/slices/types";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useAgentSlashCommandCatalog } from "@/renderer/hooks/useAgentSlashCommandCatalog";
@@ -57,7 +53,6 @@ import { machineKeyForLocation } from "@/shared/machines";
 import {
   agentWithCapabilities,
   runtimeVariantForDraft,
-  formatAgentList,
   resolveContextSizeValue,
   resolveEffortValue,
   resolveFastValue,
@@ -82,15 +77,10 @@ import {
   type ThreadCrewBinding,
 } from "@/shared/crew";
 import { friendlyError } from "@/shared/messages";
-import { NewsLine } from "@/renderer/components/newsLine/NewsLine";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PresentationModeTabs } from "./PresentationModeTabs";
 import { ProjectSwitchMenu } from "./ProjectSwitchMenu";
-import {
-  ThreadDraftComposerArea,
-  type DraftStartInput,
-  type DraftStartResult,
-} from "./ThreadDraftComposerArea";
+import { ThreadDraftComposerArea } from "./ThreadDraftComposerArea";
 import { applyCrewComposerControls } from "@/renderer/components/crew/applyCrewComposerControls";
 import {
   CREW_ROLE_TEMPLATE_DESCRIPTORS,
@@ -107,93 +97,24 @@ import {
 } from "@/renderer/components/crew/crewComposerModel";
 import { useCrewHelperOptions } from "@/renderer/components/crew/crewHelperOptions";
 import { useSavedCrewLead } from "@/renderer/components/crew/useSavedCrewLead";
-import {
-  ThreadDraftCompactHeader,
-  ThreadDraftDropIndicators,
-  ThreadDraftHero,
-  type ThreadDraftDropIndicator,
-} from "./ThreadDraftChrome";
+import { ThreadDraftCompactHeader, ThreadDraftDropIndicators } from "./ThreadDraftChrome";
 import {
   projectDraftWithCrew,
   useStableComposerAnchor,
   withoutDraftCrew,
 } from "./draftViewHelpers";
+import type { ThreadDraftViewProps } from "./parts/ThreadDraftViewProps";
+import {
+  ThreadDraftConnectionErrorState,
+  ThreadDraftConnectingState,
+  ThreadDraftDetectingState,
+  ThreadDraftHeroSection,
+  ThreadDraftNoAgentsState,
+  ThreadDraftSlackSection,
+} from "./parts/ThreadDraftSections";
+import { draftLayoutClasses } from "./parts/threadDraftLayout";
 
-export function ThreadDraftView(props: {
-  project: Project;
-  agentStatuses: AgentStatus[];
-  /**
-   * True when the supervisor hasn't yet returned agent statuses for this
-   * project's environment (first launch, no cache).  The composer shows a
-   * "Detecting agents…" placeholder instead of the "No supported agents"
-   * prompt while this is true.
-   */
-  isDetectingAgents?: boolean;
-  lastDraftConfig?: ProjectDraftConfig;
-  /** Isolated selection state (e.g. Side Chat) that does not mutate project/global defaults. */
-  draftSelection?: {
-    initial: {
-      agentKind: AgentStatus["kind"];
-      agentInstanceId?: string | undefined;
-      config: ThreadConfig;
-    };
-    onChange?: (selection: {
-      agentKind: AgentStatus["kind"];
-      agentInstanceId?: string | undefined;
-      config: ThreadConfig;
-    }) => void;
-  };
-  isolatedDraft?: {
-    composerId: string;
-    initialContent?: DraftContent;
-    onChange?: (content: DraftContent) => void;
-  };
-  composerVariant?: "draft" | "active";
-  submitLabel?: string;
-  hideHero?: boolean;
-  compact?: boolean;
-  /** Bottom-anchored embedded chat draft: structured providers, no workspace controls. */
-  chatOnly?: boolean;
-  quickComposer?: boolean;
-  composerPlaceholder?: string;
-  restoreWorktreeSelectionToken?: number;
-  /**
-   * Override whether unmodified Enter submits instead of inserting a newline.
-   * Defaults to submit on desktop (Electron and desktop PWA) and newline on
-   * compact/mobile PWA.
-   */
-  submitOnEnter?: boolean;
-  /** Override mount autofocus for embedded draft-composer surfaces. */
-  autoFocusComposer?: boolean;
-  /**
-   * True while this surface's submission is in flight. A pending submission
-   * must stay mounted through connection changes so its failure checkpoint can
-   * still recover the submitted editor content.
-   */
-  submissionPending?: boolean;
-  pickFiles?: () => Promise<string[] | null>;
-  importFiles?: (files: readonly File[]) => Promise<string[]>;
-
-  paneAlign?: "left" | "center" | "right";
-  showCloseButton?: boolean;
-  isDragging?: boolean;
-  dropIndicator?: ThreadDraftDropIndicator;
-  paneIndex?: number;
-  paneCount?: number;
-  /**
-   * True when this draft pane sits in the top-left and there is no group header
-   * above it. Adds a class so CSS can pad the header to clear the macOS
-   * traffic-light controls when the sidebar is collapsed.
-   */
-  headerNeedsTrafficLightPad?: boolean | undefined;
-  /** Pane id when rendered as a draft pane; absent for the top-level draft view. */
-  paneId?: string | undefined;
-  droppableRef?: React.RefObject<HTMLDivElement | null>;
-  onClose?: (() => void) | undefined;
-  dragHandleRef?: React.RefCallback<Element>;
-  onProjectChange?: (projectId: string) => void;
-  onStart: (input: DraftStartInput) => DraftStartResult | Promise<DraftStartResult>;
-}) {
+export function ThreadDraftView(props: ThreadDraftViewProps) {
   const {
     project,
     agentStatuses,
@@ -1788,14 +1709,7 @@ export function ThreadDraftView(props: {
   );
 
   if (!props.submissionPending && remoteConnection === "connecting" && !hostUpdateRestarting) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <PixelLoader size="md" />
-        <p className="text-sm text-muted">
-          <Trans>Connecting to host…</Trans>
-        </p>
-      </div>
-    );
+    return <ThreadDraftConnectingState />;
   }
   if (
     !props.submissionPending &&
@@ -1803,73 +1717,36 @@ export function ThreadDraftView(props: {
     remoteConnection !== "local" &&
     remoteConnection !== "online"
   ) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <Trans>Connection error</Trans>
-        </h1>
-        <p className="text-muted">
-          {remoteConnectionMessage ?? (
-            <Trans>This project's remote server is offline. Reconnect it to start a thread.</Trans>
-          )}
-        </p>
-      </div>
-    );
+    return <ThreadDraftConnectionErrorState message={remoteConnectionMessage} />;
   }
 
   if (!selectedAgent) {
     if (props.isDetectingAgents) {
       // The app-level discovery overlay owns the animated scan. A hidden scan
       // leaves this lightweight loading state usable below its progress pill.
-      return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <PixelLoader size="md" />
-          <p className="text-sm text-muted">
-            <Trans>Detecting agents…</Trans>
-          </p>
-        </div>
-      );
+      return <ThreadDraftDetectingState />;
     }
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <Trans>No supported agents detected</Trans>
-        </h1>
-        <p className="text-muted">
-          <Trans>
-            Install{" "}
-            {formatAgentList(
-              props.agentStatuses
-                .filter((status) => !isRetiredPickerKind(status.kind))
-                .map((s) => s.label),
-            )}{" "}
-            to create a thread.
-          </Trans>
-        </p>
-      </div>
-    );
+    return <ThreadDraftNoAgentsState agentStatuses={props.agentStatuses} />;
   }
 
-  const alignClass =
-    props.paneAlign === "right" ? "ml-auto" : props.paneAlign === "left" ? "mr-auto" : "mx-auto";
-  const paddingClass = "px-2";
-  const compactComposer = props.compact || props.quickComposer;
-  // The quick-composer surface renders width-hugging chrome-free, so it opts out
-  // of the full-height sizing, max-widths, and padding the standard/compact views use.
-  const rootSizeClass = props.quickComposer ? "w-full" : "h-full min-h-0";
-  const bodySizeClass = props.quickComposer ? "w-full" : "h-full min-h-0 w-full max-w-[1040px]";
-  const bodyPaddingClass = props.quickComposer
-    ? ""
-    : `${paddingClass} px-3 pb-2 ${props.compact ? "" : "pt-2"}`;
-  const blockMaxWidthClass = props.quickComposer
-    ? ""
-    : props.hideHero
-      ? "max-w-[920px]"
-      : "max-w-[720px]";
-  // Wait for authoritative settings so an opted-out user never mounts (or fetches
-  // for) the line on defaults, and leave compact layouts to the composer alone.
-  const showNewsLine =
-    newsLineEnabled && sharedSettingsHydrated && !compactLayout && !props.chatOnly;
+  const {
+    alignClass,
+    compactComposer,
+    rootSizeClass,
+    bodySizeClass,
+    bodyPaddingClass,
+    blockMaxWidthClass,
+    showNewsLine,
+  } = draftLayoutClasses({
+    paneAlign: props.paneAlign,
+    quickComposer: props.quickComposer,
+    compact: props.compact,
+    hideHero: props.hideHero,
+    chatOnly: props.chatOnly,
+    newsLineEnabled,
+    sharedSettingsHydrated,
+    compactLayout,
+  });
 
   const handlePresentationChange = (next: ThreadPresentationMode) => {
     // A deliberate switch while inside a family relation must prove an exact
@@ -1978,26 +1855,13 @@ export function ThreadDraftView(props: {
         data-draft-body=""
         className={`${compactComposer ? alignClass : "mx-auto"} relative flex ${bodySizeClass} flex-col ${bodyPaddingClass}`}
       >
-        {props.chatOnly ? (
-          props.hideHero ? (
-            <div className="min-h-0 flex-1" />
-          ) : (
-            <div className="flex min-h-0 flex-1 text-muted opacity-40">
-              <ThreadDraftHero compact />
-            </div>
-          )
-        ) : props.quickComposer ? null : props.compact ? (
-          <ThreadDraftHero compact={props.compact} />
-        ) : (
-          // Spacer whose height is driven by useStableComposerAnchor to keep the
-          // composer centered initially, then anchored as it grows.
-          <div
-            ref={anchorSpacerRef}
-            aria-hidden
-            className="w-full shrink-0"
-            data-draft-composer-anchor-spacer=""
-          />
-        )}
+        <ThreadDraftHeroSection
+          chatOnly={props.chatOnly}
+          hideHero={props.hideHero}
+          quickComposer={props.quickComposer}
+          compact={props.compact}
+          spacerRef={anchorSpacerRef}
+        />
 
         {/* Composer block: centered initially, then anchored by the input's top edge. */}
         <div
@@ -2076,19 +1940,12 @@ export function ThreadDraftView(props: {
             onStart={onStart}
           />
         </div>
-        {/* Absorbs the slack below the anchored composer in the full draft view.
-            The news line lives here so it can never move the composer. */}
-        {compactComposer ? null : (
-          <div data-draft-slack="" className="flex min-h-0 w-full flex-1 flex-col items-center">
-            {showNewsLine ? (
-              <NewsLine
-                key={draftVisit}
-                visitKey={draftVisit}
-                className={`mt-3 w-full ${blockMaxWidthClass}`}
-              />
-            ) : null}
-          </div>
-        )}
+        <ThreadDraftSlackSection
+          compactComposer={compactComposer}
+          showNewsLine={showNewsLine}
+          blockMaxWidthClass={blockMaxWidthClass}
+          draftVisit={draftVisit}
+        />
       </div>
     </div>
   );

@@ -25,6 +25,7 @@ import {
   writeHostRootManifest,
 } from "./hostRootManifest";
 import { secretKeyFingerprint, writeHostCredentialState } from "./hostCredentialState";
+import { CREDENTIAL_MIGRATION_FILE } from "./credentialMigrationJournal";
 import {
   beginHostOperation,
   HOST_OPERATION_JOURNAL_FILE,
@@ -161,6 +162,28 @@ export class HostActivationCooperationRequiredError extends Error {
  * material, or a superseded staged receipt). The typed disclosure names the
  * exact recovery instead of the generic inventory mismatch.
  */
+/**
+ * The staged backup is in OS-native-only custody: its key material lives in
+ * the source machine's OS credential store, not in any file the backup can
+ * carry, so no file-based adoption can recover it. Refused by default; the
+ * explicit `sign-in-again` fallback archives the stale custody metadata and
+ * activates with a fresh key instead.
+ */
+export class HostActivationNativeCustodyError extends Error {
+  readonly code = "HOST_ACTIVATION_NATIVE_CUSTODY";
+
+  constructor() {
+    super(
+      "The staged import is in OS-native-only custody: its credential key is held by the source " +
+        "machine's OS credential store and is not present in the backup, so it cannot be adopted " +
+        "from files. Rerun with --sign-in-again to activate with a fresh key (stored credentials " +
+        "must be entered again), or restore on the source machine where the OS store can unseal " +
+        "the key. The staged root was not changed.",
+    );
+    this.name = "HostActivationNativeCustodyError";
+  }
+}
+
 export class HostActivationInterruptedError extends Error {
   readonly code = "HOST_ACTIVATION_INTERRUPTED";
 
@@ -569,6 +592,16 @@ async function resolveCredentialPlan(
   stagedKey: StagedKeyFile,
   options: HostActivationOptions,
 ): Promise<CredentialPlan> {
+  if (stagedKey.name === "os-native-only") {
+    if (options.fallback === "sign-in-again") {
+      return {
+        key: randomBytes(32).toString("base64"),
+        credentialOutcome: "fresh-key-sign-in-again",
+        archived: [...(stagedKey.archivedMetadata ?? [])],
+      };
+    }
+    throw new HostActivationNativeCustodyError();
+  }
   if (stagedKey.name === "secret-key.headless") {
     return { key: stagedKey.value, credentialOutcome: "adopted-existing-key", archived: [] };
   }
@@ -701,12 +734,56 @@ export async function revalidateStagedExecutionCustody(
 }
 
 interface StagedKeyFile {
-  readonly name: (typeof KEY_FILES)[number];
+  readonly name: (typeof KEY_FILES)[number] | "os-native-only";
   readonly value: string;
+  /**
+   * OS-native-only staged roots only: the custody metadata files (migration
+   * journal and legacy sealed archive) that a `sign-in-again` activation
+   * archives out of the root, since they bind a foreign root's OS store.
+   */
+  readonly archivedMetadata?: readonly string[];
+}
+
+/**
+ * Recognize a staged OS-native-only root: no legacy key file, but a
+ * native-only migration journal copied from the source root. Returns the
+ * custody metadata files to archive on the sign-in-again path, or undefined
+ * when the staged root carries no such evidence (a genuinely missing key).
+ */
+function detectStagedOsNativeCustody(paths: HostRootPaths): readonly string[] | undefined {
+  try {
+    const journalPath = join(paths.dataRoot, CREDENTIAL_MIGRATION_FILE);
+    const metadata = lstatSync(journalPath);
+    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.size > 8_192) return undefined;
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Record<string, unknown>;
+    if (journal.phase !== "native-only") return undefined;
+  } catch {
+    return undefined;
+  }
+  const archiveFiles = readdirSync(paths.dataRoot)
+    .filter((name) => name.startsWith("credential-legacy-archive-") && name.endsWith(".sealed"))
+    .sort();
+  return [CREDENTIAL_MIGRATION_FILE, ...archiveFiles];
 }
 
 function readStagedKeyFile(paths: HostRootPaths, receipt: HostImportReceipt): StagedKeyFile {
   const present = KEY_FILES.filter((name) => existsSync(join(paths.dataRoot, name)));
+  if (present.length === 0) {
+    const archivedMetadata = detectStagedOsNativeCustody(paths);
+    if (archivedMetadata !== undefined && receipt.credentialMode === "unknown") {
+      return { name: "os-native-only", value: "", archivedMetadata };
+    }
+    if (archivedMetadata !== undefined) {
+      throw new Error(
+        "The staged OS-native credential custody does not match the receipt's recorded " +
+          "credential mode; activation was refused.",
+      );
+    }
+    throw new Error(
+      "The staged import does not contain exactly one credential key file; activation was " +
+        "refused. Re-stage the offline backup.",
+    );
+  }
   if (present.length !== 1) {
     throw new Error(
       "The staged import does not contain exactly one credential key file; activation was " +

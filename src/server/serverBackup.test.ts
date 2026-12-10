@@ -273,6 +273,75 @@ describe("createHostDataBackup", () => {
     fixture.writer.close();
   });
 
+  it("recognizes an OS-native-only root and preserves its custody metadata", async () => {
+    const fixture = buildBackupFixture();
+    // Convert the fixture to OS-native-only custody: no legacy key file, the
+    // layout-2 fence, a native-only migration journal, os-sealed credential
+    // state, and the sealed legacy archive named outside the secret-key scan.
+    rmSync(join(fixture.dataRoot, "secret-key.headless"));
+    writeFileSync(
+      join(fixture.dataRoot, "host-root.json"),
+      `${JSON.stringify({
+        layoutVersion: 2,
+        profileNamespace: fixture.namespace,
+        dataRoot: fixture.dataRoot,
+        createdAt: "2026-09-16T00:00:00.000Z",
+        source: { kind: "empty", activation: "ready" },
+      })}\n`,
+    );
+    writeFileSync(
+      join(fixture.dataRoot, "credential-migration.json"),
+      `${JSON.stringify({
+        formatVersion: 1,
+        operationId: "11111111-1111-4111-8111-111111111111",
+        rootId: fixture.dataRoot,
+        phase: "native-only",
+        revision: 4,
+        recordId: "22222222-2222-4222-8222-222222222222",
+        backend: "macos-keychain",
+        recordFormatVersion: 1,
+        sourceSealedDigest: "a".repeat(64),
+        createdAt: "2026-09-16T00:00:00.000Z",
+        updatedAt: "2026-09-16T00:00:00.000Z",
+      })}\n`,
+    );
+    writeFileSync(
+      join(fixture.dataRoot, "host-credentials.json"),
+      `${JSON.stringify({
+        formatVersion: 1,
+        profileNamespace: fixture.namespace,
+        dataRoot: fixture.dataRoot,
+        mode: "os-sealed",
+        keyFingerprint: "b".repeat(64),
+      })}\n`,
+    );
+    writeFileSync(
+      join(fixture.dataRoot, "credential-legacy-archive-22222222.sealed"),
+      "c2VhbGVkLWtleQ==\n",
+    );
+    const destination = join(fixture.root, "backup-native-only");
+    const receipt = await createHostDataBackup({
+      profileNamespace: fixture.namespace,
+      destination,
+    });
+    expect(receipt.credentialMode).toBe("os-native-unverified");
+    expect(existsSync(join(destination, "secret-key.headless"))).toBe(false);
+    expect(existsSync(join(destination, "secret-key.safe"))).toBe(false);
+    // Custody metadata is copied verbatim so a restore can recognize the
+    // native-only root instead of mistaking it for a missing legacy key.
+    expect(
+      JSON.parse(readFileSync(join(destination, "host-root.json"), "utf8")).layoutVersion,
+    ).toBe(2);
+    expect(
+      JSON.parse(readFileSync(join(destination, "credential-migration.json"), "utf8")).phase,
+    ).toBe("native-only");
+    expect(JSON.parse(readFileSync(join(destination, "host-credentials.json"), "utf8")).mode).toBe(
+      "os-sealed",
+    );
+    expect(existsSync(join(destination, "credential-legacy-archive-22222222.sealed"))).toBe(true);
+    fixture.writer.close();
+  });
+
   it("never captures secrets or credentials into the report", async () => {
     const fixture = buildBackupFixture();
     const destination = join(fixture.root, "backup-02");

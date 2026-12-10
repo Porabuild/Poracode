@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { acquireHostDataFenceWithWait } from "@/backend/ownership/hostDataFence";
 import { readHostCredentialState } from "@/backend/ownership/hostCredentialState";
+import { migrateHeadlessCredentialsToNativeOnly } from "@/backend/ownership/credentialMigration";
 import {
   credStoreStatus,
   tryResolveCredStoreBinary,
@@ -157,12 +158,18 @@ export interface HeadlessRemoteHost {
 let activeOwner: HostOwnerController | undefined;
 
 /**
- * Decide whether a brand-new installation starts directly in OS-native
- * custody (`poracode-credstore`). Existing headless installations are never
- * disturbed: an injected environment key, an existing `secret-key.headless`
- * file, or a recorded headless credential mode all keep the previous
- * `headless` initialization. Unit tests are skipped unless a test vault is
- * explicitly selected, so they never touch the developer's real OS store.
+ * Decide whether this installation starts in OS-native custody
+ * (`poracode-credstore`), migrating an existing headless-file installation
+ * first when the OS credential store is available (the headless counterpart
+ * of the desktop shell's dual-ready → native-only flow: the existing key is
+ * sealed into native custody, verified, journaled to `native-only`, and only
+ * then is `secret-key.headless` retired). Migration fails soft whenever the
+ * store is unavailable or the native record cannot be verified: the legacy
+ * headless key and recorded headless mode are preserved and startup proceeds
+ * with the previous `headless` initialization. An injected environment key
+ * and environment/session-only recorded modes are never migrated. Unit tests
+ * are skipped unless a test vault is explicitly selected, so they never
+ * touch the developer's real OS store.
  */
 async function resolveHeadlessOsNativeCustody(
   owner: HostOwnerController,
@@ -174,6 +181,26 @@ async function resolveHeadlessOsNativeCustody(
   const testVaultDir = process.env.PORACODE_CREDSTORE_TEST_VAULT_DIR;
   if (inUnitTest && !testVaultDir) return undefined;
   const dataRoot = owner.lease.paths.dataRoot;
+  const binaryPath = tryResolveCredStoreBinary();
+  if (!binaryPath) return undefined;
+  const credStore: CredStoreCallOptions = {
+    binaryPath,
+    ...(testVaultDir ? { env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: testVaultDir } } : {}),
+  };
+  try {
+    const status = await credStoreStatus({ ...credStore, rootDir: dataRoot });
+    if (!status.available) return undefined;
+  } catch {
+    return undefined;
+  }
+  try {
+    const migrated = await migrateHeadlessCredentialsToNativeOnly(owner.lease, credStore);
+    if (migrated) return credStore;
+  } catch {
+    // Fail soft before any retirement: the legacy headless key file and its
+    // recorded mode stay authoritative for this boot.
+    return undefined;
+  }
   if (existsSync(join(dataRoot, "secret-key.headless"))) return undefined;
   const state = readHostCredentialState(owner.lease);
   if (
@@ -183,18 +210,7 @@ async function resolveHeadlessOsNativeCustody(
   ) {
     return undefined;
   }
-  const binaryPath = tryResolveCredStoreBinary();
-  if (!binaryPath) return undefined;
-  const credStore: CredStoreCallOptions = {
-    binaryPath,
-    ...(testVaultDir ? { env: { PORACODE_CREDSTORE_TEST_VAULT_DIR: testVaultDir } } : {}),
-  };
-  try {
-    const status = await credStoreStatus({ ...credStore, rootDir: dataRoot });
-    return status.available ? credStore : undefined;
-  } catch {
-    return undefined;
-  }
+  return credStore;
 }
 
 export async function createHeadlessRemoteHost(

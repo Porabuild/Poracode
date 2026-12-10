@@ -34,6 +34,7 @@ import * as remoteConfig from "@/host/remote/config";
 import { requestHostAdministration } from "./cliAdmin";
 import { callHostControl } from "@/backend/ownership/hostControlClient";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { tryResolveCredStoreBinary } from "@/backend/ownership/rustCredStore";
 import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 
 // Mutable state shared with the hoisted vi.mock factories.
@@ -840,6 +841,85 @@ describe("createHeadlessRemoteHost", () => {
         if (!relayStopped) await relay.dispose();
         upstream.closeAllConnections();
         await new Promise<void>((resolve) => upstream.close(() => resolve()));
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  /** Host options with no injected environment key (headless-file custody). */
+  function headlessFileHostOptions(): Pick<
+    HeadlessHostOptions,
+    Exclude<keyof HeadlessHostOptions, "environmentKey">
+  > {
+    const { environmentKey: _injectedKey, ...rest } = automaticPortHostOptions({ port: 0 });
+    return rest;
+  }
+
+  /** Boot once with no injected key and no test vault, leaving a headless-file install. */
+  async function createExistingHeadlessInstall(): Promise<string> {
+    const first = await createHeadlessRemoteHost(headlessFileHostOptions());
+    const key = readFileSync(join(first.dataRoot, "secret-key.headless"), "utf8");
+    await first.dispose();
+    return key;
+  }
+
+  it.skipIf(!tryResolveCredStoreBinary())(
+    "migrates an existing headless install to OS-native custody on the next boot",
+    async () => {
+      const originalKey = await createExistingHeadlessInstall();
+      expect(originalKey.trim().length).toBeGreaterThan(0);
+      const vault = mkdtempSync(join(tmpdir(), "poracode-headless-vault-"));
+      vi.stubEnv("PORACODE_CREDSTORE_TEST_VAULT_DIR", vault);
+      let host: Awaited<ReturnType<typeof makeHost>> | undefined;
+      try {
+        host = await createHeadlessRemoteHost(headlessFileHostOptions());
+        const dataRoot = host.dataRoot;
+        // The plaintext headless key was retired only after the native
+        // record verified; custody metadata records the completed cutover.
+        expect(existsSync(join(dataRoot, "secret-key.headless"))).toBe(false);
+        expect(JSON.parse(readFileSync(join(dataRoot, "host-credentials.json"), "utf8")).mode).toBe(
+          "os-sealed",
+        );
+        expect(
+          JSON.parse(readFileSync(join(dataRoot, "host-root.json"), "utf8")).layoutVersion,
+        ).toBe(2);
+        expect(
+          JSON.parse(readFileSync(join(dataRoot, "credential-migration.json"), "utf8")).phase,
+        ).toBe("native-only");
+        await host.dispose();
+        host = undefined;
+        // A further boot opens the same root through native custody alone.
+        host = await createHeadlessRemoteHost(headlessFileHostOptions());
+        expect(existsSync(join(host.dataRoot, "secret-key.headless"))).toBe(false);
+      } finally {
+        await host?.dispose();
+        vi.unstubAllEnvs();
+        rmSync(vault, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!tryResolveCredStoreBinary())(
+    "keeps headless custody when the OS credential store is unavailable",
+    async () => {
+      const originalKey = await createExistingHeadlessInstall();
+      // A vault path that cannot be used as a directory makes the store
+      // unavailable, so the existing headless install must boot unchanged.
+      const vaultFile = join(h.tmpRoot, "vault-is-a-file");
+      writeFileSync(vaultFile, "not a directory\n");
+      vi.stubEnv("PORACODE_CREDSTORE_TEST_VAULT_DIR", vaultFile);
+      let host: Awaited<ReturnType<typeof makeHost>> | undefined;
+      try {
+        host = await createHeadlessRemoteHost(headlessFileHostOptions());
+        expect(readFileSync(join(host.dataRoot, "secret-key.headless"), "utf8")).toBe(originalKey);
+        expect(
+          JSON.parse(readFileSync(join(host.dataRoot, "host-credentials.json"), "utf8")).mode,
+        ).toBe("headless-file");
+        expect(
+          JSON.parse(readFileSync(join(host.dataRoot, "host-root.json"), "utf8")).layoutVersion,
+        ).toBe(1);
+      } finally {
+        await host?.dispose();
         vi.unstubAllEnvs();
       }
     },
