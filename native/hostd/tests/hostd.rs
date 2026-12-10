@@ -162,7 +162,9 @@ fn hello_reports_exact_contract() {
                 "embedded-hostdb-v1",
                 "remote-http-v1",
                 "remote-ws-v1",
-                "static-web-v1"
+                "static-web-v1",
+                "remote-env-v1",
+                "remote-ws-replay-v1"
             ],
         })
     );
@@ -883,7 +885,14 @@ fn websocket_ticket_upgrade_ping_pong_and_single_use() {
     let (opcode, payload) = client.read_frame();
     assert_eq!(opcode, 1);
     let ready: Value = serde_json::from_slice(&payload).expect("ready frame JSON");
-    assert_eq!(ready, json!({ "type": "ready", "seq": 0 }));
+    assert_eq!(ready["type"], json!("ready"));
+    assert_eq!(ready["seq"], json!(0));
+    assert!(
+        ready["epoch"]
+            .as_str()
+            .is_some_and(|epoch| !epoch.is_empty()),
+        "{ready}"
+    );
 
     client.send_frame(1, br#"{"type":"ping","id":"app-1","sentAt":7}"#);
     let (opcode, payload) = client.read_frame();
@@ -1033,6 +1042,713 @@ fn static_web_serves_assets_spa_fallback_and_blocks_traversal() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"]["code"], json!("invalid_websocket_upgrade"));
     assert!(!body.to_string().contains("app-shell"), "{body}");
+
+    // The public environment descriptor is never answered with the shell.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/.well-known/poracode/environment",
+        None,
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["protocolVersion"], 17, "{body}");
+    assert!(!body.to_string().contains("app-shell"), "{body}");
+
+    stop_on_stdin_eof(running);
+}
+
+// ── Remote-v3 parity: descriptor, paged history, notes, settings, WS replay ──
+
+/// Extend the seeded database with runtime items, completed turns, a
+/// schedule, and a PR watch for the parity endpoints.
+fn seed_history_database(root: &Path) {
+    seed_host_database(root);
+    let db = poracode_hostd::db::EmbeddedDb::open(&root.join("state.sqlite")).expect("seed open");
+    db.execute_op(
+        "replace_thread_runtime_items",
+        &json!({
+            "threadId": "t-seed",
+            "items": [
+                {"id": "item-0", "type": "user_message", "state": "completed", "payload": {"content": [{"kind": "text", "text": "First prompt"}]}},
+                {"id": "item-1", "type": "assistant_message", "state": "completed", "payload": {"content": [{"kind": "text", "text": "Reply one"}]}},
+                {"id": "item-2", "type": "user_message", "state": "completed", "payload": {"content": [{"kind": "text", "text": "Second prompt"}]}},
+                {"id": "item-3", "type": "assistant_message", "state": "completed", "payload": {"content": [{"kind": "text", "text": "Reply two"}]}},
+                {"id": "item-4", "type": "user_message", "state": "completed", "payload": {"content": [{"kind": "text", "text": "Third prompt"}]}}
+            ]
+        }),
+    )
+    .expect("seed runtime items");
+    db.execute_op(
+        "replace_thread_completed_turns",
+        &json!({
+            "threadId": "t-seed",
+            "turns": [
+                {"startedAt": "2026-01-01T00:00:00.000Z", "endedAt": "2026-01-01T00:01:00.000Z", "anchorItemId": "item-1"},
+                {"startedAt": "2026-01-01T00:02:00.000Z", "endedAt": "2026-01-01T00:03:00.000Z", "anchorItemId": "item-3"},
+                {"startedAt": "2026-01-01T00:04:00.000Z", "endedAt": "2026-01-01T00:05:00.000Z", "anchorItemId": "item-4"}
+            ]
+        }),
+    )
+    .expect("seed completed turns");
+    db.execute_op(
+        "upsert_schedule",
+        &json!({
+            "task": {"id": "sched-1", "name": "Nightly", "prompt": "Run checks", "agentKind": "claude", "config": {}, "recurrence": {}, "enabled": true, "projectId": "p-seed", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"}
+        }),
+    )
+    .expect("seed schedule");
+    db.execute_op(
+        "upsert_pr_watch",
+        &json!({
+            "watch": {"projectId": "p-seed", "prNumber": 42, "headBranch": "feat/test", "agentKind": "claude"}
+        }),
+    )
+    .expect("seed pr watch");
+    db.clean_shutdown();
+}
+
+fn mint_access(addr: &str, running: &RunningHostd) -> String {
+    let pairing = running.ready["pairingToken"]
+        .as_str()
+        .expect("minted pairing token")
+        .to_owned();
+    exchange_pairing(addr, &pairing)["accessToken"]
+        .as_str()
+        .expect("access token")
+        .to_owned()
+}
+
+/// Connect a WS client with a fresh ticket; returns the client and its
+/// parsed `ready` frame.
+fn ws_connect(addr: &str, access: &str, suffix: &str) -> (WsClient, Value) {
+    let (status, body) = http_json(
+        addr,
+        "POST",
+        "/api/auth/websocket-ticket",
+        Some(access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let ticket = body["ticket"].as_str().expect("ticket").to_owned();
+    let (head, mut client) = ws_upgrade(addr, &format!("/ws?ticket={ticket}{suffix}"));
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let (opcode, payload) = client.read_frame();
+    assert_eq!(opcode, 1);
+    let ready: Value = serde_json::from_slice(&payload).expect("ready frame JSON");
+    assert_eq!(ready["type"], json!("ready"), "{ready}");
+    (client, ready)
+}
+
+fn read_ws_json(client: &mut WsClient) -> Value {
+    let (opcode, payload) = client.read_frame();
+    assert_eq!(opcode, 1);
+    serde_json::from_slice(&payload).expect("ws frame JSON")
+}
+
+#[test]
+fn environment_descriptor_is_public_and_advertises_hostd_capabilities() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+
+    // No bearer: the descriptor is public, unlike every /api/* route.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/.well-known/poracode/environment",
+        None,
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["protocolVersion"], 17, "{body}");
+    assert_eq!(body["kind"], json!("poracode-hostd"), "{body}");
+    assert_eq!(body["runtime"], json!("poracode-hostd"), "{body}");
+    assert_eq!(body["hostMode"], json!("helper"), "{body}");
+    assert_eq!(body["platform"], json!(platform_name()), "{body}");
+    assert_eq!(
+        body["appVersion"],
+        json!(env!("CARGO_PKG_VERSION")),
+        "{body}"
+    );
+    // Canonical descriptor shape: `capabilities` is an object map (the
+    // remoteEnvironmentDescriptorSchema shape), never a string array; the
+    // hostd `--hello` capability strings ride under `hostdCapabilities`.
+    assert!(body["capabilities"].is_object(), "{body}");
+    let capabilities = body["hostdCapabilities"]
+        .as_array()
+        .expect("hostdCapabilities");
+    for expected in ["remote-env-v1", "remote-ws-replay-v1", "remote-ws-v1"] {
+        assert!(
+            capabilities.iter().any(|cap| cap == expected),
+            "{expected} missing from {capabilities:?}"
+        );
+    }
+    assert!(
+        body["desktopId"].as_str().is_some_and(|id| !id.is_empty()),
+        "{body}"
+    );
+    assert!(
+        body["auth"]["scopes"]
+            .as_array()
+            .expect("scopes")
+            .iter()
+            .any(|scope| scope == "session:read"),
+        "{body}"
+    );
+    assert!(
+        body["endpoints"]["httpBaseUrl"]
+            .as_str()
+            .expect("httpBaseUrl")
+            .contains(&running.port.to_string()),
+        "{body}"
+    );
+    assert!(
+        body["endpoints"]["wsBaseUrl"]
+            .as_str()
+            .expect("wsBaseUrl")
+            .starts_with("ws://"),
+        "{body}"
+    );
+
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn environment_desktop_id_persists_across_restarts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+
+    let first = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let addr = format!("127.0.0.1:{}", first.port);
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/.well-known/poracode/environment",
+        None,
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let desktop_id = body["desktopId"].as_str().expect("desktopId").to_owned();
+    let first_generation = first.ready["ownerGeneration"]
+        .as_str()
+        .expect("owner generation")
+        .to_owned();
+    assert_ne!(
+        desktop_id, first_generation,
+        "identity must not be the owner generation: {body}"
+    );
+    // The identity file landed in the data root with the canonical shape.
+    let identity: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("remote-access-identity.json")).expect("identity file"),
+    )
+    .expect("identity JSON");
+    assert_eq!(identity["desktopId"], json!(desktop_id), "{identity}");
+    stop_on_stdin_eof(first);
+
+    // A fresh process (new owner generation) reuses the persisted identity.
+    let second = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let addr = format!("127.0.0.1:{}", second.port);
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/.well-known/poracode/environment",
+        None,
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["desktopId"], json!(desktop_id), "{body}");
+    assert_ne!(
+        body["desktopId"], second.ready["ownerGeneration"],
+        "desktopId must stay the persisted identity: {body}"
+    );
+    stop_on_stdin_eof(second);
+}
+
+#[test]
+fn paged_history_prompts_turns_notes_schedules_and_pr_watches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_history_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    // Newest page first (ascending within the page), then walk backwards.
+    let (status, page) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/items?limit=2",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{page}");
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("item id"))
+        .collect();
+    assert_eq!(ids, vec!["item-3", "item-4"], "{page}");
+    assert_eq!(page["hasMore"], json!(true), "{page}");
+    assert_eq!(page["nextCursor"], json!(3), "{page}");
+
+    let (status, page) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/items?limit=2&beforeSeq=3",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{page}");
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("item id"))
+        .collect();
+    assert_eq!(ids, vec!["item-1", "item-2"], "{page}");
+    assert_eq!(page["nextCursor"], json!(1), "{page}");
+
+    let (status, page) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/items?limit=2&beforeSeq=1",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"].as_array().expect("items").len(), 1, "{page}");
+    assert_eq!(page["hasMore"], json!(false), "{page}");
+    assert_eq!(page["nextCursor"], Value::Null, "{page}");
+
+    // Single item via both the task singular route and the canonical plural.
+    for path in [
+        "/api/threads/t-seed/history/item/item-2",
+        "/api/threads/t-seed/history/items/item-2",
+    ] {
+        let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(body["item"]["id"], json!("item-2"), "{path}: {body}");
+        assert_eq!(body["position"], json!(2), "{path}: {body}");
+    }
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/item/nope",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    let (status, _) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/missing/history/items?limit=2",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 404);
+
+    // Prompt index: user messages only, transcript order.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/prompts",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let texts: Vec<&str> = body["prompts"]
+        .as_array()
+        .expect("prompts")
+        .iter()
+        .map(|prompt| prompt["text"].as_str().expect("prompt text"))
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["First prompt", "Second prompt", "Third prompt"],
+        "{body}"
+    );
+    assert_eq!(body["truncated"], json!(false), "{body}");
+    let (status, _) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/missing/history/prompts",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 404);
+
+    // Paged completed turns, newest page first.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/turns?limit=2",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let idxs: Vec<i64> = body["turns"]
+        .as_array()
+        .expect("turns")
+        .iter()
+        .map(|turn| turn["idx"].as_i64().expect("turn idx"))
+        .collect();
+    assert_eq!(idxs, vec![1, 2], "{body}");
+    assert_eq!(body["nextCursor"], json!(1), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/history/turns?limit=2&beforeTurnId=1",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["turns"].as_array().expect("turns").len(), 1, "{body}");
+    assert_eq!(body["hasMore"], json!(false), "{body}");
+
+    // Notes: empty document, then a PUT round-trip.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["todos"], json!([]), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        Some(json!({
+            "doc": {"text": "hello notes"},
+            "todos": [{"text": "ship it"}],
+            "updatedAt": "2026-01-02T00:00:00.000Z"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("hello notes"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["notes"]["todos"][0]["text"],
+        json!("ship it"),
+        "{body}"
+    );
+
+    // Canonical guarded write: { baseRevision, replacement: { doc, todos } }.
+    let revision = body["notes"]["revision"]
+        .as_str()
+        .expect("notes revision")
+        .to_owned();
+    let guarded = json!({
+        "projectId": "p-seed",
+        "baseRevision": revision,
+        "replacement": {"doc": {"text": "guarded doc"}, "todos": [{"text": "guarded todo"}]}
+    });
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        Some(guarded.clone()),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("guarded doc"), "{body}");
+    assert_eq!(
+        body["notes"]["todos"][0]["text"],
+        json!("guarded todo"),
+        "{body}"
+    );
+
+    // Replaying the same guarded write now carries a stale baseRevision: 409.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        Some(guarded),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("project_notes_conflict"),
+        "{body}"
+    );
+
+    // An unrecognized body is refused instead of erasing the notes.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        Some(json!({ "bogus": true })),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_request"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("guarded doc"), "{body}");
+
+    // Schedules and PR watches are plain SQLite reads.
+    let (status, body) = http_json(&addr, "GET", "/api/schedules", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["schedules"]
+            .as_array()
+            .expect("schedules")
+            .iter()
+            .any(|task| task["id"] == "sched-1" && task["name"] == "Nightly"),
+        "{body}"
+    );
+    let (status, body) = http_json(&addr, "GET", "/api/pr-watches", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["prWatches"]
+            .as_array()
+            .expect("prWatches")
+            .iter()
+            .any(|watch| watch["prNumber"] == 42 || watch["pr_number"] == 42),
+        "{body}"
+    );
+
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    let (mut ws, ready) = ws_connect(&addr, &access, "");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+
+    // Unversioned PUT merges and broadcasts settings-updated live.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/settings",
+        Some(&access),
+        Some(json!({ "theme": "light" })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], json!(1), "{body}");
+    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
+    let frame = read_ws_json(&mut ws);
+    assert_eq!(frame["type"], json!("event"), "{frame}");
+    assert_eq!(frame["event"]["type"], json!("settings-updated"), "{frame}");
+    assert_eq!(frame["event"]["version"], json!(1), "{frame}");
+
+    // Stale expectedVersion is a 409 conflict and writes nothing.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/settings",
+        Some(&access),
+        Some(json!({ "theme": "dark", "expectedVersion": 0 })),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], json!("settings_conflict"), "{body}");
+
+    // Matching expectedVersion succeeds and advances the version.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/settings",
+        Some(&access),
+        Some(json!({ "fontSize": 14, "expectedVersion": 1 })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], json!(2), "{body}");
+    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
+    assert_eq!(body["settings"]["fontSize"], json!(14), "{body}");
+    // Drain the second live broadcast before the ping/pong exchange below.
+    let frame = read_ws_json(&mut ws);
+    assert_eq!(frame["event"]["version"], json!(2), "{frame}");
+
+    // Secret-bearing keys are refused at any depth.
+    for patch in [
+        json!({ "providerConfigs": {"evil": true} }),
+        json!({ "agentSettings": {"grok": {"sdkApiKey": "sk-nope"}} }),
+    ] {
+        let (status, body) = http_json(&addr, "PUT", "/api/settings", Some(&access), Some(patch));
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(
+            body["error"]["code"],
+            json!("forbidden_setting_key"),
+            "{body}"
+        );
+    }
+
+    // Malformed expectedVersion values are refused (400), never silently
+    // treated as "no CAS expectation".
+    for malformed in [
+        json!({ "theme": "x", "expectedVersion": "soon" }),
+        json!({ "theme": "x", "expectedVersion": true }),
+        json!({ "theme": "x", "expectedVersion": 1.5 }),
+        json!({ "theme": "x", "expectedVersion": -1 }),
+        json!({ "theme": "x", "expectedVersion": [2] }),
+    ] {
+        let (status, body) = http_json(
+            &addr,
+            "PUT",
+            "/api/settings",
+            Some(&access),
+            Some(malformed),
+        );
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], json!("invalid_settings"), "{body}");
+    }
+
+    // Interest frames are accepted and recorded; the socket stays live.
+    ws.send_frame(
+        1,
+        br#"{"type":"thread-item-interests","threadIds":["t-seed"]}"#,
+    );
+    ws.send_frame(
+        1,
+        br#"{"type":"git-state-interests","interests":[{"threadId":"t-seed"}]}"#,
+    );
+    ws.send_frame(1, br#"{"type":"ping"}"#);
+    let pong = read_ws_json(&mut ws);
+    assert_eq!(pong["type"], json!("pong"), "{pong}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+
+    // The merged settings (and hidden version) survive a GET.
+    let (status, body) = http_json(&addr, "GET", "/api/settings", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], json!(2), "{body}");
+    assert_eq!(
+        body["settings"]["shared-settings"]["theme"],
+        json!("light"),
+        "{body}"
+    );
+    assert_eq!(
+        body["settings"]["shared-settings"]["fontSize"],
+        json!(14),
+        "{body}"
+    );
+    assert!(
+        body["settings"].get("shared-settings-version").is_none(),
+        "{body}"
+    );
+
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    // Two mutations with no WS client connected: seq 1 and seq 2.
+    for patch in [json!({ "theme": "light" }), json!({ "fontSize": 14 })] {
+        let (status, body) = http_json(&addr, "PUT", "/api/settings", Some(&access), Some(patch));
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, descriptor) = http_json(
+        &addr,
+        "GET",
+        "/.well-known/poracode/environment",
+        None,
+        None,
+    );
+    assert_eq!(status, 200, "{descriptor}");
+    let epoch = descriptor["eventEpoch"]
+        .as_str()
+        .expect("event epoch")
+        .to_owned();
+    assert_eq!(descriptor["eventSeq"], json!(2), "{descriptor}");
+
+    // Reconnect after seq 1 with the right epoch: ready, then replay seq 2.
+    let (mut ws, ready) = ws_connect(&addr, &access, &format!("&afterSeq=1&epoch={epoch}"));
+    assert_eq!(ready["seq"], json!(2), "{ready}");
+    assert_eq!(ready["epoch"], json!(epoch), "{ready}");
+    let replay = read_ws_json(&mut ws);
+    assert_eq!(replay["type"], json!("event"), "{replay}");
+    assert_eq!(replay["seq"], json!(2), "{replay}");
+    assert_eq!(
+        replay["event"]["type"],
+        json!("settings-updated"),
+        "{replay}"
+    );
+    assert_eq!(
+        replay["event"]["settings"]["fontSize"],
+        json!(14),
+        "{replay}"
+    );
+    ws.send_frame(1, br#"{"type":"ping"}"#);
+    let pong = read_ws_json(&mut ws);
+    assert_eq!(pong["type"], json!("pong"), "{pong}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // Stale epoch: resync-required instead of a replay.
+    let (mut ws, ready) = ws_connect(&addr, &access, "&afterSeq=1&epoch=stale-epoch");
+    assert_eq!(ready["seq"], json!(2), "{ready}");
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("epoch_mismatch"), "{resync}");
+    assert_eq!(resync["epoch"], json!(epoch), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // Cursor ahead of the log: also resync-required.
+    let (mut ws, _ready) = ws_connect(&addr, &access, &format!("&afterSeq=999&epoch={epoch}"));
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("seq_ahead"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // The canonical lastSeenSeq/lastSeenEpoch spellings replay identically.
+    let (mut ws, ready) = ws_connect(
+        &addr,
+        &access,
+        &format!("&lastSeenSeq=1&lastSeenEpoch={epoch}"),
+    );
+    assert_eq!(ready["seq"], json!(2), "{ready}");
+    let replay = read_ws_json(&mut ws);
+    assert_eq!(replay["type"], json!("event"), "{replay}");
+    assert_eq!(replay["seq"], json!(2), "{replay}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // A positive lastSeenSeq without any epoch must resync, not replay.
+    let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
 
     stop_on_stdin_eof(running);
 }
