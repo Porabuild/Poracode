@@ -373,6 +373,14 @@ describe("base control styles", () => {
     );
   });
 
+  it("stacks bottom sheets at HeroUI's overlay z-index level", () => {
+    // ruleFor(".m-sheet-backdrop") would return the earlier iOS-standalone
+    // scoped rule, so anchor to the unscoped main rule instead.
+    const mainRule = styles.match(/^\.m-sheet-backdrop\s*\{([^}]+)\}/m)?.[1];
+    if (!mainRule) throw new Error("Missing main .m-sheet-backdrop style");
+    expect(mainRule).toContain("z-index: var(--z-index-overlay, 100000)");
+  });
+
   it("styles mobile drawer separators, split active rows, and search capsule cleanly", () => {
     const separatorRule = styles.match(
       /\.m-sheet-list \[role="separator"\],\s*\.m-sheet-list hr\s*\{([^}]*)\}/,
