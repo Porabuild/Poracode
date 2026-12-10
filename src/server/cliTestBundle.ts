@@ -28,6 +28,7 @@ export async function buildSyntheticCliEntry(
     platform: "node",
     format: "cjs",
     packages: "external",
+    define: { "import.meta.url": JSON.stringify(pathToFileURL(outfile).href) },
     logLevel: "silent",
     plugins: [
       {

@@ -14,7 +14,7 @@
     "router": 232,
     "passthrough": 195,
     "nonRouter": 173,
-    "httpRoutes": 131
+    "httpRoutes": 136
   },
   "procedures": [
     {
@@ -5919,6 +5919,48 @@
       ]
     },
     {
+      "name": "attachment-upload-create",
+      "category": "remote-http",
+      "surfaces": ["remote-http"],
+      "owner": "host/workspace services",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads",
+      "auth": "bearer",
+      "scopes": ["session:operate"],
+      "evidence": [
+        "src/shared/remote/contract/routes/workspace.ts",
+        "protocol/remote/v3/generated/manifest.json"
+      ]
+    },
+    {
+      "name": "attachment-upload-chunk",
+      "category": "remote-http",
+      "surfaces": ["remote-http"],
+      "owner": "host/workspace services",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/chunk",
+      "auth": "bearer",
+      "scopes": ["session:operate"],
+      "evidence": [
+        "src/shared/remote/contract/routes/workspace.ts",
+        "protocol/remote/v3/generated/manifest.json"
+      ]
+    },
+    {
+      "name": "attachment-upload-cancel",
+      "category": "remote-http",
+      "surfaces": ["remote-http"],
+      "owner": "host/workspace services",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/cancel",
+      "auth": "bearer",
+      "scopes": ["session:operate"],
+      "evidence": [
+        "src/shared/remote/contract/routes/workspace.ts",
+        "protocol/remote/v3/generated/manifest.json"
+      ]
+    },
+    {
       "name": "profile-devices",
       "category": "remote-http",
       "surfaces": ["remote-http"],
@@ -6465,6 +6507,20 @@
       ]
     },
     {
+      "name": "cross-host-read-relay-register",
+      "category": "remote-http",
+      "surfaces": ["remote-http"],
+      "owner": "host/thread and terminal services",
+      "method": "POST",
+      "path": "/api/threads/cross-host-read-relay",
+      "auth": "bearer",
+      "scopes": ["session:operate"],
+      "evidence": [
+        "src/shared/remote/contract/routes/threads.ts",
+        "protocol/remote/v3/generated/manifest.json"
+      ]
+    },
+    {
       "name": "thread-item-presentations",
       "category": "remote-http",
       "surfaces": ["remote-http"],
@@ -6513,6 +6569,20 @@
       "owner": "host/thread and terminal services",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/changes",
+      "auth": "bearer",
+      "scopes": ["session:read"],
+      "evidence": [
+        "src/shared/remote/contract/routes/threads.ts",
+        "protocol/remote/v3/generated/manifest.json"
+      ]
+    },
+    {
+      "name": "thread-history-conversation",
+      "category": "remote-http",
+      "surfaces": ["remote-http"],
+      "owner": "host/thread and terminal services",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/conversation",
       "auth": "bearer",
       "scopes": ["session:read"],
       "evidence": [

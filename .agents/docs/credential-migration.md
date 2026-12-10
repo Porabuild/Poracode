@@ -5,10 +5,10 @@
 While a working, properly signed Electron build is still available, migrate each
 owned profile's existing 32-byte secret-storage key into OS-native custody. Keep
 the key itself and the existing encrypted values unchanged. A future host or
-Rust component can then retrieve the same key without Electron. No Rust UI
-client is current work; this migration is required independently of UI timing.
-This document designs the migration only; none of the proposed formats, gates,
-or native adapters exist yet.
+Rust component can then retrieve the same key without Electron. No Rust UI client is current work; this migration is required independently of UI
+timing. `credstore`, `credentialMigration`, and desktop auto-cutover landed in
+#1593/#1594; remaining close-out items are existing headless installs and
+native-only backup/import.
 
 The host owner coordinates migration under its existing lease and data-custody
 fence, before starting credential writers. Electron is a temporary unsealer, not

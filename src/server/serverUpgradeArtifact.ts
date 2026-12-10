@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { resolveTar, tarCommand } from "../../scripts/server-host-tools.mjs";
 import { serverBundleSupportsD4 } from "../../scripts/server-n1-qualification/server-bundle.mjs";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const moduleDir =
+  typeof __dirname === "string" ? __dirname : dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(moduleDir, "../..");
 
 /** Run one tar operation with the host's resolved tar (bsdtar on Windows, never Git-bash GNU tar). */
 export function runTar(

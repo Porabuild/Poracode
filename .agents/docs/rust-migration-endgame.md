@@ -62,13 +62,14 @@ canonical format proven three-way (aarch64-musl / x64-darwin / TS oracle)
 over five fixtures. Caveats recorded in the plane doc: no production caller
 drives comparisons continuously; expansion beyond the ledger deferred.
 
-### Credential and client-local state migration (Phase 1 requirement): DESIGN ONLY
+### Credential and client-local state migration (Phase 1 requirement): LANDED (desktop auto-cutover)
 
 `rust-migration.md` requires migrating Electron-sealed credential custody into
 OS-native custody while a signed Electron build is still available, rather than
 deferring it to a hypothetical Rust client. `.agents/docs/credential-migration.md`
-binds the threat model and design, but none of the proposed formats, gates, or
-native keyring adapters exist yet. This remains open independent of Gate 1.
+binds the threat model and design; `credstore`, `credentialMigration`, and
+desktop auto-cutover landed in #1593/#1594. Remaining close-out items: existing
+headless installs and native-only backup/import.
 
 ### Target qualification ledger (cross-cutting gate)
 
@@ -145,16 +146,11 @@ accepted writes exist** — the journal's generation marker is the evidence for
 Whether a real write transfer is ever commissioned is not an engineering
 decision. The honest analysis:
 
-**Phases 1-4 deliver their value independently of phase 5.** Custody,
-continuity, containment, and parity evidence all stand with the TypeScript
-host as sole writer. Phase 5's only payoff is enabling a Rust host — it buys
-nothing operationally while the host remains TypeScript, and it carries the
-largest correctness risk surface of the program (58 files touch `getSqlite()`;
-the write path is transaction-coupled across the entire store).
-
-**Therefore the endgame is sequenced so that everything before Gate 1 is
-valuable regardless of the answer**, and everything after it is commissioned
-only by an explicit decision that a Rust host exists or is funded.
+**Phases 1-4 delivered their value independently of phase 5.** Custody,
+continuity, containment, and parity evidence all stood before the Phase 5
+authority handoff. After #1593/#1594/#1596, Rust `hostdb-writer` (migrations +
+live `--serve` writes), `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`)
+are now live.
 
 ## Part 3 — The remaining path
 
@@ -187,32 +183,24 @@ write-parity harness is implemented and unit-tested in
 across schema version, table sets, canonical row sets, seed immutability, and
 sidecar cleanliness).
 
-### Gate 1 — long-term Rust support direction
+### Gate 1 — long-term Rust support direction: DECIDED & LIVE (#1593/#1594/#1596)
 
 With Slice 5a's classification and Slice 5b's measurement + harness in hand,
-the recommended long-term Rust architecture is the **child-process Rust writer
+the selected long-term Rust architecture is the **child-process Rust writer
 owning `state.sqlite` + migration semantics** (Q2 + Q4, no engine shim, no
-partial-table authority split). This keeps the single-writer fence clean,
-reuses the proven process-ownership model from phases 1-2, and lets slices
-5c-5e land incrementally behind the fence in follow-up PRs.
+partial-table authority split). Rust `hostdb-writer` (migrations + live
+`--serve` writes), `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`) are now
+live after #1593/#1594/#1596.
 
-### Slices 5c-5e — follow-up PRs (out of this PR)
+### Slices 5c-5e — landed (#1593/#1594/#1596)
 
-- **5c**: Rust migration engine (70 SQL + 10 transform migrations) and
-  data-access replication in transaction-coupled slices, each proven with
-  `runDualWriteParity` + `compareShadowSnapshot`. No slice ships partial
-  authority; they land behind the fence until the surface closes.
-- **5d**: packaging/staging/signing/version-negotiation for the Rust host
-  component across the target matrix (including macOS qualification).
-- **5e**: the quiesced handoff itself, executed by the rehearsal machinery
-  plus the Part-2 backup/restore additions, crash-tested at every journal
-  phase in both directions, on cloned production-shaped profiles before any
-  real one. Rollback rehearsal mandatory: hand back to TS, prove exactly one
-  owner again.
+- **5c–5e**: Rust `hostdb-writer` migration engine, live `--serve` SQLite writes
+  behind the single-writer fence, `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`)
+  landed in #1593/#1594/#1596.
 - **Credential custody migration** ([credential-migration.md](credential-migration.md)):
-  dedicated follow-up PR requiring packaged/signed multi-OS qualification across
-  Windows DPAPI, macOS Keychain, and Linux Secret Service plus a new
-  `host-root.json` layout version old-reader fence.
+  `credstore` + `credentialMigration` + desktop auto-cutover landed in #1593/#1594;
+  remaining close-out items are existing headless installs and native-only
+  backup/import.
 
 ### Phase 6 — Rust UI (GPUI): EXPLICITLY EXCLUDED FROM THIS PR
 
@@ -240,6 +228,8 @@ to any production profile before 5e's full evidence chain exists.
   Slice 5a baseline (`baseSchema.ts` + `migration-engine-spike.md`), and Slice
   5b (`inventory-write-surface.md` + `writeParityHarness.ts`) are complete and
   verified. **Phase 6 (Rust UI) is excluded from this PR.**
-- **For the overall program:** Complete when either slices 5c-5e + credential
-  custody migration close with rollback rehearsals green, or the split
-  (TypeScript host + Rust executors) is ratified as permanent.
+- **For the overall program:** Rust `hostdb-writer` (migrations + live `--serve`
+  writes), `hostd`, `git-helper` (`--exec-v1`/`--watch-v3`), and
+  `credstore`/`credentialMigration` desktop auto-cutover are live (#1593/#1594/#1596);
+  remaining credential close-out items are existing headless installs and
+  native-only backup/import.

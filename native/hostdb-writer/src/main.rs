@@ -119,7 +119,7 @@ fn serve(database: &Path) -> Result<(), String> {
             let response = json!({"id": id, "ok": true, "result": Value::Null});
             writeln!(writer, "{response}").map_err(|e| e.to_string())?;
             writer.flush().map_err(|e| e.to_string())?;
-            clean_shutdown(&conn, database);
+            clean_shutdown(&conn);
             drop(conn);
             return Ok(());
         }
@@ -145,7 +145,7 @@ fn serve(database: &Path) -> Result<(), String> {
         writeln!(writer, "{response}").map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }
-    clean_shutdown(&conn, database);
+    clean_shutdown(&conn);
     drop(conn);
     Ok(())
 }
@@ -215,7 +215,7 @@ fn serve_batch(database: &Path) -> Result<(), String> {
         writeln!(writer, "{response}").map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }
-    clean_shutdown(&conn, database);
+    clean_shutdown(&conn);
     drop(conn);
     Ok(())
 }

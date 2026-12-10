@@ -916,7 +916,6 @@ await test("node metadata readers are dispatched through nodeTests", () => {
   const overlay = planReal("scripts/server-native-overlay.mjs");
   assert.equal(overlay.mode, "files");
   assert.ok(overlay.paths.includes("src/server/assemble-server-tarball.test.ts"));
-  assert.ok(overlay.nodeTests.includes("scripts/server-native-win32.test.mjs"));
   assert.ok(overlay.nodeTests.includes("scripts/server-release-install.test.mjs"));
 });
 

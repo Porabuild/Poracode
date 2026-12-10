@@ -7,8 +7,8 @@ import react from "@vitejs/plugin-react";
 import { lingui, linguiTransformerBabelPreset } from "@lingui/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { formatter } from "@lingui/format-po";
-import { SUPPORTED_LOCALES } from "./src/shared/locale";
-import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin";
+import { SUPPORTED_LOCALES } from "./src/shared/locale.ts";
+import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
 
 const linguiPreset = linguiTransformerBabelPreset();
 const CLIENT_SOURCE_RE = /[\\/]src[\\/]renderer[\\/].*\.[tj]sx?(?:$|\?)/;

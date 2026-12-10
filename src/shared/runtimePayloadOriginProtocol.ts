@@ -282,33 +282,3 @@ export function extractAdmittedBatchOriginTuples(
   }
   return out;
 }
-
-/**
- * Restore admitted payload-origin symbols inside `databaseWriteWorker` on the
- * cloned `RuntimeWriteBatch[]` received over `parentPort`.
- */
-export function restoreWorkerAdmittedBatchOrigins<
-  B extends { readonly threadId: string; readonly events: readonly RuntimeEvent[] },
->(
-  batches: readonly B[],
-  tuples:
-    | ReadonlyArray<readonly [batchIndex: number, eventIndex: number, formatOwnerKey: string]>
-    | undefined,
-): readonly B[] {
-  if (!tuples || tuples.length === 0) return batches;
-  const clonedBatches = batches.map((batch) => ({ ...batch, events: [...batch.events] }));
-  for (const [batchIndex, eventIndex, key] of tuples) {
-    if (!isRuntimePayloadFormatOwnerKey(key)) continue;
-    const batch = clonedBatches[batchIndex];
-    const event = batch?.events[eventIndex];
-    if (!event || !ownsPayload(event)) continue;
-    batch.events[eventIndex] = {
-      ...event,
-      [admittedOrigin]: Object.freeze({
-        formatOwnerKey: key,
-        originFormatVersion: RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION,
-      }),
-    } as CustodyEvent;
-  }
-  return clonedBatches as unknown as readonly B[];
-}
