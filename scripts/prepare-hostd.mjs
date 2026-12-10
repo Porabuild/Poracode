@@ -19,6 +19,8 @@ const expectedCapabilities = [
   "remote-http-v1",
   "remote-ws-v1",
   "static-web-v1",
+  "remote-env-v1",
+  "remote-ws-replay-v1",
 ];
 
 export const spec = {

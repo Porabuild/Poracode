@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod db;
+pub mod events;
 pub mod helpers;
 pub mod http;
 pub mod ownership;
@@ -23,8 +24,13 @@ pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Wire protocol version reported on the wire.
 pub const PROTOCOL_VERSION: u64 = 1;
 
+/// Remote-v3 environment descriptor protocol version
+/// (`/.well-known/poracode/environment`); mirrors
+/// `PORACODE_REMOTE_PROTOCOL_VERSION` in `src/shared/remote/protocol/core.ts`.
+pub const REMOTE_PROTOCOL_VERSION: u64 = 17;
+
 /// Capabilities reported in the `--hello` handshake, in wire order.
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 10] = [
     "owner-lease-v1",
     "data-fence-v1",
     "http-ops-v1",
@@ -33,6 +39,8 @@ pub const CAPABILITIES: [&str; 8] = [
     "remote-http-v1",
     "remote-ws-v1",
     "static-web-v1",
+    "remote-env-v1",
+    "remote-ws-replay-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).

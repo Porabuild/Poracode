@@ -278,7 +278,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
 
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_db(Arc::clone(&db))
-        .with_auth(Arc::clone(&auth));
+        .with_auth(Arc::clone(&auth))
+        .with_base_dir(root.clone());
     if let Some(web) = web {
         state = state.with_web(web);
     }

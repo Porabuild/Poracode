@@ -7,10 +7,16 @@
 //!   active WebSocket count, and the verified helper records.
 //! - `POST /oauth/token` exchanges pairing credentials / rotates refresh
 //!   tokens; `POST /api/auth/websocket-ticket` mints single-use WS tickets.
-//! - `GET /api/*` reads (projects, threads, snapshot, history, settings,
-//!   conversation search) and `POST /api/profile/*-stats` require a bearer
-//!   access token with `session:read` and read the embedded `state.sqlite`.
-//! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`.
+//! - `GET /.well-known/poracode/environment` is public (no auth) and returns
+//!   the Remote-v3 environment descriptor (`protocolVersion` 17 plus the
+//!   hostd capabilities).
+//! - `GET /api/*` reads (projects, threads, snapshot, paged history, notes,
+//!   schedules, PR watches, settings, conversation search) require a bearer
+//!   with `session:read`; `PUT /api/settings` and `PUT /api/projects/{id}/notes`
+//!   require `session:operate` and publish to the WS event bus. Reads and
+//!   writes go through the embedded `state.sqlite`.
+//! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`,
+//!   with `afterSeq`/`epoch` replay against the in-memory event log.
 //! - With `--web-root`, allowlisted static assets and the SPA fallback are
 //!   served by `static_web`; everything else is
 //!   `404 {"error":{"code":"not_found","message":...}}`.
@@ -20,6 +26,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -27,7 +34,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::auth::{AuthStore, parse_bearer};
-use crate::db::EmbeddedDb;
+use crate::db::{
+    EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
+    find_forbidden_setting_key,
+};
+use crate::events::EventBus;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
@@ -43,6 +54,71 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
+/// Read-or-create the persisted remote identity at
+/// `<base_dir>/remote-access-identity.json` (`{ "desktopId": "<uuid>" }`),
+/// mirroring `readOrCreateRemoteAccessIdentity` in
+/// `src/host/remote/identity.ts`: an existing parseable identity is reused
+/// verbatim; corrupt or missing data is rewritten atomically (0o600 on
+/// Unix). A failed write still yields the in-memory id for this process.
+fn read_or_create_desktop_id(base_dir: &Path) -> String {
+    let path = base_dir.join("remote-access-identity.json");
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(parsed) = serde_json::from_str::<Value>(&text)
+        && let Some(id) = parsed
+            .get("desktopId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+    {
+        return id.to_owned();
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    persist_desktop_id(&path, &id);
+    id
+}
+
+/// Atomically replace the identity file (same-directory temp + rename,
+/// `0o600` on Unix like the auth store). Best-effort: callers keep the id
+/// even when the write fails.
+fn persist_desktop_id(path: &Path, desktop_id: &str) {
+    let write = || -> Result<(), String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut tmp_os = path.as_os_str().to_owned();
+        tmp_os.push(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        let tmp_path = PathBuf::from(tmp_os);
+        let text = format!("{}\n", json!({ "desktopId": desktop_id }));
+        let result = (|| -> Result<(), String> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp_path).map_err(|e| e.to_string())?;
+            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(error);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            e.to_string()
+        })
+    };
+    let _ = write();
+}
+
 /// State advertised by `/metrics` and shared by the HTTP handlers.
 pub struct ServerState {
     owner_generation: String,
@@ -53,6 +129,10 @@ pub struct ServerState {
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
     ws_active: Arc<AtomicU64>,
+    events: Arc<EventBus>,
+    listen: Option<SocketAddr>,
+    base_dir: Option<PathBuf>,
+    desktop_id: Mutex<Option<String>>,
 }
 
 impl ServerState {
@@ -69,7 +149,96 @@ impl ServerState {
             auth: None,
             web: None,
             ws_active: Arc::new(AtomicU64::new(0)),
+            events: Arc::new(EventBus::new()),
+            listen: None,
+            base_dir: None,
+            desktop_id: Mutex::new(None),
         }
+    }
+
+    /// Attach the host data root: the descriptor's `desktopId` is persisted
+    /// in `<base_dir>/remote-access-identity.json` (see
+    /// [`read_or_create_desktop_id`]) so it survives restarts.
+    pub fn with_base_dir(mut self, base_dir: PathBuf) -> Self {
+        self.base_dir = Some(base_dir);
+        self
+    }
+
+    /// The persisted descriptor identity, resolved once per process. Without
+    /// a base dir this falls back to the owner generation.
+    fn resolve_desktop_id(&self) -> String {
+        let mut slot = self
+            .desktop_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(id) = slot.as_ref() {
+            return id.clone();
+        }
+        let id = match &self.base_dir {
+            Some(dir) => read_or_create_desktop_id(dir),
+            None if self.owner_generation.is_empty() => crate::HELPER_NAME.to_owned(),
+            None => self.owner_generation.clone(),
+        };
+        *slot = Some(id.clone());
+        id
+    }
+
+    /// Attach a specific event bus (tests); otherwise `new` creates one.
+    pub fn with_events(mut self, events: Arc<EventBus>) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// The WebSocket event bus shared by HTTP publishers and WS subscribers.
+    pub fn events(&self) -> &Arc<EventBus> {
+        &self.events
+    }
+
+    /// The public Remote-v3 environment descriptor (no auth): protocol 17,
+    /// kind/runtime metadata, endpoint URLs for the bound listener, and the
+    /// advertised hostd capabilities.
+    pub fn environment_descriptor(&self) -> Value {
+        let (host, port) = match self.listen {
+            Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
+            Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
+            None => ("127.0.0.1".to_owned(), 0),
+        };
+        let host_header = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        json!({
+            "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
+            "kind": crate::HELPER_NAME,
+            "runtime": crate::HELPER_NAME,
+            "hostMode": "helper",
+            "desktopId": self.resolve_desktop_id(),
+            "label": "Poracode hostd",
+            "appVersion": crate::HELPER_VERSION,
+            "helperVersion": crate::HELPER_VERSION,
+            "platform": crate::platform_name(),
+            "arch": crate::arch_name(),
+            "auth": {
+                "policy": "remote-reachable",
+                "bootstrapMethods": ["one-time-token"],
+                "sessionMethods": ["bearer-access-token"],
+                "scopes": crate::auth::OPERATOR_SCOPES,
+            },
+            "endpoints": {
+                "httpBaseUrl": format!("http://{host_header}:{port}"),
+                "wsBaseUrl": format!("ws://{host_header}:{port}"),
+            },
+            // Canonical Remote-v3 capabilities object (every field optional
+            // in `remoteEnvironmentDescriptorSchema`); hostd advertises its
+            // `--hello` capability strings under `hostdCapabilities` (extra
+            // keys are stripped by canonical readers, never rejected).
+            "capabilities": {},
+            "hostdCapabilities": crate::CAPABILITIES,
+            "eventEpoch": self.events.epoch(),
+            "eventSeq": self.events.current_seq(),
+            "schemaVersion": self.schema_version().unwrap_or(0),
+        })
     }
 
     /// Attach the embedded host database (`/api/*` reads).
@@ -167,8 +336,9 @@ pub struct HttpServer {
 impl HttpServer {
     /// Bind `host:port` (port 0 picks a free port; read it back with
     /// [`HttpServer::local_addr`]).
-    pub fn bind(host: &str, port: u16, state: ServerState) -> std::io::Result<Self> {
+    pub fn bind(host: &str, port: u16, mut state: ServerState) -> std::io::Result<Self> {
         let listener = TcpListener::bind((host, port))?;
+        state.listen = listener.local_addr().ok();
         // Blocking listener: accept() returns immediately when a connection
         // arrives (no 10ms poll sleep); shutdown wakes it via a loopback
         // connect in `serve`'s watcher thread.
@@ -281,6 +451,16 @@ impl Request {
             .map(|(_, value)| value.as_str())
     }
 
+    fn query_i64(&self, name: &str) -> Option<i64> {
+        self.query_param(name)
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+    }
+
+    fn query_usize(&self, name: &str) -> Option<usize> {
+        self.query_param(name)
+            .and_then(|raw| raw.trim().parse::<usize>().ok())
+    }
+
     fn bearer_token(&self) -> Option<String> {
         parse_bearer(self.header("authorization"))
     }
@@ -297,6 +477,9 @@ enum Dispatch {
     Upgrade {
         key: String,
         reservation: crate::ws::WsReservation,
+        bus: Arc<EventBus>,
+        after_seq: Option<u64>,
+        declared_epoch: Option<String>,
     },
 }
 
@@ -355,6 +538,14 @@ fn default_error_message(code: &str) -> &'static str {
         "database_not_configured" => "The host database is not configured.",
         "database_error" => "The host database read failed.",
         "thread_not_found" => "Thread not found.",
+        "project_not_found" => "Project not found.",
+        "item_not_found" => "History item not found.",
+        "settings_conflict" => "Settings were changed since the expected version.",
+        "forbidden_setting_key" => "Settings contain a forbidden secret key.",
+        "invalid_settings" => "Settings must be a JSON object.",
+        "invalid_notes" => "Project notes must be a JSON object.",
+        "project_notes_conflict" => "Project notes changed since they were read.",
+        "invalid_request" => "The request body is not a recognized notes write.",
         "unsupported_grant_type" => "Unsupported grant type.",
         "invalid_search_query" => "Conversation search requires a non-empty q.",
         "request_head_too_large" => "Request head is too large.",
@@ -408,8 +599,25 @@ fn handle_connection(
         Dispatch::Respond(response) => {
             write_response(&mut stream, &response, &request.method);
         }
-        Dispatch::Upgrade { key, reservation } => {
-            crate::ws::serve_connection(stream, leftover, &key, reservation, shutdown);
+        Dispatch::Upgrade {
+            key,
+            reservation,
+            bus,
+            after_seq,
+            declared_epoch,
+        } => {
+            crate::ws::serve_connection(
+                stream,
+                leftover,
+                &key,
+                reservation,
+                shutdown,
+                &bus,
+                crate::ws::ReplayCursor {
+                    after_seq,
+                    declared_epoch,
+                },
+            );
         }
     }
 }
@@ -446,6 +654,7 @@ fn reason_for(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         408 => "Request Timeout",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
@@ -673,6 +882,11 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
     if method == "GET" && route_path == "/healthz" {
         return Dispatch::Respond(Response::json(200, json!({ "ok": true })));
     }
+    // Public environment descriptor: matched before auth and before the SPA
+    // fallback so a web-root deployment never answers it with the shell.
+    if method == "GET" && route_path == "/.well-known/poracode/environment" {
+        return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
+    }
     if method == "GET" && route_path == "/metrics" {
         if !peer.ip().is_loopback() {
             return Dispatch::Respond(Response::error(403, "metrics_loopback_only"));
@@ -766,9 +980,31 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
     if let Err(error) = auth.consume_ws_ticket(ticket) {
         return Dispatch::Respond(Response::from_auth(error));
     }
+    // Optional replay cursor: `afterSeq` (aliases `lastSeenSeq`/`lastSeq`/
+    // `seq`) plus the `epoch` the client last saw (alias `lastSeenEpoch`).
+    // Parsed leniently: a malformed cursor is treated as absent rather than
+    // refusing the upgrade. A positive seq with no epoch resyncs (see
+    // `EventBus::replay_plan`).
+    let parse_cursor = |name: &str| {
+        request
+            .query_param(name)
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+    };
+    let after_seq = parse_cursor("afterSeq")
+        .or_else(|| parse_cursor("lastSeenSeq"))
+        .or_else(|| parse_cursor("lastSeq"))
+        .or_else(|| parse_cursor("seq"));
+    let declared_epoch = request
+        .query_param("epoch")
+        .or_else(|| request.query_param("lastSeenEpoch"))
+        .map(str::to_owned)
+        .filter(|epoch| !epoch.is_empty());
     Dispatch::Upgrade {
         key: key.to_owned(),
         reservation,
+        bus: Arc::clone(&state.events),
+        after_seq,
+        declared_epoch,
     }
 }
 
@@ -832,21 +1068,28 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
     }
 }
 
-/// Bearer gate for `/api/*`: `session:read` on every read route here.
-fn require_read_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
+/// Bearer gate for `/api/*`: reads need `session:read`, writes
+/// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
+/// `session:operate`.
+fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
     let Some(auth) = &state.auth else {
         return Err(Response::error(503, "auth_not_configured"));
     };
     let Some(token) = request.bearer_token() else {
         return Err(Response::error(401, "invalid_access_token"));
     };
-    auth.authenticate(&token, &["session:read"])
+    let required: &[&str] = if request.method == "PUT" {
+        &["session:operate"]
+    } else {
+        &["session:read"]
+    };
+    auth.authenticate(&token, required)
         .map(|_| ())
         .map_err(Response::from_auth)
 }
 
 fn api_dispatch(request: &Request, state: &ServerState) -> Response {
-    if let Err(response) = require_read_auth(request, state) {
+    if let Err(response) = require_api_auth(request, state) {
         return response;
     }
     let Some(db) = &state.db else {
@@ -855,6 +1098,14 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     let method = request.method.as_str();
     let path = request.path.as_str();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Write routes return their own responses (they publish bus events).
+    match (method, segments.as_slice()) {
+        ("PUT", ["api", "settings"]) => return put_settings(request, state, db),
+        ("PUT", ["api", "projects", project_id, "notes"]) => {
+            return put_project_notes(request, state, db, project_id);
+        }
+        _ => {}
+    }
     let result: Result<Value, String> = match (method, segments.as_slice()) {
         ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
         ("GET", ["api", "threads"]) => db
@@ -862,6 +1113,8 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
             .map(|rows| json!({ "threads": rows })),
         ("GET", ["api", "snapshot"]) => db.snapshot(),
         ("GET", ["api", "settings"]) => db.settings(),
+        ("GET", ["api", "schedules"]) => db.schedules(),
+        ("GET", ["api", "pr-watches"]) => db.pr_watches(),
         ("GET", ["api", "search", "conversations"]) => {
             let query = request.query_param("q").unwrap_or("").trim();
             if query.is_empty() {
@@ -884,6 +1137,58 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
             Ok(None) => return Response::error(404, "thread_not_found"),
             Err(error) => Err(error),
         },
+        ("GET", ["api", "threads", thread_id, "history", "items"]) => {
+            let limit = request.query_usize("limit").unwrap_or(50);
+            let before = request
+                .query_i64("beforeSeq")
+                .or_else(|| request.query_i64("beforePosition"));
+            match db.thread_history_items_page(thread_id, limit, before) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => return Response::error(404, "thread_not_found"),
+                Err(error) => Err(error),
+            }
+        }
+        ("GET", ["api", "threads", thread_id, "history", "item", item_id])
+        | ("GET", ["api", "threads", thread_id, "history", "items", item_id]) => {
+            match db.thread_history_item(thread_id, item_id) {
+                Ok(SingleHistoryItem::Found(item)) => Ok(json!({
+                    "threadId": thread_id,
+                    "itemId": item_id,
+                    "position": item.get("position").cloned().unwrap_or(Value::Null),
+                    "item": item,
+                })),
+                Ok(SingleHistoryItem::ThreadMissing) => {
+                    return Response::error(404, "thread_not_found");
+                }
+                Ok(SingleHistoryItem::ItemMissing) => {
+                    return Response::error(404, "item_not_found");
+                }
+                Err(error) => Err(error),
+            }
+        }
+        ("GET", ["api", "threads", thread_id, "history", "prompts"]) => {
+            match db.thread_prompt_index(thread_id) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => return Response::error(404, "thread_not_found"),
+                Err(error) => Err(error),
+            }
+        }
+        ("GET", ["api", "threads", thread_id, "history", "turns"]) => {
+            let limit = request.query_usize("limit").unwrap_or(50);
+            let before = request
+                .query_param("beforeTurnId")
+                .filter(|p| !p.is_empty());
+            match db.thread_history_turns_page(thread_id, limit, before) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => return Response::error(404, "thread_not_found"),
+                Err(error) => Err(error),
+            }
+        }
+        ("GET", ["api", "projects", project_id, "notes"]) => match db.project_notes(project_id) {
+            Ok(Some(notes)) => Ok(json!({ "notes": notes })),
+            Ok(None) => return Response::error(404, "project_not_found"),
+            Err(error) => Err(error),
+        },
         ("POST", ["api", "profile", "core-stats"]) => db.core_stats(),
         ("POST", ["api", "profile", "token-stats"]) => db.token_stats(),
         _ => return Response::error(404, "not_found"),
@@ -892,6 +1197,174 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         Ok(value) => Response::json(200, value),
         Err(_) => Response::error(500, "database_error"),
     }
+}
+
+/// Validate one settings version-expectation field. `Ok(None)` means the
+/// field is absent (or JSON null, treated as absent); `Ok(Some(n))` is a
+/// well-formed non-negative integer expectation; `Err(())` is malformed
+/// (boolean, float, array/object, negative, or non-numeric string) and the
+/// caller must refuse with 400 rather than silently disabling the CAS.
+fn parse_version_field(value: Option<&Value>) -> Result<Option<i64>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(version) if version >= 0 => Ok(Some(version)),
+            _ => Err(()),
+        },
+        Some(Value::String(text)) => match text.trim().parse::<i64>() {
+            Ok(version) if version >= 0 => Ok(Some(version)),
+            _ => Err(()),
+        },
+        Some(_) => Err(()),
+    }
+}
+
+/// The `expectedVersion` expectation (falling back to `version`), or `Err`
+/// when a present field is malformed.
+fn expected_version(body_map: &serde_json::Map<String, Value>) -> Result<Option<i64>, ()> {
+    if body_map.contains_key("expectedVersion") {
+        parse_version_field(body_map.get("expectedVersion"))
+    } else {
+        parse_version_field(body_map.get("version"))
+    }
+}
+
+/// `PUT /api/settings`: merge a JSON-object patch into `shared-settings`.
+/// Forbidden secret keys are refused (400); an optional
+/// `expectedVersion`/`version` CAS mismatch is a 409. Success persists via
+/// the writer's `set_state` op and publishes `settings-updated`.
+fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_settings");
+    };
+    let expected = match expected_version(body_map) {
+        Ok(expected) => expected,
+        Err(()) => {
+            return Response::error_with_message(
+                400,
+                "invalid_settings",
+                "expectedVersion must be a non-negative integer.",
+            );
+        }
+    };
+    let patch: Value = if let Some(wrapped) = body_map.get("settings").filter(|v| v.is_object()) {
+        wrapped.clone()
+    } else if let Some(wrapped) = body_map.get("patch").filter(|v| v.is_object()) {
+        wrapped.clone()
+    } else {
+        let mut map = body_map.clone();
+        map.remove("expectedVersion");
+        map.remove("version");
+        Value::Object(map)
+    };
+    if let Some(key) = find_forbidden_setting_key(&patch) {
+        return Response::error_with_message(
+            400,
+            "forbidden_setting_key",
+            &format!("Settings key '{key}' is forbidden."),
+        );
+    }
+    // The bus publish happens inside the DB lock (commit order = event
+    // order); see `EmbeddedDb::update_shared_settings`.
+    match db.update_shared_settings(&patch, expected, &state.events) {
+        Ok((merged, version)) => Response::json(
+            200,
+            json!({
+                "settings": merged.clone(),
+                "sharedSettings": merged,
+                "version": version,
+                "settingsVersion": version,
+            }),
+        ),
+        Err(SettingsUpdateError::Conflict { current_version }) => Response::error_with_message(
+            409,
+            "settings_conflict",
+            &format!("Settings version conflict; current version is {current_version}."),
+        ),
+        Err(SettingsUpdateError::Invalid(message)) => {
+            Response::error_with_message(400, "invalid_settings", &message)
+        }
+    }
+}
+
+/// `PUT /api/projects/{id}/notes`: save notes through the writer's
+/// compare-and-set op and publish `project-notes-updated` under the same
+/// DB lock (see `EmbeddedDb::compare_and_set_project_notes`).
+///
+/// Accepted shapes (canonical guarded write first):
+/// - `{ baseRevision, replacement: { doc, todos } }` — a stale
+///   `baseRevision` is a 409 `project_notes_conflict`;
+/// - `{ notes: { doc, todos } }` and legacy `{ doc, todos }` — last writer
+///   wins unless a `baseRevision`/`expectedRevision`/`revision` is carried.
+///
+/// A body with none of `replacement`/`notes`/`doc`/`todos` is refused with
+/// 400 `invalid_request` instead of silently erasing the notes.
+fn put_project_notes(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    project_id: &str,
+) -> Response {
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_request");
+    };
+    let replacement_map: Option<&serde_json::Map<String, Value>> =
+        if let Some(replacement) = body_map.get("replacement").filter(|v| v.is_object()) {
+            replacement.as_object()
+        } else if body_map.contains_key("replacement") {
+            return Response::error(400, "invalid_request");
+        } else if let Some(notes) = body_map.get("notes").filter(|v| v.is_object()) {
+            notes.as_object()
+        } else if body_map.contains_key("doc") || body_map.contains_key("todos") {
+            Some(body_map)
+        } else {
+            None
+        };
+    let Some(notes_map) = replacement_map else {
+        return Response::error(400, "invalid_request");
+    };
+    // Caller-supplied base revision: top-level `baseRevision` (guarded
+    // shape), then the legacy notes-object spellings.
+    let caller_base = body_map
+        .get("baseRevision")
+        .or_else(|| notes_map.get("baseRevision"))
+        .or_else(|| notes_map.get("expectedRevision"))
+        .or_else(|| notes_map.get("revision"))
+        .cloned();
+    let replacement = json!({
+        "doc": notes_map.get("doc").cloned().unwrap_or(Value::Null),
+        "todos": notes_map.get("todos").cloned().unwrap_or_else(|| json!([])),
+    });
+    let updated_at = body_map
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .or_else(|| notes_map.get("updatedAt").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_else(now_iso);
+    match db.compare_and_set_project_notes(
+        project_id,
+        caller_base,
+        &replacement,
+        &updated_at,
+        &state.events,
+    ) {
+        Ok(ProjectNotesSave::Saved(notes)) => {
+            Response::json(200, json!({ "projectId": project_id, "notes": notes }))
+        }
+        Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
+        Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
+        Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+    }
+}
+
+fn now_iso() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    poracode_hostdb_writer::writer::format_iso8601(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
 fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
@@ -1282,5 +1755,58 @@ mod tests {
             _ => assert!(false, "slow-drip head must time out"),
         }
         let _ = writer.join();
+    }
+
+    #[test]
+    fn desktop_id_identity_file_is_created_reused_and_repaired() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().join("host-root");
+        let first = read_or_create_desktop_id(&base);
+        assert!(!first.is_empty());
+        let path = base.join("remote-access-identity.json");
+        let persisted: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("identity file"))
+                .expect("identity JSON");
+        assert_eq!(persisted["desktopId"], json!(first));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("identity metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Reuse: a second read returns the same id untouched.
+        assert_eq!(read_or_create_desktop_id(&base), first);
+        // Corrupt content is replaced with a fresh identity.
+        std::fs::write(&path, "not json").expect("corrupt identity");
+        let repaired = read_or_create_desktop_id(&base);
+        assert_ne!(repaired, first);
+        assert_eq!(read_or_create_desktop_id(&base), repaired);
+    }
+
+    #[test]
+    fn malformed_expected_version_is_rejected_not_ignored() {
+        let wrap = |value: Value| {
+            let mut map = serde_json::Map::new();
+            map.insert("expectedVersion".to_owned(), value);
+            expected_version(&map)
+        };
+        assert_eq!(wrap(json!(2)), Ok(Some(2)));
+        assert_eq!(wrap(json!("3")), Ok(Some(3)));
+        assert_eq!(wrap(Value::Null), Ok(None));
+        assert_eq!(expected_version(&serde_json::Map::new()), Ok(None));
+        for malformed in [
+            json!(true),
+            json!(1.5),
+            json!(-1),
+            json!([1]),
+            json!({"v": 1}),
+            json!("soon"),
+            json!("-2"),
+        ] {
+            assert_eq!(wrap(malformed), Err(()));
+        }
     }
 }
