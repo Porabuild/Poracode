@@ -245,7 +245,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EExperimentU2DCommandU2ERequest: RemoteRootCodec<RouteexperimentU2DCommandRequest_40b52c74bb> = .init(id: "route.experiment-command.request", schema: RemoteSchemas.schema_40b52c74bb0822a4)
+  static let routeU2EExperimentU2DCommandU2ERequest: RemoteRootCodec<RouteexperimentU2DCommandRequest_af669c6e19> = .init(id: "route.experiment-command.request", schema: RemoteSchemas.schema_af669c6e195f1cbd)
 }
 
 public extension RemoteRootCodecs {

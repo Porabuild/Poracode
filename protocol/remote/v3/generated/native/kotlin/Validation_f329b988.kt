@@ -41,10 +41,6 @@ internal val schema_9c8337f42f233534: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("shared"), JsonPrimitive("poracode")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_9ca0c19bad79d88c: RemoteSchema by lazy {
-    RemoteSchema(type = "array", minItems = 2, maxItems = 8, items = schema_33404fdbce0039fa, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_9ca4aec6d46ade2e: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("view"), JsonPrimitive("control")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -103,6 +99,10 @@ internal val schema_9e2c34c2585a7941: RemoteSchema by lazy {
 
 internal val schema_9e712b4f87e5beb0: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("snapshot")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_9e83bc9f1e31ae78: RemoteSchema by lazy {
+    RemoteSchema(type = "array", minItems = 1, maxItems = 64, items = schema_34c6abe4c0f0f18b, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_9e8cac9740f0f3da: RemoteSchema by lazy {
@@ -207,10 +207,6 @@ internal val schema_a050e4e43216f73b: RemoteSchema by lazy {
 
 internal val schema_a087b069daed224f: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("destination", "kind", "serverId", "source"), properties = mapOf("destination" to schema_dc99757951407418, "kind" to schema_a77c8545896b4c52, "serverId" to schema_36fea325bf1aca70, "source" to schema_dc99757951407418), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_a08978554da7840b: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("numTurns", "threadId"), properties = mapOf("config" to schema_88c75b335c8a1601, "numTurns" to schema_f58a8b771657d037, "threadId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_a0a701104eab3fdf: RemoteSchema by lazy {

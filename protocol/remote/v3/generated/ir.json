@@ -1028,7 +1028,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -1987,7 +1987,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -4558,7 +4558,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -33696,7 +33696,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -38410,7 +38410,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -38909,7 +38909,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -41718,7 +41718,7 @@
                 "type": "boolean"
               },
               "parallel": {
-                "maximum": 32,
+                "maximum": 64,
                 "minimum": 1,
                 "type": "integer"
               },
@@ -58346,7 +58346,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -67351,7 +67351,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -69043,7 +69043,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -69305,7 +69305,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -75671,7 +75671,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -76711,7 +76711,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -77633,7 +77633,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -78836,7 +78836,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -82636,7 +82636,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -84066,7 +84066,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -87243,7 +87243,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -90424,7 +90424,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -91984,7 +91984,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -93660,7 +93660,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -94842,7 +94842,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -95790,7 +95790,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -96963,7 +96963,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -97722,7 +97722,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -98359,7 +98359,7 @@
                   "type": "boolean"
                 },
                 "parallel": {
-                  "maximum": 32,
+                  "maximum": 64,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -100211,7 +100211,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:7ead5ad3ff836cad507b7bcc474c4618852e94125fa02c5e4292933ce243b6e2",
+  "sourceHash": "sha256:46dfbdea8040b6c750e3a85450076fbcbea3b2de2bd646e817f316a08aefe07f",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

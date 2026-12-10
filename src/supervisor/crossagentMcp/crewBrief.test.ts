@@ -437,6 +437,126 @@ describe("compact MCP crew brief", () => {
   });
 });
 
+describe("swarm guidance", () => {
+  const swarmFull =
+    "- Maximize parallel fan-out with swarm: break discovery, searches, file reads, verification runs and disjoint edits into as many small, independent, self-contained slices as fit its concurrency limit, and launch them together in one spawn_agent tasks=[...] batch instead of working serially or in-thread. Give each worker a narrow, disjoint write scope (or read-only scope) so parallel edits never collide, and use cheap workers liberally to save your own context and tokens.";
+  const swarmCompact =
+    "- Maximize parallel fan-out with swarm: split searches, reads, checks and disjoint edits into many small independent slices and launch them together in spawn_agent tasks=[...] (up to its concurrency limit) with disjoint write scopes to save lead context and tokens.";
+  const swarmGuidanceLine = (text: string) =>
+    text.split("\n").find((line) => line.includes("Maximize parallel fan-out")) ?? "";
+
+  it("gives full swarm guidance for a swarm role in the playbook briefs and compact guidance in the MCP brief", () => {
+    const binding = shaped({ builder: {}, swarm: { parallel: 24 } });
+    for (const text of [
+      crewPlaybookText(binding),
+      crewSetBriefText(binding),
+      crewChangedBriefText(binding),
+    ]) {
+      expect(text).toContain(swarmFull);
+      expect(swarmGuidanceLine(text)).toContain("its concurrency limit");
+      expect(swarmGuidanceLine(text)).not.toContain("reviews");
+    }
+    const compact = crewMcpBriefText(binding);
+    expect(compact).toContain(swarmCompact);
+    expect(swarmGuidanceLine(compact)).toContain("its concurrency limit");
+    expect(swarmGuidanceLine(compact)).not.toContain("reviews");
+  });
+
+  it("gives swarm guidance when a role label contains a swarm token", () => {
+    const binding = shaped({ workers: { parallel: 8 } });
+    binding.roles[0]!.label = "CodeSwarm";
+    const playbook = crewPlaybookText(binding);
+    expect(playbook).toContain(
+      "- Maximize parallel fan-out with workers: break discovery, searches, file reads, verification runs and disjoint edits into as many small, independent, self-contained slices as fit its concurrency limit, and launch them together in one spawn_agent tasks=[...] batch instead of working serially or in-thread. Give each worker a narrow, disjoint write scope (or read-only scope) so parallel edits never collide, and use cheap workers liberally to save your own context and tokens.",
+    );
+    expect(swarmGuidanceLine(playbook)).not.toContain("workers's");
+    expect(swarmGuidanceLine(playbook)).not.toContain("reviews");
+    const compact = crewMcpBriefText(binding);
+    expect(compact).toContain(
+      "- Maximize parallel fan-out with workers: split searches, reads, checks and disjoint edits into many small independent slices and launch them together in spawn_agent tasks=[...] (up to its concurrency limit) with disjoint write scopes to save lead context and tokens.",
+    );
+    expect(swarmGuidanceLine(compact)).not.toContain("workers's");
+  });
+
+  it("gives read-only swarm guidance for a solo read-only swarm role", () => {
+    const binding = shaped({ swarm: { parallel: 24, noEdits: true } });
+    const playbook = crewPlaybookText(binding);
+    expect(playbook).toContain(
+      "- Maximize parallel fan-out with swarm: break discovery, searches, file reads and verification runs into as many small, independent, self-contained read-only slices as fit its concurrency limit, and launch them together in one spawn_agent tasks=[...] batch instead of working serially or in-thread. Use cheap workers liberally to save your own context and tokens.",
+    );
+    expect(playbook).not.toContain("disjoint edits");
+    expect(playbook).not.toContain("disjoint write scope");
+    const compact = crewMcpBriefText(binding);
+    expect(compact).toContain(
+      "- Maximize parallel fan-out with swarm: split searches, reads and checks into many small independent read-only slices and launch them together in spawn_agent tasks=[...] (up to its concurrency limit) to save lead context and tokens.",
+    );
+    expect(compact).not.toContain("disjoint edits");
+    expect(compact).not.toContain("disjoint write scope");
+  });
+
+  it("keeps swarm guidance read-only when an editable builder is also present", () => {
+    const binding = shaped({ swarm: { parallel: 24, noEdits: true }, builder: {} });
+    for (const text of [crewPlaybookText(binding), crewMcpBriefText(binding)]) {
+      expect(swarmGuidanceLine(text)).toContain("read-only slices");
+      expect(swarmGuidanceLine(text)).toContain("its concurrency limit");
+      expect(text).not.toContain("disjoint edits");
+      expect(text).not.toContain("disjoint write scope");
+    }
+  });
+
+  it("omits swarm guidance when the crew has no swarm role", () => {
+    const binding = shaped({ builder: {}, tester: {} });
+    for (const text of [
+      crewPlaybookText(binding),
+      crewSetBriefText(binding),
+      crewChangedBriefText(binding),
+      crewMcpBriefText(binding),
+    ]) {
+      expect(text).not.toContain("Maximize parallel fan-out");
+    }
+  });
+
+  it("omits swarm guidance for a serial swarm role", () => {
+    for (const binding of [shaped({ swarm: { parallel: 1 } }), shaped({ swarm: {} })]) {
+      expect(crewPlaybookText(binding)).not.toContain("Maximize parallel fan-out");
+      expect(crewMcpBriefText(binding)).not.toContain("Maximize parallel fan-out");
+    }
+  });
+
+  it("uses their concurrency limits for two concurrent swarm roles", () => {
+    const binding = shaped({ swarm: { parallel: 8 }, "swarm-2": { parallel: 8 } });
+    const playbook = crewPlaybookText(binding);
+    expect(playbook).toContain("Maximize parallel fan-out with swarm or swarm-2:");
+    expect(playbook).toContain("their concurrency limits");
+    expect(playbook).not.toContain("swarm or swarm-2's concurrency limit");
+  });
+
+  it.each([
+    {
+      title: "omits the compact swarm guidance when overflow drops every swarm role",
+      first: false,
+    },
+    { title: "keeps the compact swarm guidance while overflow keeps the swarm role", first: true },
+  ])("$title", ({ first }) => {
+    const binding = shaped(
+      first
+        ? { swarm: { parallel: 24 }, builder: {}, scout: { noEdits: true }, tester: {} }
+        : { builder: {}, scout: { noEdits: true }, tester: {}, swarm: { parallel: 24 } },
+    );
+    for (const role of binding.roles) role.brief = `${role.label} brief ${"x".repeat(80)}`;
+    const full = crewMcpBriefText(binding);
+    const lastBrief = binding.roles.at(-1)!.brief!;
+    const fullRosterEnd = full.indexOf(lastBrief) + lastBrief.length;
+    const short = crewMcpBriefText(binding, fullRosterEnd - 1);
+    expect(short).toContain(lastBrief);
+    const shortRosterEnd = short.indexOf(lastBrief) + lastBrief.length;
+    const partial = crewMcpBriefText(binding, shortRosterEnd - 1);
+    expect(partial).toContain("+1 more; call list_agents.");
+    expect(partial.includes(swarmCompact)).toBe(first);
+    expect(partial.includes("Maximize parallel fan-out")).toBe(first);
+  });
+});
+
 it("keeps the full playbook and adds the review gate for a reviewer id", () => {
   const binding = shaped({ builder: {}, reviewer: { noEdits: true } });
   binding.roles[1]!.label = "Quality ReViEw";

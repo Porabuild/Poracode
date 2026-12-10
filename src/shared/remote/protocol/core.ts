@@ -66,7 +66,9 @@ import { gitStatePatchSchema } from "../../gitState";
 // must keep a v15 client from receiving larger crews. Over-limit thread bindings
 // are written as crew binding v3, which v15 readers keep inert. Saved crews stay
 // unversioned; an older app drops saved crews over its limits after a downgrade.
-// v17 requires generation boundaries in terminal snapshots and live events;
+// v17 raises role parallel 32->64, moving the source hash and Kotlin shards
+// 152->154 while the manifest hash and Swift shard count (182) stay unchanged.
+// v17 also requires generation boundaries in terminal snapshots and live events;
 // v16 readers cannot present a re-adopted stream without false continuity.
 export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers

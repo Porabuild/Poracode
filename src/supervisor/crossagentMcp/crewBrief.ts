@@ -33,6 +33,7 @@ export function crewEditingRoleIds(binding: ThreadCrewBinding): string[] {
 export function crewPlaybookText(binding: ThreadCrewBinding): string {
   const crewCanEdit = crewEditingRoleIds(binding).length > 0;
   const reviewerGate = reviewerGateText(binding);
+  const swarmGuidance = swarmGuidanceText(binding);
   return [
     "How to work with the crew:",
     "- Delegate only through spawn_agent, as the crew policy allows. Do not use your own built-in subagent or task tools.",
@@ -43,6 +44,7 @@ export function crewPlaybookText(binding: ThreadCrewBinding): string {
       ? "- Delegate the hands-on work by default, including implementation and its verification (builds, linters, type checks, tests, app smoke runs and screenshots). Do a step yourself only when you can make the edit and confirm it in one or two of your own turns, or when it is correctness-critical work whose authoring and checking you must own."
       : "- Delegate the hands-on work the crew can do by default: searching, investigation, review and verification (builds, linters, type checks, tests, app smoke runs and screenshots).",
     ...(reviewerGate ? [reviewerGate] : []),
+    ...(swarmGuidance ? [swarmGuidance] : []),
     "- Have helpers run manual QA and capture screenshots, and return their paths; view only the screenshots you need for your verdict.",
     crewCanEdit
       ? "- A helper turn costs a fraction of yours: handing off implementation and verification saves most of a change's cost, and quality holds because you design the change and review the result."
@@ -176,24 +178,57 @@ function joinIds(ids: readonly string[], conjunction: "and" | "or" = "and"): str
 }
 
 /**
- * Matches tokens starting with `review` (reviewer, code-review, CodeReviewer)
- * but not `preview`; a lower-to-uppercase boundary also splits camelCase labels.
+ * Matches tokens starting with `prefix` (reviewer, code-review, CodeReviewer for
+ * `review`; swarm, code-swarm, CodeSwarm for `swarm`) but not words that merely
+ * contain it later (`preview`); a lower-to-uppercase boundary also splits camelCase.
  */
-function isReviewRoleText(text: string): boolean {
+function hasRoleTokenPrefix(text: string, prefix: string): boolean {
   return text
     .split(/[^A-Za-z]+/u)
     .some((token) =>
       [token, ...token.split(/(?<=[a-z])(?=[A-Z])/u)].some((part) =>
-        part.toLowerCase().startsWith("review"),
+        part.toLowerCase().startsWith(prefix),
       ),
     );
 }
 
+type CrewRoleBinding = ThreadCrewBinding["roles"][number];
+
+/**
+ * Roles matching `matches`, restricted to `visibleRoleIds` when given: the listed
+ * prefix of a compacted brief, so guidance never names a role the brief drops.
+ */
+function matchingRoles(
+  binding: ThreadCrewBinding,
+  matches: (role: CrewRoleBinding) => boolean,
+  visibleRoleIds?: ReadonlySet<string>,
+): CrewRoleBinding[] {
+  return binding.roles.filter(
+    (role) => matches(role) && (visibleRoleIds === undefined || visibleRoleIds.has(role.id)),
+  );
+}
+
+/** Concurrent swarm roles, in role order. */
+function swarmRoles(
+  binding: ThreadCrewBinding,
+  visibleRoleIds?: ReadonlySet<string>,
+): CrewRoleBinding[] {
+  return matchingRoles(
+    binding,
+    (role) =>
+      (role.parallel ?? 1) > 1 &&
+      (hasRoleTokenPrefix(role.id, "swarm") || hasRoleTokenPrefix(role.label, "swarm")),
+    visibleRoleIds,
+  );
+}
+
 /** Ids of the roles whose id or label names a review role, in role order. */
-function reviewRoleIds(binding: ThreadCrewBinding): string[] {
-  return binding.roles
-    .filter((role) => isReviewRoleText(role.id) || isReviewRoleText(role.label))
-    .map((role) => role.id);
+function reviewRoleIds(binding: ThreadCrewBinding, visibleRoleIds?: ReadonlySet<string>): string[] {
+  return matchingRoles(
+    binding,
+    (role) => hasRoleTokenPrefix(role.id, "review") || hasRoleTokenPrefix(role.label, "review"),
+    visibleRoleIds,
+  ).map((role) => role.id);
 }
 
 /**
@@ -205,9 +240,7 @@ function reviewerGateText(
   compact = false,
   visibleRoleIds?: ReadonlySet<string>,
 ): string | undefined {
-  const reviewers = reviewRoleIds(binding).filter(
-    (id) => visibleRoleIds === undefined || visibleRoleIds.has(id),
-  );
+  const reviewers = reviewRoleIds(binding, visibleRoleIds);
   if (reviewers.length === 0) return undefined;
   const rework =
     crewEditingRoleIds(binding).length > 0
@@ -215,6 +248,35 @@ function reviewerGateText(
       : "";
   const reviewer = compact ? "a review role" : joinIds(reviewers, "or");
   return `- Before pushing, merging, opening or updating a PR, or reporting implementation ready, give ${reviewer} the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict.${rework} If the diff changes, get a new verdict.`;
+}
+
+/**
+ * The fan-out guidance may only name a swarm role the brief actually shows:
+ * `visibleRoleIds` is the listed prefix, so overflow that drops every swarm
+ * role omits the guidance.
+ */
+function swarmGuidanceText(
+  binding: ThreadCrewBinding,
+  compact = false,
+  visibleRoleIds?: ReadonlySet<string>,
+): string | undefined {
+  const visibleSwarm = swarmRoles(binding, visibleRoleIds);
+  if (visibleSwarm.length === 0) return undefined;
+  const target = joinIds(
+    visibleSwarm.map((role) => role.id),
+    "or",
+  );
+  const swarmCanEdit = visibleSwarm.some((role) => !role.noEdits);
+  const limitPhrase =
+    visibleSwarm.length === 1 ? "its concurrency limit" : "their concurrency limits";
+  if (compact) {
+    return swarmCanEdit
+      ? `- Maximize parallel fan-out with ${target}: split searches, reads, checks and disjoint edits into many small independent slices and launch them together in spawn_agent tasks=[...] (up to ${limitPhrase}) with disjoint write scopes to save lead context and tokens.`
+      : `- Maximize parallel fan-out with ${target}: split searches, reads and checks into many small independent read-only slices and launch them together in spawn_agent tasks=[...] (up to ${limitPhrase}) to save lead context and tokens.`;
+  }
+  return swarmCanEdit
+    ? `- Maximize parallel fan-out with ${target}: break discovery, searches, file reads, verification runs and disjoint edits into as many small, independent, self-contained slices as fit ${limitPhrase}, and launch them together in one spawn_agent tasks=[...] batch instead of working serially or in-thread. Give each worker a narrow, disjoint write scope (or read-only scope) so parallel edits never collide, and use cheap workers liberally to save your own context and tokens.`
+    : `- Maximize parallel fan-out with ${target}: break discovery, searches, file reads and verification runs into as many small, independent, self-contained read-only slices as fit ${limitPhrase}, and launch them together in one spawn_agent tasks=[...] batch instead of working serially or in-thread. Use cheap workers liberally to save your own context and tokens.`;
 }
 
 export function crewSetBriefText(binding: ThreadCrewBinding): string {
@@ -235,6 +297,7 @@ export function crewMcpBriefText(
     : `a Poracode crew (${policyName(binding)}).`;
   const crewCanEdit = crewEditingRoleIds(binding).length > 0;
   const reviewerGate = reviewerGateText(binding, true);
+  const swarmGuidance = swarmGuidanceText(binding, true);
   const instructionsHint = crewInstructionsAvailable ? ` ${CREW_INSTRUCTIONS_HINT}` : "";
   const policy =
     binding.policy === "crew-only"
@@ -244,6 +307,7 @@ export function crewMcpBriefText(
     `[crew] The user gave this thread ${named} Delegate fitting work with Crossagents spawn_agent and role=<id>.${instructionsHint}${policy}`,
     "- Delegate only through Crossagents spawn_agent as policy allows; do not use built-in subagent or task tools.",
     ...(reviewerGate ? [reviewerGate] : []),
+    ...(swarmGuidance ? [swarmGuidance] : []),
     crewCanEdit
       ? "- Delegate implementation and verification by default; edit yourself only for one- or two-turn fixes or correctness-critical work you must own."
       : "- Delegate searching, investigation, review and verification; make edits yourself because no role may edit.",
@@ -273,8 +337,8 @@ export function crewMcpBriefText(
       ? "- Review helper diffs and evidence yourself; send rework in one follow-up."
       : "- Review helper evidence yourself and send all follow-ups in one message instead of redoing their work.",
   ];
-  const shortCore = (gate: string | undefined) =>
-    [short[0], ...(gate ? [gate] : []), ...short.slice(1)].join("\n");
+  const shortCore = (gate: string | undefined, swarm: string | undefined) =>
+    [short[0], ...(gate ? [gate] : []), ...(swarm ? [swarm] : []), ...short.slice(1)].join("\n");
   const roles = binding.roles.map((role) => {
     const line = `- ${role.id} (${collapseWhitespace(role.label)}; ${role.noEdits ? "no edits" : "may edit"}; up to ${role.parallel ?? 1} at once).`;
     return role.brief ? `${line} ${role.brief}` : line;
@@ -283,11 +347,11 @@ export function crewMcpBriefText(
     `${text}\n${continuation}`.length <= maxChars ? `${text}\n${continuation}` : text;
   const withBriefs = `${core}\nRoles:\n${roles.join("\n")}`;
   if (withBriefs.length <= maxChars) return includeContinuation(withBriefs);
-  const shortWithBriefs = `${shortCore(reviewerGate)}\nRoles:\n${roles.join("\n")}`;
+  const shortWithBriefs = `${shortCore(reviewerGate, swarmGuidance)}\nRoles:\n${roles.join("\n")}`;
   if (shortWithBriefs.length <= maxChars) return includeContinuation(shortWithBriefs);
   for (let count = roles.length - 1; count > 0; count--) {
     const visibleRoleIds = new Set(binding.roles.slice(0, count).map((role) => role.id));
-    const partial = `${shortCore(reviewerGateText(binding, true, visibleRoleIds))}\nRoles:\n${roles
+    const partial = `${shortCore(reviewerGateText(binding, true, visibleRoleIds), swarmGuidanceText(binding, true, visibleRoleIds))}\nRoles:\n${roles
       .slice(0, count)
       .join("\n")}\n- +${roles.length - count} more; call list_agents.`;
     if (partial.length <= maxChars) return includeContinuation(partial);

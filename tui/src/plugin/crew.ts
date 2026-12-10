@@ -26,8 +26,19 @@ import {
   type CrewModelChoice,
 } from "../adapter/router/crews";
 
-const ROLE_TEMPLATES: readonly { label: string; brief?: string; noEdits?: true }[] = [
+const ROLE_TEMPLATES: readonly {
+  label: string;
+  brief?: string;
+  noEdits?: true;
+  parallel?: number;
+}[] = [
   { label: SIDEKICK_ROLE.label, brief: SIDEKICK_ROLE.brief },
+  {
+    label: "Swarm",
+    parallel: 24,
+    brief:
+      "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results.",
+  },
   {
     label: "Builder",
     brief:
@@ -372,6 +383,9 @@ export function registerCrewUi(context: Plugin.Context, adapter: Adapter) {
       label: template.label,
       ...("brief" in template && template.brief ? { brief: template.brief } : {}),
       ...("noEdits" in template && template.noEdits ? { noEdits: true as const } : {}),
+      ...("parallel" in template && template.parallel && template.parallel > 1
+        ? { parallel: template.parallel }
+        : {}),
       selection: helper,
     };
     await done(

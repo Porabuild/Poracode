@@ -121,7 +121,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EQueueThreadFollowUpU2ERequest: RemoteRootCodec<ProcedurequeueThreadFollowUpRequest_507929dd99> = .init(id: "procedure.queueThreadFollowUp.request", schema: RemoteSchemas.schema_507929dd996d5643)
+  static let procedureU2EQueueThreadFollowUpU2ERequest: RemoteRootCodec<ProcedurequeueThreadFollowUpRequest_c46e0cc357> = .init(id: "procedure.queueThreadFollowUp.request", schema: RemoteSchemas.schema_c46e0cc357deda92)
 }
 
 public extension RemoteRootCodecs {
@@ -257,7 +257,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ERestoreToRevertAnchorU2ERequest: RemoteRootCodec<ProcedurerestoreToRevertAnchorRequest_f645693b1a> = .init(id: "procedure.restoreToRevertAnchor.request", schema: RemoteSchemas.schema_f645693b1ae4e9a0)
+  static let procedureU2ERestoreToRevertAnchorU2ERequest: RemoteRootCodec<ProcedurerestoreToRevertAnchorRequest_af3355d668> = .init(id: "procedure.restoreToRevertAnchor.request", schema: RemoteSchemas.schema_af3355d6682db81d)
 }
 
 public extension RemoteRootCodecs {
@@ -265,7 +265,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ERollbackThreadConversationU2ERequest: RemoteRootCodec<ProcedurerollbackThreadConversationRequest_bb3fab0a7a> = .init(id: "procedure.rollbackThreadConversation.request", schema: RemoteSchemas.schema_bb3fab0a7ace8ef6)
+  static let procedureU2ERollbackThreadConversationU2ERequest: RemoteRootCodec<ProcedurerollbackThreadConversationRequest_66a26cc797> = .init(id: "procedure.rollbackThreadConversation.request", schema: RemoteSchemas.schema_66a26cc797498df3)
 }
 
 public extension RemoteRootCodecs {
@@ -309,7 +309,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EStartThreadU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_d11938e302> = .init(id: "procedure.startThread.request", schema: RemoteSchemas.schema_d11938e302eb5c5a)
+  static let procedureU2EStartThreadU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_837de95af1> = .init(id: "procedure.startThread.request", schema: RemoteSchemas.schema_837de95af1a8fb4f)
 }
 
 public extension RemoteRootCodecs {

@@ -70,6 +70,13 @@ export const CREW_TEMPLATE_DESCRIPTORS: readonly CrewTemplateDescriptor[] = [
     roles: [{ roleId: "builder", parallel: 3 }],
   },
   {
+    id: "swarm",
+    name: msg`Swarm`,
+    description: msg`The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies.`,
+    policy: "crew-only",
+    roles: [{ roleId: "swarm", parallel: 24 }],
+  },
+  {
     id: "review",
     name: msg`Review board`,
     description: msg`Two independent read-only reviews of a change, and a sidekick applies the fixes.`,

@@ -10845,6 +10845,10 @@ msgstr "Faible"
 msgid "Low contrast"
 msgstr "Contraste faible"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."
+msgstr "Ouvrier parallèle à faible coût : traite un périmètre étroit et autonome de recherche, d’édition ou de contrôle et rapporte chemins et résultats exacts."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Réduit la luminosité des écrans compatibles pendant que l’écran de protection est visible, puis rétablit la luminosité précédente lorsque le Mac se verrouille à nouveau."
@@ -19173,6 +19177,11 @@ msgstr "Surface Pro 7"
 msgid "Swap notes and to-dos"
 msgstr "Basculer entre les notes et les tâches"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "Swarm"
+msgstr "Essaim"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Switch"
@@ -19926,6 +19935,10 @@ msgstr "La version installée du fournisseur n’est pas prise en charge. Mettez
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatComposer.tsx
 msgid "The last launch may already have started. Use Retry above before asking again."
 msgstr "Le dernier lancement a peut-être déjà démarré. Utilisez Réessayer ci-dessus avant de poser une nouvelle question."
+
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies."
+msgstr "Le principal répartit des périmètres indépendants en parallèle entre de nombreux ouvriers d’essaim à faible coût, puis intègre et vérifie."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "The lead plans and reviews; a cheaper sidekick explores, builds and verifies."

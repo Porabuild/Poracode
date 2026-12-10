@@ -104,6 +104,12 @@ export const CREW_ROLE_TEMPLATE_DESCRIPTORS: readonly CrewRoleTemplateDescriptor
     tone: "builder",
   },
   {
+    id: "swarm",
+    label: msg`Swarm`,
+    brief: msg`Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results.`,
+    tone: "builder",
+  },
+  {
     id: "helper",
     label: msg`Helper`,
     brief: msg`Takes any hands-on task the lead hands off: exploring, editing and running checks, then reports back with evidence.`,

@@ -45,7 +45,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EConnectThreadVoiceU2ERequest: RemoteRootCodec<ProcedureconnectThreadVoiceRequest_fa63ee84d0> = .init(id: "procedure.connectThreadVoice.request", schema: RemoteSchemas.schema_fa63ee84d0620687)
+  static let procedureU2EConnectThreadVoiceU2ERequest: RemoteRootCodec<ProcedureconnectThreadVoiceRequest_c74a97d25f> = .init(id: "procedure.connectThreadVoice.request", schema: RemoteSchemas.schema_c74a97d25f1b6dae)
 }
 
 public extension RemoteRootCodecs {
@@ -73,7 +73,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ECreateRevertAnchorU2ERequest: RemoteRootCodec<ProcedurecreateRevertAnchorRequest_a08978554d> = .init(id: "procedure.createRevertAnchor.request", schema: RemoteSchemas.schema_a08978554da7840b)
+  static let procedureU2ECreateRevertAnchorU2ERequest: RemoteRootCodec<ProcedurecreateRevertAnchorRequest_d219a0eca2> = .init(id: "procedure.createRevertAnchor.request", schema: RemoteSchemas.schema_d219a0eca21e348f)
 }
 
 public extension RemoteRootCodecs {
@@ -113,7 +113,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EEnsureThreadRunningU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_d11938e302> = .init(id: "procedure.ensureThreadRunning.request", schema: RemoteSchemas.schema_d11938e302eb5c5a)
+  static let procedureU2EEnsureThreadRunningU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_837de95af1> = .init(id: "procedure.ensureThreadRunning.request", schema: RemoteSchemas.schema_837de95af1a8fb4f)
 }
 
 public extension RemoteRootCodecs {

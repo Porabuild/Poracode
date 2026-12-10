@@ -10845,6 +10845,10 @@ msgstr "Niski"
 msgid "Low contrast"
 msgstr "Niski kontrast"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."
+msgstr "Niedrogi pracownik równoległy: podejmuje jedną wąską, samodzielną część wyszukiwania, edycji lub kontroli i raportuje dokładne ścieżki oraz wyniki."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Zmniejsza jasność obsługiwanych ekranów, gdy widoczna jest osłona, a po ponownym zablokowaniu Maca przywraca poprzednią jasność."
@@ -19174,6 +19178,11 @@ msgstr "Surface Pro 7"
 msgid "Swap notes and to-dos"
 msgstr "Zamień notatki i zadania"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "Swarm"
+msgstr "Rój"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Switch"
@@ -19927,6 +19936,10 @@ msgstr "Zainstalowana wersja dostawcy nie jest obsługiwana. Zaktualizuj ją w u
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatComposer.tsx
 msgid "The last launch may already have started. Use Retry above before asking again."
 msgstr "Ostatnie uruchomienie mogło już się rozpocząć. Zanim zapytasz ponownie, użyj Spróbuj ponownie powyżej."
+
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies."
+msgstr "Model główny rozdziela niezależne części równolegle między wielu niedrogich pracowników roju, a potem integruje i weryfikuje."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "The lead plans and reviews; a cheaper sidekick explores, builds and verifies."

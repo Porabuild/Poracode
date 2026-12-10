@@ -10845,6 +10845,10 @@ msgstr "낮음"
 msgid "Low contrast"
 msgstr "낮은 대비"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."
+msgstr "저비용 병렬 작업자: 탐색, 편집 또는 점검 중 하나의 좁고 독립적인 작업 단위를 한 번에 맡아 정확한 경로와 결과를 보고합니다."
+
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "보호 화면이 표시되는 동안 지원되는 디스플레이의 밝기를 낮추고, Mac이 다시 잠기면 이전 밝기로 복원합니다."
@@ -19174,6 +19178,11 @@ msgstr "Surface Pro 7"
 msgid "Swap notes and to-dos"
 msgstr "메모와 할 일 바꾸기"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "Swarm"
+msgstr "스웜"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Switch"
@@ -19927,6 +19936,10 @@ msgstr "설치된 공급자 버전은 지원되지 않습니다. 공급자 설�
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatComposer.tsx
 msgid "The last launch may already have started. Use Retry above before asking again."
 msgstr "마지막 실행이 이미 시작되었을 수 있습니다. 다시 질문하기 전에 위의 다시 시도를 사용하세요."
+
+#: src/renderer/components/crew/crewTemplates.ts
+msgid "The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies."
+msgstr "주 모델이 독립적인 작업 단위를 많은 저비용 스웜 작업자에게 병렬로 배분한 뒤 통합하고 검증합니다."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "The lead plans and reviews; a cheaper sidekick explores, builds and verifies."
