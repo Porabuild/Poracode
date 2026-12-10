@@ -4426,13 +4426,13 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
   background: var(--window-header-background);
 }
 
-/* Hairline = panel border (full height/width). The handle is only a wide hit target with no
-   visible affordance; hover accent is the long shared border (see rules below). */
+/* Vertical resize handles reveal a centered neutral grab pill on hover, drag, or
+   keyboard focus-visible (matching the right panel; see rules below). */
 .poracode-resize-handle {
-  /* 2× default hit area; negative margins keep layout close to 1px hairline. */
+  /* 12px hit area centered on the seam; negative margins keep layout close to 1px hairline. */
   width: 12px;
-  margin-left: -8px;
-  margin-right: -4px;
+  margin-left: -6px;
+  margin-right: -6px;
   cursor: col-resize;
   position: relative;
   z-index: 20;
@@ -4464,7 +4464,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 
 :is(
   .poracode-resize-handle-overlay,
-  .poracode-resize-handle--right,
+  .poracode-resize-handle,
   .poracode-resize-handle-horizontal,
   .poracode-right-split-divider,
   .poracode-bottom-split-divider
@@ -4484,7 +4484,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 
 :is(
     .poracode-resize-handle-overlay,
-    .poracode-resize-handle--right,
+    .poracode-resize-handle,
     .poracode-resize-handle-horizontal,
     .poracode-right-split-divider,
     .poracode-bottom-split-divider
@@ -4492,7 +4492,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 html[data-keyboard-navigation]
   :is(
     .poracode-resize-handle-overlay,
-    .poracode-resize-handle--right,
+    .poracode-resize-handle,
     .poracode-resize-handle-horizontal,
     .poracode-right-split-divider,
     .poracode-bottom-split-divider
@@ -4517,7 +4517,7 @@ html[data-keyboard-navigation]
   margin-right: -11px;
 }
 
-.poracode-resize-handle--right::after {
+.poracode-resize-handle::after {
   left: 50%;
   width: 3px;
   height: 48px;
@@ -4525,7 +4525,7 @@ html[data-keyboard-navigation]
   background: color-mix(in oklab, var(--foreground) 26%, transparent);
 }
 
-:is(.poracode-resize-handle-overlay, .poracode-resize-handle--right)[data-dragging="true"]::after {
+:is(.poracode-resize-handle-overlay, .poracode-resize-handle)[data-dragging="true"]::after {
   background: color-mix(in oklab, var(--foreground) 50%, transparent);
 }
 
@@ -4533,7 +4533,7 @@ html[data-keyboard-navigation]
   height: 56px;
 }
 
-.poracode-resize-handle--right[data-dragging="true"]::after {
+.poracode-resize-handle[data-dragging="true"]::after {
   height: 62px;
 }
 
