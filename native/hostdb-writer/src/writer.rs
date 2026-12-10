@@ -21,6 +21,8 @@ pub mod cluster3;
 pub mod cluster4;
 pub mod cluster5;
 pub mod cluster6;
+pub(crate) mod usage_ledger;
+pub(crate) mod usage_pricing;
 
 pub const EXECUTION_CUSTODY_ERROR: &str =
     "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked.";
@@ -60,12 +62,145 @@ pub(crate) fn failed(message: impl Into<String>) -> OpError {
     OpError::err(message)
 }
 
+/// SQLite result code in the shape better-sqlite3 exposes on `err.code`.
+/// better-sqlite3 uses `sqlite3_extended_errcode`, so preserve the extended
+/// result (`SQLITE_CONSTRAINT_UNIQUE`, `SQLITE_IOERR_WRITE`, …) whenever SQLite
+/// provides one and fall back to the primary code for unknown future variants.
+fn sqlite_result_code_name(error: &rusqlite::ffi::Error) -> &'static str {
+    use rusqlite::ffi;
+    match error.extended_code {
+        ffi::SQLITE_ERROR_MISSING_COLLSEQ => "SQLITE_ERROR_MISSING_COLLSEQ",
+        ffi::SQLITE_ERROR_RETRY => "SQLITE_ERROR_RETRY",
+        ffi::SQLITE_ERROR_SNAPSHOT => "SQLITE_ERROR_SNAPSHOT",
+        ffi::SQLITE_IOERR_READ => "SQLITE_IOERR_READ",
+        ffi::SQLITE_IOERR_SHORT_READ => "SQLITE_IOERR_SHORT_READ",
+        ffi::SQLITE_IOERR_WRITE => "SQLITE_IOERR_WRITE",
+        ffi::SQLITE_IOERR_FSYNC => "SQLITE_IOERR_FSYNC",
+        ffi::SQLITE_IOERR_DIR_FSYNC => "SQLITE_IOERR_DIR_FSYNC",
+        ffi::SQLITE_IOERR_TRUNCATE => "SQLITE_IOERR_TRUNCATE",
+        ffi::SQLITE_IOERR_FSTAT => "SQLITE_IOERR_FSTAT",
+        ffi::SQLITE_IOERR_UNLOCK => "SQLITE_IOERR_UNLOCK",
+        ffi::SQLITE_IOERR_RDLOCK => "SQLITE_IOERR_RDLOCK",
+        ffi::SQLITE_IOERR_DELETE => "SQLITE_IOERR_DELETE",
+        ffi::SQLITE_IOERR_BLOCKED => "SQLITE_IOERR_BLOCKED",
+        ffi::SQLITE_IOERR_NOMEM => "SQLITE_IOERR_NOMEM",
+        ffi::SQLITE_IOERR_ACCESS => "SQLITE_IOERR_ACCESS",
+        ffi::SQLITE_IOERR_CHECKRESERVEDLOCK => "SQLITE_IOERR_CHECKRESERVEDLOCK",
+        ffi::SQLITE_IOERR_LOCK => "SQLITE_IOERR_LOCK",
+        ffi::SQLITE_IOERR_CLOSE => "SQLITE_IOERR_CLOSE",
+        ffi::SQLITE_IOERR_DIR_CLOSE => "SQLITE_IOERR_DIR_CLOSE",
+        ffi::SQLITE_IOERR_SHMOPEN => "SQLITE_IOERR_SHMOPEN",
+        ffi::SQLITE_IOERR_SHMSIZE => "SQLITE_IOERR_SHMSIZE",
+        ffi::SQLITE_IOERR_SHMLOCK => "SQLITE_IOERR_SHMLOCK",
+        ffi::SQLITE_IOERR_SHMMAP => "SQLITE_IOERR_SHMMAP",
+        ffi::SQLITE_IOERR_SEEK => "SQLITE_IOERR_SEEK",
+        ffi::SQLITE_IOERR_DELETE_NOENT => "SQLITE_IOERR_DELETE_NOENT",
+        ffi::SQLITE_IOERR_MMAP => "SQLITE_IOERR_MMAP",
+        ffi::SQLITE_IOERR_GETTEMPPATH => "SQLITE_IOERR_GETTEMPPATH",
+        ffi::SQLITE_IOERR_CONVPATH => "SQLITE_IOERR_CONVPATH",
+        ffi::SQLITE_IOERR_VNODE => "SQLITE_IOERR_VNODE",
+        ffi::SQLITE_IOERR_AUTH => "SQLITE_IOERR_AUTH",
+        ffi::SQLITE_IOERR_BEGIN_ATOMIC => "SQLITE_IOERR_BEGIN_ATOMIC",
+        ffi::SQLITE_IOERR_COMMIT_ATOMIC => "SQLITE_IOERR_COMMIT_ATOMIC",
+        ffi::SQLITE_IOERR_ROLLBACK_ATOMIC => "SQLITE_IOERR_ROLLBACK_ATOMIC",
+        ffi::SQLITE_IOERR_DATA => "SQLITE_IOERR_DATA",
+        ffi::SQLITE_IOERR_CORRUPTFS => "SQLITE_IOERR_CORRUPTFS",
+        ffi::SQLITE_IOERR_IN_PAGE => "SQLITE_IOERR_IN_PAGE",
+        ffi::SQLITE_LOCKED_SHAREDCACHE => "SQLITE_LOCKED_SHAREDCACHE",
+        ffi::SQLITE_LOCKED_VTAB => "SQLITE_LOCKED_VTAB",
+        ffi::SQLITE_BUSY_RECOVERY => "SQLITE_BUSY_RECOVERY",
+        ffi::SQLITE_BUSY_SNAPSHOT => "SQLITE_BUSY_SNAPSHOT",
+        ffi::SQLITE_BUSY_TIMEOUT => "SQLITE_BUSY_TIMEOUT",
+        ffi::SQLITE_CANTOPEN_NOTEMPDIR => "SQLITE_CANTOPEN_NOTEMPDIR",
+        ffi::SQLITE_CANTOPEN_ISDIR => "SQLITE_CANTOPEN_ISDIR",
+        ffi::SQLITE_CANTOPEN_FULLPATH => "SQLITE_CANTOPEN_FULLPATH",
+        ffi::SQLITE_CANTOPEN_CONVPATH => "SQLITE_CANTOPEN_CONVPATH",
+        ffi::SQLITE_CANTOPEN_DIRTYWAL => "SQLITE_CANTOPEN_DIRTYWAL",
+        ffi::SQLITE_CANTOPEN_SYMLINK => "SQLITE_CANTOPEN_SYMLINK",
+        ffi::SQLITE_CORRUPT_VTAB => "SQLITE_CORRUPT_VTAB",
+        ffi::SQLITE_CORRUPT_SEQUENCE => "SQLITE_CORRUPT_SEQUENCE",
+        ffi::SQLITE_CORRUPT_INDEX => "SQLITE_CORRUPT_INDEX",
+        ffi::SQLITE_READONLY_RECOVERY => "SQLITE_READONLY_RECOVERY",
+        ffi::SQLITE_READONLY_CANTLOCK => "SQLITE_READONLY_CANTLOCK",
+        ffi::SQLITE_READONLY_ROLLBACK => "SQLITE_READONLY_ROLLBACK",
+        ffi::SQLITE_READONLY_DBMOVED => "SQLITE_READONLY_DBMOVED",
+        ffi::SQLITE_READONLY_CANTINIT => "SQLITE_READONLY_CANTINIT",
+        ffi::SQLITE_READONLY_DIRECTORY => "SQLITE_READONLY_DIRECTORY",
+        ffi::SQLITE_ABORT_ROLLBACK => "SQLITE_ABORT_ROLLBACK",
+        ffi::SQLITE_CONSTRAINT_CHECK => "SQLITE_CONSTRAINT_CHECK",
+        ffi::SQLITE_CONSTRAINT_COMMITHOOK => "SQLITE_CONSTRAINT_COMMITHOOK",
+        ffi::SQLITE_CONSTRAINT_FOREIGNKEY => "SQLITE_CONSTRAINT_FOREIGNKEY",
+        ffi::SQLITE_CONSTRAINT_FUNCTION => "SQLITE_CONSTRAINT_FUNCTION",
+        ffi::SQLITE_CONSTRAINT_NOTNULL => "SQLITE_CONSTRAINT_NOTNULL",
+        ffi::SQLITE_CONSTRAINT_PRIMARYKEY => "SQLITE_CONSTRAINT_PRIMARYKEY",
+        ffi::SQLITE_CONSTRAINT_TRIGGER => "SQLITE_CONSTRAINT_TRIGGER",
+        ffi::SQLITE_CONSTRAINT_UNIQUE => "SQLITE_CONSTRAINT_UNIQUE",
+        ffi::SQLITE_CONSTRAINT_VTAB => "SQLITE_CONSTRAINT_VTAB",
+        ffi::SQLITE_CONSTRAINT_ROWID => "SQLITE_CONSTRAINT_ROWID",
+        ffi::SQLITE_CONSTRAINT_PINNED => "SQLITE_CONSTRAINT_PINNED",
+        ffi::SQLITE_CONSTRAINT_DATATYPE => "SQLITE_CONSTRAINT_DATATYPE",
+        ffi::SQLITE_AUTH_USER => "SQLITE_AUTH_USER",
+        _ => primary_sqlite_code(error.code),
+    }
+}
+
+/// Primary SQLite result code for an unknown future extended result.
+fn primary_sqlite_code(code: rusqlite::ErrorCode) -> &'static str {
+    use rusqlite::ErrorCode;
+    match code {
+        ErrorCode::InternalMalfunction => "SQLITE_INTERNAL",
+        ErrorCode::PermissionDenied => "SQLITE_PERM",
+        ErrorCode::OperationAborted => "SQLITE_ABORT",
+        ErrorCode::DatabaseBusy => "SQLITE_BUSY",
+        ErrorCode::DatabaseLocked => "SQLITE_LOCKED",
+        ErrorCode::OutOfMemory => "SQLITE_NOMEM",
+        ErrorCode::ReadOnly => "SQLITE_READONLY",
+        ErrorCode::OperationInterrupted => "SQLITE_INTERRUPT",
+        ErrorCode::SystemIoFailure => "SQLITE_IOERR",
+        ErrorCode::DatabaseCorrupt => "SQLITE_CORRUPT",
+        ErrorCode::NotFound => "SQLITE_NOTFOUND",
+        ErrorCode::DiskFull => "SQLITE_FULL",
+        ErrorCode::CannotOpen => "SQLITE_CANTOPEN",
+        ErrorCode::FileLockingProtocolFailed => "SQLITE_PROTOCOL",
+        ErrorCode::SchemaChanged => "SQLITE_SCHEMA",
+        ErrorCode::TooBig => "SQLITE_TOOBIG",
+        ErrorCode::ConstraintViolation => "SQLITE_CONSTRAINT",
+        ErrorCode::TypeMismatch => "SQLITE_MISMATCH",
+        ErrorCode::ApiMisuse => "SQLITE_MISUSE",
+        ErrorCode::NoLargeFileSupport => "SQLITE_NOLFS",
+        ErrorCode::AuthorizationForStatementDenied => "SQLITE_AUTH",
+        ErrorCode::ParameterOutOfRange => "SQLITE_RANGE",
+        ErrorCode::NotADatabase => "SQLITE_NOTADB",
+        // `ErrorCode` is non-exhaustive; SQLITE_ERROR is the generic result.
+        _ => "SQLITE_ERROR",
+    }
+}
+
 pub(crate) fn sql_failed(error: rusqlite::Error) -> OpError {
+    if let rusqlite::Error::SqliteFailure(inner, _) = &error {
+        return OpError::new(sqlite_result_code_name(inner), error.to_string());
+    }
     failed(error.to_string())
 }
 
+/// Runtime/serve error payload. SQLite failures carry the better-sqlite3
+/// `code` and `name` so the host can classify retryable (BUSY/LOCKED), storage
+/// (FULL/READONLY/IOERR) and fatal (CORRUPT/NOTADB) outcomes after a
+/// child-process round trip.
+pub fn error_json(error: &OpError) -> Value {
+    let mut map = Map::new();
+    map.insert("message".to_string(), Value::String(error.message.clone()));
+    if !error.code.is_empty() && error.code != "error" {
+        map.insert("code".to_string(), Value::String(error.code.clone()));
+        if error.code.starts_with("SQLITE_") {
+            map.insert("name".to_string(), Value::String("SqliteError".to_string()));
+        }
+    }
+    Value::Object(map)
+}
+
 pub fn json_string(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
+    crate::js_json::json_string(value)
 }
 
 pub(crate) fn obj(params: &Value) -> OpResult<&Map<String, Value>> {
@@ -261,15 +396,11 @@ fn project_mutable(project: &Value) -> OpResult<ProjectMutable> {
     })
 }
 
-pub fn run_project_upsert(
-    conn: &Connection,
-    project: &Value,
-    sort_order: i64,
-) -> Result<(), String> {
+pub fn run_project_upsert(conn: &Connection, project: &Value, sort_order: i64) -> OpResult<()> {
     let map = project
         .as_object()
-        .ok_or_else(|| "project must be an object".to_string())?;
-    let mutable = project_mutable(project).map_err(|e| e.message)?;
+        .ok_or_else(|| failed("project must be an object"))?;
+    let mutable = project_mutable(project)?;
     let id = str_field(map, "id").unwrap_or("");
     let created_at = str_field(map, "createdAt").unwrap_or("");
     conn.execute(
@@ -328,7 +459,7 @@ pub fn run_project_upsert(
             created_at
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(sql_failed)?;
     Ok(())
 }
 
@@ -338,7 +469,7 @@ fn op_upsert_project(conn: &Connection, params: &Value) -> OpResult<Value> {
         .get("sortOrder")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    run_project_upsert(conn, project, sort_order).map_err(failed)?;
+    run_project_upsert(conn, project, sort_order)?;
     Ok(Value::Null)
 }
 
@@ -2829,5 +2960,97 @@ mod tests {
         let _ = crate::migrations::transforms::is_antigravity_agent_kind("antigravity");
         let _ = crate::migrations::transforms::js_slice("hello", 0, 2);
         Ok(())
+    }
+
+    #[test]
+    fn upsert_project_sqlite_failure_serializes_like_better_sqlite3() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(
+            "CREATE TRIGGER fail_project_insert BEFORE INSERT ON projects \
+             BEGIN SELECT RAISE(ABORT, 'forced project constraint'); END;",
+        )
+        .map_err(|e| e.to_string())?;
+        let error = execute_op(
+            &conn,
+            "upsert_project",
+            &serde_json::json!({
+                "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"},
+                "sortOrder": 0
+            }),
+        )
+        .err()
+        .ok_or_else(|| "trigger must fail the project upsert".to_string())?;
+        assert_eq!(error.code, "SQLITE_CONSTRAINT_TRIGGER");
+        let payload = error_json(&error);
+        assert_eq!(
+            payload.get("code").and_then(Value::as_str),
+            Some("SQLITE_CONSTRAINT_TRIGGER")
+        );
+        assert_eq!(
+            payload.get("name").and_then(Value::as_str),
+            Some("SqliteError")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_failure_codes_serialize_like_better_sqlite3() {
+        use rusqlite::ErrorCode;
+
+        for (code, expected) in [
+            (ErrorCode::DatabaseBusy, "SQLITE_BUSY"),
+            (ErrorCode::DatabaseLocked, "SQLITE_LOCKED"),
+            (ErrorCode::DiskFull, "SQLITE_FULL"),
+            (ErrorCode::ReadOnly, "SQLITE_READONLY"),
+            (ErrorCode::CannotOpen, "SQLITE_CANTOPEN"),
+            (ErrorCode::SystemIoFailure, "SQLITE_IOERR"),
+            (ErrorCode::DatabaseCorrupt, "SQLITE_CORRUPT"),
+            (ErrorCode::NotADatabase, "SQLITE_NOTADB"),
+            (ErrorCode::ConstraintViolation, "SQLITE_CONSTRAINT"),
+        ] {
+            assert_eq!(primary_sqlite_code(code), expected);
+        }
+
+        let sqlite = error_json(&OpError::new(
+            primary_sqlite_code(ErrorCode::DatabaseCorrupt),
+            "database disk image is malformed",
+        ));
+        assert_eq!(
+            sqlite.get("code").and_then(Value::as_str),
+            Some("SQLITE_CORRUPT")
+        );
+        assert_eq!(
+            sqlite.get("name").and_then(Value::as_str),
+            Some("SqliteError")
+        );
+
+        let busy = sql_failed(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("database is locked".to_string()),
+        ));
+        assert_eq!(busy.code, "SQLITE_BUSY");
+        assert_eq!(
+            error_json(&busy).get("name").and_then(Value::as_str),
+            Some("SqliteError")
+        );
+
+        let trigger = sql_failed(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER),
+            Some("forced runtime constraint".to_string()),
+        ));
+        assert_eq!(trigger.code, "SQLITE_CONSTRAINT_TRIGGER");
+
+        let unknown_extended = sql_failed(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT | (99 << 8)),
+            Some("future constraint".to_string()),
+        ));
+        assert_eq!(unknown_extended.code, "SQLITE_CONSTRAINT");
+
+        let app = error_json(&OpError::new("project_notes_conflict", "conflict"));
+        assert_eq!(
+            app.get("code").and_then(Value::as_str),
+            Some("project_notes_conflict")
+        );
+        assert!(app.get("name").is_none());
     }
 }

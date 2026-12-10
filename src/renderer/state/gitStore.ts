@@ -50,6 +50,8 @@ interface GitProjectSnapshot {
 interface GitActions {
   setGithubPollingProblem: (projectId: string, problem: GithubPollingProblem | null) => void;
   setStatus: (projectId: string, status: GitStatusResult) => void;
+  /** Apply an aggregate published by a remote host without deriving totals from cached file rows. */
+  setRemoteStatusSummary: (projectId: string, status: GitStatusResult) => void;
   clearStatus: (projectId: string) => void;
   setWorktreeStatus: (worktreePath: string, status: GitStatusResult) => void;
   /** Apply an aggregate published by a remote host without deriving totals from cached file rows. */
@@ -274,18 +276,29 @@ function mergeSummaryStatus(
   if (incoming.detail !== "summary" || !previous) return incoming;
   const staged = mergeSummaryFiles(previous.staged, incoming.staged);
   const unstaged = mergeSummaryFiles(previous.unstaged, incoming.unstaged);
+  const backfilledInsertions =
+    staged.reduce((sum, file) => sum + file.insertions, 0) +
+    unstaged.reduce((sum, file) => sum + file.insertions, 0);
+  const backfilledDeletions =
+    staged.reduce((sum, file) => sum + file.deletions, 0) +
+    unstaged.reduce((sum, file) => sum + file.deletions, 0);
+  // A summary poll over a dirty tree whose rows all missed backfill (new file,
+  // section move, status change) has no measured +/-. Keep the previous totals
+  // instead of flashing 0/0 until the follow-up full refresh lands. A genuinely
+  // clean tree (no dirty rows) still clears to 0/0 below.
+  const keepPreviousTotals =
+    (staged.length > 0 || unstaged.length > 0) &&
+    backfilledInsertions === 0 &&
+    backfilledDeletions === 0 &&
+    (previous.totalInsertions > 0 || previous.totalDeletions > 0);
   return {
     ...incoming,
     hasRemote: incoming.hasRemote || previous.hasRemote,
     remoteInfo: incoming.remoteInfo ?? previous.remoteInfo,
     staged,
     unstaged,
-    totalInsertions:
-      staged.reduce((sum, file) => sum + file.insertions, 0) +
-      unstaged.reduce((sum, file) => sum + file.insertions, 0),
-    totalDeletions:
-      staged.reduce((sum, file) => sum + file.deletions, 0) +
-      unstaged.reduce((sum, file) => sum + file.deletions, 0),
+    totalInsertions: keepPreviousTotals ? previous.totalInsertions : backfilledInsertions,
+    totalDeletions: keepPreviousTotals ? previous.totalDeletions : backfilledDeletions,
   };
 }
 
@@ -589,6 +602,13 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
     if (areGitStatusesEqual(get().statuses[projectId], nextStatus)) return;
     set((state) => ({
       statuses: { ...state.statuses, [projectId]: nextStatus },
+    }));
+  },
+
+  setRemoteStatusSummary: (projectId, status) => {
+    if (areGitStatusesEqual(get().statuses[projectId], status)) return;
+    set((state) => ({
+      statuses: { ...state.statuses, [projectId]: status },
     }));
   },
 

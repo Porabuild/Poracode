@@ -8,12 +8,22 @@ import { DurationShardSequencer } from "./src/build/durationShardSequencer.ts";
 import { FlakyTestReporter } from "./src/build/flakyTestReporter.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
 
-// Core CI shards exclude compiler fixtures in the project that collects them.
-// Vitest 5 does not forward CLI --exclude to inline projects. Ordinary test
-// runs and the dedicated native-contract lane retain the complete suite.
+// Core CI shards exclude compiler fixtures and suites that require a freshly
+// built native binary. The owning lanes build and run those files:
+// rust_helper/native-ci for compiler fixtures, git_helper for git/watcher, and
+// host_services for the hostdb writer. Ordinary runs retain the complete suite.
 const coreShardExcludes =
   process.env.PORACODE_TEST_LANE === "core"
-    ? ["src/shared/remote/contract/native/runtime.test.ts"]
+    ? [
+        "src/shared/remote/contract/native/runtime.test.ts",
+        "src/supervisor/git/gitExecWorker.test.ts",
+        "src/supervisor/projectWatcherWorker.test.ts",
+        "src/host/remote/server/projectWatchLeases.http.test.ts",
+        "src/host/db/shadow/slice5cParity.test.ts",
+        "src/host/db/asyncWrites.test.ts",
+        "src/host/db/writerHandoffExecutor.test.ts",
+        "src/backend/quiesce/writerQuiesce.test.ts",
+      ]
     : [];
 
 const monacoTestFiles = [

@@ -1,42 +1,179 @@
+import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
-import type { GitExecWorkerInbound, GitExecWorkerResponse } from "./gitExecWorker";
+import { nativeGitHelperBinaryPath, nativeGitHelperTargetId } from "./gitNativeHelperClient";
+import {
+  GIT_HELPER_BINARY_NAME,
+  type GitHelperHello,
+  isCompatibleGitHelperHello,
+} from "./gitNativeHelperProtocol";
 
-const WORKER_FILE_NAMES = ["gitExecWorker.cjs", "gitExecWorker.mjs", "gitExecWorker.js"];
+export interface GitExecWorkerRequest {
+  readonly id: number;
+  readonly kind: "exec";
+  readonly command: string;
+  readonly args: string[];
+  readonly cwd: string;
+  readonly env: Record<string, string | null>;
+  readonly timeout: number;
+  readonly maxBuffer: number;
+  readonly input?: string;
+}
+
+export interface GitExecWorkerCancel {
+  readonly id: number;
+  readonly kind: "cancel";
+}
+
+export type GitExecWorkerInbound = GitExecWorkerRequest | GitExecWorkerCancel;
+
+export type GitExecWorkerResponse =
+  | {
+      readonly id: number;
+      readonly ok: true;
+      readonly stdout: string;
+      readonly stderr: string;
+    }
+  | {
+      readonly id: number;
+      readonly ok: false;
+      readonly message: string;
+      readonly name?: string;
+      readonly code?: string | number | null;
+      readonly signal?: NodeJS.Signals | null;
+      readonly killed?: boolean;
+      readonly stdout: string;
+      readonly stderr: string;
+    };
 
 function moduleDirectory(): string {
   return typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
 }
 
-function unpackedAsarPath(path: string): string {
-  return path.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-}
-
-let workerPathOverrideForTests: string | undefined;
+let binaryPathOverrideForTests: string | undefined;
 
 export function setGitExecWorkerPathForTests(path: string | undefined): void {
-  workerPathOverrideForTests = path;
+  binaryPathOverrideForTests = path;
 }
 
-export function resolveGitExecWorkerPath(): string | undefined {
-  if (workerPathOverrideForTests !== undefined) {
-    return existsSync(workerPathOverrideForTests) ? workerPathOverrideForTests : undefined;
+/**
+ * Resolve the persistent `poracode-git-helper` binary: test override, then the
+ * staged `resources/wsl-helpers` / `PORACODE_GIT_HELPER_BIN` path from
+ * `nativeGitHelperBinaryPath`, then cargo `target/{debug,release}` fallbacks
+ * for bare `vitest` / CLI runs. Returns `undefined` when no binary exists.
+ * Git execution applies its own unit-test safeguard before using this shared
+ * resolution so project watchers can still run their real-helper integration
+ * tests under Vitest.
+ */
+export function resolveGitNativeHelperBinary(): string | undefined {
+  if (binaryPathOverrideForTests !== undefined) {
+    return existsSync(binaryPathOverrideForTests) ? binaryPathOverrideForTests : undefined;
   }
-  const directory = moduleDirectory();
-  const unpacked = unpackedAsarPath(directory);
+  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return undefined;
+  // An explicit binary is authoritative for watcher/status resolution too.
+  if (process.env.PORACODE_GIT_HELPER_BIN?.trim()) return nativeGitHelperBinaryPath();
+  return gitNativeHelperBinaryCandidates().find((candidate) => existsSync(candidate));
+}
+
+/**
+ * Every place this host may keep a helper, highest priority first. Explicit
+ * `PORACODE_GIT_HELPER_BIN` wins over staged bundles, followed by the staged
+ * target and repo-local Cargo outputs.
+ */
+export function gitNativeHelperBinaryCandidates(): string[] {
+  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return [];
+  const exe =
+    process.platform === "win32" ? `${GIT_HELPER_BINARY_NAME}.exe` : GIT_HELPER_BINARY_NAME;
   const candidates: string[] = [];
-  for (const name of WORKER_FILE_NAMES) {
-    if (unpacked !== directory) candidates.push(join(unpacked, name));
-    candidates.push(join(directory, name));
+  const envOverride = process.env.PORACODE_GIT_HELPER_BIN?.trim();
+  if (envOverride) candidates.push(envOverride);
+  const staged = nativeGitHelperBinaryPath();
+  if (staged) candidates.push(staged);
+  const directory = moduleDirectory();
+  const targetId = nativeGitHelperTargetId();
+  if (targetId) {
+    candidates.push(
+      resolvePath(directory, "../../../resources/wsl-helpers/git-helper", targetId, exe),
+    );
   }
-  return candidates.find((candidate) => existsSync(candidate));
+  for (const base of [
+    resolvePath(directory, "../../../native/target"),
+    resolvePath(directory, "../../../native/git-helper/target"),
+  ]) {
+    candidates.push(join(base, "debug", exe), join(base, "release", exe));
+  }
+  return [...new Set(candidates)];
+}
+
+/** Run one `--hello` handshake. Missing, crashing, or older helpers yield undefined. */
+export function probeGitHelperHello(path: string): GitHelperHello | undefined {
+  const result = spawnSync(path, ["--hello"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (result.error || result.status !== 0 || typeof result.stdout !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(result.stdout.trim());
+    return isCompatibleGitHelperHello(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `--exec-v1` compatibility cache keyed by binary path. The probe forks a
+ * process, so every hot-path exec must reuse the first answer for a path.
+ */
+const execHelperCompatibility = new Map<string, boolean>();
+
+function isCompatibleExecHelper(path: string): boolean {
+  const cached = execHelperCompatibility.get(path);
+  if (cached !== undefined) return cached;
+  const compatible = probeGitHelperHello(path) !== undefined;
+  execHelperCompatibility.set(path, compatible);
+  return compatible;
+}
+
+function resolveGitNativeHelperBinaryForExec(): string | undefined {
+  // Unit tests stub the exec boundary at `execFile`; routing them through a
+  // resolved helper would bypass those stubs. Tests opt in to the real helper
+  // via setGitExecWorkerPathForTests or PORACODE_GIT_HELPER_BIN.
+  if (
+    process.env.VITEST &&
+    binaryPathOverrideForTests === undefined &&
+    !process.env.PORACODE_GIT_HELPER_BIN?.trim()
+  ) {
+    return undefined;
+  }
+  if (binaryPathOverrideForTests !== undefined) {
+    return existsSync(binaryPathOverrideForTests) &&
+      isCompatibleExecHelper(binaryPathOverrideForTests)
+      ? binaryPathOverrideForTests
+      : undefined;
+  }
+  if (process.env.PORACODE_DISABLE_GIT_HELPER === "1") return undefined;
+  // An explicit binary is the caller's choice: never silently use a different
+  // helper when it is incompatible. Otherwise probe candidates in priority
+  // order so a stale staged bundle cannot mask a freshly built target.
+  const explicit = process.env.PORACODE_GIT_HELPER_BIN?.trim();
+  const candidates = explicit ? [explicit] : gitNativeHelperBinaryCandidates();
+  return candidates.find((candidate) => existsSync(candidate) && isCompatibleExecHelper(candidate));
+}
+
+/** Legacy name kept for existing callers/tests; now resolves the native binary. */
+export function resolveGitExecWorkerPath(): string | undefined {
+  return resolveGitNativeHelperBinaryForExec();
 }
 
 interface PendingGitExec {
   readonly resolve: (result: { stdout: string; stderr: string }) => void;
   readonly reject: (error: Error) => void;
+  readonly maxBuffer: number;
+  readonly requestLineBytes: number;
   readonly cleanupAbort?: () => void;
 }
 
@@ -47,14 +184,52 @@ function createAbortedError(): Error {
   return error;
 }
 
+type HelperChild = ChildProcessByStdio<Writable, Readable, null>;
+
+/** Base ceiling for one helper stdout line, raised by pending request headroom. */
+const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
+/** Bytes reserved for the JSON envelope, id, message and property names. */
+const RESPONSE_LINE_ENVELOPE_BYTES = 4 * 1024 * 1024;
+/** Must match `MAX_LINE_BYTES` in native/git-helper/src/exec_server.rs. */
+const MAX_REQUEST_LINE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Worst-case JSON expansion per payload byte: every control byte serializes as
+ * `\u0000` (6 ASCII bytes), while invalid UTF-8 becomes one 3-byte replacement
+ * character. Verbose helpers therefore emit at most six characters per byte.
+ */
+const JSON_ESCAPE_EXPANSION = 6;
+/**
+ * `--exec-v1` failures carry stdout, stderr, and (for a non-zero exit) a
+ * message that echoes stderr again, so one request can produce three full
+ * `maxBuffer` payloads. Node 26 does not truncate the echoed stderr.
+ */
+const RESPONSE_PAYLOAD_COPIES = 3;
+
+/**
+ * Largest helper response line one exec can legitimately produce. A response
+ * echoes `maxBuffer`-sized stdout, the stderr field, and the stderr inside a
+ * failure message; each is JSON-escaped. Timeout/failure messages also echo
+ * the request's command and args (`requestLineBytes`). Requests with a small
+ * maxBuffer keep the base cap.
+ */
+export function gitExecResponseLineCap(maxBuffer: number, requestLineBytes = 0): number {
+  const escapedPayload =
+    maxBuffer * RESPONSE_PAYLOAD_COPIES * JSON_ESCAPE_EXPANSION +
+    requestLineBytes * JSON_ESCAPE_EXPANSION;
+  return Math.max(MAX_STDOUT_LINE_BYTES, escapedPayload) + RESPONSE_LINE_ENVELOPE_BYTES;
+}
+
 class GitExecWorkerClient {
-  private worker: Worker | null = null;
+  private child: HelperChild | null = null;
+  private childBinaryPath: string | undefined;
+  private stdoutBuffer = "";
   private nextId = 1;
   private readonly pending = new Map<number, PendingGitExec>();
   private disabled = false;
 
   canOffload(): boolean {
-    return !this.disabled && resolveGitExecWorkerPath() !== undefined;
+    return !this.disabled && resolveGitNativeHelperBinaryForExec() !== undefined;
   }
 
   exec(input: {
@@ -70,10 +245,37 @@ class GitExecWorkerClient {
     if (input.signal?.aborted) {
       return Promise.reject(createAbortedError());
     }
-    const worker = this.ensureWorker();
-    if (!worker) return null;
+    const child = this.ensureProcess();
+    if (!child) return null;
 
     const id = this.nextId++;
+    const env: Record<string, string | null> = {};
+    for (const [key, value] of Object.entries(input.env)) {
+      env[key] = value ?? null;
+    }
+    const payload = `${JSON.stringify({
+      id,
+      kind: "exec",
+      command: input.command,
+      args: input.args,
+      cwd: input.cwd,
+      env,
+      timeout: input.timeout,
+      maxBuffer: input.maxBuffer,
+      ...(input.stdinInput !== undefined ? { input: input.stdinInput } : {}),
+    } satisfies GitExecWorkerRequest)}\n`;
+    // The helper cannot always recover the id from a request line over its
+    // 16 MiB cap, and answers an id this client does not know. Reject here so
+    // the caller's promise settles instead of waiting for an unanswered id.
+    const payloadBytes = Buffer.byteLength(payload, "utf8");
+    if (payloadBytes > MAX_REQUEST_LINE_BYTES) {
+      return Promise.reject(
+        new Error(
+          `Git execution request exceeded the helper's ${MAX_REQUEST_LINE_BYTES}-byte request limit (${payloadBytes} bytes).`,
+        ),
+      );
+    }
+
     return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
       let cleanupAbort: (() => void) | undefined;
       if (input.signal) {
@@ -81,7 +283,7 @@ class GitExecWorkerClient {
           const entry = this.pending.get(id);
           if (!entry) return;
           this.pending.delete(id);
-          this.updateWorkerRef();
+          this.updateChildRef();
           this.post({ id, kind: "cancel" });
           reject(createAbortedError());
         };
@@ -92,103 +294,206 @@ class GitExecWorkerClient {
       this.pending.set(id, {
         resolve,
         reject,
+        maxBuffer: input.maxBuffer,
+        requestLineBytes: payloadBytes,
         ...(cleanupAbort ? { cleanupAbort } : {}),
       });
-      this.updateWorkerRef();
+      this.updateChildRef();
 
       try {
-        worker.postMessage({
-          id,
-          kind: "exec",
-          command: input.command,
-          args: input.args,
-          cwd: input.cwd,
-          env: input.env,
-          timeout: input.timeout,
-          maxBuffer: input.maxBuffer,
-          ...(input.stdinInput !== undefined ? { input: input.stdinInput } : {}),
-        } satisfies GitExecWorkerInbound);
+        child.stdin.write(payload);
       } catch (error) {
         this.pending.delete(id);
         cleanupAbort?.();
-        this.updateWorkerRef();
+        this.updateChildRef();
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
   }
 
   async dispose(): Promise<void> {
-    const worker = this.worker;
-    this.worker = null;
+    const child = this.child;
+    this.child = null;
+    this.childBinaryPath = undefined;
+    this.stdoutBuffer = "";
     this.rejectAll(new Error("Git execution worker disposed."));
-    if (worker) {
-      await worker.terminate().catch(() => 0);
-    }
+    if (!child) return;
+    await new Promise<void>((resolvePromise) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolvePromise();
+        return;
+      }
+      const timer = setTimeout(resolvePromise, 2_000);
+      timer.unref?.();
+      child.once("close", () => {
+        clearTimeout(timer);
+        resolvePromise();
+      });
+      try {
+        child.stdin.end();
+      } catch {
+        // Best effort; kill below still tears the helper down.
+      }
+      try {
+        child.kill();
+      } catch {
+        // Already exited.
+      }
+    });
   }
 
-  private ensureWorker(): Worker | null {
+  private ensureProcess(): HelperChild | null {
     if (this.disabled) return null;
-    if (this.worker) return this.worker;
-    const workerPath = resolveGitExecWorkerPath();
-    if (!workerPath) return null;
+    const binaryPath = resolveGitNativeHelperBinaryForExec();
+    if (!binaryPath) return null;
+    if (
+      this.child &&
+      this.childBinaryPath === binaryPath &&
+      this.child.exitCode === null &&
+      !this.child.killed
+    ) {
+      return this.child;
+    }
+    if (this.child) {
+      const stale = this.child;
+      this.child = null;
+      this.childBinaryPath = undefined;
+      this.stdoutBuffer = "";
+      // This child can no longer answer its requests. Settle them here because
+      // its own close/error handlers stand down once `this.child` changes.
+      this.rejectAll(new Error("Git execution helper was replaced."));
+      try {
+        stale.stdin.end();
+      } catch {
+        // Ignore shutdown races.
+      }
+      try {
+        stale.kill();
+      } catch {
+        // Already exited.
+      }
+    }
     try {
-      const worker = new Worker(workerPath);
-      worker.unref();
-      worker.on("message", (response: GitExecWorkerResponse) => {
-        const entry = this.pending.get(response.id);
-        if (!entry) return;
-        this.pending.delete(response.id);
-        entry.cleanupAbort?.();
-        this.updateWorkerRef();
-        if (response.ok) {
-          entry.resolve({ stdout: response.stdout, stderr: response.stderr });
-          return;
+      const child = spawn(binaryPath, ["--exec-v1"], {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      }) as HelperChild;
+      child.unref();
+      this.stdoutBuffer = "";
+      this.child = child;
+      this.childBinaryPath = binaryPath;
+
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        // A killed helper can still flush buffered chunks after its
+        // replacement starts. Only the owning child may feed the shared line
+        // buffer, or stale bytes would corrupt the next response.
+        if (this.child === child) this.handleStdoutChunk(chunk);
+      });
+      child.stdin.on("error", () => {
+        // Handled by process close/error rejection.
+      });
+      child.on("error", (error) => {
+        if (this.child === child) {
+          this.child = null;
+          this.childBinaryPath = undefined;
+          this.stdoutBuffer = "";
+          this.rejectAll(error instanceof Error ? error : new Error(String(error)));
         }
-        const error = new Error(response.message) as Error & {
-          code?: string | number | null;
-          signal?: NodeJS.Signals | null;
-          killed?: boolean;
-          stdout?: string;
-          stderr?: string;
-        };
-        if (response.name) error.name = response.name;
-        if (response.code !== undefined) error.code = response.code;
-        if (response.signal !== undefined) error.signal = response.signal;
-        if (response.killed !== undefined) error.killed = response.killed;
-        error.stdout = response.stdout;
-        error.stderr = response.stderr;
-        entry.reject(error);
       });
-      worker.on("error", (error) => {
-        this.worker = null;
-        this.rejectAll(error instanceof Error ? error : new Error(String(error)));
-      });
-      worker.on("exit", (code) => {
-        if (this.worker === worker) {
-          this.worker = null;
+      child.on("close", (code) => {
+        if (this.child === child) {
+          this.child = null;
+          this.childBinaryPath = undefined;
+          this.stdoutBuffer = "";
           this.rejectAll(new Error(`Git execution worker exited (${code}).`));
         }
       });
-      this.worker = worker;
-      return worker;
+      return child;
     } catch {
       this.disabled = true;
       return null;
     }
   }
 
-  private post(message: GitExecWorkerInbound): void {
-    try {
-      this.worker?.postMessage(message);
-    } catch {
-      // Worker exit path rejects pending jobs.
+  private handleStdoutChunk(chunk: string): void {
+    this.stdoutBuffer += chunk;
+    const cap = this.stdoutLineCap();
+    if (this.stdoutBuffer.length > cap && this.stdoutBuffer.indexOf("\n") === -1) {
+      const error = new Error(
+        `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
+      );
+      const child = this.child;
+      this.child = null;
+      this.childBinaryPath = undefined;
+      this.stdoutBuffer = "";
+      this.rejectAll(error);
+      try {
+        child?.kill();
+      } catch {
+        // Already exited.
+      }
+      return;
+    }
+    for (;;) {
+      const newlineIdx = this.stdoutBuffer.indexOf("\n");
+      if (newlineIdx === -1) break;
+      const rawLine = this.stdoutBuffer.slice(0, newlineIdx).trim();
+      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIdx + 1);
+      if (!rawLine) continue;
+
+      let response: GitExecWorkerResponse;
+      try {
+        response = JSON.parse(rawLine) as GitExecWorkerResponse;
+      } catch {
+        continue;
+      }
+      const entry = this.pending.get(response.id);
+      if (!entry) continue;
+      this.pending.delete(response.id);
+      entry.cleanupAbort?.();
+      this.updateChildRef();
+      if (response.ok) {
+        entry.resolve({ stdout: response.stdout, stderr: response.stderr });
+        continue;
+      }
+      const error = new Error(response.message) as Error & {
+        code?: string | number | null;
+        signal?: NodeJS.Signals | null;
+        killed?: boolean;
+        stdout?: string;
+        stderr?: string;
+      };
+      if (response.name) error.name = response.name;
+      if (response.code !== undefined) error.code = response.code;
+      if (response.signal !== undefined) error.signal = response.signal;
+      if (response.killed !== undefined) error.killed = response.killed;
+      error.stdout = response.stdout;
+      error.stderr = response.stderr;
+      entry.reject(error);
     }
   }
 
-  private updateWorkerRef(): void {
-    if (!this.worker) return;
-    if (this.pending.size > 0) this.worker.ref();
-    else this.worker.unref();
+  private stdoutLineCap(): number {
+    let cap = MAX_STDOUT_LINE_BYTES;
+    for (const entry of this.pending.values()) {
+      cap = Math.max(cap, gitExecResponseLineCap(entry.maxBuffer, entry.requestLineBytes));
+    }
+    return cap;
+  }
+
+  private post(message: GitExecWorkerInbound): void {
+    try {
+      this.child?.stdin.write(`${JSON.stringify(message)}\n`);
+    } catch {
+      // Process close path rejects pending jobs.
+    }
+  }
+
+  private updateChildRef(): void {
+    if (!this.child) return;
+    if (this.pending.size > 0) this.child.ref();
+    else this.child.unref();
   }
 
   private rejectAll(error: Error): void {
@@ -215,6 +520,12 @@ export function execGitOnWorkerThread(input: {
   return gitExecWorkerClient.exec(input);
 }
 
+/** Alias matching the `--exec-v1` helper naming. */
+export const execGitInWorker = execGitOnWorkerThread;
+
 export async function disposeGitExecWorker(): Promise<void> {
   await gitExecWorkerClient.dispose();
 }
+
+/** Alias matching the `--exec-v1` helper naming. */
+export const closeGitExecWorker = disposeGitExecWorker;

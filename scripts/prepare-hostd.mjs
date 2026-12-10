@@ -15,6 +15,10 @@ const expectedCapabilities = [
   "data-fence-v1",
   "http-ops-v1",
   "helper-supervisor-v1",
+  "embedded-hostdb-v1",
+  "remote-http-v1",
+  "remote-ws-v1",
+  "static-web-v1",
 ];
 
 export const spec = {

@@ -4,9 +4,13 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+pub mod auth;
+pub mod db;
 pub mod helpers;
 pub mod http;
 pub mod ownership;
+pub mod static_web;
+pub mod ws;
 
 use serde_json::{Value, json};
 
@@ -14,17 +18,21 @@ use serde_json::{Value, json};
 pub const HELPER_NAME: &str = "poracode-hostd";
 
 /// Helper version reported on the wire.
-pub const HELPER_VERSION: &str = "0.1.0";
+pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Wire protocol version reported on the wire.
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// Capabilities reported in the `--hello` handshake, in wire order.
-pub const CAPABILITIES: [&str; 4] = [
+pub const CAPABILITIES: [&str; 8] = [
     "owner-lease-v1",
     "data-fence-v1",
     "http-ops-v1",
     "helper-supervisor-v1",
+    "embedded-hostdb-v1",
+    "remote-http-v1",
+    "remote-ws-v1",
+    "static-web-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).

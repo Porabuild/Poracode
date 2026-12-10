@@ -17,7 +17,9 @@ const RUST_HELPER_PATH =
 const MCP_RELAY_PATH =
   /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/(?:contracts\/mcpApps|mcpAppResources)\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
 const GIT_HELPER_PATH =
-  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcherFilters)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/host\/remote\/server\/projectWatchLeases(?:\.http)?\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
+const HOST_SERVICES_PATH =
+  /^(?:native\/(?:hostdb-writer|hostd)\/|src\/host\/db\/|src\/backend\/quiesce\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
 const TUI_PATH =
   /^(?:tui\/|src\/shared\/|src\/build\/|src\/renderer\/state\/slices\/runtimeChatItem\.ts$|scripts\/build-tui|\.github\/workflows\/ci\.yml$)/u;
 const PERF_PATH =
@@ -64,6 +66,8 @@ function classifyKnownChanges(changed) {
     rustWorkspace || helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));
   const gitHelper =
     rustWorkspace || helperRuntime || changed.some((path) => GIT_HELPER_PATH.test(path));
+  const hostServices =
+    rustWorkspace || helperRuntime || changed.some((path) => HOST_SERVICES_PATH.test(path));
   const nativeContract = changed.some(
     (path) => NATIVE_CONTRACT_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
   );
@@ -91,6 +95,7 @@ function classifyKnownChanges(changed) {
     rustHelper,
     mcpRelay,
     gitHelper,
+    hostServices,
     nativeContract,
     nativeAndroid,
     nativeIos,
@@ -123,6 +128,7 @@ export function fullScope() {
     rustHelper: true,
     mcpRelay: true,
     gitHelper: true,
+    hostServices: true,
     nativeContract: true,
     nativeAndroid: true,
     nativeIos: true,
@@ -143,8 +149,10 @@ function writeOutputs(scope) {
       `rust_helper=${scope.rustHelper}`,
       `mcp_relay=${scope.mcpRelay}`,
       `git_helper=${scope.gitHelper}`,
+      `host_services=${scope.hostServices}`,
       `mcp_relay_runners=${JSON.stringify(scope.mcpRelayRunners)}`,
       `git_helper_runners=${JSON.stringify(scope.gitHelperRunners)}`,
+      `host_services_runners=${JSON.stringify(scope.hostServicesRunners)}`,
       `native_contract=${scope.nativeContract}`,
       `native_android=${scope.nativeAndroid}`,
       `native_ios=${scope.nativeIos}`,
@@ -186,13 +194,14 @@ function readEventPaths() {
   return changedPaths(diff.stdout.split("\0"));
 }
 
-function helperRunners(changed, crate) {
+function helperRunners(changed, crateDirectories) {
+  const crates = Array.isArray(crateDirectories) ? crateDirectories : [crateDirectories];
   // The host integration tests use the Linux-built binary. Rust source and CI changes
   // also need the native compiler and crate tests on Windows and macOS.
   return !changed ||
     changed.includes(".github/workflows/ci.yml") ||
     changed.some((path) => RUST_SHARED_BUILD_PATH.test(path)) ||
-    changed.some((path) => path.startsWith(`native/${crate}/`))
+    changed.some((path) => crates.some((crate) => path.startsWith(`native/${crate}/`)))
     ? ["ubuntu-latest", "windows-latest", "macos-latest"]
     : ["ubuntu-latest"];
 }
@@ -226,6 +235,7 @@ function main() {
     ...(branchPush && { core: true, tui: true, testPerf: true, testProjects: "all" }),
     mcpRelayRunners: helperRunners(changed, "mcp-relay"),
     gitHelperRunners: helperRunners(changed, "git-helper"),
+    hostServicesRunners: helperRunners(changed, ["hostdb-writer", "hostd"]),
     nativeAndroid,
     nativeIos: ios,
     nativeFull,

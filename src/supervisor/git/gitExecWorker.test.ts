@@ -1,32 +1,38 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import { execGit } from "./exec";
+import { findCompatibleGitHelper } from "./gitHelperFixture";
 import {
   disposeGitExecWorker,
   execGitOnWorkerThread,
+  gitExecResponseLineCap,
   setGitExecWorkerPathForTests,
 } from "./gitExecWorkerClient";
 
 const location: ProjectLocation = { kind: "posix", path: process.cwd() };
 
-let artifactsDir: string;
-let workerBundlePath: string;
+// Probe once at collection time. No compatible already-built helper means the
+// real-binary suites skip; unit shards never invoke cargo.
+const collectedHelper = findCompatibleGitHelper();
+const helperSuiteAvailable = collectedHelper !== undefined;
 
-beforeAll(async () => {
+let artifactsDir: string;
+let helperBinaryPath: string;
+
+beforeAll(() => {
   mkdirSync(resolvePath("tmp"), { recursive: true });
   artifactsDir = mkdtempSync(resolvePath("tmp/git-exec-worker-"));
-  workerBundlePath = join(artifactsDir, "gitExecWorker.cjs");
-  await build({
-    entryPoints: [fileURLToPath(new URL("./gitExecWorker.ts", import.meta.url))],
-    outfile: workerBundlePath,
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-  });
+  if (collectedHelper) helperBinaryPath = collectedHelper;
 });
 
 afterEach(async () => {
@@ -35,12 +41,161 @@ afterEach(async () => {
 });
 
 afterAll(() => {
-  rmSync(artifactsDir, { recursive: true, force: true });
+  if (artifactsDir) rmSync(artifactsDir, { recursive: true, force: true });
 });
 
-describe("gitExecWorkerClient", () => {
-  it("runs git status and stdin plumbing on the dedicated worker thread without blocking supervisor", async () => {
-    setGitExecWorkerPathForTests(workerBundlePath);
+function useHelper(): void {
+  setGitExecWorkerPathForTests(helperBinaryPath);
+}
+
+/** A minimal `--exec-v1` helper that exercises client restart/recovery paths. */
+type FakeHelperMode = "normal" | "hang" | "crash" | "oversized-once";
+
+function writeFakeHelper(
+  mode: FakeHelperMode,
+  marker?: string,
+  hello: { helperVersion?: string; protocolVersion?: number } = {},
+): string {
+  const path = join(artifactsDir, `fake-helper-${mode}-${Math.random().toString(36).slice(2)}.cjs`);
+  const config = JSON.stringify(marker === undefined ? { mode } : { mode, marker });
+  const helperVersion = JSON.stringify(hello.helperVersion ?? "0.6.0");
+  const protocolVersion = hello.protocolVersion ?? 4;
+  writeFileSync(
+    path,
+    [
+      "#!/usr/bin/env node",
+      `const CONFIG = ${config};`,
+      "const args = process.argv.slice(2);",
+      'if (args.includes("--hello")) {',
+      "  process.stdout.write(",
+      "    JSON.stringify({",
+      '      helper: "poracode-git-helper",',
+      `      helperVersion: ${helperVersion},`,
+      `      protocolVersion: ${protocolVersion},`,
+      '      platform: process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux",',
+      '      arch: process.arch === "x64" || process.arch === "arm64" ? process.arch : "x64",',
+      '    }) + "\\n",',
+      "  );",
+      "  process.exit(0);",
+      "}",
+      'if (CONFIG.mode === "hang") {',
+      "  process.stdin.resume();",
+      '} else if (CONFIG.mode === "crash") {',
+      "  process.stdin.resume();",
+      "  setTimeout(() => process.exit(1), 50);",
+      "} else {",
+      '  const fs = require("node:fs");',
+      '  if (CONFIG.mode === "oversized-once" && !fs.existsSync(CONFIG.marker)) {',
+      '    fs.writeFileSync(CONFIG.marker, "1");',
+      '    process.stdout.write("x".repeat(70 * 1024 * 1024));',
+      '    setInterval(() => process.stdout.write("x".repeat(1024)), 5);',
+      "  } else {",
+      '    process.stdin.setEncoding("utf8");',
+      '    let buffer = "";',
+      '    process.stdin.on("data", (chunk) => {',
+      "      buffer += chunk;",
+      "      for (;;) {",
+      '        const newline = buffer.indexOf("\\n");',
+      "        if (newline < 0) break;",
+      "        const line = buffer.slice(0, newline);",
+      "        buffer = buffer.slice(newline + 1);",
+      "        let request;",
+      "        try { request = JSON.parse(line); } catch { continue; }",
+      '        process.stdout.write(JSON.stringify({ id: request.id, ok: true, stdout: "recovered", stderr: "" }) + "\\n");',
+      "      }",
+      "    });",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function fakeExecRequest(overrides: { timeout?: number; maxBuffer?: number } = {}) {
+  return {
+    command: "git",
+    args: ["--version"],
+    cwd: process.cwd(),
+    env: process.env,
+    timeout: overrides.timeout ?? 5_000,
+    maxBuffer: overrides.maxBuffer ?? 1024 * 1024,
+  };
+}
+
+describe("gitExecResponseLineCap", () => {
+  it("covers stdout, stderr, and the echoed stderr message at the default maxBuffer", () => {
+    const maxBuffer = 50 * 1024 * 1024;
+    // Three maxBuffer copies (stdout, stderr, message stderr) can each expand
+    // sixfold when their bytes are JSON control escapes.
+    expect(gitExecResponseLineCap(maxBuffer)).toBeGreaterThanOrEqual(maxBuffer * 18);
+  });
+
+  it("accounts for the escaped command and args echoed by failure messages", () => {
+    const requestLineBytes = 16 * 1024 * 1024;
+    expect(gitExecResponseLineCap(1024, requestLineBytes)).toBeGreaterThanOrEqual(
+      requestLineBytes * 6,
+    );
+  });
+
+  it("keeps the base line bound for small requests", () => {
+    expect(gitExecResponseLineCap(1024)).toBe(gitExecResponseLineCap(0));
+  });
+});
+
+describe.skipIf(process.platform === "win32")("gitExecWorkerClient helper recovery", () => {
+  it("falls back to inline exec for an incompatible helper instead of rejecting", async () => {
+    setGitExecWorkerPathForTests(writeFakeHelper("normal", undefined, { helperVersion: "0.5.0" }));
+    expect(execGitOnWorkerThread(fakeExecRequest())).toBeNull();
+
+    const insideWorkTree = await execGit(location, ["rev-parse", "--is-inside-work-tree"]);
+    expect(insideWorkTree.trim()).toBe("true");
+  });
+
+  it("ignores a killed helper's stale stdout before the next exec response", async () => {
+    setGitExecWorkerPathForTests(
+      writeFakeHelper("oversized-once", join(artifactsDir, "oversized-marker")),
+    );
+    const oversized = execGitOnWorkerThread(fakeExecRequest({ timeout: 10_000 }));
+    expect(oversized).not.toBeNull();
+    await expect(oversized!).rejects.toThrow(/exceeded .* bytes/);
+
+    // Immediately reuse the client: the replacement helper starts while the
+    // killed helper may still flush buffered chunks into the old stream.
+    const recovered = execGitOnWorkerThread(fakeExecRequest());
+    expect(recovered).not.toBeNull();
+    await expect(recovered!).resolves.toEqual({ stdout: "recovered", stderr: "" });
+  });
+
+  it("rejects the stale helper's pending jobs when a replacement is selected", async () => {
+    setGitExecWorkerPathForTests(writeFakeHelper("hang"));
+    const stale = execGitOnWorkerThread(fakeExecRequest({ timeout: 10_000 }));
+    expect(stale).not.toBeNull();
+
+    setGitExecWorkerPathForTests(writeFakeHelper("normal"));
+    const replacement = execGitOnWorkerThread(fakeExecRequest());
+    expect(replacement).not.toBeNull();
+
+    await expect(stale!).rejects.toThrow(/replaced/i);
+    await expect(replacement!).resolves.toEqual({ stdout: "recovered", stderr: "" });
+  });
+
+  it("rejects every pending job when the helper crashes", async () => {
+    setGitExecWorkerPathForTests(writeFakeHelper("crash"));
+    const first = execGitOnWorkerThread(fakeExecRequest({ timeout: 10_000 }));
+    const second = execGitOnWorkerThread(fakeExecRequest({ timeout: 10_000 }));
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+
+    await expect(first!).rejects.toThrow(/exited/i);
+    await expect(second!).rejects.toThrow(/exited/i);
+  });
+});
+
+describe.skipIf(!helperSuiteAvailable)("gitExecWorkerClient", () => {
+  it("runs git status and stdin plumbing on the native helper without blocking supervisor", async () => {
+    useHelper();
 
     const insideWorkTree = await execGit(location, ["rev-parse", "--is-inside-work-tree"]);
     expect(insideWorkTree.trim()).toBe("true");
@@ -51,8 +206,8 @@ describe("gitExecWorkerClient", () => {
     expect(hashed.trim()).toMatch(/^[0-9a-f]{40}$/);
   });
 
-  it("preserves stderr details and acceptedExitCodes across the worker boundary", async () => {
-    setGitExecWorkerPathForTests(workerBundlePath);
+  it("preserves stderr details and acceptedExitCodes across the helper boundary", async () => {
+    useHelper();
 
     await expect(execGit(location, ["poracode-invalid-subcommand"])).rejects.toThrow(
       /git command/i,
@@ -65,7 +220,7 @@ describe("gitExecWorkerClient", () => {
   });
 
   it("isolates synchronous spawn errors from concurrent results and timeouts", async () => {
-    setGitExecWorkerPathForTests(workerBundlePath);
+    useHelper();
     const options = {
       command: process.execPath,
       cwd: process.cwd(),
@@ -87,6 +242,14 @@ describe("gitExecWorkerClient", () => {
       args: ["-e", "bad\0argument"],
       timeout: 2_000,
     });
+    const missing = execGitOnWorkerThread({
+      command: join(artifactsDir, "definitely-missing-binary"),
+      args: [],
+      cwd: process.cwd(),
+      env: process.env,
+      timeout: 2_000,
+      maxBuffer: 1024,
+    });
 
     await Promise.all([
       expect(completing).resolves.toEqual({ stdout: "done", stderr: "" }),
@@ -97,11 +260,43 @@ describe("gitExecWorkerClient", () => {
         stdout: "",
         stderr: "",
       }),
+      expect(missing).rejects.toMatchObject({ code: "ENOENT", stdout: "", stderr: "" }),
     ]);
   });
 
-  it("cancels an in-flight worker git command when its AbortSignal aborts", async () => {
-    setGitExecWorkerPathForTests(workerBundlePath);
+  it("rejects an oversized request locally instead of waiting for an unanswered id", async () => {
+    useHelper();
+    const oversized = execGitOnWorkerThread({
+      command: "git",
+      args: ["x".repeat(17 * 1024 * 1024)],
+      cwd: process.cwd(),
+      env: process.env,
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+    });
+    expect(oversized).not.toBeNull();
+    await expect(oversized!).rejects.toThrow(/request limit/i);
+    // The rejected request never reached the helper, so it still serves.
+    const insideWorkTree = await execGit(location, ["rev-parse", "--is-inside-work-tree"]);
+    expect(insideWorkTree.trim()).toBe("true");
+  });
+
+  it("clears undefined env entries instead of leaking inherited values", async () => {
+    useHelper();
+    const result = execGitOnWorkerThread({
+      command: process.execPath,
+      args: ["-e", "process.stdout.write(process.env.PORACODE_UNDEFINED_ENV_CHECK ?? 'missing')"],
+      cwd: process.cwd(),
+      env: { ...process.env, PORACODE_UNDEFINED_ENV_CHECK: undefined },
+      timeout: 2_000,
+      maxBuffer: 1024,
+    });
+    expect(result).not.toBeNull();
+    await expect(result).resolves.toEqual({ stdout: "missing", stderr: "" });
+  });
+
+  it("cancels an in-flight helper git command when its AbortSignal aborts", async () => {
+    useHelper();
     const controller = new AbortController();
     const pending = execGitOnWorkerThread({
       command: process.execPath,
@@ -115,13 +310,21 @@ describe("gitExecWorkerClient", () => {
     expect(pending).not.toBeNull();
     controller.abort();
 
-    await expect(pending!).rejects.toMatchObject({ name: "AbortError" });
+    await expect(pending!).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
+  });
+
+  it("falls back to inline execFile when the native binary is absent", async () => {
+    setGitExecWorkerPathForTests(join(artifactsDir, "nope-poracode-git-helper"));
+    expect(execGitOnWorkerThread(fakeExecRequest({ maxBuffer: 1024 }))).toBeNull();
+
+    const insideWorkTree = await execGit(location, ["rev-parse", "--is-inside-work-tree"]);
+    expect(insideWorkTree.trim()).toBe("true");
   });
 
   it.skipIf(process.platform !== "win32").each(["timeout", "abort", "output limit"] as const)(
     "terminates Windows shim descendants on %s",
     async (reason) => {
-      setGitExecWorkerPathForTests(workerBundlePath);
+      useHelper();
       const fixture = mkdtempSync(join(artifactsDir, "shim-"));
       const pidFile = join(fixture, "pids.json");
       const wrapperFile = join(fixture, "wrapper.cmd");

@@ -8,10 +8,15 @@ pub mod transforms;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use std::ffi::{c_char, c_int, c_void};
+use std::ptr;
 
 use rusqlite::Connection;
+use rusqlite::ffi;
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::base_schema::{BASE_SCHEMA_DDL, BASE_SCHEMA_DDL_SHA256};
 
@@ -385,19 +390,79 @@ pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut value = db_path.as_os_str().to_owned();
-    value.push(suffix);
-    PathBuf::from(value)
+/// The writer's own connection is rarely the last one open: the host keeps a
+/// better-sqlite3 connection (and read workers) on the same file. Switching
+/// journal mode or deleting `-wal`/`-shm`/`-journal` under those readers can
+/// discard committed pages, so shutdown only checkpoints what this connection
+/// wrote. SQLite removes the sidecars itself on the true last close.
+pub fn clean_shutdown(conn: &Connection, _db_path: &Path) {
+    let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
 }
 
-pub fn remove_sidecars(db_path: &Path) {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(sidecar_path(db_path, suffix));
+/// `schedule_search_text` mirror of the JS worker registration: deterministic,
+/// text in -> normalized text out, anything else -> empty string. Matches JS
+/// `normalize("NFKC").toLowerCase()` with the same Unicode table version used
+/// by git-helper search.
+fn schedule_search_text(value: &str) -> String {
+    value.nfkc().collect::<String>().to_lowercase()
+}
+
+unsafe extern "C" fn schedule_search_text_fn(
+    ctx: *mut ffi::sqlite3_context,
+    argc: c_int,
+    argv: *mut *mut ffi::sqlite3_value,
+) {
+    // SAFETY: SQLite invokes the callback with a valid context and argv array
+    // for the duration of the call; results are copied out before returning.
+    unsafe {
+        let text = if argc == 1 && ffi::sqlite3_value_type(*argv) == ffi::SQLITE_TEXT {
+            let ptr = ffi::sqlite3_value_text(*argv);
+            let len = ffi::sqlite3_value_bytes(*argv);
+            if ptr.is_null() || len <= 0 {
+                String::new()
+            } else {
+                String::from_utf8_lossy(std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize))
+                    .into_owned()
+            }
+        } else {
+            String::new()
+        };
+        let normalized = schedule_search_text(&text);
+        ffi::sqlite3_result_text(
+            ctx,
+            normalized.as_ptr().cast::<c_char>(),
+            normalized.len() as c_int,
+            ffi::SQLITE_TRANSIENT(),
+        );
     }
 }
 
+fn register_schedule_search_text(conn: &Connection) -> Result<(), String> {
+    // SAFETY: `conn.handle()` is the live database handle owned by `conn`;
+    // the callback only reads through the context SQLite hands it.
+    let rc = unsafe {
+        ffi::sqlite3_create_function_v2(
+            conn.handle(),
+            c"schedule_search_text".as_ptr(),
+            1,
+            ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC,
+            ptr::null_mut::<c_void>(),
+            Some(schedule_search_text_fn),
+            None,
+            None,
+            None,
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(format!(
+            "failed to register schedule_search_text (sqlite error {rc})"
+        ));
+    }
+    Ok(())
+}
+
 pub fn configure_connection(conn: &Connection, wal: bool) -> Result<(), String> {
+    register_schedule_search_text(conn)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_millis(5_000))
@@ -419,12 +484,18 @@ pub fn migrate_database(db_path: &Path) -> Result<i64, String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    // A no-op migrate must leave the file byte-identical (downgrade
+    // preservation), so the close restores the journal mode found at open
+    // instead of forcing DELETE.
+    let original_mode: String = conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap_or_else(|_| "delete".to_string());
     let result = migrate_on_connection(&conn);
-    // Clean close: TRUNCATE checkpoint, journal_mode=DELETE, drop, sweep.
+    // Clean close: TRUNCATE checkpoint, restore original journal mode, drop.
+    // Never sweep sidecars here: another host connection may still be open.
     let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
-    let _ = conn.pragma_update(None, "journal_mode", "DELETE");
+    let _ = conn.pragma_update(None, "journal_mode", &original_mode);
     drop(conn);
-    remove_sidecars(db_path);
     result
 }
 
@@ -476,21 +547,16 @@ pub fn open_and_migrate(db_path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
-pub fn clean_shutdown(conn: &Connection, db_path: &Path) {
-    let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
-    let _ = conn.pragma_update(None, "journal_mode", "DELETE");
-    let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
-    let _ = db_path;
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        PINNED_REGISTRY_DIGEST, REGISTRY_MIGRATIONS, read_stored_schema_version, registry_digest,
-        registry_text, run_database_migrations,
+        PINNED_REGISTRY_DIGEST, REGISTRY_MIGRATIONS, clean_shutdown, open_and_migrate,
+        read_stored_schema_version, registry_digest, registry_text, run_database_migrations,
+        schedule_search_text,
     };
     use crate::base_schema::BASE_SCHEMA_DDL;
     use rusqlite::Connection;
+    use std::path::PathBuf;
 
     fn fresh_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -559,5 +625,63 @@ mod tests {
     fn digest_text_rejects_no_empty_registry() {
         assert!(!registry_text().contains("migration\t17\t"));
         assert!(!registry_text().contains("migration\t18\t"));
+    }
+
+    #[test]
+    fn schedule_search_text_matches_javascript_nfkc_lowercase() {
+        assert_eq!(
+            schedule_search_text("ＨＥＬＬＯ　Ｗｏｒｌｄ"),
+            "hello world"
+        );
+        assert_eq!(schedule_search_text("ﬃﬀﬅ"), "ffiffst");
+        assert_eq!(schedule_search_text("x²❷"), "x2❷");
+        assert_eq!(schedule_search_text("e\u{301}É"), "éé");
+        assert_eq!(schedule_search_text("İ"), "i\u{307}");
+    }
+
+    #[test]
+    fn clean_shutdown_keeps_wal_and_sidecars_for_other_connections() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let db_path = dir.path().join("state.sqlite");
+        let writer = open_and_migrate(&db_path)?;
+        writer
+            .execute(
+                "INSERT INTO app_state (key, value) VALUES ('shutdown-probe', 'committed')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        let wal = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+        assert!(
+            wal.exists(),
+            "WAL sidecar must exist while a writer is live"
+        );
+
+        // The host keeps its own better-sqlite3 connection (and read workers)
+        // open during writer shutdown.
+        let reader = Connection::open(&db_path).map_err(|e| e.to_string())?;
+        let mode: String = reader
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(mode, "wal");
+
+        clean_shutdown(&writer, &db_path);
+
+        assert!(wal.exists(), "writer shutdown must not unlink the live WAL");
+        let mode_after: String = reader
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            mode_after, "wal",
+            "routine shutdown must not leave WAL mode"
+        );
+        let value: String = reader
+            .query_row(
+                "SELECT value FROM app_state WHERE key = 'shutdown-probe'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(value, "committed");
+        Ok(())
     }
 }

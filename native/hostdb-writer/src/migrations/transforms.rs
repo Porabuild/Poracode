@@ -14,7 +14,7 @@ use super::{add_column_if_missing, column_names};
 
 pub const TAIL_CHARS: i64 = 4_000_000;
 const CHUNK_MAX_CHARS: usize = 256_000;
-const INLINE_IMAGE_REF_MIN_BYTES: usize = 8 * 1024;
+pub(crate) const INLINE_IMAGE_REF_MIN_BYTES: usize = 8 * 1024;
 
 fn exec(conn: &Connection, sql: &str) -> Result<(), String> {
     conn.execute_batch(sql).map_err(|e| e.to_string())
@@ -31,7 +31,7 @@ fn parse_json(raw: &str) -> Option<Value> {
 }
 
 fn json_string(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
+    crate::js_json::json_string(value)
 }
 
 /// JS `String.length` (UTF-16 code units).
@@ -197,6 +197,11 @@ fn match_context_suffix(model: &str) -> Option<(usize, String)> {
     let open = trimmed.rfind('[')?;
     let inner = &trimmed[open + 1..];
     if inner.len() < 2 {
+        return None;
+    }
+    // Check the final ASCII unit before splitting: a non-ASCII final scalar is
+    // multi-byte in UTF-8, and splitting one byte before `len()` can panic.
+    if !matches!(inner.as_bytes().last(), Some(b'm' | b'M' | b'k' | b'K')) {
         return None;
     }
     let (digits, unit) = inner.split_at(inner.len() - 1);
@@ -2104,7 +2109,8 @@ fn repair_duplicate_projects(conn: &Connection) -> Result<(), String> {
         return Ok(());
     }
     for (index, project) in unique.iter().enumerate() {
-        crate::writer::run_project_upsert(conn, &Value::Object(project.clone()), index as i64)?;
+        crate::writer::run_project_upsert(conn, &Value::Object(project.clone()), index as i64)
+            .map_err(|error| error.message)?;
     }
     rehome_project_references(conn, &duplicate_ids)?;
     for (duplicate_id, _canonical) in &duplicate_ids {
@@ -2601,17 +2607,17 @@ fn remap_project_group_layouts(layouts: &Value, dup_map: &HashMap<String, String
 
 // ── v72 inline image backfill ────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
-enum ImageKind {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ImageKind {
     DataUrl,
     RawSvg,
     Base64,
 }
 
 #[derive(Clone)]
-struct ImageClassification {
-    kind: ImageKind,
-    mime: String,
+pub(crate) struct ImageClassification {
+    pub(crate) kind: ImageKind,
+    pub(crate) mime: String,
 }
 
 const BASE64_SIGNATURES: &[(&str, &str)] = &[
@@ -2623,16 +2629,27 @@ const BASE64_SIGNATURES: &[(&str, &str)] = &[
     ("PD94bWwg", "image/svg+xml"),
 ];
 
+/// Byte-prefix comparison that never panics on a non-ASCII boundary: a
+/// candidate whose first `prefix.len()` bytes cross a multi-byte character
+/// simply cannot match an ASCII prefix.
+fn ascii_prefix_ignore_case(value: &str, prefix: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 fn sniff_text_image_mime(head: &str) -> Option<String> {
     let trimmed = head.trim_start();
-    let lower_prefix: String = trimmed.chars().take(5).collect::<String>().to_lowercase();
-    if lower_prefix.starts_with("<svg")
-        && trimmed.len() > 4
-        && trimmed[4..].starts_with(|c: char| c.is_whitespace() || c == '>')
+    if ascii_prefix_ignore_case(trimmed, "<svg")
+        && trimmed
+            .get(4..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|c| c.is_whitespace() || c == '>')
     {
         return Some("image/svg+xml".to_string());
     }
-    if trimmed.to_lowercase().starts_with("<?xml") {
+    if ascii_prefix_ignore_case(trimmed, "<?xml") {
         return Some("image/svg+xml".to_string());
     }
     None
@@ -2641,8 +2658,9 @@ fn sniff_text_image_mime(head: &str) -> Option<String> {
 fn parse_data_url_mime(value: &str) -> String {
     // /^\s*data:([^;,]+)[;,]/i
     let trimmed = value.trim_start();
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
-        let rest = &trimmed[5..];
+    if ascii_prefix_ignore_case(trimmed, "data:")
+        && let Some(rest) = trimmed.get(5..)
+    {
         let end = rest.find([';', ',']).unwrap_or(rest.len());
         if end > 0 && end < rest.len() {
             let mime = rest[..end].to_lowercase();
@@ -2654,30 +2672,11 @@ fn parse_data_url_mime(value: &str) -> String {
     "image/png".to_string()
 }
 
-fn classify_inline_image(value: &str) -> Option<ImageClassification> {
+pub(crate) fn classify_inline_image(value: &str) -> Option<ImageClassification> {
     let head_units: Vec<u16> = value.encode_utf16().take(16).collect();
-    let trimmed_head = String::from_utf16_lossy(&head_units)
-        .trim_start()
-        .to_string();
-    if trimmed_head.len() >= 5 && trimmed_head[..5].eq_ignore_ascii_case("data:i") {
-        // /^data:image\//i on the trimmed head
-        if trimmed_head.len() >= 11 && trimmed_head[..11].to_lowercase() == "data:image/" {
-            let comma = value.find(',')?;
-            let after = &value[comma + 1..];
-            if !after.chars().any(|c| !c.is_whitespace()) {
-                return None;
-            }
-            return Some(ImageClassification {
-                kind: ImageKind::DataUrl,
-                mime: parse_data_url_mime(value),
-            });
-        }
-        return None;
-    }
-    // /^data:image\//i requires the full prefix; check directly too.
-    if value.trim_start().len() >= 11
-        && value.trim_start()[..11].eq_ignore_ascii_case("data:image/")
-    {
+    let trimmed_head = String::from_utf16_lossy(&head_units);
+    let trimmed_head = trimmed_head.trim_start();
+    if ascii_prefix_ignore_case(trimmed_head, "data:image/") {
         let comma = value.find(',')?;
         if !value[comma + 1..].chars().any(|c| !c.is_whitespace()) {
             return None;
@@ -2687,7 +2686,7 @@ fn classify_inline_image(value: &str) -> Option<ImageClassification> {
             mime: parse_data_url_mime(value),
         });
     }
-    if sniff_text_image_mime(&trimmed_head).is_some() {
+    if sniff_text_image_mime(trimmed_head).is_some() {
         return Some(ImageClassification {
             kind: ImageKind::RawSvg,
             mime: "image/svg+xml".to_string(),
@@ -2704,15 +2703,15 @@ fn classify_inline_image(value: &str) -> Option<ImageClassification> {
     None
 }
 
-struct ExtractedImage {
-    hash: String,
-    encoding: &'static str,
-    header: String,
-    mime: String,
-    raw_bytes: Vec<u8>,
-    inline_utf8_bytes: i64,
-    width: Option<i64>,
-    height: Option<i64>,
+pub(crate) struct ExtractedImage {
+    pub(crate) hash: String,
+    pub(crate) encoding: &'static str,
+    pub(crate) header: String,
+    pub(crate) mime: String,
+    pub(crate) raw_bytes: Vec<u8>,
+    pub(crate) inline_utf8_bytes: i64,
+    pub(crate) width: Option<i64>,
+    pub(crate) height: Option<i64>,
 }
 
 fn decode_base64_lenient(text: &str) -> Option<Vec<u8>> {
@@ -2730,7 +2729,7 @@ fn reconstruct_inline_image(encoding: &str, header: &str, raw: &[u8]) -> String 
     }
 }
 
-fn extract_canonical_inline_image(
+pub(crate) fn extract_canonical_inline_image(
     value: &str,
     classification: &ImageClassification,
 ) -> Option<ExtractedImage> {
@@ -2774,7 +2773,7 @@ fn extract_canonical_inline_image(
     })
 }
 
-fn collect_deep_locations(
+pub(crate) fn collect_deep_locations(
     value: &Value,
     path: &mut Vec<Value>,
     depth: usize,
@@ -2807,7 +2806,7 @@ fn collect_deep_locations(
     }
 }
 
-fn set_at_path(root: &mut Value, path: &[Value], new_value: Value) {
+pub(crate) fn set_at_path(root: &mut Value, path: &[Value], new_value: Value) {
     if path.is_empty() {
         *root = new_value;
         return;
@@ -2846,7 +2845,7 @@ fn set_at_path(root: &mut Value, path: &[Value], new_value: Value) {
     }
 }
 
-fn read_at_path<'a>(root: &'a Value, path: &[Value]) -> Option<&'a Value> {
+pub(crate) fn read_at_path<'a>(root: &'a Value, path: &[Value]) -> Option<&'a Value> {
     let mut current = root;
     for part in path {
         match part {
@@ -2862,7 +2861,7 @@ fn read_at_path<'a>(root: &'a Value, path: &[Value]) -> Option<&'a Value> {
     Some(current)
 }
 
-fn is_persisted_stub(value: &Value) -> Option<Map<String, Value>> {
+pub(crate) fn is_persisted_stub(value: &Value) -> Option<Map<String, Value>> {
     let obj = value.as_object()?;
     if obj.get("$poracodeInlineImageBlob").and_then(Value::as_i64) != Some(1) {
         return None;
@@ -2898,7 +2897,7 @@ fn is_persisted_stub(value: &Value) -> Option<Map<String, Value>> {
     Some(obj.clone())
 }
 
-fn parse_stored_path(path_json: &str) -> Option<Vec<Value>> {
+pub(crate) fn parse_stored_path(path_json: &str) -> Option<Vec<Value>> {
     let parsed = parse_json(path_json)?;
     let arr = parsed.as_array()?;
     if arr.iter().any(|part| {
@@ -2913,7 +2912,7 @@ fn parse_stored_path(path_json: &str) -> Option<Vec<Value>> {
     Some(arr.clone())
 }
 
-fn read_item_refs(
+pub(crate) fn read_item_refs(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,
@@ -2935,7 +2934,7 @@ fn read_item_refs(
     Ok(collected)
 }
 
-fn is_valid_owner_key(key: &str) -> bool {
+pub(crate) fn is_valid_owner_key(key: &str) -> bool {
     !key.is_empty()
         && key.chars().count() <= 128
         && key
@@ -2952,7 +2951,7 @@ fn is_valid_owner_key(key: &str) -> bool {
         })
 }
 
-fn read_runtime_payload_origin(
+pub(crate) fn read_runtime_payload_origin(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,
@@ -3094,7 +3093,7 @@ fn backfill_runtime_inline_images(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_item_image_refs(
+pub(crate) fn sync_item_image_refs(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,
@@ -3503,6 +3502,12 @@ fn decode_base64_prefix(
             {
                 end += 1;
             }
+            // The run cap is counted in bytes while `value` is UTF-8; move to
+            // the next code-point boundary so slicing cannot panic on a
+            // non-ASCII body (which base64 decoding rejects below anyway).
+            while end < bytes.len() && !value.is_char_boundary(end) {
+                end += 1;
+            }
             collected.push_str(&value[cursor..end]);
             cursor = end;
         } else {
@@ -3673,3 +3678,78 @@ fn read_image_dimensions(value: &str, classification: &ImageClassification) -> O
 // Keep BTreeMap referenced for deterministic auxiliary maps used by callers.
 #[allow(dead_code)]
 type _DeterministicMap = BTreeMap<String, String>;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{ImageKind, classify_inline_image, match_context_suffix};
+
+    #[test]
+    fn context_suffix_matching_is_utf8_boundary_safe() {
+        assert_eq!(
+            match_context_suffix("model[128k]"),
+            Some((6, "128k".to_string()))
+        );
+        assert_eq!(match_context_suffix("model[128μ]"), None);
+        assert_eq!(match_context_suffix("model[μk]"), None);
+        assert_eq!(
+            match_context_suffix("μ-model[2M]"),
+            Some((4, "2M".to_string()))
+        );
+    }
+
+    #[test]
+    fn base64_dimension_probe_is_utf8_boundary_safe() {
+        use super::{ImageClassification, ImageKind, read_image_dimensions};
+
+        // The probe caps each run in bytes; a multi-byte character straddling
+        // the cap must not panic on `&value[cursor..end]`.
+        let mut body = "A".repeat(1_367);
+        body.push('μ');
+        let value = format!("data:image/png;base64,{body}");
+        let classification = ImageClassification {
+            kind: ImageKind::DataUrl,
+            mime: "image/png".to_string(),
+        };
+        assert_eq!(read_image_dimensions(&value, &classification), None);
+    }
+
+    #[test]
+    fn classify_inline_image_is_utf8_boundary_safe() {
+        // Ordinary non-ASCII text sits exactly on the old 5/11-byte slice
+        // boundaries; these must classify as non-images instead of panicking.
+        assert!(classify_inline_image("Привет, мир!").is_none());
+        assert!(classify_inline_image("日本語のテキスト").is_none());
+        assert!(classify_inline_image("данн:image/png").is_none());
+        assert!(classify_inline_image("      Привет 👋").is_none());
+        assert!(classify_inline_image("👋👋👋👋👋👋👋👋").is_none());
+        // JS `slice(0, 16)` counts UTF-16 units, so a split surrogate pair is
+        // lossy but never an image prefix.
+        assert!(classify_inline_image("👋 data:image/png;base64,AAAA").is_none());
+    }
+
+    #[test]
+    fn classify_inline_image_keeps_javascript_prefix_semantics() {
+        let data_url = classify_inline_image("data:image/png;base64,iVBORw0KGgo=")
+            .expect("canonical data URL classifies");
+        assert_eq!(data_url.kind, ImageKind::DataUrl);
+        assert_eq!(data_url.mime, "image/png");
+
+        let upper = classify_inline_image("  DATA:IMAGE/WEBP;base64,UklGRg==")
+            .expect("prefix matching is ASCII case-insensitive");
+        assert_eq!(upper.kind, ImageKind::DataUrl);
+        assert_eq!(upper.mime, "image/webp");
+
+        // A `data:` prefix that is not `data:image/` is not an image; it must
+        // keep probing the raw SVG/base64 signatures like the TS classifier.
+        assert!(classify_inline_image("data:text/plain,hello").is_none());
+        assert!(classify_inline_image("data:image/png;base64,").is_none());
+        assert_eq!(
+            classify_inline_image("<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+                .expect("raw SVG classifies")
+                .kind,
+            ImageKind::RawSvg
+        );
+    }
+}

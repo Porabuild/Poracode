@@ -33,8 +33,10 @@ jobs:
       rust_helper: ${{ steps.scope.outputs.rust_helper }}
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
+      host_services: ${{ steps.scope.outputs.host_services }}
       mcp_relay_runners: ${{ steps.scope.outputs.mcp_relay_runners }}
       git_helper_runners: ${{ steps.scope.outputs.git_helper_runners }}
+      host_services_runners: ${{ steps.scope.outputs.host_services_runners }}
     steps:
       # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
@@ -148,6 +150,9 @@ jobs:
       # must fail here. Needs Bun (set up above).
       - name: Native theme generator regression tests
         run: node --test scripts/generate-android-themes.test.mjs scripts/generate-native-custom-themes.test.mjs
+
+      - name: Hostdb pricing generator regression test
+        run: node --test scripts/generate-hostdb-usage-pricing.test.mjs
 
       - name: CI Node pin, dependency audit and quality KPI tests
         run: node --test scripts/node-version-pin.test.mjs scripts/workflow-hygiene.test.mjs scripts/dependency-audit-workflow.test.mjs scripts/quality-kpis.test.mjs scripts/browser-tests-workflow.test.mjs
@@ -470,12 +475,109 @@ jobs:
         working-directory: .
         env:
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
-        run: bun run vitest run src/supervisor/git/gitNativeHelper.test.ts
+        run: >-
+          bun run vitest run
+          src/supervisor/git/gitNativeHelper.test.ts
+          src/supervisor/git/gitExecWorker.test.ts
+          src/supervisor/projectWatcherWorker.test.ts
+          src/supervisor/projectWatcherClient.test.ts
+          src/host/remote/server/projectWatchLeases.http.test.ts
 
       - name: Build and verify the shipped Linux helper
         if: runner.os == 'Linux'
         working-directory: .
         run: node scripts/prepare-git-helper.mjs --platform linux --host-only --require
+
+  host_services:
+    name: Host services (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.host_services == 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.host_services_runners) }}
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: host-services-ci
+
+      - name: Install cargo-deny
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint host services
+        run: >-
+          cargo clippy --locked --all-targets --all-features
+          -p poracode-hostdb-writer -p poracode-hostd -- -D warnings
+
+      - name: Test host services
+        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd
+
+      - name: Check documentation
+        run: >-
+          cargo doc --locked --no-deps --all-features
+          -p poracode-hostdb-writer -p poracode-hostd
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Check hostdb writer dependencies
+        if: runner.os == 'Linux'
+        working-directory: native/hostdb-writer
+        run: cargo deny check
+
+      - name: Check hostd dependencies
+        if: runner.os == 'Linux'
+        working-directory: native/hostd
+        run: cargo deny check
+
+      - name: Build hostdb writer binary
+        if: runner.os == 'Linux'
+        run: cargo build --locked -p poracode-hostdb-writer
+
+      - name: Setup Bun
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: bun
+
+      - name: Install dependencies
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
+
+      - name: Hostdb writer parity tests (native)
+        if: runner.os == 'Linux'
+        working-directory: .
+        env:
+          PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
+        run: >-
+          bun run vitest run
+          src/host/db/shadow/slice5cParity.test.ts
+          src/host/db/asyncWrites.test.ts
+          src/host/db/asyncWrites.lifecycle.test.ts
+          src/host/db/writerHandoffExecutor.test.ts
+          src/backend/quiesce/writerQuiesce.test.ts
 
   test_shard:
     name: Test shard (${{ matrix.shard }}/6)
@@ -561,7 +663,18 @@ jobs:
     name: Test
     if: ${{ always() }}
     needs:
-      [changes, typecheck, lint, fmt, rust_helper, mcp_relay, git_helper, test_shard, test_perf]
+      [
+        changes,
+        typecheck,
+        lint,
+        fmt,
+        rust_helper,
+        mcp_relay,
+        git_helper,
+        host_services,
+        test_shard,
+        test_perf,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -574,6 +687,7 @@ jobs:
           RUST_HELPER_REQUIRED: ${{ needs.changes.outputs.rust_helper }}
           MCP_RELAY_REQUIRED: ${{ needs.changes.outputs.mcp_relay }}
           GIT_HELPER_REQUIRED: ${{ needs.changes.outputs.git_helper }}
+          HOST_SERVICES_REQUIRED: ${{ needs.changes.outputs.host_services }}
         run: |
           node - <<'NODE'
           const jobs = JSON.parse(process.env.JOB_RESULTS);
@@ -584,6 +698,7 @@ jobs:
             "RUST_HELPER_REQUIRED",
             "MCP_RELAY_REQUIRED",
             "GIT_HELPER_REQUIRED",
+            "HOST_SERVICES_REQUIRED",
           ]) {
             if (!["true", "false"].includes(process.env[key])) throw new Error(`${key} change scope is missing`);
           }
@@ -597,6 +712,7 @@ jobs:
           if (process.env.RUST_HELPER_REQUIRED === "true") required.add("rust_helper");
           if (process.env.MCP_RELAY_REQUIRED === "true") required.add("mcp_relay");
           if (process.env.GIT_HELPER_REQUIRED === "true") required.add("git_helper");
+          if (process.env.HOST_SERVICES_REQUIRED === "true") required.add("host_services");
           for (const [name, job] of Object.entries(jobs)) {
             const expected = required.has(name) ? "success" : "skipped";
             if (job.result !== expected) throw new Error(`${name}: expected ${expected}, received ${job.result}`);

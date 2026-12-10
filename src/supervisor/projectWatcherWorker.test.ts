@@ -1,25 +1,31 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import config from "../../tsdown.config";
+import { findCompatibleGitHelper } from "./git/gitHelperFixture";
+import { setGitExecWorkerPathForTests } from "./git/gitExecWorkerClient";
 import { ProjectWatcherClient } from "./projectWatcherClient";
 import { ProjectWatcher } from "./projectWatcher";
 import type { ProjectWatchScope } from "./projectWatcherProtocol";
 
 let artifacts: string;
-let workerPath: string;
+let helperBinaryPath: string;
 let linkedWorktree: { root: string; main: string; metadata: string };
 const fixtures: string[] = [];
 const clients: ProjectWatcherClient[] = [];
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-beforeAll(async () => {
+// Shared fixture probe: helperVersion >= 0.6.0 and the current protocol. The
+// real watcher suite skips when no already-built compatible helper exists;
+// unit shards never invoke cargo.
+const collectedHelper = findCompatibleGitHelper();
+const helperSuiteAvailable = collectedHelper !== undefined;
+
+beforeAll(() => {
+  if (!helperSuiteAvailable) return;
   mkdirSync(resolve("tmp"), { recursive: true });
   artifacts = mkdtempSync(resolve("tmp/project-watcher-worker-"));
-  // Prepare both checkouts before bundling so registration involves no fixture writes.
+  // Prepare both checkouts before watching so registration involves no fixture writes.
   const root = join(artifacts, "linked");
   const main = join(artifacts, "linked-repository");
   const common = join(main, ".git");
@@ -31,21 +37,18 @@ beforeAll(async () => {
   writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/topic\n");
   writeFileSync(join(root, ".git"), `gitdir: ${metadata}\n`);
   linkedWorktree = { root, main, metadata };
-  workerPath = join(artifacts, "projectWatcherWorker.cjs");
-  await build({
-    entryPoints: [fileURLToPath(new URL("./projectWatcherWorker.ts", import.meta.url))],
-    outfile: workerPath,
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-  });
+  // Pin the shared resolver to the compatible helper the fixture selected so
+  // ProjectWatcher's internal client cannot pick an ambient stale binary.
+  helperBinaryPath = collectedHelper!;
+  setGitExecWorkerPathForTests(helperBinaryPath);
 });
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((instance) => instance.dispose()));
   for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 afterAll(() => {
-  rmSync(artifacts, { recursive: true, force: true });
+  setGitExecWorkerPathForTests(undefined);
+  if (artifacts) rmSync(artifacts, { recursive: true, force: true });
 });
 
 function fixture() {
@@ -54,7 +57,7 @@ function fixture() {
   return path;
 }
 function client() {
-  const instance = new ProjectWatcherClient({ nativeBinaryPath: false, workerPath });
+  const instance = new ProjectWatcherClient({ nativeBinaryPath: helperBinaryPath });
   clients.push(instance);
   return instance;
 }
@@ -64,18 +67,17 @@ async function until(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
-describe("bundled filesystem worker", () => {
-  it("ships in the supervisor code closure used by desktop, standalone and SSH", () => {
-    const configs = config as Array<{ entry?: Record<string, string> }>;
-    const supervisor = configs.find((entry) => entry.entry?.supervisor);
-    expect(supervisor?.entry?.projectWatcherWorker).toBe("src/supervisor/projectWatcherWorker.ts");
+describe.skipIf(!helperSuiteAvailable)("native filesystem watcher", () => {
+  it("resolves the real poracode-git-helper --watch-v3 binary", () => {
+    expect(helperBinaryPath).toBeDefined();
+    expect(helperBinaryPath).toBe(collectedHelper);
+    expect(helperBinaryPath.replaceAll("\\", "/")).toContain("poracode-git-helper");
   });
 
-  it("starts the source fallback on Node without a compiled worker or native helper", async () => {
+  it("watches through the native helper by default", async () => {
     const root = fixture();
     const changes: ProjectWatchScope[] = [];
-    const instance = new ProjectWatcherClient({ nativeBinaryPath: false });
-    clients.push(instance);
+    const instance = client();
     const subscription = instance.watch(root, (scope) => changes.push(scope));
     await subscription.ready;
     writeFileSync(join(root, "immediate.ts"), "export {}\n");
@@ -147,7 +149,7 @@ describe("bundled filesystem worker", () => {
     expect(unrelated).toEqual(["worktree"]);
   });
 
-  it("retains every Git scope when a real worker receives an ignored-tree flood", async () => {
+  it("retains every Git scope when the native watcher receives an ignored-tree flood", async () => {
     const parent = fixture();
     const roots = Array.from({ length: 8 }, (_, index) => join(parent, `repo-${index}`));
     for (const root of roots) {

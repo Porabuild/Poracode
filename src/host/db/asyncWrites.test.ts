@@ -1,16 +1,8 @@
-import { channel } from "node:diagnostics_channel";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
-import { BroadcastChannel, type Worker } from "node:worker_threads";
-import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createRuntimePayloadProjectionSource,
-  RUNTIME_PAYLOAD_PROJECTION_MODULE,
-} from "@/build/runtimePayloadProjectionSource.mjs";
+import { resolveHostDbWriterBinary } from "./shadow/rustWriter";
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
@@ -53,100 +45,51 @@ import {
 } from "@/shared/runtimePayloadOriginProtocol";
 
 let artifactsDir: string;
-let writeWorkerPath: string;
+let writerBinaryPath: string;
 let tempDbDir: string;
 let dbPath: string;
 let template: ClosedDatabaseTemplate;
-let failedStartupWorker: Worker | undefined;
 
-// Allow for a cold worker thread and native SQLite initialization under suite load.
+// Allow for a cold writer process and native SQLite initialization under suite load.
 // The 15s test budget still leaves time for commits and assertions after startup.
 const WRITE_WORKER_STARTUP_TIMEOUT_MS = 5_000;
-const WRITE_WORKER_EXIT_TIMEOUT_MS = 5_000;
-const WRITE_GATE_TIMEOUT_MS = 5_000;
+
+// `enableAsyncDatabaseWrites` spawns the writer path directly, and Windows
+// cannot execute a `.cjs`/`.js` gate wrapper through `spawn` without
+// `shell: true` (changing production spawn semantics for a test is not
+// acceptable), so the gated writer test is POSIX-only. The non-gated write
+// suite still runs on Windows.
 
 async function startWriteWorker(
-  workerPath = writeWorkerPath,
   databasePath = dbPath,
-): Promise<Worker> {
-  const startup: { worker?: Worker } = {};
-  const workers = channel("worker_threads");
-  const captureWorker = (event: unknown) => {
-    startup.worker = (event as { worker: Worker }).worker;
-  };
-  // Node publishes the new worker synchronously during enablement.
-  workers.subscribe(captureWorker);
+  binaryPath = writerBinaryPath,
+): Promise<void> {
+  enableAsyncDatabaseWrites(databasePath, binaryPath);
   try {
-    enableAsyncDatabaseWrites(databasePath, workerPath);
-  } finally {
-    workers.unsubscribe(captureWorker);
-  }
-  try {
-    // The public getter returns null during startup and after an early worker exit.
+    // The public getter returns null during startup and after an early writer exit.
     await vi.waitUntil(() => getAsyncDatabaseWrites() !== null, {
       timeout: WRITE_WORKER_STARTUP_TIMEOUT_MS,
     });
   } catch (error) {
-    // No writes have been posted. A startup stall may also prevent a close receipt.
-    failedStartupWorker = startup.worker;
-    releaseAsyncDatabaseWritesSync();
+    // No writes have been posted. Release may refuse while the ping is
+    // unanswered; the afterEach close reports that state instead.
+    try {
+      releaseAsyncDatabaseWritesSync();
+    } catch {
+      // Startup never became ready.
+    }
     throw new Error(
-      `Database write worker did not become ready within ${WRITE_WORKER_STARTUP_TIMEOUT_MS}ms.`,
+      `Database writer did not become ready within ${WRITE_WORKER_STARTUP_TIMEOUT_MS}ms.`,
       { cause: error },
     );
   }
-  if (!startup.worker) throw new Error("Database write worker was not observed during startup.");
-  return startup.worker;
 }
 
-async function observeWriteGate(worker: Worker, control: BroadcastChannel): Promise<Int32Array> {
-  const exited = new AbortController();
-  const onExit = (code: number) => exited.abort(new Error(`Write worker exited (${code}).`));
-  worker.once("exit", onExit);
-  try {
-    const signal = AbortSignal.any([AbortSignal.timeout(WRITE_GATE_TIMEOUT_MS), exited.signal]);
-    const [message] = (await once(control, "message", { signal })) as [MessageEvent<unknown>];
-    if (!(message.data instanceof SharedArrayBuffer)) throw new Error("Missing worker write gate.");
-    return new Int32Array(message.data);
-  } finally {
-    worker.off("exit", onExit);
-  }
-}
-
-beforeAll(async () => {
+beforeAll(() => {
   template = createClosedDatabaseTemplate(nativeBindingEnv);
   mkdirSync(resolvePath("tmp"), { recursive: true });
-  artifactsDir = mkdtempSync(resolvePath("tmp/async-database-write-worker-"));
-  writeWorkerPath = join(artifactsDir, "databaseWriteWorker.cjs");
-  const projectionSource = createRuntimePayloadProjectionSource(process.cwd()).source;
-  await build({
-    entryPoints: [fileURLToPath(new URL("./databaseWriteWorker.ts", import.meta.url))],
-    outfile: writeWorkerPath,
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    packages: "external",
-    alias: { "@": resolvePath("src") },
-    plugins: [
-      {
-        name: "runtime-payload-projections",
-        setup(builder) {
-          builder.onResolve(
-            { filter: new RegExp(`^${RUNTIME_PAYLOAD_PROJECTION_MODULE}$`) },
-            () => ({
-              path: RUNTIME_PAYLOAD_PROJECTION_MODULE,
-              namespace: "runtime-payload-projections",
-            }),
-          );
-          builder.onLoad({ filter: /.*/, namespace: "runtime-payload-projections" }, () => ({
-            contents: projectionSource,
-            loader: "ts",
-            resolveDir: process.cwd(),
-          }));
-        },
-      },
-    ],
-  });
+  artifactsDir = mkdtempSync(resolvePath("tmp/async-database-writer-"));
+  writerBinaryPath = resolveHostDbWriterBinary();
 });
 
 beforeEach(() => {
@@ -171,19 +114,6 @@ afterEach(async () => {
   await closeAsyncDatabaseWrites();
   closeDatabase();
   resetRuntimePersistenceForTests();
-  const worker = failedStartupWorker;
-  failedStartupWorker = undefined;
-  if (worker) {
-    // Synchronous release requests termination; Node clears threadId when the worker exits.
-    await vi.waitFor(
-      () => {
-        if (worker.threadId !== -1) {
-          throw new Error(`Database write worker has not exited; retained ${tempDbDir}`);
-        }
-      },
-      { timeout: WRITE_WORKER_EXIT_TIMEOUT_MS },
-    );
-  }
   rmSync(tempDbDir, { recursive: true, force: true });
 });
 
@@ -192,7 +122,7 @@ afterAll(() => {
   rmSync(artifactsDir, { recursive: true, force: true });
 });
 
-describe("AsyncDatabaseWrites worker offload", () => {
+describe("AsyncDatabaseWrites Rust writer offload", () => {
   it("writes a migrated SDK thread without changing an unrelated draft or unresolved history", async () => {
     closeDatabase();
     const legacyPath = join(tempDbDir, "schema-80.sqlite");
@@ -217,7 +147,7 @@ describe("AsyncDatabaseWrites worker offload", () => {
     }
 
     initDatabase(legacyPath);
-    await startWriteWorker(writeWorkerPath, legacyPath);
+    await startWriteWorker(legacyPath);
     const historyBefore = dbReadThreadRuntimeItems("thread-1");
     expect(historyBefore.length).toBeGreaterThan(0);
     // Directly await the worker receipt so the inline writer cannot mask failure.
@@ -468,103 +398,126 @@ describe("AsyncDatabaseWrites worker offload", () => {
     });
   });
 
-  it("joins an in-flight worker write on async close and persists its delta exactly once", async () => {
-    const gatedWorkerPath = join(artifactsDir, "gatedDatabaseWriteWorker.cjs");
-    // Observe and pause the first write ahead of the actual worker's SQLite listener.
-    // The test channel carries the gate separately from the database worker protocol.
-    writeFileSync(
-      gatedWorkerPath,
-      `
-const { BroadcastChannel, parentPort } = require("node:worker_threads");
-const control = new BroadcastChannel(${JSON.stringify(gatedWorkerPath)});
-control.unref();
-function holdFirstWrite({ kind }) {
-  if (kind !== "write-batches" && kind !== "write-single") return;
-  parentPort.off("message", holdFirstWrite);
-  const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  control.postMessage(gate.buffer);
-  control.close();
-  // 0 is waiting, 1 is test release, and 2 is worker deadline.
-  if (Atomics.wait(gate, 0, 0, ${WRITE_GATE_TIMEOUT_MS}) === "timed-out") {
-    Atomics.compareExchange(gate, 0, 0, 2);
-  }
-}
-parentPort.on("message", holdFirstWrite);
-require(${JSON.stringify(writeWorkerPath)});
-`,
-    );
+  it.skipIf(process.platform === "win32")(
+    "joins an in-flight writer write on async close and persists its delta exactly once",
+    async () => {
+      const gatedWriterPath = join(artifactsDir, "gated-writer.cjs");
+      const gateSeenPath = `${gatedWriterPath}.gate-seen`;
+      const gateReleasePath = `${gatedWriterPath}.gate-release`;
+      // Pause the first write ahead of the real Rust writer, then release it on
+      // a marker file. The wrapper otherwise proxies stdio byte-for-byte.
+      writeFileSync(
+        gatedWriterPath,
+        [
+          "#!/usr/bin/env node",
+          'const { spawn } = require("node:child_process");',
+          'const { existsSync, writeFileSync } = require("node:fs");',
+          `const child = spawn(${JSON.stringify(writerBinaryPath)}, process.argv.slice(2), { stdio: ["pipe", "pipe", "pipe"] });`,
+          "child.stdout.pipe(process.stdout);",
+          "child.stderr.pipe(process.stderr);",
+          'child.on("exit", (code) => process.exit(code ?? 0));',
+          'let buffer = "";',
+          "let heldLine = null;",
+          'process.stdin.setEncoding("utf8");',
+          'process.stdin.on("data", (chunk) => {',
+          "  buffer += chunk;",
+          '  let newline = buffer.indexOf("\\n");',
+          "  while (newline >= 0) {",
+          "    const line = buffer.slice(0, newline + 1);",
+          "    buffer = buffer.slice(newline + 1);",
+          "    let op = null;",
+          "    try { op = JSON.parse(line).op; } catch {}",
+          '    if (heldLine === null && op !== "ping" && op !== "shutdown") {',
+          "      heldLine = line;",
+          `      writeFileSync(${JSON.stringify(gateSeenPath)}, "held");`,
+          "      const timer = setInterval(() => {",
+          `        if (existsSync(${JSON.stringify(gateReleasePath)})) {`,
+          "          clearInterval(timer);",
+          "          child.stdin.write(heldLine);",
+          "          heldLine = null;",
+          "        }",
+          "      }, 5);",
+          "      continue;",
+          "    }",
+          "    child.stdin.write(line);",
+          '    newline = buffer.indexOf("\\n");',
+          "  }",
+          "});",
+          'process.stdin.on("end", () => child.stdin.end());',
+          "",
+        ].join("\n"),
+      );
+      chmodSync(gatedWriterPath, 0o755);
 
-    const control = new BroadcastChannel(gatedWorkerPath);
-    try {
-      const worker = await startWriteWorker(gatedWorkerPath);
-      const admission = applyRuntimeEvents("thread-1", [
-        {
-          type: "item.started",
-          threadId: "thread-1",
-          itemId: "msg-race",
-          itemType: "assistant_message",
-        },
-        {
-          type: "content.delta",
-          threadId: "thread-1",
-          itemId: "msg-race",
-          stream: "assistant_text",
-          delta: "EXACT_ONCE",
-        },
-      ]);
-      expect(admission).toMatchObject({ kind: "accepted", acceptedEvents: 2 });
-      if (admission.kind !== "accepted") throw new Error("Expected an accepted runtime prefix.");
-      const gate = await observeWriteGate(worker, control);
+      await startWriteWorker(dbPath, gatedWriterPath);
+      {
+        const admission = applyRuntimeEvents("thread-1", [
+          {
+            type: "item.started",
+            threadId: "thread-1",
+            itemId: "msg-race",
+            itemType: "assistant_message",
+          },
+          {
+            type: "content.delta",
+            threadId: "thread-1",
+            itemId: "msg-race",
+            stream: "assistant_text",
+            delta: "EXACT_ONCE",
+          },
+        ]);
+        expect(admission).toMatchObject({ kind: "accepted", acceptedEvents: 2 });
+        if (admission.kind !== "accepted") throw new Error("Expected an accepted runtime prefix.");
+        await vi.waitFor(
+          () => {
+            if (!existsSync(gateSeenPath)) throw new Error("gate not seen");
+          },
+          { timeout: 5_000 },
+        );
 
-      const fence = beginRuntimeFence("thread-1");
-      const prefix = commitRuntimeThreadPrefixAsync("thread-1");
-      const flushed = flushRuntimeFence(fence);
-      const persistence = Promise.allSettled([prefix, flushed]);
-      const postToWorker = vi.spyOn(worker, "postMessage");
-      // Join the posted worker job here. The synchronous SQLite close drains the queue later.
-      const closed = closeAsyncDatabaseWrites();
-      try {
-        expect(
-          await Promise.race([
-            closed.then(() => "closed"),
-            prefix.then(() => "prefix committed"),
-            flushed.then(() => "fence flushed"),
-            new Promise<string>((resolve) => setImmediate(resolve, "pending")),
-          ]),
-        ).toBe("pending");
-        expect(postToWorker).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "close" }));
-        expect(dbReadThreadRuntimeItems("thread-1")).toEqual([]);
-      } finally {
-        postToWorker.mockRestore();
-        Atomics.compareExchange(gate, 0, 0, 1);
-        Atomics.notify(gate, 0);
+        const fence = beginRuntimeFence("thread-1");
+        const prefix = commitRuntimeThreadPrefixAsync("thread-1");
+        const flushed = flushRuntimeFence(fence);
+        const persistence = Promise.allSettled([prefix, flushed]);
+        // Join the posted writer job here. The synchronous SQLite close drains the queue later.
+        const closed = closeAsyncDatabaseWrites();
         try {
-          await closed;
-          await persistence;
+          expect(
+            await Promise.race([
+              closed.then(() => "closed"),
+              prefix.then(() => "prefix committed"),
+              flushed.then(() => "fence flushed"),
+              new Promise<string>((resolve) => setImmediate(resolve, "pending")),
+            ]),
+          ).toBe("pending");
+          expect(dbReadThreadRuntimeItems("thread-1")).toEqual([]);
         } finally {
-          releaseRuntimeFence(fence);
+          writeFileSync(gateReleasePath, "go");
+          try {
+            await closed;
+            await persistence;
+          } finally {
+            releaseRuntimeFence(fence);
+          }
         }
+
+        expect(getAsyncDatabaseWrites()).toBeNull();
+        expect(await prefix).toBe(admission.persistSeq);
+        expect(await flushed).toMatchObject({
+          kind: "committed",
+          persistSeq: admission.persistSeq,
+          pendingEvents: 0,
+        });
       }
 
-      expect(Atomics.load(gate, 0)).toBe(1);
-      expect(worker.threadId).toBe(-1);
-      expect(await prefix).toBe(admission.persistSeq);
-      expect(await flushed).toMatchObject({
-        kind: "committed",
-        persistSeq: admission.persistSeq,
-        pendingEvents: 0,
-      });
-    } finally {
-      control.close();
-    }
+      closeDatabase();
 
-    closeDatabase();
-
-    initDatabase(dbPath);
-    const items = dbReadThreadRuntimeItems("thread-1");
-    expect(items).toHaveLength(1);
-    expect(items[0]?.streams.assistant_text).toBe("EXACT_ONCE");
-  });
+      initDatabase(dbPath);
+      const items = dbReadThreadRuntimeItems("thread-1");
+      expect(items).toHaveLength(1);
+      expect(items[0]?.streams.assistant_text).toBe("EXACT_ONCE");
+    },
+  );
 
   it("joins worker custody before acknowledging a gap and discards only the unposted remainder", async () => {
     const gate = Promise.withResolvers<void>();

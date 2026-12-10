@@ -1,12 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import {
-  createRuntimePayloadProjectionSource,
-  RUNTIME_PAYLOAD_PROJECTION_MODULE,
-} from "@/build/runtimePayloadProjectionSource.mjs";
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
@@ -23,55 +17,27 @@ import {
   runtimePersistenceController,
 } from "@/host/db/runtimePersistenceRuntime";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
+import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
 import { WriterQuiesceController, WriteAdmissionGate } from "./writerQuiesce";
 
-let artifactsDir: string;
-let writeWorkerPath: string;
 let profileDir: string;
 let databasePath: string;
+let writerBinaryPath: string;
 
 async function waitForWriteWorker(): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (getAsyncDatabaseWrites() === null) {
-    if (Date.now() > deadline) throw new Error("Database write worker did not become ready.");
+    if (Date.now() > deadline) throw new Error("Database writer did not become ready.");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
 
-beforeAll(async () => {
+beforeAll(() => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync(resolvePath("tmp"), { recursive: true });
-  artifactsDir = mkdtempSync(resolvePath("tmp/quiesce-write-worker-"));
-  writeWorkerPath = join(artifactsDir, "databaseWriteWorker.cjs");
-  const projectionSource = createRuntimePayloadProjectionSource(process.cwd()).source;
-  await build({
-    entryPoints: [fileURLToPath(new URL("../../host/db/databaseWriteWorker.ts", import.meta.url))],
-    outfile: writeWorkerPath,
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    packages: "external",
-    alias: { "@": resolvePath("src") },
-    plugins: [
-      {
-        name: "runtime-payload-projections",
-        setup(builder) {
-          builder.onResolve(
-            { filter: new RegExp(`^${RUNTIME_PAYLOAD_PROJECTION_MODULE}$`) },
-            () => ({
-              path: RUNTIME_PAYLOAD_PROJECTION_MODULE,
-              namespace: "runtime-payload-projections",
-            }),
-          );
-          builder.onLoad({ filter: /.*/, namespace: "runtime-payload-projections" }, () => ({
-            contents: projectionSource,
-            loader: "ts",
-            resolveDir: process.cwd(),
-          }));
-        },
-      },
-    ],
-  });
+  // Dev/test resolves and builds the writer once; production startup still
+  // never invokes cargo (see tryResolveHostDbWriterBinary).
+  writerBinaryPath = resolveHostDbWriterBinary();
 });
 
 beforeEach(() => {
@@ -89,7 +55,7 @@ beforeEach(() => {
     0,
   );
   dbUpsertThread(testThread(), 0);
-  enableAsyncDatabaseWrites(databasePath, writeWorkerPath);
+  enableAsyncDatabaseWrites(databasePath, writerBinaryPath);
 });
 
 afterEach(async () => {
@@ -102,7 +68,6 @@ afterEach(async () => {
 
 afterAll(() => {
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-  rmSync(artifactsDir, { recursive: true, force: true });
 });
 
 describe("WriterQuiesceController", () => {

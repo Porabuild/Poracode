@@ -2,6 +2,7 @@ import {
   RemoteSocketHealthMonitor,
   RemoteSocketReconnectPolicy,
 } from "@/shared/remote/socketPolicy";
+import type { GitStateInterest } from "@/shared/gitState";
 import type { RemoteSocketLike } from "./types";
 import type { CrossHostThreadReadRelayClient } from "./crossHostThreadReadRelay";
 import { HostSession, hostEventThreadIds } from "@/renderer/hostTransport/hostSession";
@@ -59,6 +60,9 @@ function hostSession(desktopId: string): HostSession {
   return session;
 }
 const remoteServerThreadItemInterests = new Map<string, readonly string[]>();
+/** Host-side git targets this connection asked the authoritative GitStateService
+ * to keep live: selected and turn-active threads, as native clients send. */
+const remoteServerGitStateInterests = new Map<string, readonly GitStateInterest[]>();
 /** Desktops whose current connection negotiated cursor-sync v2: their thread
  * history fetches may omit the inlined terminal scrollback (WS3 #2) because
  * the chunked watch baseline carries the tail instead. */
@@ -223,6 +227,43 @@ export function setRemoteServerThreadItemInterests(
   }
 }
 
+// ── Git state interests ──────────────────────────────────────────────
+
+export function sameRemoteServerGitStateInterests(
+  left: readonly GitStateInterest[] | undefined,
+  right: readonly GitStateInterest[],
+): boolean {
+  return left?.length === right.length && JSON.stringify(left) === JSON.stringify(right);
+}
+
+export function rememberRemoteServerGitStateInterests(
+  desktopId: string,
+  interests: readonly GitStateInterest[],
+): void {
+  remoteServerGitStateInterests.set(desktopId, interests);
+}
+
+export function forgetRemoteServerGitStateInterests(desktopId: string): void {
+  remoteServerGitStateInterests.delete(desktopId);
+}
+
+export function setRemoteServerGitStateInterests(
+  desktopId: string,
+  interests: readonly GitStateInterest[],
+  forceSend = false,
+): void {
+  const existing = remoteServerGitStateInterests.get(desktopId);
+  rememberRemoteServerGitStateInterests(desktopId, interests);
+  if (!forceSend && sameRemoteServerGitStateInterests(existing, interests)) return;
+  const socket = remoteServerEventSockets.get(desktopId)?.socket;
+  if (!socket?.send) return;
+  try {
+    socket.send(JSON.stringify({ type: "git-state-interests", interests }));
+  } catch {
+    // A connecting socket receives the latest interests from activateSocket.
+  }
+}
+
 // ── Cursor-sync v2 negotiation flag ──────────────────────────────────
 
 export function markRemoteServerCursorSyncV2(desktopId: string, enabled: boolean): void {
@@ -269,4 +310,5 @@ export function remoteHistoryResumeAuthority(desktopId: string): string {
 export function __resetEventSocketRegistryForTest(): void {
   hostSessions.clear();
   remoteServerThreadItemInterests.clear();
+  remoteServerGitStateInterests.clear();
 }

@@ -33,17 +33,20 @@ import {
   deleteRemoteServerEventSocketEntry,
   forgetRemoteServerCursorSyncV2,
   getRemoteServerEventSocketEntry,
+  rememberRemoteServerGitStateInterests,
   rememberRemoteServerThreadItemInterests,
   remoteServerSnapshotEpoch,
   remoteServerSnapshotSeq,
   remoteServerHostSession,
   sameRemoteServerThreadItemInterests,
   setRemoteServerEventSocketEntry,
+  setRemoteServerGitStateInterests,
   setRemoteServerThreadItemInterests,
   type RemoteServerEventSocketEntry,
 } from "./eventSocketRegistry";
 import { bindEventSocketResync } from "./eventSocketResync";
 import { notePairedItemInterestCoverage, pairedItemInterests } from "./pairedItemInterests";
+import { pairedGitStateInterests } from "./pairedGitStateInterests";
 import { useAppStore } from "@/renderer/state/appStore";
 import { hasHydratedThreadRuntimeItems } from "@/renderer/state/chatRuntimePersister";
 import { remoteThreadId } from "@/renderer/state/remoteProjection";
@@ -486,6 +489,12 @@ export async function startRemoteServerEventStream(
           rememberRemoteServerThreadItemInterests(connectionKey, currentThreadItemInterests);
         } else {
           setRemoteServerThreadItemInterests(connectionKey, currentThreadItemInterests, true);
+        }
+        const currentGitStateInterests = pairedGitStateInterests(connectionKey);
+        if (currentGitStateInterests.length > 0) {
+          setRemoteServerGitStateInterests(connectionKey, currentGitStateInterests, true);
+        } else {
+          rememberRemoteServerGitStateInterests(connectionKey, currentGitStateInterests);
         }
         notePairedItemInterestCoverage(connectionKey, true);
         startHealthProbe(socket);

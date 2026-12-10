@@ -15,6 +15,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Trailing debounce matching the retired TS worker
+/// (`PROJECT_WATCH_DEBOUNCE_MS = 300` in `projectWatcherFilters.ts`): the
+/// timer is armed on the FIRST event for a scope and RESET by each later
+/// event, then fires once at last-event + 300ms. Measured touch→changed is
+/// therefore ~310ms when a single write produces one fs event; a write
+/// storm extends it only until events go quiet for 300ms.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const MAX_LINE_BYTES: u64 = 64 * 1024;
 const MAX_WATCH_ID: u64 = (1_u64 << 53) - 1;
