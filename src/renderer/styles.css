@@ -1101,30 +1101,44 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   }
 }
 
-/* Agent-profile form tabs sit on the same field wash as the inputs in those
-   dialogs; HeroUI keeps the selected pill on its own --segment surface. */
-.tabs__list-container.agent-profile-tablist {
-  background-color: var(--field-background);
+/* Default (primary) HeroUI tabs match the 32px (h-8) control height used across
+   the app (3px track padding + 26px tab = 32px). Secondary underline tabs keep
+   their own 0-padding / 32px tab geometry. */
+.tabs:not(.tabs--secondary) > .tabs__list-container .tabs__list,
+.tabs:not(.tabs--secondary) > .tabs__list {
+  padding: 0.1875rem;
 }
 
-/* On the compact phone layout these dialogs fill the viewport, so stretch
-   their tab rails across the form instead of hugging the labels. HeroUI's
-   horizontal list is already `width: max-content; min-width: 100%` with each
-   tab at `width: 100%`, so the wider track divides into equal columns; labels
-   too long for their share keep the max-content row inside the scroller
-   instead of overflowing the modal. Desktop keeps the natural content width. */
-html[data-compact-layout] .tabs__list-container.agent-profile-tablist {
-  width: 100%;
+.tabs:not(.tabs--secondary) > :is(.tabs__list-container, .tabs__list) .tabs__tab {
+  height: 1.625rem;
 }
 
-/* HeroUI's desktop tab label is a step larger than the surrounding form
-   labels. Use the shared text-xs scale on desktop; the existing max-sm size
-   keeps compact labels at their smaller 10px without enlarging them. */
+/* HeroUI's desktop tab label is a step larger than surrounding controls. Use
+   the shared text-xs scale and tighter horizontal padding on desktop; max-sm
+   classes keep compact labels smaller. */
 @media (min-width: 40rem) {
-  .tabs__list-container.agent-profile-tablist .tabs__tab {
+  .tabs:not(.tabs--secondary) > :is(.tabs__list-container, .tabs__list) .tabs__tab {
+    padding-inline: 0.75rem;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
   }
+}
+
+/* Form tabs sit on the same field wash as the inputs in form dialogs;
+   HeroUI keeps the selected pill on its own --segment surface. */
+.tabs__list-container.form-tablist {
+  background-color: var(--field-background);
+}
+
+/* On the compact phone layout form dialogs fill the viewport, so stretch
+   body tab rails across the form instead of hugging the labels. HeroUI's
+   horizontal list is already `width: max-content; min-width: 100%` with each
+   tab at `width: 100%`, so the wider track divides into equal columns; labels
+   too long for their share keep the max-content row inside the scroller
+   instead of overflowing the modal. Desktop keeps the natural content width.
+   Inline header tab rails opt out via .form-tablist-inline. */
+html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-inline) {
+  width: 100%;
 }
 
 /* HeroUI sets `.tooltip__trigger { display: inline-block }`, which inherits
