@@ -27,8 +27,10 @@ export function syncRemoteGitSummaries(desktopId: string, summaries: RemoteGitSu
       detailedInsertions === summary.totalInsertions &&
       detailedDeletions === summary.totalDeletions;
     const status: GitStatusResult = {
-      ...(detailsMatchSummary && current.detail !== undefined
-        ? { detail: current.detail }
+      ...(detailsMatchSummary
+        ? current?.detail !== undefined
+          ? { detail: current.detail }
+          : {}
         : { detail: "summary" as const }),
       isRepo: summary.isRepo,
       branch: summary.branch,
@@ -56,7 +58,7 @@ export function syncRemoteGitSummaries(desktopId: string, summaries: RemoteGitSu
     if (thread.worktreePath) {
       git.setRemoteWorktreeSummary(thread.worktreePath, status);
     } else {
-      git.setStatus(thread.projectId, status);
+      git.setRemoteStatusSummary(thread.projectId, status);
     }
   }
 }

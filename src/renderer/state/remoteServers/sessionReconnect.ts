@@ -55,6 +55,7 @@ import {
   clearRemoteThreadAppliedSeqs,
   deleteRemoteServerEventSocketEntry,
   deleteRemoteServerSnapshotSeq,
+  forgetRemoteServerGitStateInterests,
   forgetRemoteServerThreadItemInterests,
   getRemoteServerEventSocketEntry,
   listRemoteServerEventSocketDesktopIds,
@@ -741,6 +742,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
           get().closeRemoteThread();
         }
         forgetRemoteServerThreadItemInterests(key);
+        forgetRemoteServerGitStateInterests(key);
         notePairedItemInterestCoverage(key, false);
         disposeEnvironmentSession(key);
         // Gate 6 items 4.2/4.6: the record is gone — its certificate pin and

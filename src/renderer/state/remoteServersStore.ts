@@ -83,6 +83,7 @@ import {
   remoteConnectionKey,
 } from "@/renderer/state/remoteServers/types";
 import { installPairedItemInterests } from "@/renderer/state/remoteServers/pairedItemInterests";
+import { installPairedGitStateInterests } from "@/renderer/state/remoteServers/pairedGitStateInterests";
 import {
   certPinForDesktop,
   createPairingActions,
@@ -539,6 +540,9 @@ registerRemoteHomeThreadWorkspacePin(pinRemoteHomeThreadWorkspace);
 installPairedItemInterests(
   () => useRemoteServersStore.getState().servers.map(remoteConnectionKey),
   (connectionKey) => useRemoteServersStore.getState().runtime[connectionKey]?.status === "online",
+);
+installPairedGitStateInterests(() =>
+  useRemoteServersStore.getState().servers.map(remoteConnectionKey),
 );
 
 registerRemoteProcedureHost({

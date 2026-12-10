@@ -365,6 +365,118 @@ describe("gitStore batch updates", () => {
     },
   );
 
+  it("preserves non-zero totals when a dirty summary status misses backfill", () => {
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      detail: "summary",
+      totalInsertions: 12,
+      totalDeletions: 4,
+    });
+
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      detail: "summary",
+      unstaged: [
+        { path: "src/changed.ts", status: "M", staged: false, insertions: 0, deletions: 0 },
+      ],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+
+    expect(useGitStore.getState().statuses.p1).toMatchObject({
+      totalInsertions: 12,
+      totalDeletions: 4,
+    });
+  });
+
+  it("preserves non-zero totals when a summary row moves sections and cannot backfill", () => {
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      unstaged: [
+        { path: "src/changed.ts", status: "M", staged: false, insertions: 5, deletions: 3 },
+      ],
+      totalInsertions: 5,
+      totalDeletions: 3,
+    });
+
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      detail: "summary",
+      staged: [{ path: "src/changed.ts", status: "M", staged: true, insertions: 0, deletions: 0 }],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+
+    const status = useGitStore.getState().statuses.p1!;
+    expect(status.staged).toHaveLength(1);
+    expect(status).toMatchObject({ totalInsertions: 5, totalDeletions: 3 });
+  });
+
+  it("clears totals when a summary status reports a genuinely clean tree", () => {
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      unstaged: [
+        { path: "src/changed.ts", status: "M", staged: false, insertions: 5, deletions: 3 },
+      ],
+      totalInsertions: 5,
+      totalDeletions: 3,
+    });
+
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      detail: "summary",
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+
+    expect(useGitStore.getState().statuses.p1).toMatchObject({
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+  });
+
+  it("stores a remote summary's aggregate totals directly across repeated updates", () => {
+    // Cached full rows sum to 3/1; the host aggregate says 12/4. Deriving from
+    // the cached rows (as mergeSummaryStatus does) would ignore the host.
+    useGitStore.setState({
+      statuses: {
+        p1: {
+          ...baseStatus,
+          unstaged: [
+            { path: "src/cached.ts", status: "M", staged: false, insertions: 3, deletions: 1 },
+          ],
+          totalInsertions: 3,
+          totalDeletions: 1,
+        },
+      },
+    });
+
+    const summary: GitStatusResult = {
+      ...baseStatus,
+      detail: "summary",
+      ahead: 1,
+      totalInsertions: 12,
+      totalDeletions: 4,
+    };
+    useGitStore.getState().setRemoteStatusSummary("p1", summary);
+    expect(useGitStore.getState().statuses.p1).toMatchObject({
+      detail: "summary",
+      staged: [],
+      unstaged: [],
+      totalInsertions: 12,
+      totalDeletions: 4,
+    });
+
+    useGitStore.getState().setRemoteStatusSummary("p1", { ...summary, ahead: 2 });
+    expect(useGitStore.getState().statuses.p1).toMatchObject({
+      ahead: 2,
+      totalInsertions: 12,
+      totalDeletions: 4,
+    });
+  });
+
   it("sums stats when staging a file that already has a staged entry (MM)", () => {
     const stagedM = {
       path: "src/foo.ts",
