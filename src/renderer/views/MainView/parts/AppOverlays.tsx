@@ -369,14 +369,7 @@ function UsageLoginConfirmationDialog() {
   }
 
   return (
-    <AlertDialog.Backdrop
-      isOpen
-      onOpenChange={(open) => !open && respond("cancel")}
-      // This confirmation is part of the browser-driven usage login, so it must
-      // sit above the browser drawer/overlay (z-60 / z-80 maximized) that hosts
-      // the login page — the default z-50 backdrop renders behind it.
-      className="!z-[90]"
-    >
+    <AlertDialog.Backdrop isOpen onOpenChange={(open) => !open && respond("cancel")}>
       <AlertDialog.Container size="sm">
         <AlertDialog.Dialog className="sm:max-w-[420px] !p-4">
           <AlertDialog.Header className="gap-1">
