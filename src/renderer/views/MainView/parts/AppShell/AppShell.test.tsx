@@ -1,5 +1,5 @@
 import { I18nProvider } from "@lingui/react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/renderer/i18n/i18n";
@@ -22,6 +22,10 @@ vi.mock("@/renderer/components/layout/windowChrome", () => ({
   hasMacWindowChrome: () => false,
   hasNativeWindowChrome: () => false,
 }));
+const { handleSidebarResizeStart } = vi.hoisted(() => ({
+  handleSidebarResizeStart: vi.fn<() => void>(),
+}));
+
 vi.mock("./parts/useResizablePanels", () => ({
   CONTENT_MIN_WIDTH: 400,
   SIDEBAR_MIN_WIDTH: 200,
@@ -30,10 +34,12 @@ vi.mock("./parts/useResizablePanels", () => ({
     panelWidth: 350,
     panelHeight: 250,
     gitPanelWidth: 350,
+    handleSidebarResizeStart,
   }),
 }));
 
 beforeEach(() => {
+  handleSidebarResizeStart.mockClear();
   usePanelStore.setState({
     deviceWorkspaceThreadId: null,
     bottomPanelDocks: { left: null, right: null },
@@ -175,4 +181,35 @@ it("flags the document root while its sidebar sits in a visible overlay", async 
   overlay.unmount();
   base.unmount();
   expect(flagged()).toBe(false);
+});
+
+it("reveals the sidebar resize handle pill on drag without accenting the sidebar border", () => {
+  useSidebarOverlayStore.setState({ shellWidth: 1500, isCollapsed: false });
+  const { container } = render(shell());
+  const handle = screen.getByRole("separator", { name: "Resize sidebar" });
+  expect(handle.className).toContain("poracode-resize-handle");
+
+  const aside = container.querySelector("aside.poracode-sidebar-aside");
+  const body = container.querySelector(".poracode-sidebar-body");
+  expect(aside).not.toBeNull();
+  expect(body).not.toBeNull();
+
+  fireEvent.mouseEnter(handle);
+  expect(aside?.className).not.toContain("border-[color:var(--accent)]");
+  expect(body?.className).not.toContain("border-[color:var(--accent)]");
+
+  expect(handle.dataset.dragging).toBeUndefined();
+  fireEvent.mouseDown(handle);
+  expect(handleSidebarResizeStart).toHaveBeenCalledTimes(1);
+  expect(handle).toHaveAttribute("data-dragging", "true");
+
+  fireEvent.mouseUp(window);
+  expect(handle.dataset.dragging).toBeUndefined();
+  expect(handle).not.toHaveAttribute("data-dragging");
+
+  fireEvent.mouseDown(handle);
+  expect(handle).toHaveAttribute("data-dragging", "true");
+  fireEvent.blur(window);
+  expect(handle.dataset.dragging).toBeUndefined();
+  expect(handle).not.toHaveAttribute("data-dragging");
 });

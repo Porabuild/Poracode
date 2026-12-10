@@ -234,17 +234,9 @@ function ShellSidebarAside(props: {
   sidebarHeader: ReactNode | undefined;
   sidebar: ReactNode;
   hasHeaders: boolean;
-  isSidebarHandleHovered: boolean;
   forceSidebarExpanded: boolean;
 }) {
-  const {
-    sidebarRef,
-    sidebarHeader,
-    sidebar,
-    hasHeaders,
-    isSidebarHandleHovered,
-    forceSidebarExpanded,
-  } = props;
+  const { sidebarRef, sidebarHeader, sidebar, hasHeaders, forceSidebarExpanded } = props;
   const isCollapsed = useSidebarOverlayStore((s) => s.isCollapsed);
   const closingOverlay = useSidebarOverlayStore((s) => s.closingOverlay);
   const overlayReady = useSidebarOverlayStore((s) => s.overlayReady);
@@ -256,20 +248,16 @@ function ShellSidebarAside(props: {
 
   // A translucent sidebar reads as its own glass edge, so the hard hairline
   // between it and the content looks heavy. Drop it (transparent, keeping the
-  // 1px so width doesn't shift) while glass is active — but still flash the
-  // accent on resize-handle hover, since that border is the only resize cue.
+  // 1px so width doesn't shift) while glass is active.
   const glassActive = useSidebarGlassActive();
-  const sidebarDividerColorClass =
-    isSidebarHandleHovered && !effectiveIsOverlay
-      ? "border-[color:var(--accent)]"
-      : glassActive
-        ? "border-transparent"
-        : "border-[color:var(--border)]";
+  const sidebarDividerColorClass = glassActive
+    ? "border-transparent"
+    : "border-[color:var(--border)]";
   // Windows: stop the sidebar divider below the header so it doesn't run through the title row —
   // the opaque title row shares --content-background across sidebar + content, reading as one
   // continuous titlebar that a line through would split. EXCEPT when the sidebar is translucent:
-  // the header turns to glass, the seam already exists, so we keep the divider full-height to let
-  // the resize-handle hover accent run all the way to the top.
+  // the header turns to glass, the seam already exists, so we keep the divider full-height to
+  // preserve the seam all the way to the top.
   // macOS keeps the full-height border because the header sits inside the hidden-inset titlebar.
   // HOWEVER, if the sidebar is too narrow (e.g. collapsed), the full-height border would run
   // directly through the macOS traffic light controls, so we push it below the header in that case.
@@ -280,13 +268,12 @@ function ShellSidebarAside(props: {
 
   // `width` and `min-width` are driven imperatively by `SidebarWidthDriver`
   // (raf-interpolated to match the drag path). React just owns the rest of
-  // the className/style — keeping the border-color transition for the hover
-  // accent on the resize handle, and the transform transition for overlay
+  // the className/style — keeping the transform transition for overlay
   // slide in/out.
   return (
     <aside
       ref={sidebarRef}
-      className={`poracode-sidebar-aside flex min-h-0 flex-col overflow-hidden transition-[border-color] duration-200 ${
+      className={`poracode-sidebar-aside flex min-h-0 flex-col overflow-hidden ${
         effectiveIsOverlay
           ? `poracode-sidebar-aside--overlay fixed inset-y-0 left-0 z-[60] border-r border-[color:var(--border)] bg-background shadow-2xl transition-transform duration-200 ${
               effectiveClosingOverlay || !overlayReady ? "-translate-x-full" : "translate-x-0"
@@ -334,11 +321,21 @@ function ShellSidebarResizeHandle(props: {
   hasContentHeader: boolean;
   forceSidebarExpanded: boolean;
   compactLayout: boolean;
-  onHoverChange: (hovered: boolean) => void;
   onResizeStart: (event: React.MouseEvent<HTMLDivElement>) => void;
   onResizeKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
 }) {
   const { t } = useLingui();
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    if (!dragging) return;
+    const stop = () => setDragging(false);
+    window.addEventListener("mouseup", stop, { once: true });
+    window.addEventListener("blur", stop, { once: true });
+    return () => {
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("blur", stop);
+    };
+  }, [dragging]);
   const { isCollapsed, isOverlay } = useSidebarOverlayStore(
     useShallow((s) => ({
       isCollapsed: s.isCollapsed,
@@ -350,6 +347,7 @@ function ShellSidebarResizeHandle(props: {
   if (props.compactLayout || effectiveIsCollapsed || effectiveIsOverlay) return null;
   return (
     <div
+      data-dragging={dragging ? "true" : undefined}
       className={`poracode-resize-handle ${!props.hasHeaders ? "-mt-5 h-[calc(100%+0.75rem)]" : ""}`}
       style={
         props.hasHeaders
@@ -365,10 +363,8 @@ function ShellSidebarResizeHandle(props: {
             }
           : undefined
       }
-      onMouseEnter={() => props.onHoverChange(true)}
-      onMouseLeave={() => props.onHoverChange(false)}
       onMouseDown={(event) => {
-        props.onHoverChange(false);
+        setDragging(true);
         props.onResizeStart(event);
       }}
       onKeyDown={props.onResizeKeyDown}
@@ -413,8 +409,6 @@ export function AppShell(props: {
   const gitPanelRef = useRef<HTMLDivElement>(null);
   const gitPanelInnerRef = useRef<HTMLDivElement>(null);
   const resizeOverlayRef = useRef<HTMLDivElement>(null);
-  // Keep the hover accent off the CSS `:has()` path so dragging the sidebar stays cheap.
-  const [isSidebarHandleHovered, setIsSidebarHandleHovered] = useState(false);
 
   const {
     sidebarWidth,
@@ -654,7 +648,6 @@ export function AppShell(props: {
         sidebarHeader={sidebarHeader}
         sidebar={sidebar}
         hasHeaders={hasHeaders}
-        isSidebarHandleHovered={isSidebarHandleHovered}
         forceSidebarExpanded={forceSidebarExpanded}
       />
       <SidebarWidthDriver
@@ -669,7 +662,6 @@ export function AppShell(props: {
         hasContentHeader={hasContentHeader}
         forceSidebarExpanded={forceSidebarExpanded}
         compactLayout={compactLayout}
-        onHoverChange={setIsSidebarHandleHovered}
         onResizeStart={handleSidebarResizeStart}
         onResizeKeyDown={handleSidebarResizeKeyDown}
       />
