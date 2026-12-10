@@ -10,23 +10,24 @@ interface LifecycleDocument extends LifecycleEventTarget {
 export interface RemoteServerLifecycleEnvironment {
   readonly window: LifecycleEventTarget;
   readonly document: LifecycleDocument;
-  readonly now?: () => number;
 }
 
+export type RemoteServerResumeReason = "visible" | "online" | "bfcache";
+
 /**
- * A page hidden longer than this was likely suspended (mobile browsers freeze
- * background tabs), so its sockets may look open while the peer is gone.
- * Shorter tab switches keep their sockets; a health probe verifies them.
+ * Stronger resume evidence outranks weaker evidence when an event burst is
+ * coalesced into one pass: a bfcache restore supersedes any other signal, and
+ * a network change supersedes a plain visibility return.
  */
-export const REMOTE_SERVER_LONG_SUSPEND_MS = 60_000;
+const RESUME_REASON_SEVERITY: Record<RemoteServerResumeReason, number> = {
+  visible: 0,
+  online: 1,
+  bfcache: 2,
+};
 
 export interface RemoteServerResumeSignal {
-  /**
-   * True when the transports are presumed dead and must be replaced: the
-   * network came back, the page was restored from the back/forward cache, or
-   * it was hidden long enough to have been suspended. False for an ordinary
-   * tab or app switch, where live sockets only need a health probe.
-   */
+  readonly reason: RemoteServerResumeReason;
+  /** True only for bfcache restores where live sockets are presumed frozen. */
   readonly forceTransportReconnect: boolean;
 }
 
@@ -34,44 +35,46 @@ export interface RemoteServerResumeSignal {
  * Reconnect persisted remote servers as soon as a suspended browser becomes
  * usable again. Event bursts are coalesced so pageshow + online + visible do
  * not start three concurrent passes; the strongest signal in a burst wins.
+ * A plain visibility return probes live sockets, a network change probes them
+ * and re-establishes non-live hosts on the new network, and only a bfcache
+ * restore (where live sockets are presumed frozen) replaces every transport.
  */
 export function installRemoteServerLifecycle(
   reconnect: (signal: RemoteServerResumeSignal) => void | Promise<void>,
   environment: RemoteServerLifecycleEnvironment = { window, document },
 ): () => void {
-  const now = environment.now ?? (() => Date.now());
   let disposed = false;
   let scheduled = false;
-  let forceRequested = false;
-  let hiddenAt: number | null = environment.document.visibilityState === "hidden" ? now() : null;
+  let pendingReason: RemoteServerResumeReason | null = null;
 
-  const requestReconnect = (force: boolean): void => {
-    forceRequested ||= force;
+  const requestReconnect = (reason: RemoteServerResumeReason): void => {
+    if (
+      pendingReason === null ||
+      RESUME_REASON_SEVERITY[reason] > RESUME_REASON_SEVERITY[pendingReason]
+    ) {
+      pendingReason = reason;
+    }
     if (disposed || environment.document.visibilityState === "hidden" || scheduled) return;
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      const forceTransportReconnect = forceRequested;
-      forceRequested = false;
-      if (disposed || environment.document.visibilityState === "hidden") return;
-      void Promise.resolve(reconnect({ forceTransportReconnect })).catch(() => undefined);
+      const pending = pendingReason;
+      pendingReason = null;
+      if (disposed || environment.document.visibilityState === "hidden" || pending === null) return;
+      void Promise.resolve(
+        reconnect({ reason: pending, forceTransportReconnect: pending === "bfcache" }),
+      ).catch(() => undefined);
     });
   };
   const handlePageShow = (event: Event): void => {
     // A fresh load is the initial mount, which already connects; only a page
     // restored from the back/forward cache holds stale transports.
-    if ((event as PageTransitionEvent).persisted === true) requestReconnect(true);
+    if ((event as PageTransitionEvent).persisted === true) requestReconnect("bfcache");
   };
-  const handleOnline = (): void => requestReconnect(true);
+  const handleOnline = (): void => requestReconnect("online");
   const handleVisibility = (): void => {
-    if (environment.document.visibilityState === "hidden") {
-      hiddenAt ??= now();
-      return;
-    }
     if (environment.document.visibilityState !== "visible") return;
-    const suspended = hiddenAt !== null && now() - hiddenAt >= REMOTE_SERVER_LONG_SUSPEND_MS;
-    hiddenAt = null;
-    requestReconnect(suspended);
+    requestReconnect("visible");
   };
 
   environment.window.addEventListener("pageshow", handlePageShow);

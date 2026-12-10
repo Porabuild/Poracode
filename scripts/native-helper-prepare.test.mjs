@@ -437,6 +437,7 @@ void describe("--hello handshake and manifest verify", () => {
       helper: "poracode-mcp-relay",
       helperVersion: "0.1.0",
       relayConfigVersion: relaySpec.expectedVersion(),
+      probe: true,
       platform: "darwin",
       arch: "x64",
     };
@@ -540,6 +541,7 @@ void describe("--hello handshake and manifest verify", () => {
       helperVersion: "0.1.0",
       relayConfigVersion: version,
       clientRelayConfigVersion: version,
+      probe: true,
       targets: ["linux-x64"],
       builtAt: new Date().toISOString(),
       gitSha: null,

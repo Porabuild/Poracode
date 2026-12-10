@@ -280,7 +280,11 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
   const connectServer = async (
     persistedServer: RemoteServerRecord,
     shouldContinue: () => boolean = () => true,
-    options: { readonly resyncInterestedThreads?: boolean } = {},
+    options: {
+      readonly resyncInterestedThreads?: boolean;
+      /** Show a danger toast when the SSH tunnel cannot be rebuilt. */
+      readonly notifySshFailure?: boolean;
+    } = {},
   ): Promise<void> => {
     const connectionKey = remoteConnectionKey(persistedServer);
     const reconnectGeneration = remoteHostUpdateReconnectSeq(connectionKey);
@@ -353,7 +357,9 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
       } catch (error) {
         if (!canContinue()) return;
         const message = friendlyError(error) || i18n._(msg`SSH connection failed.`);
-        toast.danger(message);
+        // Automatic background recovery retries quietly; only an explicit
+        // reconnect reports the failed tunnel to the user.
+        if (options.notifySshFailure === true) toast.danger(message);
         setRemoteServerFailure(connectionKey, "offline", message);
         return;
       }
@@ -479,10 +485,22 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
     if (!current) return;
     server = current;
     const statusAfterRefresh = get().runtime[connectionKey]?.status;
-    await startRemoteServerEventStream(server, initialTerminalCapabilities, {
+    const streamOptions = {
       ...options,
       ...(statusAfterRefresh === "offline" ? { deferInitialConnect: true } : {}),
-    });
+      // A dead event socket under an SSH record must rebuild the tunnel, not
+      // retry the old loopback port forever. A successful rebuild starts a
+      // fresh stream session, which fences this attempt's old ladder.
+      ...(server.transport?.kind === "ssh"
+        ? {
+            recoverTransport: () =>
+              connectInFlightByKey.has(connectionKey)
+                ? Promise.resolve()
+                : connectServerEntry(connectionKey, false),
+          }
+        : {}),
+    };
+    await startRemoteServerEventStream(server, initialTerminalCapabilities, streamOptions);
     if (statusAfterRefresh === "online") {
       checkHostUpdateInBackground(server);
     }
@@ -594,11 +612,10 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
     setServersConnecting([server], { keepKnownFailure: !explicit });
     const attempt: InFlightConnectionAttempt = {
       force: forceTransportReconnect,
-      promise: connectServer(
-        server,
-        () => connectSeqByKey.get(connectionKey) === seq,
-        forceTransportReconnect ? { resyncInterestedThreads: true } : undefined,
-      ).finally(() => {
+      promise: connectServer(server, () => connectSeqByKey.get(connectionKey) === seq, {
+        notifySshFailure: explicit,
+        ...(forceTransportReconnect ? { resyncInterestedThreads: true } : {}),
+      }).finally(() => {
         if (connectInFlightByKey.get(connectionKey) === attempt) {
           connectInFlightByKey.delete(connectionKey);
         }
@@ -629,14 +646,17 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
       );
     },
 
-    verifyConnections: async () => {
+    verifyConnections: async (options: { readonly forceNonLiveReconnect?: boolean } = {}) => {
+      const forceNonLiveReconnect = options.forceNonLiveReconnect === true;
       const toReconnect: string[] = [];
       for (const server of get().servers) {
         const key = remoteConnectionKey(server);
         const entry = getRemoteServerEventSocketEntry(key);
         if (isLiveConnection(server)) {
-          // Force a fresh, bounded probe on foreground resume so a pre-sleep
-          // pending ping never hides a suspended/dead mobile socket.
+          // Probe first on every resume, including a network change: a healthy
+          // socket must never be torn down and replayed. The forced bounded
+          // ping reconnects through its own monitor if the peer is dead or
+          // was frozen while the page was suspended.
           if (entry?.socket) {
             entry.health?.probe(entry.socket, {
               force: true,
@@ -648,8 +668,12 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         // An offline peer that already has its own backoff reconnect loop
         // running should stay on that loop instead of flapping "connecting"
         // and starting duplicate hanging HTTP fetches on every tab switch.
+        // An SSH record is the exception: its loopback port may itself be
+        // dead, so a resume must run the tunnel rebuild through connectServer.
         const runtimeStatus = get().runtime[key]?.status;
         if (
+          !forceNonLiveReconnect &&
+          server.transport?.kind !== "ssh" &&
           runtimeStatus === "offline" &&
           entry &&
           (entry.connecting || entry.reconnectTimer !== null)
@@ -663,7 +687,9 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         toReconnect.push(key);
       }
       if (toReconnect.length > 0) {
-        await Promise.all(toReconnect.map((key) => connectServerEntry(key, false)));
+        // `explicit` stays false: an automatic pass keeps a known failure
+        // offline via keepKnownFailure instead of flashing "connecting".
+        await Promise.all(toReconnect.map((key) => connectServerEntry(key, forceNonLiveReconnect)));
       }
     },
 

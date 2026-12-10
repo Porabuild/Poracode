@@ -41,6 +41,9 @@ fn hello_line() -> String {
         "helper": HELLO_HELPER,
         "helperVersion": env!("CARGO_PKG_VERSION"),
         "relayConfigVersion": RELAY_CONFIG_VERSION,
+        // Capability flag: the probe service requires it so stale staged
+        // binaries without `--probe` fail closed instead of being invoked.
+        "probe": true,
         "platform": platform_name(),
         "arch": arch_name(),
     })
@@ -251,6 +254,10 @@ fn main() -> ExitCode {
     if std::env::args().skip(1).any(|arg| arg == "--hello") {
         println!("{}", hello_line());
         return ExitCode::SUCCESS;
+    }
+
+    if std::env::args().skip(1).any(|arg| arg == "--probe") {
+        return poracode_mcp_relay::probe::run_probe();
     }
 
     #[cfg(unix)]

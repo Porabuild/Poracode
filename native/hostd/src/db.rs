@@ -5,10 +5,11 @@
 //! writes dispatch through the writer's `execute_op`, and reads run directly
 //! against the migrated schema. One `Mutex<Connection>` serializes the single
 //! embedded connection (SQLite itself is the lock); [`EmbeddedDb::clean_shutdown`]
-//! checkpoints and restores DELETE journaling before the owner lease is
-//! released, mirroring the standalone writer's clean close.
+//! TRUNCATE-checkpoints the WAL — deliberately keeping WAL mode, since SQLite
+//! removes the sidecars itself on the true last close — before the owner lease
+//! is released, mirroring the standalone writer's clean close.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::Connection;
@@ -63,7 +64,6 @@ pub enum SingleHistoryItem {
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
-    path: PathBuf,
 }
 
 impl EmbeddedDb {
@@ -72,7 +72,6 @@ impl EmbeddedDb {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
-            path: path.to_path_buf(),
         })
     }
 
@@ -80,11 +79,6 @@ impl EmbeddedDb {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The database path this handle owns.
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     /// Current `app_state.schema_version` (0 when unreadable).
@@ -101,11 +95,12 @@ impl EmbeddedDb {
         execute_op(&conn, op, params)
     }
 
-    /// Clean shutdown: TRUNCATE-checkpoint the WAL and restore DELETE
-    /// journaling so the next open sees a quiescent file.
+    /// Clean shutdown: TRUNCATE-checkpoint the WAL so the next open sees a
+    /// quiescent file. WAL mode is deliberately kept (see `migrations::
+    /// clean_shutdown`); SQLite removes the sidecars on the true last close.
     pub fn clean_shutdown(&self) {
         let conn = self.lock();
-        poracode_hostdb_writer::migrations::clean_shutdown(&conn, &self.path);
+        poracode_hostdb_writer::migrations::clean_shutdown(&conn);
     }
 
     /// Whether a thread row exists (history endpoints 404 without one).

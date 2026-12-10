@@ -452,5 +452,6 @@ export type StartRemoteServerEventStream = (
   options?: {
     readonly resyncInterestedThreads?: boolean;
     readonly deferInitialConnect?: boolean;
+    readonly recoverTransport?: () => Promise<void>;
   },
 ) => Promise<void>;

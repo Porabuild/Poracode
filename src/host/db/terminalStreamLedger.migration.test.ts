@@ -7,7 +7,7 @@ import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 
 type SqliteDatabase = InstanceType<typeof Database>;
 
-describe.skipIf(!sqliteAvailable)("migration 83 terminal stream write-back ledger", () => {
+describe.skipIf(!sqliteAvailable)("migration 84 terminal stream write-back ledger", () => {
   let directory: string;
   let path: string;
 
@@ -39,15 +39,15 @@ describe.skipIf(!sqliteAvailable)("migration 83 terminal stream write-back ledge
       .run();
     closeDatabase();
 
-    // Revert the database to its exact schema-82 state: the additive ledger
-    // migration never transforms data, so dropping the new artifacts is a
-    // faithful pre-upgrade database.
+    // Revert the database to its exact schema-83 state (the state migration
+    // 84 upgrades from): the additive ledger migration never transforms data,
+    // so dropping the new artifacts is a faithful pre-upgrade database.
     const reverter = new Database(
       path,
       nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {},
     );
     reverter.exec(`DROP TABLE thread_terminal_stream_ledger`);
-    reverter.prepare("UPDATE app_state SET value = '82' WHERE key = 'schema_version'").run();
+    reverter.prepare("UPDATE app_state SET value = '83' WHERE key = 'schema_version'").run();
     expect(
       reverter
         .prepare("SELECT name FROM sqlite_master WHERE name = 'thread_terminal_stream_ledger'")
@@ -62,7 +62,7 @@ describe.skipIf(!sqliteAvailable)("migration 83 terminal stream write-back ledge
           value: string;
         }
       ).value,
-    ).toBe("83");
+    ).toBe("84");
     const evidence = migrated
       .prepare("SELECT * FROM thread_terminal_scrollback WHERE thread_id = 'thread-evidence'")
       .get() as { transcript: string; output_length: number };

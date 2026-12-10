@@ -7,6 +7,8 @@
 //!   (`http:`/`https:`), and legacy SSE upstreams, including
 //!   `isolateConnectionFailures: true`
 //! - `PORACODE_MCP_STDIO_CONFIG`: zero-overhead `cwd`/`env` stdio launcher (`stdio_launcher`)
+//! - `--probe`: one-shot MCP server probe (`probe`), stdin payload in,
+//!   `McpProbeResult` JSON out
 //!
 //! This binary is the single source of truth for every spawned MCP
 //! proxy/relay/filter/stdio helper. The supervisor requires `>= 0.3.0` and
@@ -16,6 +18,7 @@ pub mod config;
 pub mod filter_proxy;
 pub mod framing;
 pub mod messages;
+pub mod probe;
 pub mod relay;
 pub mod schema;
 pub mod schema_proxy;

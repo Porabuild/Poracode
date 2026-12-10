@@ -1,11 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   McpProbeEnvironment,
   McpProbeResult,
   McpServer,
   ProjectLocation,
 } from "@/shared/contracts";
+import { nativeMcpRelayBinaryPath } from "./McpToolFilterService";
 import { McpProbeService } from "./McpProbeService";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 type HostProbe = (
   server: McpServer,
@@ -36,6 +43,77 @@ function available(runtime: "host" | "wsl", projectScoped: boolean): McpProbeRes
     environment: { runtime, projectScoped },
   };
 }
+
+const STDIO_FIXTURE = String.raw`
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", chunk => {
+  buffer += chunk;
+  for (;;) {
+    const index = buffer.indexOf("\n");
+    if (index < 0) break;
+    const line = buffer.slice(0, index);
+    buffer = buffer.slice(index + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (message.method === "initialize") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "fixture", version: "1.2.3" }
+        }
+      }) + "\n");
+    } else if (message.method === "tools/list") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          tools: [
+            { name: "one", description: "", inputSchema: { type: "object" } },
+            { name: "two", description: "", inputSchema: { type: "object" } }
+          ]
+        }
+      }) + "\n");
+    }
+  }
+});
+`;
+
+const fixtureServer: McpServer = {
+  id: "stdio-fixture",
+  name: "stdio-fixture",
+  description: "",
+  enabled: true,
+  timeoutMs: 5_000,
+  transport: { type: "stdio", command: process.execPath, args: ["-e", STDIO_FIXTURE], env: {} },
+};
+
+/** Helpers root with a staged `--probe`-capable relay, when one was prepared. */
+function stagedRelayHelpersDir(): string | undefined {
+  const candidates = [
+    process.env.PORACODE_WSL_HELPERS_DIR,
+    join(process.cwd(), "resources", "wsl-helpers"),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  for (const candidate of candidates) {
+    try {
+      const manifest = JSON.parse(
+        readFileSync(join(candidate, "mcp-relay", "manifest.json"), "utf8"),
+      ) as { probe?: unknown };
+      if (manifest.probe === true && nativeMcpRelayBinaryPath(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // No staged relay under this candidate.
+    }
+  }
+  return undefined;
+}
+
+const stagedHelpersDir = stagedRelayHelpersDir();
+const stagedBinaryExists = stagedHelpersDir !== undefined && existsSync(stagedHelpersDir);
 
 describe("McpProbeService", () => {
   it("does not probe when account authorization explicitly denies the server", async () => {
@@ -210,4 +288,30 @@ describe("McpProbeService", () => {
       }),
     ).resolves.toMatchObject({ status: "unavailable", error: { code: "timeout" } });
   });
+
+  it("fails closed without an in-process fallback when no staged relay exists", async () => {
+    vi.stubEnv("PORACODE_WSL_HELPERS_DIR", "/definitely-missing-poracode-helpers");
+    const service = new McpProbeService();
+
+    await expect(service.probe({ server: fixtureServer })).resolves.toMatchObject({
+      status: "unavailable",
+      error: { code: "probe-unavailable" },
+    });
+  });
+
+  it.skipIf(!stagedBinaryExists)(
+    "probes through the staged poracode-mcp-relay --probe binary by default",
+    async () => {
+      vi.stubEnv("PORACODE_WSL_HELPERS_DIR", stagedHelpersDir!);
+      const service = new McpProbeService();
+
+      await expect(service.probe({ server: fixtureServer })).resolves.toMatchObject({
+        status: "available",
+        toolCount: 2,
+        tools: ["one", "two"],
+        environment: { runtime: "host", projectScoped: false },
+        serverInfo: { name: "fixture", version: "1.2.3" },
+      });
+    },
+  );
 });

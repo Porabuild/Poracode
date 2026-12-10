@@ -18,7 +18,9 @@ import { readFile, stat as statFile } from "node:fs/promises";
 import { dirname, join, posix as posixJoin, resolve } from "node:path";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { toWslUncPath } from "@/shared/wsl";
+import { resolveNativeNode } from "../../native/runtime";
 import { detectPowerShell } from "../../shellPreference";
+import { resolveNodeForDistro } from "../../wsl/runtime";
 import type { WslStagingService } from "../../wsl/staging/service";
 import {
   getCachedWslHomeDirectory,
@@ -600,7 +602,6 @@ export async function resolveInstallNodePath(
 ): Promise<{ ok: true; nodePath?: string } | { ok: false; reason: string }> {
   if (ctx && ctx.envKind === "wsl" && ctx.wslDistro) {
     try {
-      const { resolveNodeForDistro } = await import("../../wsl/runtime");
       const resolved = await resolveNodeForDistro(ctx.wslDistro);
       await resolveWslHomeDirectoryAsync(ctx.wslDistro);
       return { ok: true, nodePath: resolved.nodePath };
@@ -615,7 +616,6 @@ export async function resolveInstallNodePath(
   }
 
   try {
-    const { resolveNativeNode } = await import("../../native/runtime");
     const baseDirOpts = ctx?.baseDir ? { baseDir: ctx.baseDir } : {};
     const resolved = await resolveNativeNode(baseDirOpts);
     if (resolved) return { ok: true, nodePath: resolved.nodePath };

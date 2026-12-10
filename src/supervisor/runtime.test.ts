@@ -305,7 +305,7 @@ describe("SupervisorRuntime thread input", () => {
         model: "gpt-5.4",
       },
       undefined,
-      undefined,
+      { onPromptSubmitted: expect.any(Function) },
     );
     expect(session.pty.write).not.toHaveBeenCalled();
     expect(emitted).toEqual([]);
@@ -321,12 +321,19 @@ describe("SupervisorRuntime thread input", () => {
       structuredSession: {
         launchOptions: {},
         activate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-        startTurn: vi.fn<() => Promise<void>>(
-          () =>
-            new Promise<void>((resolve) => {
-              resolveStartTurn = resolve;
-            }),
-        ),
+        startTurn: vi.fn<
+          (
+            prompt: string,
+            config: { model: string },
+            segments: unknown,
+            options?: { onPromptSubmitted?: () => void },
+          ) => Promise<void>
+        >((_prompt, _config, _segments, options) => {
+          options?.onPromptSubmitted?.();
+          return new Promise<void>((resolve) => {
+            resolveStartTurn = resolve;
+          });
+        }),
         resolveServerRequest: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
         setListener: vi.fn<(listener: unknown) => void>(),
         dispose: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -354,7 +361,7 @@ describe("SupervisorRuntime thread input", () => {
         model: "gpt-5.4",
       },
       undefined,
-      undefined,
+      { onPromptSubmitted: expect.any(Function) },
     );
     expect(emitted).toEqual([]);
 
@@ -382,13 +389,15 @@ describe("SupervisorRuntime thread input", () => {
       session,
     );
 
-    await runtime.threadSessionManager.sendThreadInput({
-      threadId: session.threadId,
-      prompt: "hello",
-      config: {
-        model: "gpt-5.4",
-      },
-    });
+    await expect(
+      runtime.threadSessionManager.sendThreadInput({
+        threadId: session.threadId,
+        prompt: "hello",
+        config: {
+          model: "gpt-5.4",
+        },
+      }),
+    ).rejects.toThrow("Thread prompt was not admitted by the provider.");
     await Promise.resolve();
 
     expect(emitted).toEqual([
@@ -588,7 +597,7 @@ describe("SupervisorRuntime thread input", () => {
         model: "gpt-5.4",
       },
       undefined,
-      { userMessageItemId: "user-second" },
+      { onPromptSubmitted: expect.any(Function), userMessageItemId: "user-second" },
     );
   });
 
@@ -778,6 +787,7 @@ describe("SupervisorRuntime thread input", () => {
 
     expect(startTurn).toHaveBeenCalledTimes(1);
     expect(startTurn).toHaveBeenCalledWith("redirect", { model: "gpt-5.4" }, undefined, {
+      onPromptSubmitted: expect.any(Function),
       userMessageItemId: "user-redirect",
     });
   });
@@ -848,6 +858,7 @@ describe("SupervisorRuntime thread input", () => {
     expect(interruptTurn).not.toHaveBeenCalled();
     expect(startTurn).toHaveBeenCalledTimes(1);
     expect(startTurn).toHaveBeenCalledWith("retry this", { model: "gpt-5.4" }, undefined, {
+      onPromptSubmitted: expect.any(Function),
       userMessageItemId: "user-retry",
     });
     expect(emitted).toContainEqual(
@@ -1599,8 +1610,8 @@ describe("SupervisorRuntime thread input", () => {
     await Promise.resolve();
 
     expect(startTurn).toHaveBeenCalledTimes(1);
-    expect(startTurn).toHaveBeenCalledWith("hi", {
-      model: "gpt-5.4",
+    expect(startTurn).toHaveBeenCalledWith("hi", { model: "gpt-5.4" }, undefined, {
+      onPromptSubmitted: expect.any(Function),
     });
   });
 
@@ -1777,6 +1788,7 @@ describe("SupervisorRuntime thread input", () => {
     expect(ptySpawnMock).not.toHaveBeenCalled();
     expect(setListener).toHaveBeenCalledTimes(1);
     expect(startTurn).toHaveBeenCalledWith("hi", { model: "gpt-5.4" }, undefined, {
+      onPromptSubmitted: expect.any(Function),
       userMessageItemId: expect.stringMatching(/^user-/),
     });
     expect(
@@ -2910,6 +2922,7 @@ describe("SupervisorRuntime thread input", () => {
       await runtime.threadSessionManager.startThread({ ...guiSwitchPayload });
 
       expect(startTurn).toHaveBeenCalledWith("continue the task", { model: "gpt-5.4" }, undefined, {
+        onPromptSubmitted: expect.any(Function),
         userMessageItemId: expect.stringMatching(/^user-/),
         inlineInstructions: buildProviderHandoffInstruction("thread-switch-gui", "claude"),
       });
@@ -2962,6 +2975,7 @@ describe("SupervisorRuntime thread input", () => {
       await runtime.threadSessionManager.startThread({ ...guiSwitchPayload });
 
       expect(startTurn).toHaveBeenCalledWith("continue the task", { model: "gpt-5.4" }, undefined, {
+        onPromptSubmitted: expect.any(Function),
         userMessageItemId: expect.stringMatching(/^user-/),
       });
     } finally {
@@ -2998,6 +3012,7 @@ describe("SupervisorRuntime thread input", () => {
       });
 
       expect(startTurn).toHaveBeenCalledWith("continue the task", { model: "gpt-5.4" }, undefined, {
+        onPromptSubmitted: expect.any(Function),
         userMessageItemId: expect.stringMatching(/^user-/),
       });
       await drainRuntimeEventBatch();
@@ -3018,6 +3033,7 @@ describe("SupervisorRuntime thread input", () => {
       });
 
       expect(startTurn).toHaveBeenCalledWith("continue the task", { model: "gpt-5.4" }, undefined, {
+        onPromptSubmitted: expect.any(Function),
         userMessageItemId: expect.stringMatching(/^user-/),
       });
     } finally {
