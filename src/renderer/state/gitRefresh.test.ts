@@ -1676,7 +1676,13 @@ describe("watcher git status refresh", () => {
 
     await refreshGitProject(project, "poll", "status");
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(useGitStore.getState().worktreeStatuses["/repo-wt"]).toEqual(summaryWorktreeStatus);
+    // The summary moved the row to staged and could not backfill its +/-; the
+    // prior totals stay visible until the escalated full refresh retry lands.
+    expect(useGitStore.getState().worktreeStatuses["/repo-wt"]).toEqual({
+      ...summaryWorktreeStatus,
+      totalInsertions: 5,
+      totalDeletions: 1,
+    });
 
     await refreshGitProject(project, "poll", "status");
     await new Promise((resolve) => setTimeout(resolve, 0));
