@@ -1,9 +1,18 @@
 import { useId, useState, type ReactNode } from "react";
-import { Description, FieldError, Input, Label, Modal, TextArea, TextField } from "@heroui/react";
+import {
+  Description,
+  FieldError,
+  Input,
+  Label,
+  Modal,
+  Tabs,
+  TextArea,
+  TextField,
+} from "@heroui/react";
 import { ChevronDown } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { DEFAULT_MCP_SERVER_TIMEOUT_MS, type McpServer } from "@/shared/contracts";
-import { Button, LightballTabs, Select } from "@/renderer/components/common";
+import { Button, Select } from "@/renderer/components/common";
 import {
   McpProjectDestinationDropdown,
   McpProjectDropdownTriggerContent,
@@ -208,15 +217,33 @@ export function McpServerEditor(props: {
                     props.onScopeChange(scopeId);
                   }}
                 />
-                <LightballTabs
-                  ariaLabel={t`MCP server editor mode`}
-                  active={mode}
-                  onChange={changeMode}
-                  tabs={[
-                    { id: "form", label: t`Form` },
-                    { id: "json", label: t`JSON` },
-                  ]}
-                />
+                <Tabs
+                  selectedKey={mode}
+                  onSelectionChange={(key) => {
+                    if (key === "form" || key === "json") {
+                      changeMode(key);
+                    }
+                  }}
+                >
+                  <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit max-w-full shrink-0">
+                    <Tabs.List aria-label={t`MCP server editor mode`}>
+                      <Tabs.Tab
+                        id="form"
+                        className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        {t`Form`}
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab
+                        id="json"
+                        className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        {t`JSON`}
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                </Tabs>
               </div>
             </div>
           </Modal.Header>

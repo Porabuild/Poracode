@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Input, Label, Modal, TextField } from "@heroui/react";
+import { Input, Label, Modal, Tabs, TextField } from "@heroui/react";
 import { Bug, CircleAlert, ExternalLink, Globe, Lightbulb, Search, Send } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { put } from "@vercel/blob/client";
@@ -11,7 +11,6 @@ import {
   resetFeedbackDraft,
 } from "@/renderer/state/feedbackDraftStore";
 import { Button } from "./Button";
-import { LightballTabs } from "./LightballTabs";
 import { PixelLoader } from "./PixelLoader";
 import { TextArea } from "./TextArea";
 import { FeedbackAttachments } from "./FeedbackAttachments";
@@ -170,26 +169,38 @@ export function FeedbackDialog({
               }}
             >
               <Modal.Body className="mt-4 flex flex-col gap-4">
-                <LightballTabs
-                  ariaLabel={t`Type`}
-                  className="self-start"
-                  active={kind}
-                  onChange={setKind}
-                  tabs={[
-                    {
-                      id: "bug",
-                      label: t`Bug`,
-                      icon: <Bug className="size-3.5" />,
-                      disabled: locked,
-                    },
-                    {
-                      id: "idea",
-                      label: t`Idea`,
-                      icon: <Lightbulb className="size-3.5" />,
-                      disabled: locked,
-                    },
-                  ]}
-                />
+                <Tabs
+                  isDisabled={locked}
+                  selectedKey={kind}
+                  onSelectionChange={(key) => {
+                    if (key === "bug" || key === "idea") {
+                      setKind(key);
+                    }
+                  }}
+                >
+                  <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+                    <Tabs.List aria-label={t`Type`}>
+                      <Tabs.Tab
+                        id="bug"
+                        isDisabled={locked}
+                        className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        <Bug className="size-3.5 shrink-0" />
+                        <span>{t`Bug`}</span>
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab
+                        id="idea"
+                        isDisabled={locked}
+                        className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        <Lightbulb className="size-3.5 shrink-0" />
+                        <span>{t`Idea`}</span>
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                </Tabs>
                 <TextField
                   isRequired
                   value={title}

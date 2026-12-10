@@ -126,7 +126,7 @@ export function AgentProfileAddModelDialog(props: {
               </p>
             ) : null}
             <Tabs selectedKey={source} onSelectionChange={changeSource}>
-              <Tabs.ListContainer className="agent-profile-tablist w-fit max-w-full self-start">
+              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
                 <Tabs.List aria-label={t`Source`}>
                   {props.ollamaDownload ? (
                     <Tabs.Tab
@@ -206,7 +206,7 @@ export function AgentProfileAddModelDialog(props: {
                         selectedKey={fileLocation}
                         onSelectionChange={(key) => setFileLocation(key as FileLocation)}
                       >
-                        <Tabs.ListContainer className="agent-profile-tablist w-fit max-w-full self-start">
+                        <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
                           <Tabs.List aria-label={t`File location`}>
                             <Tabs.Tab
                               id="computer"
