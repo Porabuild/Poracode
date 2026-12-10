@@ -1,23 +1,21 @@
 /**
  * Stages every Node helper that we run *inside* a WSL distro into
  * `resources/wsl-helpers/` so electron-builder can bundle them as
- * extraResources. Six artefacts ride this pipeline:
+ * extraResources. Five artefacts ride this pipeline:
  *
  *   1. `watcher.node` — @parcel/watcher Linux x64 native binding,
  *      downloaded via `npm pack`. Loaded by `bridge.mjs` for watch
  *      subscriptions.
  *   2. `bridge.mjs` — the in-distro server (hook ingress + /v1/fs/*
  *      + /v1/watch/*). Copied from `src/supervisor/wsl/bridge/bridge.mjs`.
- *   3. `mcp-probe.mjs` — self-contained MCP client used to verify workspace
- *      servers in the same distro where providers run.
- *   4. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
+ *   3. `cursor-sdk-worker.mjs` — isolated transport shell that dynamically
  *      imports a Cursor SDK installed inside the target distro.
- *   5. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
- *   6. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
+ *   4. `commandcode-mcp-mod.mjs` — session-local MCP tool integration.
+ *   5. `pi-mcp-extension.mjs` — terminal and RPC MCP tool integration.
  *
- * The MCP proxy/relay/filter/stdio launch helpers are the native
- * `poracode-mcp-relay` binary staged separately by
- * `scripts/prepare-mcp-relay.mjs`; there are no JavaScript workers.
+ * The MCP proxy/relay/filter/stdio launch helpers and the MCP probe are
+ * the native `poracode-mcp-relay` binary (`--probe` mode) staged separately
+ * by `scripts/prepare-mcp-relay.mjs`; there are no JavaScript workers.
  *
  * Idempotency: presence + non-zero size on `watcher.node` skips the
  * `npm pack` download. Other helpers are compared byte-for-byte before copy,
@@ -50,7 +48,6 @@ mkdirSync(destDir, { recursive: true });
 
 stageWatcherBinary();
 stageHookBridge();
-stageMcpProbe();
 stageCursorSdkWorker();
 stageCommandCodeMcpMod();
 stagePiMcpExtension();
@@ -99,16 +96,6 @@ function stageHookBridge() {
   copyIfChanged(src, dest, "bridge.mjs");
 }
 
-function stageMcpProbe() {
-  const src = join(repoRoot, "dist", "main", "mcpProbeWorker.mjs");
-  if (!existsSync(src)) {
-    throw new Error(`MCP probe worker missing; run build:electron first: ${src}`);
-  }
-  assertSelfContainedWorker(src);
-  const dest = join(destDir, "mcp-probe.mjs");
-  copyIfChanged(src, dest, "mcpProbeWorker.mjs");
-}
-
 function stageCursorSdkWorker() {
   const src = join(repoRoot, "dist", "main", "cursorSdkWorker.mjs");
   if (!existsSync(src)) {
@@ -128,7 +115,7 @@ function copyIfChanged(src, dest, label) {
   console.log(`[prepare-wsl-helpers] ${label} -> ${dest}`);
 }
 
-function assertSelfContainedWorker(path, label = "MCP probe worker") {
+function assertSelfContainedWorker(path, label = "Worker") {
   const source = readFileSync(path, "utf8");
   const imports = source.matchAll(/^import(?:[\s\S]*?\sfrom\s*)?["']([^"']+)["'];?$/gm);
   const builtins = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)]);

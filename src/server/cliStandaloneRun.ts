@@ -100,7 +100,6 @@ export async function runStandaloneCli(
               appVersion: version,
               supervisorPath: join(libDir, "supervisor.cjs"),
               databaseReadWorkerPath: join(libDir, "databaseReadWorker.cjs"),
-              sessionExportWorkerPath: join(libDir, "sessionExportWorker.cjs"),
               wslHelpersDir: resources.wslHelpersDir,
               ...(resources.bundledSkillsDir
                 ? { bundledSkillsDir: resources.bundledSkillsDir }

@@ -102,7 +102,6 @@ const IMPLICIT_ENTRY_CONSUMERS = new Map([
   ],
   ["src/host/db/databaseReadWorker.testFixtures.ts", ["src/host/db/asyncReads.test.ts"]],
   ["src/supervisor/mcp/mcpStdioWorker.ts", ["src/supervisor/mcp/mcpStdioWorker.test.ts"]],
-  ["src/server/sessionExportWorker.ts", ["src/server/sessionExportWorker.test.ts"]],
   [
     "src/backend/settings/SettingsAuthority.processFixture.ts",
     ["src/backend/settings/SettingsAuthority.process.test.ts"],

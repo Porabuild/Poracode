@@ -1,6 +1,9 @@
 //! CLI entry point for `poracode-hostdb-writer`:
-//! `--hello`, `--migrate --database <path> [--data-dir <dir>]`, and
-//! `--serve --database <path> [--data-dir <dir>]` (NDJSON RPC over stdio).
+//! `--hello`, `--migrate --database <path> [--data-dir <dir>]`,
+//! `--serve --database <path> [--data-dir <dir>]` (NDJSON RPC over stdio), and
+//! `--export-session --database <path> --thread-id <id> [--runtime-notice <json>]`
+//! (read-only session export JSON to stdout; ready/complete/error JSON lines
+//! on stderr).
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -31,7 +34,10 @@ struct CliOptions {
     migrate: bool,
     serve: bool,
     batch: bool,
+    export_session: bool,
     database: Option<PathBuf>,
+    thread_id: Option<String>,
+    runtime_notice: Option<String>,
     #[allow(dead_code)]
     data_dir: Option<PathBuf>,
 }
@@ -42,7 +48,10 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         migrate: false,
         serve: false,
         batch: false,
+        export_session: false,
         database: None,
+        thread_id: None,
+        runtime_notice: None,
         data_dir: None,
     };
     let mut index = 0;
@@ -53,6 +62,21 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             "--migrate" => options.migrate = true,
             "--serve" => options.serve = true,
             "--batch" => options.batch = true,
+            "--export-session" => options.export_session = true,
+            "--thread-id" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--thread-id requires an id".to_string())?;
+                options.thread_id = Some(value.clone());
+            }
+            "--runtime-notice" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--runtime-notice requires JSON text".to_string())?;
+                options.runtime_notice = Some(value.clone());
+            }
             "--database" => {
                 index += 1;
                 let value = args
@@ -237,6 +261,32 @@ fn main() -> ExitCode {
         eprintln!("error[bad-request]: --database <path> is required");
         return ExitCode::from(2);
     };
+    if options.export_session {
+        let Some(thread_id) = options.thread_id.as_deref() else {
+            eprintln!("error[bad-request]: --thread-id <id> is required for --export-session");
+            return ExitCode::from(2);
+        };
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let stderr = std::io::stderr();
+        let mut err = stderr.lock();
+        return match poracode_hostdb_writer::export_session::export_session(
+            &database,
+            thread_id,
+            options.runtime_notice.as_deref(),
+            &mut out,
+            &mut err,
+        ) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                if error.code == "bad_request" {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+        };
+    }
     if options.migrate {
         return match run_migrate(&database) {
             Ok(version) => {
@@ -270,6 +320,8 @@ fn main() -> ExitCode {
             }
         };
     }
-    eprintln!("error[bad-request]: one of --hello, --migrate, --batch, or --serve is required");
+    eprintln!(
+        "error[bad-request]: one of --hello, --migrate, --batch, --serve, or --export-session is required"
+    );
     ExitCode::from(2)
 }

@@ -5,8 +5,14 @@ import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_EXPORT_CHUNK_BYTES } from "@/shared/contracts/sessionExport";
 import type { HostAdminCommand } from "@/shared/hostAdminProtocol";
+import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
+import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { testThread } from "@/host/db/runtimeItems.testFixtures";
 import { cliCommandHelp } from "./cliHelp";
 import { parseSessionExportCli, runSessionExportCli } from "./cliSessionExport";
+import { HostSessionExports } from "./hostSessionExport";
 
 const directories: string[] = [];
 async function directory() {
@@ -271,5 +277,58 @@ describe("CLI complete session export", () => {
       { action: "sessions-export-cancel", threadId: "thread", exportId: f.exportId },
     ]);
     expect(stdout.listenerCount("error")).toBe(0);
+  });
+
+  it("publishes a real Rust --export-session snapshot end to end through the owner", async () => {
+    const dir = await directory();
+    const dbPath = join(dir, "state.sqlite");
+    const target = join(dir, "export.json");
+    initDatabase(dbPath);
+    let host: HostSessionExports | undefined;
+    try {
+      dbUpsertProject(
+        {
+          id: "project-1",
+          name: "CLI export fixture",
+          location: { kind: "posix", path: dir },
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        0,
+      );
+      dbUpsertThread({ ...testThread(), config: { model: "private-model" } }, 0);
+      await dbReplaceThreadRuntimeSnapshot(
+        "thread-1",
+        [
+          {
+            id: "message",
+            type: "agent_message",
+            state: "completed",
+            payload: { text: "Hello 🧪" },
+            streams: {},
+          },
+        ],
+        [],
+        null,
+      );
+      host = new HostSessionExports({ writerBinary: resolveHostDbWriterBinary(), dbPath });
+      const controller = new AbortController();
+      const context = {
+        signal: controller.signal,
+        assertActive: () => controller.signal.throwIfAborted(),
+      };
+      const connect = async () => (command: HostAdminCommand) =>
+        host!.execute(command as Parameters<HostSessionExports["execute"]>[0], context as never);
+      await runSessionExportCli({ threadId: "thread-1", output: target }, connect);
+      const exported = JSON.parse(await readFile(target, "utf8")) as {
+        session: { id: string };
+        runtimeItems: Array<{ payload: { text: string } }>;
+      };
+      expect(exported.session.id).toBe("thread-1");
+      expect(exported.runtimeItems[0]!.payload.text).toBe("Hello 🧪");
+      expect(await readdir(dir)).toContain("export.json");
+    } finally {
+      await host?.dispose();
+      closeDatabase();
+    }
   });
 });

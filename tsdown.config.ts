@@ -158,7 +158,6 @@ export default defineConfig(
       entry: {
         server: "src/server/cli.ts",
         databaseReadWorker: "src/host/db/databaseReadWorker.ts",
-        sessionExportWorker: "src/server/sessionExportWorker.ts",
       },
       clean: false,
       plugins: [runtimeDeclaration("src/server/cli.ts", "server")],
@@ -215,12 +214,6 @@ export default defineConfig(
       minify: isProd,
       define: buildDefines,
       deps,
-    },
-    {
-      // Self-contained so it can be staged and executed inside a WSL distro.
-      entry: { mcpProbeWorker: "src/supervisor/mcp/probeMcpWorker.ts" },
-      ...standaloneMcpOptions,
-      target: "node24" as const,
     },
     {
       // Standalone mod loaded by the provider CLI, including inside WSL.
