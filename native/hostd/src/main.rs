@@ -23,6 +23,9 @@ use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
 use poracode_hostd::static_web::StaticWeb;
 use serde_json::{Value, json};
 
+/// Environment fallback for the framed IPC shared session token.
+const FRAMED_IPC_TOKEN_ENV: &str = "PORACODE_HOSTD_FRAMED_IPC_TOKEN";
+
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -68,6 +71,7 @@ struct ServeOptions {
     web_root: Option<PathBuf>,
     mint_pairing_token: bool,
     framed_ipc: bool,
+    framed_ipc_token: Option<String>,
 }
 
 fn flag_value(
@@ -104,6 +108,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         web_root: None,
         mint_pairing_token: false,
         framed_ipc: false,
+        framed_ipc_token: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -195,6 +200,10 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 }
                 options.framed_ipc = true;
             }
+            "--framed-ipc-token" => {
+                options.framed_ipc_token =
+                    Some(flag_value(args, &mut index, inline, "--framed-ipc-token")?);
+            }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
@@ -205,27 +214,112 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         }
         index += 1;
     }
+    if options.framed_ipc_token.is_some() && !options.framed_ipc {
+        return Err("--framed-ipc-token requires --framed-ipc".to_owned());
+    }
     Ok(options)
 }
 
-fn framed_ipc_handler(custody: CustodyGuard) -> Arc<FramedIpcHandler> {
-    Arc::new(move |request: Value| {
-        let mut response = match request.get("type").and_then(Value::as_str) {
-            Some("ping") => json!({
-                "type": "pong",
+/// The framed IPC shared session token and whether it was auto-generated.
+///
+/// `--framed-ipc-token` wins, then `PORACODE_HOSTD_FRAMED_IPC_TOKEN`; with
+/// neither, a 256-bit random token is generated and echoed in the ready line
+/// so the supervising client can authenticate.
+fn resolve_framed_ipc_token(explicit: Option<&str>) -> (String, bool) {
+    if let Some(token) = explicit {
+        return (token.to_owned(), false);
+    }
+    if let Ok(token) = std::env::var(FRAMED_IPC_TOKEN_ENV)
+        && !token.is_empty()
+    {
+        return (token, false);
+    }
+    let random = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    (random, true)
+}
+
+fn framed_ipc_ok(id: Value, result: Value) -> Value {
+    json!({ "id": id, "ok": true, "result": result })
+}
+
+fn framed_ipc_error(id: Value, code: &str, message: impl Into<String>) -> Value {
+    json!({
+        "id": id,
+        "ok": false,
+        "error": { "code": code, "message": message.into() },
+    })
+}
+
+/// Map a TypeScript procedure-name alias to the equivalent
+/// `poracode-hostdb-writer` op. The full read/write surface stays reachable
+/// through `db.op` / `db.executeOp`.
+fn framed_ipc_db_alias(operation: &str) -> Option<&'static str> {
+    match operation {
+        "dbGetProjects" => Some("read_projects"),
+        "dbGetThreads" => Some("read_threads"),
+        "dbGetTraySnapshot" => Some("read_tray_snapshot"),
+        "dbGetState" => Some("get_state"),
+        "dbSetState" => Some("set_state"),
+        "dbGetProjectNotes" => Some("read_project_notes"),
+        "dbGetSchedules" => Some("read_schedules"),
+        "dbListScheduleRuns" => Some("read_schedule_runs"),
+        _ => None,
+    }
+}
+
+/// Dispatch one authenticated framed IPC request:
+/// `{ id, operation, payload }` -> `{ id, ok, result | error }`.
+fn dispatch_framed_ipc_request(db: &EmbeddedDb, custody: CustodyGuard, request: &Value) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let Some(operation) = request.get("operation").and_then(Value::as_str) else {
+        return framed_ipc_error(id, "invalid_request", "request.operation must be a string");
+    };
+    if operation == "ping" {
+        return framed_ipc_ok(
+            id,
+            json!({
+                "pong": true,
                 "hostRootId": custody.host_root_id_hex(),
                 "fencingEpoch": custody.fencing_epoch().0,
             }),
-            _ => json!({
-                "type": "error",
-                "error": { "code": "unsupported_request" },
-            }),
-        };
-        if let (Some(id), Some(object)) = (request.get("id"), response.as_object_mut()) {
-            object.insert("id".to_owned(), id.clone());
+        );
+    }
+    let payload = request.get("payload").cloned().unwrap_or(Value::Null);
+    let (op, params) = match operation {
+        "db.op" | "db.executeOp" => {
+            let Some(op) = payload.get("op").and_then(Value::as_str) else {
+                return framed_ipc_error(
+                    id,
+                    "invalid_request",
+                    "db.op payload.op must be a string",
+                );
+            };
+            let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
+            (op, params)
         }
-        Ok(response)
-    })
+        alias => match framed_ipc_db_alias(alias) {
+            Some(op) => (op, payload),
+            None => {
+                return framed_ipc_error(
+                    id,
+                    "unsupported_operation",
+                    format!("unsupported framed IPC operation: {alias}"),
+                );
+            }
+        },
+    };
+    match db.execute_op(op, &params) {
+        Ok(result) => framed_ipc_ok(id, result),
+        Err(error) => framed_ipc_error(id, &error.code, error.message),
+    }
+}
+
+fn framed_ipc_handler(db: Arc<EmbeddedDb>, custody: CustodyGuard) -> Arc<FramedIpcHandler> {
+    Arc::new(move |request: Value| Ok(dispatch_framed_ipc_request(&db, custody, &request)))
 }
 
 fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -335,9 +429,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     };
 
     let custody = lease.custody();
-    let mut framed_ipc = if options.framed_ipc {
-        match FramedIpcListener::bind(framed_ipc_handler(custody)) {
-            Ok(listener) => Some(listener),
+    let mut framed_ipc = None;
+    let mut framed_ipc_token = None;
+    if options.framed_ipc {
+        let (token, generated) = resolve_framed_ipc_token(options.framed_ipc_token.as_deref());
+        match FramedIpcListener::bind(framed_ipc_handler(Arc::clone(&db), custody), token.clone()) {
+            Ok(listener) => {
+                framed_ipc = Some(listener);
+                framed_ipc_token = Some((token, generated));
+            }
             Err(error) => {
                 db.clean_shutdown();
                 fence.release();
@@ -345,9 +445,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
                 return Err(format!("failed to bind framed IPC listener: {error}"));
             }
         }
-    } else {
-        None
-    };
+    }
     let mut ready = json!({
         "type": "ready",
         "host": addr.ip().to_string(),
@@ -363,14 +461,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(listener) = &framed_ipc
         && let Some(object) = ready.as_object_mut()
     {
-        object.insert(
-            "framedIpc".to_owned(),
-            json!({
-                "transport": "tcp",
-                "host": listener.local_addr().ip().to_string(),
-                "port": listener.local_addr().port(),
-            }),
-        );
+        let mut framed = json!({
+            "transport": "tcp",
+            "host": listener.local_addr().ip().to_string(),
+            "port": listener.local_addr().port(),
+        });
+        // Only an auto-generated token is echoed; an explicitly configured
+        // token is already known to the supervisor and never reprinted.
+        if let Some((token, true)) = &framed_ipc_token
+            && let Some(framed_object) = framed.as_object_mut()
+        {
+            framed_object.insert("token".to_owned(), json!(token));
+            framed_object.insert("tokenGenerated".to_owned(), json!(true));
+        }
+        object.insert("framedIpc".to_owned(), framed);
     }
     if options.mint_pairing_token {
         match auth.mint_pairing() {
@@ -421,7 +525,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]]"
                 .to_owned(),
         );
     }

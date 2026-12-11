@@ -32,7 +32,6 @@ const TEST_FILE_RE =
  */
 export const PHASE_ALLOWLIST = Object.freeze({
   "binary:poracode-hostd": 5,
-  "test-only-ts:src/host/db/writerHandoffExecutor.ts": 3,
 });
 
 /**

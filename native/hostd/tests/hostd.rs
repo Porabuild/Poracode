@@ -80,11 +80,16 @@ fn read_framed_json(stream: &mut TcpStream, decoder: &mut poracode_framing::Fram
 }
 
 fn spawn_hostd(root: &Path, extra: &[&str]) -> RunningHostd {
+    spawn_hostd_with_env(root, extra, &[])
+}
+
+fn spawn_hostd_with_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> RunningHostd {
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
         .arg("--serve")
         .arg("--root")
         .arg(root)
         .args(extra)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -199,6 +204,78 @@ fn hello_reports_exact_contract() {
     );
 }
 
+/// An authenticated (or not yet authenticated) framed IPC test client.
+struct FramedClient {
+    stream: TcpStream,
+    decoder: poracode_framing::FrameDecoder,
+}
+
+impl FramedClient {
+    /// Connect and consume the host's hello (which never carries a token).
+    fn connect(running: &RunningHostd) -> Self {
+        let framed = &running.ready["framedIpc"];
+        assert_eq!(framed["transport"], json!("tcp"), "{framed}");
+        assert_eq!(framed["host"], json!("127.0.0.1"), "{framed}");
+        let port = framed["port"].as_u64().expect("framed IPC port");
+        let target: std::net::SocketAddr = format!("127.0.0.1:{port}")
+            .parse()
+            .expect("framed IPC target");
+        let stream = TcpStream::connect_timeout(&target, Duration::from_secs(10))
+            .expect("connect framed IPC");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("framed IPC read timeout");
+        let mut client = Self {
+            stream,
+            decoder: poracode_framing::FrameDecoder::new(FRAMED_IPC_LIMIT),
+        };
+        let hello = client.read_json();
+        assert_eq!(hello["kind"], json!("hello"), "{hello}");
+        assert_eq!(hello["protocolVersion"], json!(1), "{hello}");
+        assert_eq!(hello["role"], json!("host"), "{hello}");
+        assert!(hello.get("token").is_none(), "{hello}");
+        client
+    }
+
+    fn authenticate(&mut self, token: Option<&str>) {
+        let mut hello = json!({"kind": "hello", "protocolVersion": 1, "role": "supervisor"});
+        if let Some(token) = token {
+            hello["token"] = json!(token);
+        }
+        self.write_json(&hello);
+    }
+
+    fn read_json(&mut self) -> Value {
+        read_framed_json(&mut self.stream, &mut self.decoder)
+    }
+
+    fn write_json(&mut self, value: &Value) {
+        write_framed_json(&mut self.stream, value);
+    }
+
+    fn request(&mut self, id: Value, operation: &str, payload: Value) -> Value {
+        self.write_json(&json!({"id": id, "operation": operation, "payload": payload}));
+        self.read_json()
+    }
+
+    fn expect_closed(&mut self, label: &str) {
+        let mut buffer = [0u8; 32];
+        match self.stream.read(&mut buffer) {
+            Ok(count) => assert!(
+                count == 0,
+                "{label}: server sent {count} bytes before closing"
+            ),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ),
+                "{label}: unexpected read error: {error}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn framed_ipc_listener_handshakes_and_answers_ping_with_custody_identity() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -216,37 +293,208 @@ fn framed_ipc_listener_handshakes_and_answers_ping_with_custody_identity() {
     assert_eq!(host_root_id.len(), 64, "{custody}");
     assert_eq!(fencing_epoch, 1, "{custody}");
 
-    let framed = &running.ready["framedIpc"];
-    assert_eq!(framed["transport"], json!("tcp"), "{framed}");
-    assert_eq!(framed["host"], json!("127.0.0.1"), "{framed}");
-    let port = framed["port"].as_u64().expect("framed IPC port");
-    let target: std::net::SocketAddr = format!("127.0.0.1:{port}")
-        .parse()
-        .expect("framed IPC target");
-    let mut stream =
-        TcpStream::connect_timeout(&target, Duration::from_secs(10)).expect("connect framed IPC");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("framed IPC read timeout");
-    let mut decoder = poracode_framing::FrameDecoder::new(FRAMED_IPC_LIMIT);
-
-    let hello = read_framed_json(&mut stream, &mut decoder);
-    assert_eq!(hello["kind"], json!("hello"), "{hello}");
-    assert_eq!(hello["protocolVersion"], json!(1), "{hello}");
-    assert_eq!(hello["role"], json!("host"), "{hello}");
-
-    write_framed_json(
-        &mut stream,
-        &json!({"kind": "hello", "protocolVersion": 1, "role": "supervisor"}),
-    );
-    write_framed_json(&mut stream, &json!({"type": "ping", "id": 9}));
-    let pong = read_framed_json(&mut stream, &mut decoder);
-    assert_eq!(pong["type"], json!("pong"), "{pong}");
+    let token = running.ready["framedIpc"]["token"]
+        .as_str()
+        .expect("auto-generated framed IPC token")
+        .to_owned();
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some(&token));
+    let pong = client.request(json!(9), "ping", json!({}));
+    assert_eq!(pong["ok"], json!(true), "{pong}");
     assert_eq!(pong["id"], json!(9), "{pong}");
-    assert_eq!(pong["hostRootId"], json!(host_root_id), "{pong}");
-    assert_eq!(pong["fencingEpoch"], json!(fencing_epoch), "{pong}");
+    assert_eq!(pong["result"]["pong"], json!(true), "{pong}");
+    assert_eq!(pong["result"]["hostRootId"], json!(host_root_id), "{pong}");
+    assert_eq!(
+        pong["result"]["fencingEpoch"],
+        json!(fencing_epoch),
+        "{pong}"
+    );
 
-    drop(stream);
+    drop(client);
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn framed_ipc_rejects_missing_wrong_and_environment_tokens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--framed-ipc",
+            "--framed-ipc-token",
+            "configured-session-token",
+        ],
+    );
+    // An explicit token is already known to the supervisor: no echo.
+    assert!(
+        running.ready["framedIpc"].get("token").is_none(),
+        "{}",
+        running.ready["framedIpc"]
+    );
+
+    for (token, label) in [
+        (None, "missing token"),
+        (Some("wrong-session-token"), "wrong token"),
+    ] {
+        let mut client = FramedClient::connect(&running);
+        client.authenticate(token);
+        client.expect_closed(label);
+    }
+
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some("configured-session-token"));
+    let pong = client.request(json!(1), "ping", json!({}));
+    assert_eq!(pong["ok"], json!(true), "{pong}");
+    assert_eq!(pong["id"], json!(1), "{pong}");
+    drop(client);
+    stop_on_stdin_eof(running);
+
+    // The environment fallback configures the same requirement.
+    let env_root = dir.path().join("env-host-root");
+    let env_token = "environment-session-token";
+    let running = spawn_hostd_with_env(
+        &env_root,
+        &["--exit-on-stdin-eof", "--framed-ipc"],
+        &[("PORACODE_HOSTD_FRAMED_IPC_TOKEN", env_token)],
+    );
+    assert!(
+        running.ready["framedIpc"].get("token").is_none(),
+        "{}",
+        running.ready["framedIpc"]
+    );
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some("not-the-environment-token"));
+    client.expect_closed("wrong env-fallback token");
+
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some(env_token));
+    let pong = client.request(json!(2), "ping", json!({}));
+    assert_eq!(pong["ok"], json!(true), "{pong}");
+    drop(client);
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn framed_ipc_dispatches_db_operations_onto_the_embedded_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--framed-ipc"]);
+
+    let token = running.ready["framedIpc"]["token"]
+        .as_str()
+        .expect("auto-generated framed IPC token")
+        .to_owned();
+    assert_eq!(token.len(), 64, "{token}");
+    assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()), "{token}");
+
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some(&token));
+
+    // Writer dispatch through `db.op`.
+    let created = client.request(
+        json!(1),
+        "db.op",
+        json!({
+            "op": "upsert_project",
+            "params": {
+                "project": {"id": "p-framed", "name": "Framed Project", "location": {"kind": "posix", "path": "/tmp/framed"}, "createdAt": "2026-01-01T00:00:00.000Z"},
+                "sortOrder": 0
+            }
+        }),
+    );
+    assert_eq!(created["ok"], json!(true), "{created}");
+    assert_eq!(created["result"], Value::Null, "{created}");
+
+    // Convenience aliases matching the TypeScript procedure names.
+    let projects = client.request(json!(2), "dbGetProjects", json!({}));
+    assert_eq!(projects["ok"], json!(true), "{projects}");
+    assert!(
+        projects["result"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .any(|project| project["id"] == "p-framed" && project["name"] == "Framed Project"),
+        "{projects}"
+    );
+
+    let set = client.request(
+        json!(3),
+        "dbSetState",
+        json!({"key": "framed-key", "value": "framed-value"}),
+    );
+    assert_eq!(set["ok"], json!(true), "{set}");
+
+    let state = client.request(json!(4), "dbGetState", json!({"key": "framed-key"}));
+    assert_eq!(state["ok"], json!(true), "{state}");
+    assert_eq!(state["result"]["key"], json!("framed-key"), "{state}");
+    assert_eq!(state["result"]["value"], json!("framed-value"), "{state}");
+
+    let threads = client.request(json!(5), "dbGetThreads", json!({}));
+    assert_eq!(threads["result"], json!([]), "{threads}");
+    let tray = client.request(json!(6), "dbGetTraySnapshot", json!({}));
+    assert_eq!(
+        tray["result"]["projects"][0]["id"],
+        json!("p-framed"),
+        "{tray}"
+    );
+    let notes = client.request(
+        json!(7),
+        "dbGetProjectNotes",
+        json!({"projectId": "p-framed"}),
+    );
+    assert_eq!(notes["ok"], json!(true), "{notes}");
+    let schedules = client.request(json!(8), "dbGetSchedules", json!({}));
+    assert_eq!(schedules["result"], json!([]), "{schedules}");
+    let runs = client.request(
+        json!(9),
+        "dbListScheduleRuns",
+        json!({"scheduleId": "missing-schedule"}),
+    );
+    assert_eq!(runs["result"], json!([]), "{runs}");
+
+    // Generic dispatch covers the reader ops too.
+    let generic = client.request(
+        json!(10),
+        "db.executeOp",
+        json!({"op": "read_projects", "params": {}}),
+    );
+    assert_eq!(generic["ok"], json!(true), "{generic}");
+    assert_eq!(generic["result"][0]["id"], json!("p-framed"), "{generic}");
+
+    // Writer failures are error responses, not dropped connections.
+    let unknown_op = client.request(
+        json!(11),
+        "db.op",
+        json!({"op": "definitely_not_an_op", "params": {}}),
+    );
+    assert_eq!(unknown_op["ok"], json!(false), "{unknown_op}");
+    assert_eq!(
+        unknown_op["error"]["code"],
+        json!("unknown-op"),
+        "{unknown_op}"
+    );
+    let unknown_operation = client.request(json!(12), "dbNope", json!({}));
+    assert_eq!(unknown_operation["ok"], json!(false), "{unknown_operation}");
+    assert_eq!(
+        unknown_operation["error"]["code"],
+        json!("unsupported_operation"),
+        "{unknown_operation}"
+    );
+    let malformed = client.request(json!(13), "db.op", json!({}));
+    assert_eq!(malformed["ok"], json!(false), "{malformed}");
+    assert_eq!(
+        malformed["error"]["code"],
+        json!("invalid_request"),
+        "{malformed}"
+    );
+
+    // The authenticated connection remains usable after an error response.
+    let pong = client.request(json!(14), "ping", json!({}));
+    assert_eq!(pong["ok"], json!(true), "{pong}");
+
+    drop(client);
     stop_on_stdin_eof(running);
 }
 

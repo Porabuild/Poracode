@@ -5,7 +5,10 @@
 //! `read_project_notes`, `read_prompt_index`, `read_schedule_runs`,
 //! `read_thread_runtime_items`, `read_thread_runtime_items_after`,
 //! `read_thread_runtime_item`, `read_latest_thread_goal`,
-//! `read_thread_conversation_page`, `read_legacy_thread_catalog`).
+//! `read_thread_conversation_page`, `read_legacy_thread_catalog`,
+//! `read_thread_runtime_page`, `read_committed_runtime_snapshot`,
+//! `read_conversation_search`, `read_conversation_search_batch`,
+//! `read_profile_core_rollup`, `read_profile_token_rollup`).
 //!
 //! Bounded transcript reads price every item from stored lengths (payload JSON
 //! plus assembled stream head and retained tail), walk the thread newest-first,
@@ -28,6 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use base64::Engine as _;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::js_json::json_string;
 use crate::writer::{OpResult, failed, req_str, sql_failed};
@@ -1674,6 +1679,7 @@ pub fn op_read_legacy_thread_catalog(conn: &Connection, params: &Value) -> OpRes
 
 // ── Runtime history reads ───────────────────────────────────────────
 
+#[derive(Clone)]
 struct RuntimeItemRow {
     item_id: String,
     position: i64,
@@ -2218,6 +2224,2441 @@ pub fn op_read_thread_conversation_page(conn: &Connection, params: &Value) -> Op
         "items": result,
         "nextCursor": next_cursor.map_or(Value::Null, Value::from),
     }))
+}
+
+// ── Conversation search, runtime pages/snapshots, and profile rollups ─
+
+const CONVERSATION_SEARCH_VERSION: i64 = 1;
+const CONVERSATION_SEARCH_LIMIT: i64 = 50;
+const CONVERSATION_SEARCH_EXCERPT_CHARS: usize = 320;
+/// `CONVERSATION_SEARCH_INDEX_POLICY_VERSION` + `INLINE_VISUAL_SEARCH_VERSION`.
+const CONVERSATION_SEARCH_INDEX_GENERATION: &str = "4.visual2";
+const SEARCH_INDEX_BATCH_ITEMS: i64 = 32;
+const SEARCH_INDEX_BATCH_TEXT_TARGET: usize = 512 * 1024;
+const RUNTIME_STREAM_ELISION_NOTICE_PREFIX: &str = "[... poracode elided ";
+const RUNTIME_REQUEST_ITEM_TYPE: &str = "pending_request";
+const LEGACY_RUNTIME_PAGE_LIMIT: i64 = 500;
+const LEGACY_RUNTIME_PAGE_TARGET_ENTRIES: i64 = 40;
+const RUNTIME_PAGE_BOUNDARY_SCAN_SIZE: i64 = 200;
+const RUNTIME_PAGE_MAX_RAW_ITEMS: usize = 5_000;
+const HIDDEN_TIMELINE_TYPES: [&str; 4] = ["plan", "goal", "error", RUNTIME_REQUEST_ITEM_TYPE];
+const NAMED_TOOL_TIMELINE_TYPES: [&str; 4] = [
+    "tool_call",
+    "mcp_tool_call",
+    "image_view",
+    "dynamic_tool_call",
+];
+const GROUP_TIMELINE_TYPES: [&str; 8] = [
+    "tool_call",
+    "mcp_tool_call",
+    "image_view",
+    "dynamic_tool_call",
+    "command_execution",
+    "file_change",
+    "web_search",
+    "reasoning",
+];
+/// Signatures `classifyInlineImageCandidate` recognizes in a payload string.
+/// Any of these in a stored payload means the timeline classification needs the
+/// provider-owned inline-image walk, so the page read refuses and falls back.
+const INLINE_IMAGE_PAYLOAD_MARKERS: [&str; 6] = [
+    "iVBORw0KGgo",
+    "/9j/",
+    "R0lGOD",
+    "UklGR",
+    "PHN2Zw",
+    "PD94bWwg",
+];
+const INLINE_IMAGE_TEXT_MARKERS: [&str; 3] = ["data:image", "<svg", "<?xml"];
+const INLINE_IMAGE_STUB_MARKER: &str = "$poracodeInlineImageBlob";
+const RUST_READ_CURSOR_ERROR_KEY: &str = "$poracodeCursorError";
+const LEGACY_READ_RESERVATION_MAX_BYTES: i64 = 64 * 1024 * 1024;
+const MAX_PERSISTED_SCROLLBACK_CHARS: usize = 200_000;
+const CORE_USAGE_EVENT_KINDS_SQL: &str = "'thread_started', 'turn', 'message', 'goal', \
+     'skill', 'workflow', 'subagent', 'mcp', 'ai_commit', 'ai_pr', 'ai_conflict'";
+const FINAL_REPLY_CONTROL_TYPES_SQL: &str =
+    "'plan', 'goal', 'error', 'pending_request', 'provider_handoff', 'model_switch'";
+const DAY_MS: i64 = 86_400_000;
+
+/// `String.prototype.trim`: Unicode whitespace plus the zero-width no-break
+/// space that JavaScript trims and `char::is_whitespace` does not.
+fn js_trimmed(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{FEFF}')
+}
+
+/// JavaScript `\s`: Unicode whitespace plus the zero-width no-break space.
+fn is_js_space(ch: char) -> bool {
+    ch.is_whitespace() || ch == '\u{FEFF}'
+}
+
+fn base64url_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn sha256_base64url(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    base64url_encode(&digest)
+}
+
+/// `String.prototype.slice` window over UTF-16 code units.
+fn utf16_prefix(text: &str, max_units: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().take(max_units).collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn optional_int(params: &Value, key: &str) -> OpResult<Option<i64>> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| failed(format!("params.{key} must be an integer"))),
+    }
+}
+
+fn required_int(params: &Value, key: &str) -> OpResult<i64> {
+    params
+        .get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| failed(format!("params.{key} must be an integer")))
+}
+
+fn cursor_error(message: &str) -> Value {
+    let mut marker = Map::new();
+    marker.insert(
+        RUST_READ_CURSOR_ERROR_KEY.to_string(),
+        Value::String(message.to_string()),
+    );
+    Value::Object(marker)
+}
+
+// ── Conversation search ─────────────────────────────────────────────
+
+/// `conversationSearchExpression`: NFKC-normalized letter/number/underscore
+/// terms, each quoted and prefix-matched, joined with `AND`. `None` when the
+/// query has no terms.
+fn conversation_search_expression(query: &str) -> Option<String> {
+    let normalized: String = query.nfkc().collect();
+    let mut terms: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in normalized.chars() {
+        if ch == '_' || ch.is_alphabetic() || ch.is_numeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            terms.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    Some(
+        terms
+            .into_iter()
+            .map(|term| format!("\"{term}\"*"))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+    )
+}
+
+/// `queryFingerprint` cursor owner: `sha256` base64url over the generation,
+/// query text, project filter, and archive filter.
+fn conversation_search_fingerprint(
+    query: &str,
+    project_id: Option<&str>,
+    include_archived: Option<&str>,
+) -> String {
+    let input = Value::Array(vec![
+        Value::String(CONVERSATION_SEARCH_INDEX_GENERATION.to_string()),
+        Value::String(query.to_string()),
+        project_id.map_or(Value::Null, |value| Value::String(value.to_string())),
+        Value::String(include_archived.unwrap_or("true").to_string()),
+    ]);
+    sha256_base64url(&json_string(&input))
+}
+
+/// `cs1.` cursor: base64url JSON `{q, id}`; strict fingerprint match and a
+/// safe positive integer id.
+fn conversation_search_after(cursor: &str, fingerprint: &str) -> Option<i64> {
+    let encoded = cursor.strip_prefix("cs1.")?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+    let record = parsed.as_object()?;
+    if record.get("q").and_then(Value::as_str)? != fingerprint {
+        return None;
+    }
+    let id = record.get("id")?.as_i64()?;
+    if id < 1 {
+        return None;
+    }
+    Some(id)
+}
+
+fn conversation_search_indexing(conn: &Connection) -> OpResult<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM conversation_search_pending LIMIT 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(sql_failed)?
+        .is_some())
+}
+
+/// `readConversationSearchPage`: FTS5 page over committed conversational
+/// messages, newest document id first.
+pub fn op_read_conversation_search(conn: &Connection, params: &Value) -> OpResult<Value> {
+    const QUERY_ERROR: &str = "The search cursor does not match this query or index version.";
+    let query = params
+        .get("query")
+        .and_then(Value::as_object)
+        .ok_or_else(|| failed("params.query must be an object"))?;
+    let search_text = query
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failed("params.query.query must be a string"))?;
+    let project_id = match query.get("projectId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err(failed("params.query.projectId must be a string")),
+    };
+    let include_archived = match query.get("includeArchived") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err(failed("params.query.includeArchived must be a string")),
+    };
+    let limit = match query.get("limit") {
+        None | Some(Value::Null) => CONVERSATION_SEARCH_LIMIT,
+        Some(value) => value
+            .as_i64()
+            .filter(|number| (1..=CONVERSATION_SEARCH_LIMIT).contains(number))
+            .ok_or_else(|| failed("params.query.limit must be an integer between 1 and 50"))?,
+    };
+    let fingerprint = conversation_search_fingerprint(
+        search_text,
+        project_id.as_deref(),
+        include_archived.as_deref(),
+    );
+    let after = match query.get("cursor") {
+        None | Some(Value::Null) => 9_007_199_254_740_991,
+        Some(Value::String(cursor)) => match conversation_search_after(cursor, &fingerprint) {
+            Some(id) => id,
+            None => return Ok(cursor_error(QUERY_ERROR)),
+        },
+        Some(_) => return Ok(cursor_error(QUERY_ERROR)),
+    };
+    let indexing = conversation_search_indexing(conn)?;
+    let Some(expression) = conversation_search_expression(search_text) else {
+        return Ok(serde_json::json!({
+            "version": CONVERSATION_SEARCH_VERSION,
+            "entries": [],
+            "nextCursor": Value::Null,
+            "indexing": indexing,
+        }));
+    };
+    let sql = format!(
+        "SELECT doc.id, doc.thread_id AS threadId, doc.item_id AS itemId, \
+           thread.project_id AS projectId, substr(thread.title, 1, 300) AS title, \
+           substr(project.name, 1, 200) AS projectName, thread.archived, item.type, \
+           snippet(conversation_search_fts, 0, '', '', '…', 42) AS excerpt \
+         FROM conversation_search_fts \
+         JOIN conversation_search_documents AS doc ON doc.id = conversation_search_fts.rowid \
+         JOIN thread_runtime_items AS item \
+           ON item.thread_id = doc.thread_id AND item.item_id = doc.item_id \
+         JOIN threads AS thread ON thread.id = doc.thread_id \
+         JOIN projects AS project ON project.id = thread.project_id \
+         WHERE conversation_search_fts MATCH ? AND doc.id < ? \
+           AND (? IS NULL OR thread.project_id = ?) AND (? OR thread.archived = 0) \
+           AND thread.parent_thread_id IS NULL AND item.parent_item_id IS NULL \
+           AND item.state = 'completed' \
+           AND (item.type = 'user_message' OR (item.type = 'assistant_message' AND \
+             COALESCE((SELECT next.type FROM thread_runtime_items AS next \
+               WHERE next.thread_id = item.thread_id AND next.parent_item_id IS NULL \
+                 AND next.position > item.position \
+                 AND next.type NOT IN ({FINAL_REPLY_CONTROL_TYPES_SQL}) \
+               ORDER BY next.position LIMIT 1), \
+               CASE WHEN thread.active_turn_started_at IS NULL THEN 'user_message' ELSE '' END) \
+               = 'user_message')) \
+         ORDER BY doc.id DESC LIMIT ?"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let rows = stmt
+        .query_map(
+            params![
+                expression,
+                after,
+                project_id,
+                project_id,
+                i64::from(include_archived.as_deref() != Some("false")),
+                limit + 1
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                ))
+            },
+        )
+        .map_err(sql_failed)?;
+    let mut page: Vec<Value> = Vec::new();
+    let mut last_id: Option<i64> = None;
+    let mut total: i64 = 0;
+    for row in rows {
+        let (
+            id,
+            thread_id,
+            item_id,
+            row_project_id,
+            title,
+            project_name,
+            archived,
+            item_type,
+            excerpt,
+        ) = row.map_err(sql_failed)?;
+        total += 1;
+        if total > limit {
+            continue;
+        }
+        last_id = Some(id);
+        page.push(serde_json::json!({
+            "threadId": thread_id,
+            "itemId": item_id,
+            "projectId": row_project_id,
+            "title": title,
+            "projectName": project_name,
+            "archived": archived == 1,
+            "role": if item_type == "user_message" { "user" } else { "assistant" },
+            "excerpt": utf16_prefix(&excerpt.unwrap_or_default(), CONVERSATION_SEARCH_EXCERPT_CHARS),
+        }));
+    }
+    let has_more = total > limit;
+    let next_cursor = if has_more {
+        last_id.map_or(Value::Null, |id| {
+            let payload = serde_json::json!({"q": fingerprint, "id": id});
+            Value::String(format!(
+                "cs1.{}",
+                base64url_encode(json_string(&payload).as_bytes())
+            ))
+        })
+    } else {
+        Value::Null
+    };
+    Ok(serde_json::json!({
+        "version": CONVERSATION_SEARCH_VERSION,
+        "entries": page,
+        "nextCursor": next_cursor,
+        "indexing": indexing,
+    }))
+}
+
+/// `assistantDisplayText`: a completed authoritative payload overrides the
+/// stream (including an intentional empty text); otherwise the stream wins and
+/// the payload is the fallback.
+fn assistant_display_text(payload: Option<&Value>, streams: &Map<String, Value>) -> String {
+    let stream = streams
+        .get("assistant_text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let texts: Option<(Vec<String>, bool)> = payload.and_then(|value| {
+        let record = value.as_object()?;
+        let content = record.get("content")?.as_array()?;
+        let texts: Vec<String> = content
+            .iter()
+            .filter_map(|block| {
+                let block = block.as_object()?;
+                if block.get("kind").and_then(Value::as_str) != Some("text") {
+                    return None;
+                }
+                block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        if texts.is_empty() {
+            return None;
+        }
+        Some((
+            texts,
+            record.get("displayAuthoritative") == Some(&Value::Bool(true)),
+        ))
+    });
+    if let Some((texts, true)) = &texts
+        && payload.is_some()
+    {
+        // Authoritative payload: joined non-empty blocks, suppressed when blank.
+        let text = texts
+            .iter()
+            .filter(|text| !text.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        return if text.chars().any(|ch| !is_js_space(ch)) {
+            text
+        } else {
+            String::new()
+        };
+    }
+    if !stream.is_empty() {
+        return stream.to_string();
+    }
+    match texts {
+        Some((texts, _)) => texts
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => String::new(),
+    }
+}
+
+/// `messageReplyFormText` for the stored reply form, used to detect a prompt
+/// that is only the form's textual fallback.
+fn message_reply_form_text(form: &Value) -> Option<String> {
+    let questions = form.as_object()?.get("questions")?.as_array()?;
+    let mut rendered: Vec<String> = Vec::new();
+    for question in questions {
+        let question = question.as_object()?;
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(question.get("question")?.as_str()?.to_string());
+        if let Some(options) = question.get("options").and_then(Value::as_array) {
+            for option in options {
+                let label = option.as_object()?.get("label")?.as_str()?;
+                lines.push(format!("- {label}"));
+            }
+        }
+        rendered.push(lines.join("\n"));
+    }
+    Some(rendered.join("\n\n"))
+}
+
+fn is_message_reply_form_fallback_text(form: Option<&Value>, text: &str) -> bool {
+    let Some(form) = form else {
+        return false;
+    };
+    let Some(expected) = message_reply_form_text(form) else {
+        return false;
+    };
+    js_trimmed(text).is_empty() || js_trimmed(text) == js_trimmed(&expected)
+}
+
+/// `inlineVisualSearchText`: prose stays, visual fences contribute their title.
+fn inline_visual_search_text(text: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut markdown = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut visual_title: Option<String> = None;
+    // `/[^\n]*(?:\n|$)/g` matches: every line with its newline, plus a final
+    // unterminated line. The regex's trailing empty match is skipped.
+    let mut lines: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (index, ch) in text.char_indices() {
+        if ch == '\n' {
+            lines.push(&text[start..=index]);
+            start = index + 1;
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    for line in lines {
+        let without_newline = line.strip_suffix('\n').unwrap_or(line);
+        let body = without_newline
+            .strip_suffix('\r')
+            .unwrap_or(without_newline);
+        let fence_match = parse_fence(body);
+        if let Some((marker, length)) = fence {
+            let closes = fence_match
+                .as_ref()
+                .is_some_and(|(close_marker, close_length, info)| {
+                    *close_marker == marker && *close_length >= length && info.trim().is_empty()
+                });
+            if closes {
+                if let Some(title) = visual_title.take() {
+                    parts.push(format!("\n{title}\n"));
+                } else {
+                    markdown.push_str(line);
+                }
+                fence = None;
+            } else if visual_title.is_some() {
+                // Visual body text never reaches search.
+            } else {
+                markdown.push_str(line);
+            }
+            continue;
+        }
+        if let Some((marker, length, info)) = fence_match
+            && !(marker == '`' && info.contains('`'))
+        {
+            fence = Some((marker, length));
+            if let Some(title) = parse_inline_visual_header(info) {
+                if !markdown.is_empty() {
+                    parts.push(std::mem::take(&mut markdown));
+                }
+                visual_title = Some(title);
+                continue;
+            }
+        }
+        markdown.push_str(line);
+    }
+    if let Some(title) = visual_title {
+        parts.push(format!("\n{title}\n"));
+    }
+    if !markdown.is_empty() {
+        parts.push(markdown);
+    }
+    parts.join("")
+}
+
+/// Opening-fence scan `^ {0,3}(`{3,}|~{3,})(.*)$` over one line body.
+fn parse_fence(body: &str) -> Option<(char, usize, &str)> {
+    let indent = body.len() - body.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &body[indent..];
+    let marker = rest.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let run = rest.chars().take_while(|ch| *ch == marker).count();
+    if run < 3 {
+        return None;
+    }
+    Some((marker, run, &rest[run..]))
+}
+
+/// `poracode-(html|visual)-v(\d+)(?:[\t ]+(.*))?` header; returns the trimmed
+/// title, truncated to 200 UTF-16 units.
+fn parse_inline_visual_header(info: &str) -> Option<String> {
+    let trimmed = info.trim();
+    let rest = trimmed
+        .strip_prefix("poracode-html-v")
+        .or_else(|| trimmed.strip_prefix("poracode-visual-v"))?;
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let after = &rest[digits..];
+    if !after.is_empty() && !after.starts_with(' ') && !after.starts_with('\t') {
+        return None;
+    }
+    Some(utf16_prefix(js_trimmed(after), 200))
+}
+
+/// `readConversationSearchBatch`: the next pending index documents. A payload
+/// projection this reader cannot reproduce falls back to the Node worker.
+pub fn op_read_conversation_search_batch(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let pending: Vec<(String, String, i64)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT thread_id, item_id, revision FROM conversation_search_pending \
+                 ORDER BY rowid DESC LIMIT ?",
+            )
+            .map_err(sql_failed)?;
+        let rows = stmt
+            .query_map([SEARCH_INDEX_BATCH_ITEMS], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(sql_failed)?;
+        let mut pending = Vec::new();
+        for row in rows {
+            pending.push(row.map_err(sql_failed)?);
+        }
+        pending
+    };
+    let mut documents: Vec<Value> = Vec::new();
+    let mut chars: usize = 0;
+    for (thread_id, item_id, revision) in pending {
+        let Some(row) = runtime_item_by_id(&tx, &thread_id, &item_id)? else {
+            documents.push(serde_json::json!({
+                "threadId": thread_id,
+                "itemId": item_id,
+                "revision": revision,
+                "text": "",
+            }));
+            continue;
+        };
+        if let Some(marker) =
+            special_payload_fallback(&tx, &thread_id, std::slice::from_ref(&row), false)?
+        {
+            return Ok(marker);
+        }
+        let payload = parsed_payload(row.payload.as_deref());
+        let streams =
+            assemble_streams_exact(&tx, &thread_id, &item_id, row.streams.as_deref(), true)?;
+        let mut text = String::new();
+        if row.parent_item_id.is_none() && row.state == "completed" {
+            if row.item_type == "assistant_message" {
+                let mut displayed = assistant_display_text(payload.as_ref(), &streams);
+                let form = payload
+                    .as_ref()
+                    .and_then(|value| value.as_object())
+                    .and_then(|record| record.get("replyForm"));
+                if is_message_reply_form_fallback_text(form, &displayed) {
+                    displayed = String::new();
+                }
+                if let Some(gap) = displayed.find(RUNTIME_STREAM_ELISION_NOTICE_PREFIX) {
+                    displayed.truncate(gap);
+                } else if streams.get("assistant_text").and_then(Value::as_str)
+                    == Some(displayed.as_str())
+                {
+                    let elided: Option<i64> = tx
+                        .query_row(
+                            "SELECT elided_chars FROM thread_runtime_item_stream_state \
+                             WHERE thread_id = ? AND item_id = ? AND stream = 'assistant_text'",
+                            params![thread_id, item_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(sql_failed)?;
+                    if elided.unwrap_or(0) > 0 {
+                        displayed = String::new();
+                    }
+                }
+                text = inline_visual_search_text(&displayed);
+            } else if row.item_type == "user_message" {
+                let blocks: Vec<String> = payload
+                    .as_ref()
+                    .and_then(|value| value.as_object())
+                    .and_then(|record| record.get("content"))
+                    .and_then(Value::as_array)
+                    .map(|content| {
+                        content
+                            .iter()
+                            .filter_map(|block| {
+                                let block = block.as_object()?;
+                                if block.get("kind").and_then(Value::as_str) != Some("text") {
+                                    return None;
+                                }
+                                block
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                text = blocks.join("\n");
+            }
+        }
+        chars += crate::migrations::transforms::js_len(&text);
+        documents.push(serde_json::json!({
+            "threadId": thread_id,
+            "itemId": item_id,
+            "revision": revision,
+            "text": text,
+        }));
+        if chars >= SEARCH_INDEX_BATCH_TEXT_TARGET {
+            break;
+        }
+    }
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Array(documents))
+}
+
+// ── Runtime page and legacy committed snapshot ──────────────────────
+
+fn child_parent_ids(conn: &Connection, thread_id: &str) -> OpResult<HashMap<String, ()>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT parent_item_id FROM thread_runtime_items \
+             WHERE thread_id = ? AND parent_item_id IS NOT NULL",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([thread_id], |row| row.get::<_, String>(0))
+        .map_err(sql_failed)?;
+    let mut ids = HashMap::new();
+    for row in rows {
+        ids.insert(row.map_err(sql_failed)?, ());
+    }
+    Ok(ids)
+}
+
+fn stream_has_content(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+    head: Option<&str>,
+) -> OpResult<bool> {
+    if head.is_some_and(|text| !js_trimmed(text).is_empty()) {
+        return Ok(true);
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT text FROM thread_runtime_item_stream_chunks \
+             WHERE thread_id = ? AND item_id = ? AND stream = ?",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map(params![thread_id, item_id, stream], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql_failed)?;
+    for row in rows {
+        if !js_trimmed(&row.map_err(sql_failed)?).is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `runtimeStreamHasContent`: an indexed head answers first, then the retained
+/// leader/tail text.
+fn runtime_stream_has_content(
+    conn: &Connection,
+    thread_id: &str,
+    item_id: &str,
+    stream: &str,
+    legacy_seed: Option<&str>,
+) -> OpResult<bool> {
+    let stream_key = json_string(&Value::String(stream.to_string()));
+    let indexed_head: Option<i64> = conn
+        .query_row(
+            "SELECT head_has_content FROM thread_runtime_item_stream_heads \
+             WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
+            params![thread_id, item_id, stream_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    if indexed_head == Some(1) {
+        return Ok(true);
+    }
+    let indexed = indexed_head.is_some()
+        || conn
+            .query_row(
+                "SELECT 1 FROM thread_runtime_item_stream_heads \
+                 WHERE thread_id = ? AND item_id = ? LIMIT 1",
+                params![thread_id, item_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(sql_failed)?
+            .is_some();
+    if indexed {
+        return stream_has_content(conn, thread_id, item_id, stream, None);
+    }
+    let head_text = legacy_seed
+        .filter(|seed| !seed.is_empty())
+        .and_then(|seed| serde_json::from_str::<Value>(seed).ok())
+        .and_then(|head| match head {
+            Value::Object(record) => record
+                .get(stream)
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        });
+    stream_has_content(conn, thread_id, item_id, stream, head_text.as_deref())
+}
+
+/// `parseMcpName` in boolean form: any recognized MCP tool name or server id.
+fn payload_is_mcp_tool(payload: &Map<String, Value>) -> bool {
+    let Some(name) = payload.get("name").and_then(Value::as_str) else {
+        return false;
+    };
+    if let Some(rest) = name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return true;
+    }
+    if let Some((server, tool)) = name.split_once("-mcp-server-")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return true;
+    }
+    payload
+        .get("serverId")
+        .and_then(Value::as_str)
+        .is_some_and(|server| !server.is_empty())
+}
+
+/// `isSubAgentTool`.
+fn payload_is_sub_agent_tool(payload: &Map<String, Value>) -> bool {
+    if payload_is_mcp_tool(payload) {
+        return false;
+    }
+    if payload.get("isCrossagent") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    if payload.get("isSubAgent") == Some(&Value::Bool(true))
+        || payload.get("name").and_then(Value::as_str) == Some("Workflow")
+    {
+        return true;
+    }
+    let Some(args) = payload.get("args").and_then(Value::as_object) else {
+        return false;
+    };
+    ["subagent_type", "agent_type", "agentType"]
+        .iter()
+        .any(|key| {
+            args.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+        })
+}
+
+/// Conservative probe for `inlineImagePayloadRenders`: every renderable inline
+/// image carries one of these signatures, so a stored payload without any of
+/// them is provably not an inline-image row. Allocation-free so a multi-megabyte
+/// tool result is only scanned, never copied.
+fn payload_may_render_inline_image(raw: Option<&str>) -> bool {
+    let Some(raw) = raw else {
+        return false;
+    };
+    INLINE_IMAGE_TEXT_MARKERS
+        .iter()
+        .any(|marker| contains_ascii_case_insensitive(raw, marker))
+        || INLINE_IMAGE_PAYLOAD_MARKERS
+            .iter()
+            .any(|marker| raw.contains(marker))
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let haystack = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimelineKind {
+    Hidden,
+    Group,
+    Item,
+}
+
+/// `classifyRuntimeTimelineEntry`. `None` means the row needs a provider-owned
+/// inline-image projection this reader cannot reproduce.
+fn classify_runtime_row(
+    conn: &Connection,
+    thread_id: &str,
+    row: &RuntimeItemRow,
+    child_ids: &HashMap<String, ()>,
+    has_image_refs: bool,
+) -> OpResult<Option<TimelineKind>> {
+    if row.parent_item_id.is_some() || HIDDEN_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
+        return Ok(Some(TimelineKind::Hidden));
+    }
+    if row.item_type == "reasoning"
+        && row.state == "completed"
+        && !runtime_stream_has_content(
+            conn,
+            thread_id,
+            &row.item_id,
+            "reasoning_text",
+            row.streams.as_deref(),
+        )?
+    {
+        return Ok(Some(TimelineKind::Hidden));
+    }
+    // Only named-tool and group rows consult the parsed payload; a plain
+    // message body (often the largest payload) is never decoded here.
+    let wants_payload = NAMED_TOOL_TIMELINE_TYPES.contains(&row.item_type.as_str())
+        || GROUP_TIMELINE_TYPES.contains(&row.item_type.as_str());
+    let payload = if wants_payload {
+        parsed_payload(row.payload.as_deref())
+    } else {
+        None
+    };
+    if NAMED_TOOL_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
+        let named = payload
+            .as_ref()
+            .and_then(|value| value.as_object())
+            .and_then(|record| record.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(|name| !js_trimmed(name).is_empty());
+        if !named {
+            return Ok(Some(TimelineKind::Hidden));
+        }
+    }
+    if !GROUP_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
+        return Ok(Some(TimelineKind::Item));
+    }
+    if child_ids.contains_key(&row.item_id) {
+        return Ok(Some(TimelineKind::Item));
+    }
+    if let Some(payload) = payload.as_ref().and_then(Value::as_object) {
+        if payload_is_sub_agent_tool(payload) {
+            return Ok(Some(TimelineKind::Item));
+        }
+        if payload_may_render_inline_image(row.payload.as_deref()) {
+            return Ok(None);
+        }
+    }
+    if has_image_refs
+        && row
+            .payload
+            .as_deref()
+            .is_some_and(|payload| payload.contains(INLINE_IMAGE_STUB_MARKER))
+    {
+        return Ok(None);
+    }
+    Ok(Some(TimelineKind::Group))
+}
+
+fn is_timeline_group(kind: TimelineKind) -> bool {
+    kind != TimelineKind::Item
+}
+
+fn runtime_page_rows(
+    conn: &Connection,
+    thread_id: &str,
+    cursor: Option<i64>,
+    row_limit: i64,
+) -> OpResult<Vec<RuntimeItemRow>> {
+    let sql = match cursor {
+        Some(_) => format!(
+            "SELECT {RUNTIME_ITEM_COLUMNS} FROM thread_runtime_items \
+             WHERE thread_id = ? AND position < ? ORDER BY position DESC LIMIT ?"
+        ),
+        None => format!(
+            "SELECT {RUNTIME_ITEM_COLUMNS} FROM thread_runtime_items \
+             WHERE thread_id = ? ORDER BY position DESC LIMIT ?"
+        ),
+    };
+    let mut bind = vec![bind_text(thread_id)];
+    if let Some(position) = cursor {
+        bind.push(bind_int(position));
+    }
+    bind.push(bind_int(row_limit));
+    query_runtime_items(conn, &sql, &bind)
+}
+
+struct RuntimePageSelection {
+    rows: Vec<RuntimeItemRow>,
+    has_more: bool,
+}
+
+/// `selectRuntimePageRows`: the newest-first candidate window, extended past a
+/// trailing group run so a timeline group is never split across pages.
+fn select_runtime_page_rows(
+    conn: &Connection,
+    thread_id: &str,
+    child_ids: &HashMap<String, ()>,
+    has_image_refs: bool,
+    before_position: Option<i64>,
+    limit: i64,
+    target_timeline_entry_count: Option<i64>,
+) -> OpResult<Option<RuntimePageSelection>> {
+    let classify = |row: &RuntimeItemRow| {
+        classify_runtime_row(conn, thread_id, row, child_ids, has_image_refs)
+    };
+    let Some(target) = target_timeline_entry_count else {
+        let mut rows = runtime_page_rows(conn, thread_id, before_position, limit + 1)?;
+        let take = usize::try_from(limit).unwrap_or(usize::MAX).min(rows.len());
+        let mut lookahead = rows.split_off(take);
+        while let Some(last) = rows.last() {
+            let Some(last_kind) = classify(last)? else {
+                return Ok(None);
+            };
+            if !is_timeline_group(last_kind) {
+                break;
+            }
+            let Some(first) = lookahead.first() else {
+                break;
+            };
+            let Some(first_kind) = classify(first)? else {
+                return Ok(None);
+            };
+            if !is_timeline_group(first_kind) {
+                break;
+            }
+            let mut boundary: Option<usize> = None;
+            for (index, row) in lookahead.iter().enumerate() {
+                let Some(kind) = classify(row)? else {
+                    return Ok(None);
+                };
+                if !is_timeline_group(kind) {
+                    boundary = Some(index);
+                    break;
+                }
+            }
+            if let Some(boundary) = boundary {
+                rows.extend(lookahead.drain(..boundary));
+                break;
+            }
+            rows.append(&mut lookahead);
+            let cursor = rows.last().map(|row| row.position);
+            lookahead =
+                runtime_page_rows(conn, thread_id, cursor, RUNTIME_PAGE_BOUNDARY_SCAN_SIZE)?;
+        }
+        return Ok(Some(RuntimePageSelection {
+            rows,
+            has_more: !lookahead.is_empty(),
+        }));
+    };
+
+    let mut page_rows: Vec<RuntimeItemRow> = Vec::new();
+    let mut entries: i64 = 0;
+    let mut inside_group = false;
+    let mut cursor = before_position;
+    let mut has_more = false;
+    let mut completing_target_group = false;
+    'page_scan: loop {
+        let scan_limit = if completing_target_group {
+            RUNTIME_PAGE_BOUNDARY_SCAN_SIZE
+        } else {
+            limit
+        };
+        let mut rows = runtime_page_rows(conn, thread_id, cursor, scan_limit + 1)?;
+        let has_lookahead = rows.len() as i64 > scan_limit;
+        let scan_rows: Vec<RuntimeItemRow> = rows
+            .drain(..)
+            .take(usize::try_from(scan_limit).unwrap_or(usize::MAX))
+            .collect();
+        if scan_rows.is_empty() {
+            break;
+        }
+        for (index, row) in scan_rows.iter().enumerate() {
+            if completing_target_group {
+                let Some(kind) = classify(row)? else {
+                    return Ok(None);
+                };
+                if !is_timeline_group(kind) {
+                    has_more = true;
+                    break 'page_scan;
+                }
+            }
+            page_rows.push(row.clone());
+            cursor = Some(row.position);
+            if completing_target_group {
+                continue;
+            }
+            let Some(kind) = classify(row)? else {
+                return Ok(None);
+            };
+            match kind {
+                TimelineKind::Hidden => {}
+                TimelineKind::Group => {
+                    if !inside_group {
+                        entries += 1;
+                    }
+                    inside_group = true;
+                }
+                TimelineKind::Item => {
+                    entries += 1;
+                    inside_group = false;
+                }
+            }
+            if entries >= target {
+                completing_target_group = inside_group;
+                if !completing_target_group {
+                    has_more = index + 1 < scan_rows.len() || has_lookahead;
+                    break 'page_scan;
+                }
+            }
+        }
+        has_more = has_lookahead;
+        if !has_more {
+            break;
+        }
+        if page_rows.len() >= RUNTIME_PAGE_MAX_RAW_ITEMS && !completing_target_group {
+            break;
+        }
+    }
+    Ok(Some(RuntimePageSelection {
+        rows: page_rows,
+        has_more,
+    }))
+}
+
+/// `projectSavedCrossagentRoute`: drop a duplicated provider/group/model label
+/// from an older Crossagent sub-agent tool title.
+fn project_saved_crossagent_route(item: &mut Value) {
+    let Some(record) = item.as_object_mut() else {
+        return;
+    };
+    if record.get("type").and_then(Value::as_str) != Some("tool_call") {
+        return;
+    }
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    if !id.starts_with("sub:") {
+        return;
+    }
+    let Some(payload) = record.get_mut("payload").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if payload.get("isCrossagent") != Some(&Value::Bool(true)) {
+        return;
+    }
+    let Some(name) = payload.get("name").and_then(Value::as_str) else {
+        return;
+    };
+    let name = name.to_string();
+    let task_separator = " — ";
+    let route_start = name
+        .rfind(task_separator)
+        .map_or(0, |index| index + task_separator.len());
+    let separator = " · ";
+    let fields: Vec<&str> = name[route_start..].split(separator).collect();
+    if fields.len() < 4 || fields.len() > 5 {
+        return;
+    }
+    let (provider, group, model, modifier) = (fields[0], fields[1], fields[2], fields[3]);
+    let fast = fields.get(4).copied();
+    if group.is_empty()
+        || group != model
+        || modifier.is_empty()
+        || (fast.is_none() && modifier == "Fast")
+        || fast.is_some_and(|value| value != "Fast")
+    {
+        return;
+    }
+    let mut rebuilt: Vec<&str> = vec![provider, model, modifier];
+    if let Some(fast) = fast {
+        rebuilt.push(fast);
+    }
+    let projected = format!("{}{}", &name[..route_start], rebuilt.join(separator));
+    payload.insert("name".into(), Value::String(projected));
+}
+
+/// Map rows (in output order) into wire items, or return the fallback marker
+/// when a provider-owned payload projection is present.
+fn materialize_runtime_rows(
+    conn: &Connection,
+    thread_id: &str,
+    rows: &[RuntimeItemRow],
+) -> OpResult<Option<Value>> {
+    if let Some(marker) = special_payload_fallback(conn, thread_id, rows, true)? {
+        return Ok(Some(marker));
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut item = runtime_item_value(conn, thread_id, row, true, true)?;
+        project_saved_crossagent_route(&mut item);
+        items.push(item);
+    }
+    Ok(Some(Value::Array(items)))
+}
+
+/// `dbReadThreadRuntimeItemsPage`: a fenced committed-prefix transcript page.
+pub fn op_read_thread_runtime_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let before_position = optional_int(params, "beforePosition")?;
+    let limit = required_int(params, "limit")?;
+    if limit < 0 {
+        return Err(failed("params.limit must be a non-negative integer"));
+    }
+    let target = match optional_int(params, "targetTimelineEntryCount")? {
+        Some(value) if value < 0 => {
+            return Err(failed(
+                "params.targetTimelineEntryCount must be a non-negative integer",
+            ));
+        }
+        value => value,
+    };
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let child_ids = child_parent_ids(&tx, &thread_id)?;
+    let has_image_refs = thread_has_inline_image_refs(&tx, &thread_id)?;
+    let Some(selection) = select_runtime_page_rows(
+        &tx,
+        &thread_id,
+        &child_ids,
+        has_image_refs,
+        before_position,
+        limit,
+        target,
+    )?
+    else {
+        return Ok(rust_read_fallback("inline-image"));
+    };
+    let ascending: Vec<RuntimeItemRow> = selection.rows.iter().rev().cloned().collect();
+    let Some(items) = materialize_runtime_rows(&tx, &thread_id, &ascending)? else {
+        return Ok(rust_read_fallback("inline-image"));
+    };
+    tx.commit().map_err(sql_failed)?;
+    if is_rust_read_fallback(&items) {
+        return Ok(items);
+    }
+    let next_cursor = if selection.has_more {
+        selection
+            .rows
+            .last()
+            .map_or(Value::Null, |row| Value::from(row.position))
+    } else {
+        Value::Null
+    };
+    Ok(serde_json::json!({
+        "items": items,
+        "nextCursor": next_cursor,
+    }))
+}
+
+/// Conservative legacy history reservation: the same stored-byte terms as
+/// `dbMeasureLegacyHistoryCharge`, widened to every row of the thread so the
+/// number never under-counts. Over-counting only sends the read to the Node
+/// worker, which owns the exact refusal.
+fn legacy_history_reservation_exceeds(
+    conn: &Connection,
+    thread_id: &str,
+    runtime_page: bool,
+    target_timeline_entry_count: Option<i64>,
+    omit_scrollback: bool,
+) -> OpResult<bool> {
+    const ITEM_BYTES: &str = "CASE WHEN typeof(item_id) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(item_id, '') AS BLOB)) END + \
+         CASE WHEN typeof(type) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(type, '') AS BLOB)) END + \
+         CASE WHEN typeof(state) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(state, '') AS BLOB)) END + \
+         CASE WHEN typeof(payload) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(payload, '') AS BLOB)) END + \
+         CASE WHEN typeof(streams) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(streams, '') AS BLOB)) END + \
+         CASE WHEN typeof(parent_item_id) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE(parent_item_id, '') AS BLOB)) END";
+    let scalar = |sql: &str, bind: &[rusqlite::types::Value]| -> OpResult<i64> {
+        conn.query_row(sql, params_from_iter(bind.iter()), |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .map_err(sql_failed)
+        .map(|value| value.unwrap_or(0))
+    };
+    let mut total: i64 = 0;
+    total += if runtime_page {
+        let target = target_timeline_entry_count
+            .filter(|value| *value > 0)
+            .unwrap_or(LEGACY_RUNTIME_PAGE_TARGET_ENTRIES);
+        scalar(
+            &format!(
+                "SELECT COALESCE(SUM({ITEM_BYTES}), 0) AS bytes FROM (\
+                   SELECT item_id, type, state, payload, streams, parent_item_id \
+                   FROM thread_runtime_items WHERE thread_id = ? \
+                   ORDER BY position DESC LIMIT ?)"
+            ),
+            &[
+                bind_text(thread_id),
+                bind_int(LEGACY_RUNTIME_PAGE_LIMIT + 1),
+            ],
+        )? + scalar(
+            &format!(
+                "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
+                   length(CAST(item_id AS BLOB)) + length(CAST(stream_key AS BLOB)) + \
+                   (SELECT COALESCE(SUM(length(b.data)), 0) \
+                      FROM thread_runtime_item_stream_head_blocks b \
+                      WHERE b.head_id = h.head_id)), 0) AS bytes \
+                 FROM thread_runtime_item_stream_heads h WHERE h.thread_id = ? \
+                 AND h.item_id IN (SELECT item_id FROM thread_runtime_items \
+                   WHERE thread_id = ? ORDER BY position DESC LIMIT ?)"
+            ),
+            &[bind_text(thread_id), bind_text(thread_id), bind_int(target)],
+        )?
+    } else {
+        scalar(
+            &format!(
+                "SELECT COALESCE(SUM({ITEM_BYTES}), 0) AS bytes \
+                 FROM thread_runtime_items WHERE thread_id = ?"
+            ),
+            &[bind_text(thread_id)],
+        )? + scalar(
+            "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
+               length(CAST(item_id AS BLOB)) + length(CAST(stream_key AS BLOB)) + \
+               (SELECT COALESCE(SUM(length(b.data)), 0) \
+                  FROM thread_runtime_item_stream_head_blocks b \
+                  WHERE b.head_id = h.head_id)), 0) AS bytes \
+             FROM thread_runtime_item_stream_heads h WHERE h.thread_id = ?",
+            &[bind_text(thread_id)],
+        )?
+    };
+    // Stream tails: counted for every row (an over-count of the target window).
+    total += scalar(
+        "SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + \
+           length(CAST(stream AS BLOB)) + length(CAST(text AS BLOB))), 0) AS bytes \
+         FROM thread_runtime_item_stream_chunks WHERE thread_id = ?",
+        &[bind_text(thread_id)],
+    )?;
+    total += scalar(
+        "SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + \
+           length(CAST(stream AS BLOB))), 0) AS bytes \
+         FROM thread_runtime_item_stream_state \
+         WHERE thread_id = ? AND elided_chars > 0",
+        &[bind_text(thread_id)],
+    )?;
+    total += scalar(
+        "SELECT COALESCE(SUM(length(CAST(started_at AS BLOB)) + \
+           length(CAST(ended_at AS BLOB)) + length(CAST(COALESCE(anchor_item_id, '') AS BLOB))), 0) \
+         FROM thread_completed_turns WHERE thread_id = ?",
+        &[bind_text(thread_id)],
+    )?;
+    if !omit_scrollback {
+        total += scalar(
+            "SELECT COALESCE(SUM(CASE WHEN typeof(transcript) IN ('integer', 'real') THEN 0 \
+               ELSE length(CAST(COALESCE(transcript, '') AS BLOB)) END), 0) \
+             FROM thread_terminal_scrollback WHERE thread_id = ?",
+            &[bind_text(thread_id)],
+        )?;
+        total += scalar(
+            "SELECT COALESCE(SUM(length(data)), 0) FROM thread_terminal_scrollback_chunks \
+             WHERE thread_id = ? AND EXISTS (SELECT 1 FROM thread_terminal_scrollback \
+               WHERE thread_id = ? AND chunked = 1)",
+            &[bind_text(thread_id), bind_text(thread_id)],
+        )?;
+    }
+    total += scalar(
+        "SELECT COALESCE(SUM(CASE WHEN typeof(usage) IN ('integer', 'real') THEN 0 \
+           ELSE length(CAST(COALESCE(usage, '') AS BLOB)) END), 0) \
+         FROM thread_context_usage WHERE thread_id = ?",
+        &[bind_text(thread_id)],
+    )?;
+    Ok(total > LEGACY_READ_RESERVATION_MAX_BYTES)
+}
+
+/// `dbGetThreadTerminalScrollback`: the retained transcript, including the
+/// UTF-16 chunked form.
+fn thread_terminal_scrollback(conn: &Connection, thread_id: &str) -> OpResult<String> {
+    let row: Option<(Option<String>, i64)> = conn
+        .query_row(
+            "SELECT transcript, chunked FROM thread_terminal_scrollback WHERE thread_id = ?",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    let Some((transcript, chunked)) = row else {
+        return Ok(String::new());
+    };
+    if chunked == 0 {
+        return Ok(transcript.unwrap_or_default());
+    }
+    let mut units: Vec<u16> = Vec::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM thread_terminal_scrollback_chunks \
+             WHERE thread_id = ? ORDER BY seq",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([thread_id], |row| row.get::<_, Vec<u8>>(0))
+        .map_err(sql_failed)?;
+    for row in rows {
+        let data = row.map_err(sql_failed)?;
+        units.extend(
+            data.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
+        );
+    }
+    let start = units.len().saturating_sub(MAX_PERSISTED_SCROLLBACK_CHARS);
+    Ok(String::from_utf16_lossy(&units[start..]))
+}
+
+/// `readCommittedRuntimeSnapshot`: the legacy thread-history bundle (optional
+/// newest transcript page, goal, completed turns, context usage, scrollback).
+pub fn op_read_committed_runtime_snapshot(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let options = params.get("options").and_then(Value::as_object);
+    let option_bool = |key: &str| {
+        options
+            .and_then(|record| record.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let runtime_page = option_bool("runtimePage");
+    let terminal_scrollback = option_bool("terminalScrollback");
+    let omit_scrollback = option_bool("omitScrollback");
+    let target = options
+        .and_then(|record| record.get("targetTimelineEntryCount"))
+        .and_then(Value::as_i64);
+    let target = target.filter(|value| *value >= 0);
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    if legacy_history_reservation_exceeds(&tx, &thread_id, runtime_page, target, omit_scrollback)? {
+        return Ok(rust_read_fallback("legacy-reservation"));
+    }
+    let page_target = Some(target.unwrap_or(LEGACY_RUNTIME_PAGE_TARGET_ENTRIES));
+    let runtime_page_value = if runtime_page {
+        let child_ids = child_parent_ids(&tx, &thread_id)?;
+        let has_image_refs = thread_has_inline_image_refs(&tx, &thread_id)?;
+        let Some(selection) = select_runtime_page_rows(
+            &tx,
+            &thread_id,
+            &child_ids,
+            has_image_refs,
+            None,
+            LEGACY_RUNTIME_PAGE_LIMIT,
+            page_target,
+        )?
+        else {
+            return Ok(rust_read_fallback("inline-image"));
+        };
+        let ascending: Vec<RuntimeItemRow> = selection.rows.iter().rev().cloned().collect();
+        let Some(items) = materialize_runtime_rows(&tx, &thread_id, &ascending)? else {
+            return Ok(rust_read_fallback("inline-image"));
+        };
+        if is_rust_read_fallback(&items) {
+            return Ok(items);
+        }
+        let next_cursor = if selection.has_more {
+            selection
+                .rows
+                .last()
+                .map_or(Value::Null, |row| Value::from(row.position))
+        } else {
+            Value::Null
+        };
+        Some((items, next_cursor))
+    } else {
+        None
+    };
+
+    let runtime_items = match &runtime_page_value {
+        Some((items, _)) => items.clone(),
+        None => {
+            let rows = runtime_items_for_thread(&tx, &thread_id)?;
+            let Some(items) = materialize_runtime_rows(&tx, &thread_id, &rows)? else {
+                return Ok(rust_read_fallback("inline-image"));
+            };
+            if is_rust_read_fallback(&items) {
+                return Ok(items);
+            }
+            items
+        }
+    };
+    let latest_goal = if runtime_page_value.is_some() {
+        match latest_goal_item(&tx, &thread_id)? {
+            Some(row) => {
+                let result = materialize_runtime_items(
+                    &tx,
+                    &thread_id,
+                    std::slice::from_ref(&row),
+                    true,
+                    false,
+                    true,
+                )?;
+                if is_rust_read_fallback(&result) {
+                    return Ok(result);
+                }
+                result
+                    .as_array()
+                    .and_then(|items| items.first().cloned())
+                    .unwrap_or(Value::Null)
+            }
+            None => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let turns_params = serde_json::json!({"threadId": thread_id});
+    let completed_turns = op_read_completed_turns(&tx, &turns_params)?;
+    let context_usage = op_read_context_usage(&tx, &turns_params)?;
+    let terminal_scrollback_text = if terminal_scrollback {
+        thread_terminal_scrollback(&tx, &thread_id)?
+    } else {
+        String::new()
+    };
+    tx.commit().map_err(sql_failed)?;
+    let runtime_page_json = match runtime_page_value {
+        Some((items, next_cursor)) => serde_json::json!({
+            "items": items,
+            "nextCursor": next_cursor,
+        }),
+        None => Value::Null,
+    };
+    Ok(serde_json::json!({
+        "runtimePage": runtime_page_json,
+        "runtimeItems": runtime_items,
+        "latestGoal": latest_goal,
+        "completedTurns": completed_turns,
+        "contextUsage": context_usage,
+        "terminalScrollback": terminal_scrollback_text,
+    }))
+}
+
+// ── Profile rollups ─────────────────────────────────────────────────
+
+fn local_day_index(epoch_ms: i64, offset_min: i64) -> i64 {
+    (epoch_ms + offset_min * 60_000).div_euclid(DAY_MS)
+}
+
+fn local_hour(epoch_ms: i64, offset_min: i64) -> i64 {
+    (epoch_ms + offset_min * 60_000).rem_euclid(DAY_MS) / 3_600_000
+}
+
+fn base_agent_kind(kind: &str) -> String {
+    match kind.find(':') {
+        Some(index) if index > 0 => kind[..index].to_string(),
+        _ => kind.to_string(),
+    }
+}
+
+fn model_key(provider: Option<&str>, model: &str) -> String {
+    format!("{}\u{1f}{}", provider.unwrap_or(""), model)
+}
+
+fn is_generic_mcp_name(name: &str) -> bool {
+    let normalized: String = js_trimmed(name)
+        .to_lowercase()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '_' && *ch != '-')
+        .collect();
+    normalized == "mcp" || normalized == "mcptoolcall"
+}
+
+fn title_case(value: &str) -> String {
+    value
+        .split(|ch: char| ch.is_whitespace() || ch == '_' || ch == ':' || ch == '-')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn mcp_server_label(server_id: &str) -> String {
+    if server_id == "codex_apps" {
+        return "Codex Apps".to_string();
+    }
+    title_case(server_id)
+}
+
+fn count_add(entries: &mut Vec<(String, i64)>, key: &str, delta: i64) {
+    if let Some(entry) = entries.iter_mut().find(|(existing, _)| existing == key) {
+        entry.1 += delta;
+        return;
+    }
+    entries.push((key.to_string(), delta));
+}
+
+fn count_add_i64(entries: &mut Vec<(i64, i64)>, key: i64, delta: i64) {
+    if let Some(entry) = entries.iter_mut().find(|(existing, _)| *existing == key) {
+        entry.1 += delta;
+        return;
+    }
+    entries.push((key, delta));
+}
+
+fn tagged_map(entries: impl IntoIterator<Item = (Value, Value)>) -> Value {
+    let pairs: Vec<Value> = entries
+        .into_iter()
+        .map(|(key, value)| Value::Array(vec![key, value]))
+        .collect();
+    let mut marker = Map::new();
+    marker.insert("$map".to_string(), Value::Array(pairs));
+    Value::Object(marker)
+}
+
+fn string_map(entries: &[(String, i64)]) -> Value {
+    tagged_map(
+        entries
+            .iter()
+            .map(|(key, value)| (Value::String(key.clone()), Value::from(*value))),
+    )
+}
+
+struct AiActionBucket {
+    action_type: String,
+    count: i64,
+    providers: Vec<(String, i64)>,
+    models: Vec<(String, i64)>,
+}
+
+struct CoreBucket {
+    day_index: i64,
+    provider: Option<String>,
+    total_threads: i64,
+    mode_counts: Vec<(String, i64)>,
+    messages_sent: i64,
+    goals_set: i64,
+    total_turns: i64,
+    longest_task_ms: i64,
+    total_turn_ms: i64,
+    hour_counts: Vec<(i64, i64)>,
+    model_counts: Vec<(String, i64)>,
+    fast_turns: i64,
+    effort_turns: i64,
+    effort_counts: Vec<(String, i64)>,
+    skill_counts: Vec<(String, i64)>,
+    total_skills_used: i64,
+    workflow_runs: i64,
+    subagent_runs: i64,
+    mcp_tool_calls: i64,
+    mcp_counts: Vec<(String, i64)>,
+    ai_actions: Vec<AiActionBucket>,
+}
+
+impl CoreBucket {
+    fn new(day_index: i64, provider: Option<String>) -> Self {
+        Self {
+            day_index,
+            provider,
+            total_threads: 0,
+            mode_counts: Vec::new(),
+            messages_sent: 0,
+            goals_set: 0,
+            total_turns: 0,
+            longest_task_ms: 0,
+            total_turn_ms: 0,
+            hour_counts: Vec::new(),
+            model_counts: Vec::new(),
+            fast_turns: 0,
+            effort_turns: 0,
+            effort_counts: Vec::new(),
+            skill_counts: Vec::new(),
+            total_skills_used: 0,
+            workflow_runs: 0,
+            subagent_runs: 0,
+            mcp_tool_calls: 0,
+            mcp_counts: Vec::new(),
+            ai_actions: Vec::new(),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        serde_json::json!({
+            "dayIndex": self.day_index,
+            "provider": self.provider.clone().map_or(Value::Null, Value::String),
+            "totalThreads": self.total_threads,
+            "modeCounts": string_map(&self.mode_counts),
+            "messagesSent": self.messages_sent,
+            "goalsSet": self.goals_set,
+            "totalTurns": self.total_turns,
+            "longestTaskMs": self.longest_task_ms,
+            "totalTurnMs": self.total_turn_ms,
+            "hourCounts": tagged_map(self.hour_counts.iter().map(|(hour, count)| {
+                (Value::from(*hour), Value::from(*count))
+            })),
+            "modelCounts": string_map(&self.model_counts),
+            "fastTurns": self.fast_turns,
+            "effortTurns": self.effort_turns,
+            "effortCounts": string_map(&self.effort_counts),
+            "skillCounts": string_map(&self.skill_counts),
+            "totalSkillsUsed": self.total_skills_used,
+            "workflowRuns": self.workflow_runs,
+            "subagentRuns": self.subagent_runs,
+            "mcpToolCalls": self.mcp_tool_calls,
+            "mcpCounts": string_map(&self.mcp_counts),
+            "aiActions": tagged_map(self.ai_actions.iter().map(|action| {
+                (Value::String(action.action_type.clone()), serde_json::json!({
+                    "count": action.count,
+                    "providers": string_map(&action.providers),
+                    "models": string_map(&action.models),
+                }))
+            })),
+        })
+    }
+}
+
+struct CoreEventRow {
+    ts: i64,
+    kind: String,
+    provider: Option<String>,
+    model: Option<String>,
+    mode: Option<String>,
+    fast: bool,
+    effort: Option<String>,
+    name: Option<String>,
+    value: i64,
+}
+
+fn accumulate_ai_action_row(bucket: &mut CoreBucket, row: &CoreEventRow) {
+    let Some(action_type) = row.kind.strip_prefix("ai_") else {
+        return;
+    };
+    if !matches!(action_type, "commit" | "pr" | "conflict") {
+        return;
+    }
+    let index = match bucket
+        .ai_actions
+        .iter()
+        .position(|action| action.action_type == action_type)
+    {
+        Some(index) => index,
+        None => {
+            bucket.ai_actions.push(AiActionBucket {
+                action_type: action_type.to_string(),
+                count: 0,
+                providers: Vec::new(),
+                models: Vec::new(),
+            });
+            bucket.ai_actions.len() - 1
+        }
+    };
+    let action = &mut bucket.ai_actions[index];
+    action.count += 1;
+    if let Some(provider) = row.provider.as_deref().filter(|value| !value.is_empty()) {
+        count_add(&mut action.providers, provider, 1);
+    }
+    if let Some(model) = row.model.as_deref().filter(|value| !value.is_empty()) {
+        count_add(&mut action.models, model, 1);
+    }
+}
+
+fn apply_core_event_row(bucket: &mut CoreBucket, row: &CoreEventRow, offset: i64) {
+    match row.kind.as_str() {
+        "thread_started" => {
+            bucket.total_threads += 1;
+            let mode = if row.mode.as_deref() == Some("chat") {
+                "chat"
+            } else {
+                "cli"
+            };
+            count_add(&mut bucket.mode_counts, mode, 1);
+        }
+        "message" => bucket.messages_sent += 1,
+        "goal" => bucket.goals_set += 1,
+        "turn" => {
+            bucket.total_turns += 1;
+            let turn_ms = row.value.max(0);
+            if turn_ms > bucket.longest_task_ms {
+                bucket.longest_task_ms = turn_ms;
+            }
+            bucket.total_turn_ms += turn_ms;
+            count_add_i64(&mut bucket.hour_counts, local_hour(row.ts, offset), 1);
+            if let Some(model) = row.model.as_deref().filter(|value| !value.is_empty()) {
+                let key = model_key(row.provider.as_deref(), model);
+                count_add(&mut bucket.model_counts, &key, 1);
+            }
+            if row.fast {
+                bucket.fast_turns += 1;
+            }
+            if let Some(effort) = row.effort.as_deref().filter(|value| !value.is_empty()) {
+                bucket.effort_turns += 1;
+                count_add(&mut bucket.effort_counts, effort, 1);
+            }
+        }
+        "skill" => {
+            let Some(name) = row.name.as_deref().map(js_trimmed) else {
+                return;
+            };
+            if name.is_empty() || name.to_lowercase() == "skill" {
+                return;
+            }
+            count_add(&mut bucket.skill_counts, name, 1);
+            bucket.total_skills_used += 1;
+        }
+        "workflow" => bucket.workflow_runs += 1,
+        "subagent" => {
+            let is_workflow = row
+                .name
+                .as_deref()
+                .map(js_trimmed)
+                .is_some_and(|name| name.to_lowercase() == "workflow");
+            if is_workflow {
+                bucket.workflow_runs += 1;
+            } else {
+                bucket.subagent_runs += 1;
+            }
+        }
+        "mcp" => {
+            let Some(name) = row.name.as_deref().map(js_trimmed) else {
+                return;
+            };
+            if name.is_empty()
+                || is_generic_mcp_name(name)
+                || is_generic_mcp_name(&mcp_server_label(name))
+            {
+                return;
+            }
+            bucket.mcp_tool_calls += 1;
+            if name.to_lowercase() == "codex_apps" {
+                return;
+            }
+            count_add(&mut bucket.mcp_counts, name, 1);
+        }
+        _ => accumulate_ai_action_row(bucket, row),
+    }
+}
+
+/// `buildCoreRollupSnapshot`: the full rebuild used by a cold profile reader.
+pub fn op_read_profile_core_rollup(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let offset = required_int(params, "offset")?;
+    let bounds: (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE((SELECT MIN(id) FROM usage_events), 0) AS minId, \
+             COALESCE((SELECT MAX(id) FROM usage_events), 0) AS maxId",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_failed)?;
+    let (min_id, max_id) = bounds;
+    let mut account_stats: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider, COUNT(*) AS count, MIN(id) AS firstId FROM usage_events \
+                 WHERE id <= ? AND provider IS NOT NULL AND provider != '' GROUP BY provider",
+            )
+            .map_err(sql_failed)?;
+        let rows = stmt
+            .query_map([max_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(sql_failed)?;
+        for row in rows {
+            let (provider, count, first_id) = row.map_err(sql_failed)?;
+            account_stats.push(Value::Array(vec![
+                Value::String(provider),
+                serde_json::json!({"count": count, "firstId": first_id}),
+            ]));
+        }
+    }
+    let mut buckets: Vec<CoreBucket> = Vec::new();
+    {
+        let sql = format!(
+            "SELECT ts, kind, provider, model, mode, fast, effort, name, value \
+             FROM usage_events WHERE kind IN ({CORE_USAGE_EVENT_KINDS_SQL}) AND id <= ?"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+        let rows = stmt
+            .query_map([max_id], |row| {
+                Ok(CoreEventRow {
+                    ts: row.get(0)?,
+                    kind: row.get(1)?,
+                    provider: row.get(2)?,
+                    model: row.get(3)?,
+                    mode: row.get(4)?,
+                    fast: row.get::<_, i64>(5)? == 1,
+                    effort: row.get(6)?,
+                    name: row.get(7)?,
+                    value: row.get(8)?,
+                })
+            })
+            .map_err(sql_failed)?;
+        for row in rows {
+            let row = row.map_err(sql_failed)?;
+            let day_index = local_day_index(row.ts, offset);
+            let key = format!(
+                "{}\u{0}{}\u{0}{}",
+                day_index,
+                row.provider.as_deref().unwrap_or(""),
+                if row.provider.is_none() { "0" } else { "1" }
+            );
+            let index = match buckets
+                .iter()
+                .position(|bucket| bucket_key_matches(bucket, &key))
+            {
+                Some(index) => index,
+                None => {
+                    buckets.push(CoreBucket::new(day_index, row.provider.clone()));
+                    buckets.len() - 1
+                }
+            };
+            apply_core_event_row(&mut buckets[index], &row, offset);
+        }
+    }
+    Ok(serde_json::json!({
+        "offset": offset,
+        "firstRowId": min_id,
+        "lastRowId": max_id,
+        "accountStats": account_stats,
+        "buckets": buckets.iter().map(CoreBucket::to_value).collect::<Vec<_>>(),
+    }))
+}
+
+fn bucket_key_matches(bucket: &CoreBucket, key: &str) -> bool {
+    let candidate = format!(
+        "{}\u{0}{}\u{0}{}",
+        bucket.day_index,
+        bucket.provider.as_deref().unwrap_or(""),
+        if bucket.provider.is_none() { "0" } else { "1" }
+    );
+    candidate == key
+}
+
+struct CostTotals {
+    tokens: i64,
+    unpriced_tokens: i64,
+    categorized_tokens: i64,
+    observed_tokens: i64,
+    estimated_tokens: i64,
+    observed_samples: i64,
+    estimated_samples: i64,
+    observed: Vec<(String, f64)>,
+    estimated_usd: f64,
+    categories: [i64; 4],
+    cache_savings_usd: Option<f64>,
+    category_cost_usd: Option<[f64; 4]>,
+}
+
+impl CostTotals {
+    fn empty() -> Self {
+        Self {
+            tokens: 0,
+            unpriced_tokens: 0,
+            categorized_tokens: 0,
+            observed_tokens: 0,
+            estimated_tokens: 0,
+            observed_samples: 0,
+            estimated_samples: 0,
+            observed: Vec::new(),
+            estimated_usd: 0.0,
+            categories: [0; 4],
+            cache_savings_usd: None,
+            category_cost_usd: None,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("tokens".into(), Value::from(self.tokens));
+        map.insert("unpricedTokens".into(), Value::from(self.unpriced_tokens));
+        map.insert(
+            "categorizedTokens".into(),
+            Value::from(self.categorized_tokens),
+        );
+        map.insert("observedTokens".into(), Value::from(self.observed_tokens));
+        map.insert("estimatedTokens".into(), Value::from(self.estimated_tokens));
+        map.insert("observedSamples".into(), Value::from(self.observed_samples));
+        map.insert(
+            "estimatedSamples".into(),
+            Value::from(self.estimated_samples),
+        );
+        map.insert(
+            "observed".into(),
+            Value::Array(
+                self.observed
+                    .iter()
+                    .map(|(currency, amount)| {
+                        serde_json::json!({"currency": currency, "amount": amount})
+                    })
+                    .collect(),
+            ),
+        );
+        map.insert("estimatedUsd".into(), Value::from(self.estimated_usd));
+        map.insert(
+            "categories".into(),
+            serde_json::json!({
+                "input": self.categories[0],
+                "output": self.categories[1],
+                "cacheRead": self.categories[2],
+                "cacheWrite": self.categories[3],
+            }),
+        );
+        if let Some(savings) = self.cache_savings_usd {
+            map.insert("cacheSavingsUsd".into(), Value::from(savings));
+        }
+        if let Some(cost) = self.category_cost_usd {
+            map.insert(
+                "categoryCostUsd".into(),
+                serde_json::json!({
+                    "input": cost[0],
+                    "output": cost[1],
+                    "cacheRead": cost[2],
+                    "cacheWrite": cost[3],
+                }),
+            );
+        }
+        Value::Object(map)
+    }
+}
+
+struct HistoricalBucket {
+    day_index: i64,
+    provider: Option<String>,
+    token_model_key: String,
+    cost_model_key: String,
+    totals: CostTotals,
+    pricing: Vec<Value>,
+}
+
+fn pricing_number(value: &Value, key: &str) -> Option<f64> {
+    value
+        .get(key)?
+        .as_f64()
+        .filter(|number| number.is_finite() && *number >= 0.0)
+}
+
+fn tokens_categories(value: &Value) -> Option<[i64; 4]> {
+    let read =
+        |key: &str| -> Option<i64> { value.get(key)?.as_i64().filter(|number| *number >= 0) };
+    Some([
+        read("input")?,
+        read("output")?,
+        read("cacheRead")?,
+        read("cacheWrite")?,
+    ])
+}
+
+/// `addCostSample`: fold one token sample into a totals accumulator.
+fn add_cost_sample(totals: &mut CostTotals, value: i64, details: Option<&Value>) {
+    totals.tokens += value;
+    let tokens = details.and_then(|record| record.get("tokens"));
+    let observed = details.and_then(|record| record.get("observed"));
+    let estimate = details.and_then(|record| record.get("estimate"));
+    if observed.is_none() && estimate.is_none() {
+        totals.unpriced_tokens += value;
+    }
+    let categories = tokens.and_then(tokens_categories);
+    if let Some(categories) = categories {
+        totals.categorized_tokens += value;
+        for index in 0..4 {
+            totals.categories[index] += categories[index];
+        }
+    }
+    if let Some(observed) = observed {
+        let currency = observed.get("currency").and_then(Value::as_str);
+        let amount = observed.get("amount").and_then(Value::as_f64);
+        if let (Some(currency), Some(amount)) = (currency, amount) {
+            if let Some(entry) = totals.observed.iter_mut().find(|(key, _)| key == currency) {
+                entry.1 += amount;
+            } else {
+                totals.observed.push((currency.to_string(), amount));
+            }
+            totals.observed_samples += 1;
+            totals.observed_tokens += value;
+        }
+    }
+    if let Some(estimate) = estimate {
+        let amount = estimate.get("amount").and_then(Value::as_f64);
+        if let Some(amount) = amount {
+            totals.estimated_usd += amount;
+            totals.estimated_samples += 1;
+            totals.estimated_tokens += value;
+            if let (Some(categories), Some(pricing)) = (categories, estimate.get("pricing")) {
+                let price = |key: &str| pricing_number(pricing, key).unwrap_or(0.0);
+                let one_hour = categories[3]
+                    .min(
+                        pricing
+                            .get("cacheWrite1h")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                    )
+                    .max(0);
+                let category_cost = [
+                    categories[0] as f64 * price("input") / 1_000_000.0,
+                    categories[1] as f64 * price("output") / 1_000_000.0,
+                    categories[2] as f64 * price("cacheRead") / 1_000_000.0,
+                    ((categories[3] - one_hour) as f64 * price("cacheWrite")
+                        + one_hour as f64 * price("cacheWrite1h"))
+                        / 1_000_000.0,
+                ];
+                let existing = totals.category_cost_usd.get_or_insert([0.0; 4]);
+                for index in 0..4 {
+                    existing[index] += category_cost[index];
+                }
+                let input_price = price("input");
+                let cache_read_price = price("cacheRead");
+                let savings = if categories[2] <= 0 || input_price <= cache_read_price {
+                    0.0
+                } else {
+                    categories[2] as f64 * (input_price - cache_read_price) / 1_000_000.0
+                };
+                if savings > 0.0 {
+                    *totals.cache_savings_usd.get_or_insert(0.0) += savings;
+                }
+            }
+        }
+    }
+}
+
+fn bucket_key_for(
+    day_index: i64,
+    provider: Option<&str>,
+    token_model_key: &str,
+    cost_model_key: &str,
+) -> String {
+    format!(
+        "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
+        day_index,
+        provider.unwrap_or(""),
+        if provider.is_none() { "0" } else { "1" },
+        token_model_key,
+        cost_model_key
+    )
+}
+
+fn fold_bucket_sample(
+    buckets: &mut Vec<HistoricalBucket>,
+    day_index: i64,
+    provider: Option<&str>,
+    token_model_key: &str,
+    cost_model_key: &str,
+    value: i64,
+    cost_details: Option<&Value>,
+) {
+    let key = bucket_key_for(day_index, provider, token_model_key, cost_model_key);
+    let index = match buckets.iter().position(|bucket| {
+        bucket_key_for(
+            bucket.day_index,
+            bucket.provider.as_deref(),
+            &bucket.token_model_key,
+            &bucket.cost_model_key,
+        ) == key
+    }) {
+        Some(index) => index,
+        None => {
+            buckets.push(HistoricalBucket {
+                day_index,
+                provider: provider.map(str::to_string),
+                token_model_key: token_model_key.to_string(),
+                cost_model_key: cost_model_key.to_string(),
+                totals: CostTotals::empty(),
+                pricing: Vec::new(),
+            });
+            buckets.len() - 1
+        }
+    };
+    let bucket = &mut buckets[index];
+    add_cost_sample(&mut bucket.totals, value, cost_details);
+    if let Some(pricing) = cost_details
+        .and_then(|record| record.get("estimate"))
+        .and_then(|estimate| estimate.get("pricing"))
+    {
+        let id = pricing.get("id").and_then(Value::as_str).unwrap_or("");
+        if let Some(existing) = bucket
+            .pricing
+            .iter_mut()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        {
+            *existing = pricing.clone();
+        } else {
+            bucket.pricing.push(pricing.clone());
+        }
+    }
+}
+
+fn pricing_object_valid(value: &Value) -> bool {
+    let Some(record) = value.as_object() else {
+        return false;
+    };
+    for key in ["id", "model", "source", "reviewedAt", "effectiveFrom"] {
+        if record.get(key).and_then(Value::as_str).is_none() {
+            return false;
+        }
+    }
+    for key in ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"] {
+        if !record
+            .get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|number| number.is_finite() && number >= 0.0)
+        {
+            return false;
+        }
+    }
+    // `z.string().url()`: a scheme-prefixed value without whitespace.
+    record
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| {
+            !source.chars().any(char::is_whitespace)
+                && source
+                    .split_once(':')
+                    .is_some_and(|(scheme, rest)| !scheme.is_empty() && !rest.is_empty())
+        })
+}
+
+/// `parseUsageCostRecord`: validated stored cost details with unknown keys
+/// dropped, exactly the Zod-parsed shape the profile rollup caches.
+fn parse_usage_cost_record(raw: Option<&str>) -> Option<Value> {
+    let raw = raw.filter(|text| !text.is_empty())?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let record = parsed.as_object()?;
+    if record.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return None;
+    }
+    let mut out = Map::new();
+    out.insert("version".into(), Value::from(1));
+    if let Some(model) = record.get("model") {
+        out.insert("model".into(), Value::String(model.as_str()?.to_string()));
+    }
+    if let Some(tokens) = record.get("tokens") {
+        let tokens = tokens.as_object()?;
+        let categories = tokens_categories(&Value::Object(tokens.clone()))?;
+        let mut value = Map::new();
+        value.insert("input".into(), Value::from(categories[0]));
+        value.insert("output".into(), Value::from(categories[1]));
+        value.insert("cacheRead".into(), Value::from(categories[2]));
+        value.insert("cacheWrite".into(), Value::from(categories[3]));
+        if let Some(one_hour) = tokens.get("cacheWrite1h") {
+            value.insert(
+                "cacheWrite1h".into(),
+                Value::from(one_hour.as_i64().filter(|number| *number >= 0)?),
+            );
+        }
+        out.insert("tokens".into(), Value::Object(value));
+    }
+    if let Some(observed) = record.get("observed") {
+        let observed = observed.as_object()?;
+        let amount = observed
+            .get("amount")
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite() && *number >= 0.0)?;
+        let currency = observed.get("currency").and_then(Value::as_str)?;
+        if currency.len() != 3 || !currency.chars().all(|ch| ch.is_ascii_uppercase()) {
+            return None;
+        }
+        out.insert(
+            "observed".into(),
+            serde_json::json!({"amount": amount, "currency": currency}),
+        );
+    }
+    if let Some(estimate) = record.get("estimate") {
+        let estimate = estimate.as_object()?;
+        let amount = estimate
+            .get("amount")
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite() && *number >= 0.0)?;
+        let pricing = estimate.get("pricing")?;
+        if !pricing_object_valid(pricing) {
+            return None;
+        }
+        out.insert(
+            "estimate".into(),
+            serde_json::json!({"amount": amount, "pricing": pricing}),
+        );
+    }
+    Some(Value::Object(out))
+}
+
+fn pricing_tokens(value: &Value) -> Option<crate::writer::usage_pricing::PricingTokens> {
+    let categories = tokens_categories(value)?;
+    let one_hour: Option<i64> = match value.get("cacheWrite1h") {
+        None => None,
+        Some(raw) => Some(raw.as_i64().filter(|number| *number >= 0)?),
+    };
+    Some(crate::writer::usage_pricing::PricingTokens {
+        input: categories[0],
+        output: categories[1],
+        cache_read: categories[2],
+        cache_write: categories[3],
+        cache_write_1h: one_hour,
+    })
+}
+
+/// `costDetailsWithDatedEstimate`: fill a missing list-rate estimate from the
+/// historical pricing snapshot (shared with the usage-ledger writer).
+fn cost_details_with_dated_estimate(
+    details: Option<Value>,
+    occurred_at: i64,
+    lead_model: Option<&str>,
+) -> Option<Value> {
+    let Some(mut details) = details else {
+        return None;
+    };
+    let Some(tokens_value) = details.get("tokens").cloned() else {
+        return Some(details);
+    };
+    if details.get("estimate").is_some() {
+        return Some(details);
+    }
+    let recorded = details
+        .get("model")
+        .and_then(Value::as_str)
+        .map(js_trimmed)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let lead = lead_model
+        .map(js_trimmed)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let Some(model) = recorded.clone().or(lead) else {
+        return Some(details);
+    };
+    let Some(tokens) = pricing_tokens(&tokens_value) else {
+        return Some(details);
+    };
+    let Some(estimate) = crate::writer::usage_pricing::historical_token_estimate(
+        Some(model.as_str()),
+        &tokens,
+        occurred_at,
+    ) else {
+        return Some(details);
+    };
+    let estimate = crate::writer::usage_pricing::estimate_json(&estimate);
+    if let Some(record) = details.as_object_mut() {
+        if recorded.is_none() {
+            record.insert("model".into(), Value::String(model));
+        }
+        record.insert("estimate".into(), estimate);
+    }
+    Some(details)
+}
+
+/// `buildTokenRollupSnapshot`: the full cold scan of the durable usage log.
+pub fn op_read_profile_token_rollup(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let offset = required_int(params, "offset")?;
+    let today_index = required_int(params, "todayIndex")?;
+    let bounds: (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE((SELECT MIN(id) FROM usage_events), 0) AS minId, \
+             COALESCE((SELECT MAX(id) FROM usage_events), 0) AS maxId",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_failed)?;
+    let (min_id, max_id) = bounds;
+    let mut first_exact_ts: Option<i64> = None;
+    let mut activity_first_ts: Vec<(String, i64)> = Vec::new();
+    let mut exact_token_providers: Vec<String> = Vec::new();
+    let mut buckets: Vec<HistoricalBucket> = Vec::new();
+    let mut recent_samples: Vec<Value> = Vec::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT ts, kind, provider, model, value, cost_details FROM usage_events WHERE id <= ?",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([max_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    for row in rows {
+        let (ts, kind, provider, model, value, cost_details) = row.map_err(sql_failed)?;
+        if let Some(provider) = provider.as_deref().filter(|text| !text.is_empty()) {
+            let base = base_agent_kind(provider);
+            if kind == "tokens_v2" {
+                if !exact_token_providers
+                    .iter()
+                    .any(|existing| existing == &base)
+                {
+                    exact_token_providers.push(base.clone());
+                }
+                if first_exact_ts.is_none_or(|first| ts < first) {
+                    first_exact_ts = Some(ts);
+                }
+            } else if kind == "thread_started" || kind == "turn" {
+                match activity_first_ts
+                    .iter_mut()
+                    .find(|(existing, _)| existing == &base)
+                {
+                    Some(entry) => {
+                        if ts < entry.1 {
+                            entry.1 = ts;
+                        }
+                    }
+                    None => activity_first_ts.push((base, ts)),
+                }
+            }
+        }
+        if (kind != "tokens" && kind != "tokens_v2") || value < 0 {
+            continue;
+        }
+        let stored_cost = parse_usage_cost_record(cost_details.as_deref());
+        let cost_details = cost_details_with_dated_estimate(stored_cost, ts, model.as_deref());
+        let has_observed = cost_details
+            .as_ref()
+            .and_then(|record| record.get("observed"))
+            .is_some();
+        if value == 0 && !has_observed {
+            continue;
+        }
+        let day_index = local_day_index(ts, offset);
+        let token_model_key = match model.as_deref().filter(|text| !text.is_empty()) {
+            Some(model) => model_key(provider.as_deref(), model),
+            None => String::new(),
+        };
+        let attributed_model = cost_details
+            .as_ref()
+            .and_then(|record| record.get("model"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .or(model.as_deref().filter(|text| !text.is_empty()));
+        let cost_model_key = match attributed_model {
+            Some(model) => model_key(provider.as_deref(), model),
+            None => String::new(),
+        };
+        if day_index < today_index {
+            fold_bucket_sample(
+                &mut buckets,
+                day_index,
+                provider.as_deref(),
+                &token_model_key,
+                &cost_model_key,
+                value,
+                cost_details.as_ref(),
+            );
+        } else {
+            let mut sample = Map::new();
+            sample.insert("ts".into(), Value::from(ts));
+            sample.insert("dayIndex".into(), Value::from(day_index));
+            sample.insert(
+                "provider".into(),
+                provider.clone().map_or(Value::Null, Value::String),
+            );
+            sample.insert("tokenModelKey".into(), Value::String(token_model_key));
+            sample.insert("costModelKey".into(), Value::String(cost_model_key));
+            sample.insert("value".into(), Value::from(value));
+            if let Some(cost_details) = cost_details {
+                sample.insert("costDetails".into(), cost_details);
+            }
+            recent_samples.push(Value::Object(sample));
+        }
+    }
+    let historical_buckets: Vec<Value> = buckets
+        .iter()
+        .map(|bucket| {
+            serde_json::json!({
+                "dayIndex": bucket.day_index,
+                "provider": bucket.provider.clone().map_or(Value::Null, Value::String),
+                "tokenModelKey": bucket.token_model_key,
+                "costModelKey": bucket.cost_model_key,
+                "totals": bucket.totals.to_value(),
+                "pricing": bucket.pricing,
+            })
+        })
+        .collect();
+    let mut result = Map::new();
+    result.insert("offset".into(), Value::from(offset));
+    result.insert("scanTodayIndex".into(), Value::from(today_index));
+    result.insert("firstRowId".into(), Value::from(min_id));
+    result.insert("lastRowId".into(), Value::from(max_id));
+    if let Some(first_exact_ts) = first_exact_ts {
+        result.insert("firstExactTs".into(), Value::from(first_exact_ts));
+    }
+    result.insert(
+        "activityFirstTs".into(),
+        Value::Array(
+            activity_first_ts
+                .into_iter()
+                .map(|(provider, ts)| Value::Array(vec![Value::String(provider), Value::from(ts)]))
+                .collect(),
+        ),
+    );
+    result.insert(
+        "exactTokenProviders".into(),
+        Value::Array(
+            exact_token_providers
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    result.insert("historicalBuckets".into(), Value::Array(historical_buckets));
+    result.insert("recentSamples".into(), Value::Array(recent_samples));
+    Ok(Value::Object(result))
 }
 
 #[cfg(test)]
@@ -4095,6 +6536,988 @@ mod tests {
         assert_eq!(scoped["threads"][0]["id"], "t2");
         assert_eq!(scoped["summaries"], json!({}));
         assert!(read_op(&conn, "read_legacy_thread_catalog", json!({})).is_err());
+        Ok(())
+    }
+
+    fn insert_runtime_row(
+        conn: &Connection,
+        thread_id: &str,
+        item_id: &str,
+        position: i64,
+        item_type: &str,
+        state: &str,
+        payload: Option<&str>,
+        streams: &str,
+        parent_item_id: Option<&str>,
+    ) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO thread_runtime_items \
+               (thread_id, item_id, position, type, state, payload, streams, parent_item_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                thread_id,
+                item_id,
+                position,
+                item_type,
+                state,
+                payload,
+                streams,
+                parent_item_id
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn document_texts(documents: &Value) -> Result<Vec<(String, String)>, String> {
+        let documents = documents.as_array().ok_or("documents must be an array")?;
+        documents
+            .iter()
+            .map(|document| {
+                let item_id = document["itemId"]
+                    .as_str()
+                    .ok_or("itemId missing")?
+                    .to_string();
+                let text = document["text"].as_str().ok_or("text missing")?.to_string();
+                Ok((item_id, text))
+            })
+            .collect()
+    }
+
+    fn tagged_entries(value: &Value) -> Result<Vec<(Value, Value)>, String> {
+        let pairs = value["$map"].as_array().ok_or("$map marker missing")?;
+        pairs
+            .iter()
+            .map(|pair| {
+                let pair = pair.as_array().ok_or("map entry must be a pair")?;
+                if pair.len() != 2 {
+                    return Err("map entry must hold two values".to_string());
+                }
+                Ok((pair[0].clone(), pair[1].clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn runtime_page_pages_groups_and_projects_crossagent_routes() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let user = Some(r#"{"content":[{"kind":"text","text":"hi"}]}"#);
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            user,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a1",
+            1,
+            "assistant_message",
+            "completed",
+            None,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "tool1",
+            2,
+            "tool_call",
+            "completed",
+            Some(r#"{"name":"Bash"}"#),
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "tool2",
+            3,
+            "tool_call",
+            "completed",
+            Some(r#"{"name":"Read"}"#),
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "plan1",
+            4,
+            "plan",
+            "completed",
+            None,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u2",
+            5,
+            "user_message",
+            "completed",
+            user,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "sub:1",
+            6,
+            "tool_call",
+            "completed",
+            Some(r#"{"name":"Task — Codex · gpt-5 · gpt-5 · high","isCrossagent":true}"#),
+            "{}",
+            None,
+        )?;
+
+        let page = read_op(
+            &conn,
+            "read_thread_runtime_page",
+            json!({"threadId": "t1", "limit": 3}),
+        )?;
+        let ids: Vec<&str> = page["items"]
+            .as_array()
+            .ok_or("items missing")?
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["tool1", "tool2", "plan1", "u2", "sub:1"]);
+        assert_eq!(page["nextCursor"], json!(2));
+        assert_eq!(
+            page["items"][4]["payload"]["name"],
+            json!("Task — Codex · gpt-5 · high"),
+            "the saved Crossagent route drops the duplicated group/model label"
+        );
+
+        let older = read_op(
+            &conn,
+            "read_thread_runtime_page",
+            json!({"threadId": "t1", "beforePosition": 3, "limit": 100}),
+        )?;
+        let older_ids: Vec<&str> = older["items"]
+            .as_array()
+            .ok_or("items missing")?
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(older_ids, vec!["u1", "a1", "tool1"]);
+        assert_eq!(older["nextCursor"], Value::Null);
+
+        let targeted = read_op(
+            &conn,
+            "read_thread_runtime_page",
+            json!({"threadId": "t1", "limit": 10, "targetTimelineEntryCount": 3}),
+        )?;
+        let targeted_ids: Vec<&str> = targeted["items"]
+            .as_array()
+            .ok_or("items missing")?
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(
+            targeted_ids,
+            vec!["tool1", "tool2", "plan1", "u2", "sub:1"],
+            "a target reached inside a group run keeps scanning that run"
+        );
+        assert_eq!(targeted["nextCursor"], json!(2));
+
+        conn.execute(
+            "INSERT INTO thread_runtime_item_payload_origins \
+               (thread_id, item_id, format_owner_key, origin_format_version) \
+             VALUES ('t1', 'tool2', 'example.owner', 1)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let refused = read_op(
+            &conn,
+            "read_thread_runtime_page",
+            json!({"threadId": "t1", "limit": 100}),
+        )?;
+        assert_eq!(
+            refused["$poracodeRustReadFallback"],
+            json!("payload-origin")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn committed_runtime_snapshot_bundles_the_legacy_history() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let user = Some(r#"{"content":[{"kind":"text","text":"hi"}]}"#);
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            user,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a1",
+            1,
+            "assistant_message",
+            "completed",
+            None,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "goal1",
+            2,
+            "goal",
+            "completed",
+            Some(r#"{"text":"ship it"}"#),
+            "{}",
+            None,
+        )?;
+        conn.execute(
+            "INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) \
+             VALUES ('t1', 0, 'start', 'end', NULL)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT INTO thread_context_usage (thread_id, usage) \
+             VALUES ('t1', '{\"usedTokens\":5,\"maxTokens\":10}')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT INTO thread_terminal_scrollback \
+               (thread_id, transcript, output_length, chunked, stored_chars, next_seq) \
+             VALUES ('t1', '', 14, 1, 14, 2)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        for (seq, text) in [(0, "hello "), (1, "terminal")] {
+            let data: Vec<u8> = text
+                .encode_utf16()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect();
+            conn.execute(
+                "INSERT INTO thread_terminal_scrollback_chunks (thread_id, seq, chars, data) \
+                 VALUES ('t1', ?, ?, ?)",
+                params![seq, i64::try_from(text.len()).unwrap_or(0), data],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at) \
+             VALUES ('t2', 'p1', 'T2', 'claude', '{}', 'inactive', 'none', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT INTO thread_terminal_scrollback (thread_id, transcript, output_length) \
+             VALUES ('t2', 'plain tail', 10)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+
+        let snapshot = read_op(
+            &conn,
+            "read_committed_runtime_snapshot",
+            json!({
+                "threadId": "t1",
+                "options": {
+                    "runtimePage": true,
+                    "targetTimelineEntryCount": 40,
+                    "terminalScrollback": true
+                }
+            }),
+        )?;
+        assert_eq!(
+            snapshot["runtimePage"]["items"].as_array().map(Vec::len),
+            Some(3)
+        );
+        assert_eq!(snapshot["runtimeItems"], snapshot["runtimePage"]["items"]);
+        assert_eq!(snapshot["latestGoal"]["id"], json!("goal1"));
+        assert_eq!(
+            snapshot["completedTurns"],
+            json!([{"startedAt": "start", "endedAt": "end", "anchorItemId": null}])
+        );
+        assert_eq!(
+            snapshot["contextUsage"],
+            json!({"usedTokens": 5, "maxTokens": 10})
+        );
+        assert_eq!(snapshot["terminalScrollback"], json!("hello terminal"));
+
+        let unbounded = read_op(
+            &conn,
+            "read_committed_runtime_snapshot",
+            json!({"threadId": "t1", "options": {}}),
+        )?;
+        assert_eq!(unbounded["runtimePage"], Value::Null);
+        let unbounded_ids: Vec<&str> = unbounded["runtimeItems"]
+            .as_array()
+            .ok_or("items missing")?
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(unbounded_ids, vec!["u1", "a1", "goal1"]);
+        assert_eq!(unbounded["latestGoal"], Value::Null);
+        assert_eq!(unbounded["terminalScrollback"], json!(""));
+
+        let plain = read_op(
+            &conn,
+            "read_committed_runtime_snapshot",
+            json!({"threadId": "t2", "options": {"terminalScrollback": true}}),
+        )?;
+        assert_eq!(plain["runtimeItems"], json!([]));
+        assert_eq!(plain["terminalScrollback"], json!("plain tail"));
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_search_batch_extracts_index_text() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            Some(
+                r#"{"content":[{"kind":"text","text":"first line"},{"kind":"image","text":"ignored"},{"kind":"text","text":"second line"}]}"#,
+            ),
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a1",
+            1,
+            "assistant_message",
+            "completed",
+            Some(r#"{"content":[{"kind":"text","text":"payload text"}]}"#),
+            r#"{"assistant_text":"streamed answer"}"#,
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a2",
+            2,
+            "assistant_message",
+            "completed",
+            Some(
+                r#"{"content":[{"kind":"text","text":"Q1\n- A"}],"replyForm":{"questions":[{"id":"q1","question":"Q1","options":[{"optionId":"a","label":"A"}]}]}}"#,
+            ),
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a3",
+            3,
+            "assistant_message",
+            "completed",
+            Some(r#"{"content":[{"kind":"text","text":""}],"displayAuthoritative":true}"#),
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a4",
+            4,
+            "assistant_message",
+            "completed",
+            None,
+            r#"{"assistant_text":"before\n```poracode-html-v1 Chart title\n<html>\n```\nafter"}"#,
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a5",
+            5,
+            "assistant_message",
+            "completed",
+            None,
+            r#"{"assistant_text":"kept[... poracode elided 100 characters of earlier output ...]"}"#,
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a6",
+            6,
+            "assistant_message",
+            "completed",
+            None,
+            r#"{"assistant_text":"elided"}"#,
+            None,
+        )?;
+        conn.execute(
+            "INSERT INTO thread_runtime_item_stream_state \
+               (thread_id, item_id, stream, next_seq, tail_chars, elided_chars) \
+             VALUES ('t1', 'a6', 'assistant_text', 0, 0, 10)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        // Child rows and non-completed rows never produce index text.
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u2",
+            7,
+            "user_message",
+            "completed",
+            Some(r#"{"content":[{"kind":"text","text":"child text"}]}"#),
+            "{}",
+            Some("a1"),
+        )?;
+
+        let documents = read_op(&conn, "read_conversation_search_batch", json!({}))?;
+        let texts: std::collections::HashMap<String, String> =
+            document_texts(&documents)?.into_iter().collect();
+        assert_eq!(
+            texts.get("u1").map(String::as_str),
+            Some("first line\nsecond line")
+        );
+        assert_eq!(texts.get("a1").map(String::as_str), Some("streamed answer"));
+        assert_eq!(
+            texts.get("a2").map(String::as_str),
+            Some(""),
+            "a form's textual fallback is not indexed as an assistant reply"
+        );
+        assert_eq!(texts.get("a3").map(String::as_str), Some(""));
+        assert_eq!(
+            texts.get("a4").map(String::as_str),
+            Some("before\n\nChart title\nafter")
+        );
+        assert_eq!(texts.get("a5").map(String::as_str), Some("kept"));
+        assert_eq!(
+            texts.get("a6").map(String::as_str),
+            Some("elided\n"),
+            "the assembled elision notice truncates the indexed text"
+        );
+        assert!(
+            texts.get("u2").is_none(),
+            "child rows are never pending search documents"
+        );
+        assert_eq!(texts.len(), 7);
+
+        conn.execute(
+            "INSERT INTO thread_runtime_item_payload_origins \
+               (thread_id, item_id, format_owner_key, origin_format_version) \
+             VALUES ('t1', 'u1', 'example.owner', 1)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let refused = read_op(&conn, "read_conversation_search_batch", json!({}))?;
+        assert_eq!(
+            refused["$poracodeRustReadFallback"],
+            json!("payload-origin")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_search_pages_fts_results_and_validates_cursors() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, archived, created_at, updated_at) \
+             VALUES ('t2', 'p1', 'Archived', 'claude', '{}', 'inactive', 'none', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let user = Some(r#"{"content":[{"kind":"text","text":"hello world"}]}"#);
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            user,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t1",
+            "a1",
+            1,
+            "assistant_message",
+            "completed",
+            None,
+            "{}",
+            None,
+        )?;
+        insert_runtime_row(
+            &conn,
+            "t2",
+            "u2",
+            0,
+            "user_message",
+            "completed",
+            user,
+            "{}",
+            None,
+        )?;
+        conn.execute("DELETE FROM conversation_search_pending", [])
+            .map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT INTO conversation_search_documents (id, thread_id, item_id, text) VALUES \
+             (10, 't1', 'u1', 'hello world early'), \
+             (11, 't1', 'a1', 'hello world reply'), \
+             (12, 't2', 'u2', 'hello archived note')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+
+        let page = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "hello"}}),
+        )?;
+        assert_eq!(page["version"], json!(1));
+        assert_eq!(page["indexing"], json!(false));
+        assert_eq!(page["entries"].as_array().map(Vec::len), Some(3));
+        assert_eq!(page["entries"][0]["itemId"], json!("u2"));
+        assert_eq!(page["entries"][0]["archived"], json!(true));
+        assert_eq!(page["entries"][1]["role"], json!("assistant"));
+        assert_eq!(page["entries"][1]["projectName"], json!("P"));
+        assert_eq!(page["nextCursor"], Value::Null);
+
+        let active = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "hello", "includeArchived": "false"}}),
+        )?;
+        assert_eq!(active["entries"].as_array().map(Vec::len), Some(2));
+
+        let first = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "hello", "limit": 2}}),
+        )?;
+        assert_eq!(first["entries"].as_array().map(Vec::len), Some(2));
+        let cursor = first["nextCursor"]
+            .as_str()
+            .ok_or("nextCursor missing")?
+            .to_string();
+        assert!(cursor.starts_with("cs1."));
+        let second = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "hello", "limit": 2, "cursor": cursor}}),
+        )?;
+        assert_eq!(second["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(second["entries"][0]["itemId"], json!("u1"));
+        assert_eq!(second["nextCursor"], Value::Null);
+
+        let mismatched = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "hello", "limit": 2, "cursor": cursor}}),
+        )?;
+        assert_eq!(mismatched["entries"].as_array().map(Vec::len), Some(1));
+        let wrong_query = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "world", "limit": 2, "cursor": cursor}}),
+        )?;
+        assert_eq!(
+            wrong_query["$poracodeCursorError"],
+            json!("The search cursor does not match this query or index version.")
+        );
+
+        let empty = read_op(
+            &conn,
+            "read_conversation_search",
+            json!({"query": {"query": "   "}}),
+        )?;
+        assert_eq!(empty["entries"].as_array().map(Vec::len), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_core_rollup_folds_usage_events_into_buckets() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let ts: i64 = 1_792_152_000_000;
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            &str,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            i64,
+            Option<&str>,
+            Option<&str>,
+            i64,
+        )> = vec![
+            (
+                "thread_started",
+                Some("claude"),
+                None,
+                Some("chat"),
+                0,
+                None,
+                None,
+                1,
+            ),
+            (
+                "turn",
+                Some("claude"),
+                Some("sonnet"),
+                None,
+                1,
+                Some("high"),
+                None,
+                1200,
+            ),
+            ("message", Some("claude"), None, None, 0, None, None, 1),
+            ("goal", Some("claude"), None, None, 0, None, None, 1),
+            (
+                "skill",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("Review"),
+                1,
+            ),
+            (
+                "skill",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("skill"),
+                1,
+            ),
+            ("workflow", Some("claude"), None, None, 0, None, None, 1),
+            (
+                "subagent",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("workflow"),
+                1,
+            ),
+            (
+                "subagent",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("explore"),
+                1,
+            ),
+            (
+                "mcp",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("codex_apps"),
+                1,
+            ),
+            ("mcp", Some("claude"), None, None, 0, None, Some("mcp"), 1),
+            (
+                "mcp",
+                Some("claude"),
+                None,
+                None,
+                0,
+                None,
+                Some("github"),
+                1,
+            ),
+            (
+                "ai_commit",
+                Some("claude"),
+                Some("sonnet"),
+                None,
+                0,
+                None,
+                None,
+                1,
+            ),
+            (
+                "tokens",
+                Some("claude"),
+                Some("sonnet"),
+                None,
+                0,
+                None,
+                None,
+                100,
+            ),
+            ("message", None, None, None, 0, None, None, 1),
+        ];
+        for (kind, provider, model, mode, fast, effort, name, value) in rows {
+            conn.execute(
+                "INSERT INTO usage_events (ts, kind, provider, model, mode, fast, effort, name, value) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![ts, kind, provider, model, mode, fast, effort, name, value],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+
+        let snapshot = read_op(&conn, "read_profile_core_rollup", json!({"offset": 0}))?;
+        assert_eq!(snapshot["offset"], json!(0));
+        assert_eq!(snapshot["firstRowId"], json!(1));
+        assert_eq!(snapshot["lastRowId"], json!(15));
+        let accounts = snapshot["accountStats"]
+            .as_array()
+            .ok_or("accounts missing")?;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0][0], json!("claude"));
+        assert_eq!(accounts[0][1]["count"], json!(14));
+        assert_eq!(accounts[0][1]["firstId"], json!(1));
+
+        let buckets = snapshot["buckets"].as_array().ok_or("buckets missing")?;
+        assert_eq!(buckets.len(), 2);
+        let day_index = local_day_index(ts, 0);
+        let bucket = &buckets[0];
+        assert_eq!(bucket["dayIndex"], json!(day_index));
+        assert_eq!(bucket["provider"], json!("claude"));
+        assert_eq!(bucket["totalThreads"], json!(1));
+        assert_eq!(
+            tagged_entries(&bucket["modeCounts"])?,
+            vec![(json!("chat"), json!(1))]
+        );
+        assert_eq!(bucket["messagesSent"], json!(1));
+        assert_eq!(bucket["goalsSet"], json!(1));
+        assert_eq!(bucket["totalTurns"], json!(1));
+        assert_eq!(bucket["longestTaskMs"], json!(1200));
+        assert_eq!(bucket["totalTurnMs"], json!(1200));
+        assert_eq!(
+            tagged_entries(&bucket["hourCounts"])?,
+            vec![(json!(local_hour(ts, 0)), json!(1))]
+        );
+        assert_eq!(
+            tagged_entries(&bucket["modelCounts"])?,
+            vec![(json!("claude\u{1f}sonnet"), json!(1))]
+        );
+        assert_eq!(bucket["fastTurns"], json!(1));
+        assert_eq!(bucket["effortTurns"], json!(1));
+        assert_eq!(
+            tagged_entries(&bucket["effortCounts"])?,
+            vec![(json!("high"), json!(1))]
+        );
+        assert_eq!(
+            tagged_entries(&bucket["skillCounts"])?,
+            vec![(json!("Review"), json!(1))]
+        );
+        assert_eq!(bucket["totalSkillsUsed"], json!(1));
+        assert_eq!(bucket["workflowRuns"], json!(2));
+        assert_eq!(bucket["subagentRuns"], json!(1));
+        assert_eq!(bucket["mcpToolCalls"], json!(2));
+        assert_eq!(
+            tagged_entries(&bucket["mcpCounts"])?,
+            vec![(json!("github"), json!(1))]
+        );
+        let ai_actions = tagged_entries(&bucket["aiActions"])?;
+        assert_eq!(ai_actions.len(), 1);
+        assert_eq!(ai_actions[0].0, json!("commit"));
+        assert_eq!(ai_actions[0].1["count"], json!(1));
+        assert_eq!(
+            tagged_entries(&ai_actions[0].1["providers"])?,
+            vec![(json!("claude"), json!(1))]
+        );
+        assert_eq!(
+            tagged_entries(&ai_actions[0].1["models"])?,
+            vec![(json!("sonnet"), json!(1))]
+        );
+        assert_eq!(buckets[1]["provider"], Value::Null);
+        assert_eq!(buckets[1]["messagesSent"], json!(1));
+
+        let empty = read_op(&conn, "read_profile_core_rollup", json!({"offset": 60}))?;
+        let day_index = local_day_index(ts, 60);
+        assert_eq!(empty["buckets"][0]["dayIndex"], json!(day_index));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_token_rollup_scans_rows_and_prices_legacy_samples() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let today_ts: i64 = 1_796_000_000_000;
+        let today_index = local_day_index(today_ts, 0);
+        let old_ts: i64 = 1_793_491_200_000;
+        let old_index = local_day_index(old_ts, 0);
+        assert!(old_index + 5 < today_index);
+        let stored_estimate = json!({
+            "version": 1,
+            "tokens": {"input": 10, "output": 20, "cacheRead": 5, "cacheWrite": 5},
+            "estimate": {
+                "amount": 0.5,
+                "pricing": {
+                    "id": "sonnet-rate",
+                    "model": "sonnet",
+                    "source": "https://example.test/pricing",
+                    "reviewedAt": "2026-01-01",
+                    "effectiveFrom": "2026-01-01",
+                    "input": 3,
+                    "output": 15,
+                    "cacheRead": 0.3,
+                    "cacheWrite": 3.75,
+                    "cacheWrite1h": 6
+                }
+            }
+        });
+        let insert = |ts: i64,
+                      kind: &str,
+                      provider: Option<&str>,
+                      model: Option<&str>,
+                      value: i64,
+                      cost: Option<&Value>| {
+            conn.execute(
+                "INSERT INTO usage_events (ts, kind, provider, model, value, cost_details) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    ts,
+                    kind,
+                    provider,
+                    model,
+                    value,
+                    cost.map(|value| value.to_string())
+                ],
+            )
+        };
+        insert(
+            today_ts,
+            "tokens_v2",
+            Some("claude:work"),
+            Some("sonnet"),
+            100,
+            Some(&stored_estimate),
+        )
+        .map_err(|error| error.to_string())?;
+        insert(
+            old_ts,
+            "tokens",
+            Some("codex"),
+            Some("claude-sonnet-4-6"),
+            500,
+            Some(&json!({
+                "version": 1,
+                "tokens": {"input": 100, "output": 200, "cacheRead": 100, "cacheWrite": 0}
+            })),
+        )
+        .map_err(|error| error.to_string())?;
+        insert(old_ts, "tokens", None, None, 0, None).map_err(|error| error.to_string())?;
+        insert(old_ts, "thread_started", Some("codex"), None, 1, None)
+            .map_err(|error| error.to_string())?;
+        insert(today_ts, "tokens", Some("codex"), None, 7, None)
+            .map_err(|error| error.to_string())?;
+
+        let snapshot = read_op(
+            &conn,
+            "read_profile_token_rollup",
+            json!({"offset": 0, "todayIndex": today_index}),
+        )?;
+        assert_eq!(snapshot["firstRowId"], json!(1));
+        assert_eq!(snapshot["lastRowId"], json!(5));
+        assert_eq!(snapshot["scanTodayIndex"], json!(today_index));
+        assert_eq!(snapshot["firstExactTs"], json!(today_ts));
+        assert_eq!(snapshot["exactTokenProviders"], json!(["claude"]));
+        assert_eq!(snapshot["activityFirstTs"], json!([["codex", old_ts]]));
+
+        let buckets = snapshot["historicalBuckets"]
+            .as_array()
+            .ok_or("historicalBuckets missing")?;
+        assert_eq!(buckets.len(), 1);
+        let bucket = &buckets[0];
+        assert_eq!(bucket["dayIndex"], json!(old_index));
+        assert_eq!(bucket["provider"], json!("codex"));
+        assert_eq!(
+            bucket["tokenModelKey"],
+            json!("codex\u{1f}claude-sonnet-4-6")
+        );
+        assert_eq!(
+            bucket["costModelKey"],
+            json!("codex\u{1f}claude-sonnet-4-6")
+        );
+        assert_eq!(bucket["totals"]["tokens"], json!(500));
+        assert_eq!(bucket["totals"]["categories"]["input"], json!(100));
+        assert_eq!(bucket["totals"]["categories"]["output"], json!(200));
+        let buckets_pricing = bucket["pricing"].as_array().ok_or("pricing missing")?;
+        assert_eq!(
+            buckets_pricing.len(),
+            1,
+            "the dated estimate supplies its rate"
+        );
+        assert!(
+            bucket["totals"]["estimatedUsd"]
+                .as_f64()
+                .ok_or("estimatedUsd missing")?
+                > 0.0
+        );
+        assert!(bucket["totals"]["categoryCostUsd"].is_object());
+        assert!(
+            bucket["totals"]["cacheSavingsUsd"]
+                .as_f64()
+                .ok_or("cacheSavingsUsd missing")?
+                > 0.0
+        );
+
+        let samples = snapshot["recentSamples"]
+            .as_array()
+            .ok_or("recentSamples missing")?;
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0]["dayIndex"], json!(today_index));
+        assert_eq!(
+            samples[0]["tokenModelKey"],
+            json!("claude:work\u{1f}sonnet")
+        );
+        assert_eq!(samples[0]["costDetails"]["estimate"]["amount"], json!(0.5));
+        assert_eq!(samples[1]["value"], json!(7));
+        assert!(samples[1].get("costDetails").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn profile_token_rollup_omits_first_exact_timestamp_without_exact_rows() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO usage_events (ts, kind, provider, model, value) \
+             VALUES (1000, 'turn', 'claude', NULL, 0)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let snapshot = read_op(
+            &conn,
+            "read_profile_token_rollup",
+            json!({"offset": 0, "todayIndex": 1}),
+        )?;
+        assert!(snapshot.get("firstExactTs").is_none());
+        assert_eq!(snapshot["exactTokenProviders"], json!([]));
+        assert_eq!(snapshot["activityFirstTs"], json!([["claude", 1000]]));
         Ok(())
     }
 }

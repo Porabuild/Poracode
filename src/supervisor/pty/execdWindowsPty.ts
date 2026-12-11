@@ -9,8 +9,12 @@ import {
   EXECD_SERVICE_PROTOCOL_VERSION,
   execdServiceRequestSchema,
   type ExecdAuthority,
+  type ExecdAutoResponseRuleSpec,
   type ExecdServiceReply,
+  type ExecdStatusRuleSpec,
+  type ExecdTerminalAutoResponseFrame,
   type ExecdTerminalOscFrame,
+  type ExecdTerminalStatusFrame,
 } from "@/shared/contracts/execd";
 import { ptyBrokerLaunchSchema } from "@/shared/contracts/ptyBroker";
 import { sanitizeEnv, sanitizedProcessEnv } from "../runtime/threadSession/spawnDiagnostics";
@@ -42,6 +46,18 @@ const MAX_PENDING_CONTROLS = 256;
 const MAX_PENDING_OSC_FRAMES = 64;
 // Older executors send a generic launch error, which is not no-admission proof.
 const NOT_ADMITTED_DETAIL = "terminal launch not admitted";
+
+/**
+ * Optional data-driven rule tables for a `start` request plus the callbacks
+ * their matching control frames reach. Rules are sent only when configured;
+ * callbacks are optional because most terminals never opt in.
+ */
+export interface ExecdTerminalRuleOptions {
+  statusRules?: ExecdStatusRuleSpec[];
+  autoResponseRules?: ExecdAutoResponseRuleSpec[];
+  onTerminalStatus?: (frame: ExecdTerminalStatusFrame) => void;
+  onTerminalAutoResponse?: (frame: ExecdTerminalAutoResponseFrame) => void;
+}
 
 /** A single execution on the supervisor-owned multiplexed executor. */
 export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
@@ -121,6 +137,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     private readonly execution: ControlledPtyExecution,
     private readonly authority: ExecdAuthority,
     adoption?: { result: Readopted; pid: number; creationTicks: string },
+    private readonly terminalRules: ExecdTerminalRuleOptions = {},
   ) {
     const env = sanitizeEnv(options.env ?? sanitizedProcessEnv);
     for (const key of Object.keys(env))
@@ -350,6 +367,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   }
 
   private startFrame() {
+    const { statusRules, autoResponseRules } = this.terminalRules;
     return {
       type: "start" as const,
       rootEpoch: this.authority.rootEpoch,
@@ -361,6 +379,8 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       env: this.launch.options.env,
       cols: this.columns,
       rows: this.lines,
+      ...(statusRules?.length ? { statusRules } : {}),
+      ...(autoResponseRules?.length ? { autoResponseRules } : {}),
     };
   }
   private initialize(): void {
@@ -473,6 +493,19 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
         this.pendingOscFrames.push(frame);
         return;
       }
+      case "terminal-status":
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor terminal status is out of order."));
+        // Delivered synchronously in wire order, so a status that precedes its
+        // output frame never observes later terminal state.
+        this.terminalRules.onTerminalStatus?.(frame);
+        return;
+      case "terminal-auto-response":
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor terminal auto-response is out of order."));
+        // The executor never writes the response itself; the callback decides.
+        this.terminalRules.onTerminalAutoResponse?.(frame);
+        return;
       case "output": {
         if (!this.started || this.exited)
           return this.service.fail(new Error("Executor output is out of order."));

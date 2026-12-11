@@ -71,10 +71,7 @@ name = "poracode-lib"
   return root;
 }
 
-const EXPECTED_GAP_IDS = Object.freeze([
-  "binary:poracode-hostd",
-  "test-only-ts:src/host/db/writerHandoffExecutor.ts",
-]);
+const EXPECTED_GAP_IDS = Object.freeze(["binary:poracode-hostd"]);
 
 void test("default audit passes on this repository with the documented gaps allowlisted", () => {
   const report = runClosureAudit({ repoRoot });
@@ -102,7 +99,7 @@ void test("strict audit fails while the allowlisted gaps remain", () => {
   );
 });
 
-void test("phase gating passes phase 0 and fails phase 3 on the Phase 3 gaps", () => {
+void test("phase gating passes before the hostd gap and fails phase 5 on it", () => {
   const phase0 = runClosureAudit({ repoRoot, phase: 0 });
   assert.equal(phase0.ok, true);
   assert.deepEqual(phase0.blocking, []);
@@ -110,21 +107,15 @@ void test("phase gating passes phase 0 and fails phase 3 on the Phase 3 gaps", (
   const phase2 = runClosureAudit({ repoRoot, phase: 2 });
   assert.equal(phase2.ok, true);
 
-  const phase3 = runClosureAudit({ repoRoot, phase: 3 });
-  assert.equal(phase3.ok, false);
-  assert.deepEqual(
-    phase3.blocking.map((finding) => finding.id),
-    ["test-only-ts:src/host/db/writerHandoffExecutor.ts"],
-  );
-
-  const expectedAtOrBelowPhase4 = Object.entries(PHASE_ALLOWLIST)
-    .filter(([, closingPhase]) => closingPhase <= 4)
-    .map(([id]) => id)
-    .sort();
   const phase4 = runClosureAudit({ repoRoot, phase: 4 });
+  assert.equal(phase4.ok, true);
+  assert.deepEqual(phase4.blocking, []);
+
+  const phase5 = runClosureAudit({ repoRoot, phase: 5 });
+  assert.equal(phase5.ok, false);
   assert.deepEqual(
-    phase4.blocking.map((finding) => finding.id),
-    expectedAtOrBelowPhase4,
+    phase5.blocking.map((finding) => finding.id),
+    ["binary:poracode-hostd"],
   );
 });
 

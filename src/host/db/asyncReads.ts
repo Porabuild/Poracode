@@ -47,11 +47,68 @@ interface RustReadRoute {
 }
 
 const RUST_READ_FALLBACK_KEY = "$poracodeRustReadFallback";
+const RUST_READ_CURSOR_ERROR_KEY = "$poracodeCursorError";
 
 function rustReadFallbackReason(result: unknown): string | null {
   if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
   const reason = (result as Record<string, unknown>)[RUST_READ_FALLBACK_KEY];
   return typeof reason === "string" ? reason : null;
+}
+
+/**
+ * The reader owns conversation-search cursor validation; a mismatched cursor
+ * comes back as a marker so the typed error keeps its class contract.
+ */
+function decodeConversationSearchResult(result: unknown): unknown {
+  if (typeof result === "object" && result !== null && !Array.isArray(result)) {
+    const message = (result as Record<string, unknown>)[RUST_READ_CURSOR_ERROR_KEY];
+    if (typeof message === "string") {
+      const error = new Error(message);
+      error.name = "ConversationSearchCursorError";
+      throw error;
+    }
+  }
+  return result;
+}
+
+/** A `Map` cannot cross the JSON bridge, so the reader tags one as `{$map}`. */
+function reviveTaggedMap(value: unknown): Map<unknown, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Database writer returned an invalid profile rollup map.");
+  }
+  const pairs = (value as Record<string, unknown>).$map;
+  if (!Array.isArray(pairs)) {
+    throw new Error("Database writer returned an invalid profile rollup map.");
+  }
+  return new Map(pairs as Array<[unknown, unknown]>);
+}
+
+/** Rebuild the nested `Map`s of a `CoreRollupSnapshot` decoded from Rust. */
+function reviveCoreRollupSnapshot(result: unknown): unknown {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return result;
+  const snapshot = result as Record<string, unknown>;
+  if (!Array.isArray(snapshot.buckets)) return snapshot;
+  for (const bucket of snapshot.buckets) {
+    if (typeof bucket !== "object" || bucket === null || Array.isArray(bucket)) continue;
+    const record = bucket as Record<string, unknown>;
+    for (const key of [
+      "modeCounts",
+      "hourCounts",
+      "modelCounts",
+      "effortCounts",
+      "skillCounts",
+      "mcpCounts",
+    ]) {
+      record[key] = reviveTaggedMap(record[key]);
+    }
+    const actions = reviveTaggedMap(record.aiActions) as Map<string, Record<string, unknown>>;
+    for (const action of actions.values()) {
+      action.providers = reviveTaggedMap(action.providers);
+      action.models = reviveTaggedMap(action.models);
+    }
+    record.aiActions = actions;
+  }
+  return snapshot;
 }
 
 /** Read operations the Rust writer can answer today; others keep the worker. */
@@ -127,6 +184,40 @@ const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = 
       limit: args[2],
     }),
     fallbackToWorker: true,
+  },
+  runtimePage: {
+    op: "read_thread_runtime_page",
+    params: (args) => ({
+      threadId: args[0],
+      ...(typeof args[1] === "number" ? { beforePosition: args[1] } : {}),
+      limit: args[2],
+      ...(typeof args[3] === "number" ? { targetTimelineEntryCount: args[3] } : {}),
+    }),
+    fallbackToWorker: true,
+  },
+  runtimeSnapshot: {
+    op: "read_committed_runtime_snapshot",
+    params: (args) => ({ threadId: args[0], options: args[1] ?? {} }),
+    fallbackToWorker: true,
+  },
+  conversationSearch: {
+    op: "read_conversation_search",
+    params: (args) => ({ query: args[0] }),
+    decode: decodeConversationSearchResult,
+  },
+  conversationSearchBatch: {
+    op: "read_conversation_search_batch",
+    params: () => ({}),
+    fallbackToWorker: true,
+  },
+  profileCoreRollup: {
+    op: "read_profile_core_rollup",
+    params: (args) => ({ offset: args[0] }),
+    decode: reviveCoreRollupSnapshot,
+  },
+  profileTokenRollup: {
+    op: "read_profile_token_rollup",
+    params: (args) => ({ offset: args[0], todayIndex: args[1] }),
   },
 };
 

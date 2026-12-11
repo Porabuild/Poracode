@@ -240,6 +240,74 @@ export const execdTerminalOscEventSchema = z.discriminatedUnion("kind", [
 ]);
 export type ExecdTerminalOscEvent = z.infer<typeof execdTerminalOscEventSchema>;
 
+// Data-driven status and auto-response tables a `start` request may carry.
+// Absent keys leave both tables unset, so requests that predate them keep
+// their exact behavior. Values mirror the executor's opt-in parser.
+const MAX_START_RULES = 256;
+const MAX_RULE_TEXT = 8192;
+const ruleId = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((value) => !value.includes("\0"));
+const ruleText = z
+  .string()
+  .max(MAX_RULE_TEXT)
+  .refine((value) => !value.includes("\0"));
+const rulePattern = z
+  .string()
+  .min(1)
+  .max(MAX_RULE_TEXT)
+  .refine((value) => !value.includes("\0"));
+const ruleLine = z.string().max(EXECD_FRAME_MAX_BYTES);
+const ruleStatus = z.enum([
+  "inactive",
+  "launching",
+  "working",
+  "idle",
+  "finished",
+  "needs_approval",
+  "needs_reply",
+  "error",
+]);
+const ruleAttention = z.enum(["none", "working", "needs_approval", "needs_reply", "error"]);
+const ruleCondition = z.union([z.literal("always"), ruleStatus]);
+const ruleKind = z.enum(["substring", "regex"]);
+const rulePriority = z.int().min(-2_147_483_648).max(2_147_483_647);
+const ruleHints = z.strictObject({
+  planMode: z.boolean().optional(),
+  corroborated: z.boolean().optional(),
+  approvalPolicy: ruleText.nullable().optional(),
+  model: ruleText.nullable().optional(),
+  effort: ruleText.nullable().optional(),
+});
+const statusRuleSpec = z.strictObject({
+  id: ruleId,
+  status: ruleStatus,
+  attention: ruleAttention,
+  priority: rulePriority,
+  condition: ruleCondition,
+  kind: ruleKind,
+  pattern: rulePattern,
+  hints: ruleHints.nullable().optional(),
+});
+const autoResponseRuleSpec = z.strictObject({
+  id: ruleId,
+  response: rulePattern,
+  priority: rulePriority,
+  condition: ruleCondition,
+  kind: ruleKind,
+  pattern: rulePattern,
+});
+const startRules = {
+  statusRules: z.array(statusRuleSpec).max(MAX_START_RULES).optional(),
+  autoResponseRules: z.array(autoResponseRuleSpec).max(MAX_START_RULES).optional(),
+};
+/** One terminal-status rule carried by a `start` request. */
+export type ExecdStatusRuleSpec = z.infer<typeof statusRuleSpec>;
+/** One terminal auto-response rule carried by a `start` request. */
+export type ExecdAutoResponseRuleSpec = z.infer<typeof autoResponseRuleSpec>;
+
 /** The only stdio input; all subsequent control frames use the named pipe. */
 export const execdProvisioningSchema = z
   .strictObject({
@@ -379,6 +447,7 @@ export const execdServiceRequestSchema = z
       ...authority,
       ...execution,
       type: z.literal("start"),
+      ...startRules,
       scopeKey,
       command: nonemptyText,
       args: z.array(text).max(4096),
@@ -443,6 +512,8 @@ export const execdServiceRequestSchema = z
     "Re-adoption must rotate the lease.",
   );
 export type ExecdServiceRequest = z.infer<typeof execdServiceRequestSchema>;
+/** A service `start` request, including its optional rule tables. */
+export type ExecdStartRequest = Extract<ExecdServiceRequest, { type: "start" }>;
 
 export const execdServiceReplySchema = z
   .union([
@@ -526,6 +597,28 @@ export const execdServiceReplySchema = z
       z.strictObject({
         ...serviceCommon,
         ...execution,
+        type: z.literal("terminal-status"),
+        ruleId,
+        status: ruleStatus,
+        attention: ruleAttention,
+        line: ruleLine,
+        planMode: z.boolean().optional(),
+        approvalPolicy: ruleText.optional(),
+        model: ruleText.optional(),
+        effort: ruleText.optional(),
+        corroborated: z.boolean().optional(),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("terminal-auto-response"),
+        ruleId,
+        response: rulePattern,
+        line: ruleLine,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
         type: z.literal("exited"),
         exitCode: z.int(),
       }),
@@ -545,6 +638,11 @@ export const execdServiceReplySchema = z
   );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
 export type ExecdTerminalOscFrame = Extract<ExecdServiceReply, { type: "terminal-osc" }>;
+export type ExecdTerminalStatusFrame = Extract<ExecdServiceReply, { type: "terminal-status" }>;
+export type ExecdTerminalAutoResponseFrame = Extract<
+  ExecdServiceReply,
+  { type: "terminal-auto-response" }
+>;
 
 /**
  * Opt-in length-prefixed binary framing mirroring `poracode-framing`.

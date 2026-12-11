@@ -278,6 +278,7 @@ impl FrameDecoder {
     }
 
     /// Decode and consume the next complete frame.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<Frame<'_>>, FrameError> {
         let Some((frame, consumed)) = decode_frame(self.limit, &self.buffer[self.start..])? else {
             return Ok(None);

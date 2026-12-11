@@ -2816,6 +2816,16 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
             crate::reader::op_read_thread_conversation_page(conn, params)
         }
         "read_legacy_thread_catalog" => crate::reader::op_read_legacy_thread_catalog(conn, params),
+        "read_thread_runtime_page" => crate::reader::op_read_thread_runtime_page(conn, params),
+        "read_committed_runtime_snapshot" => {
+            crate::reader::op_read_committed_runtime_snapshot(conn, params)
+        }
+        "read_conversation_search" => crate::reader::op_read_conversation_search(conn, params),
+        "read_conversation_search_batch" => {
+            crate::reader::op_read_conversation_search_batch(conn, params)
+        }
+        "read_profile_core_rollup" => crate::reader::op_read_profile_core_rollup(conn, params),
+        "read_profile_token_rollup" => crate::reader::op_read_profile_token_rollup(conn, params),
         "set_state" => op_set_state(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
         "update_project" => op_update_project(conn, params),

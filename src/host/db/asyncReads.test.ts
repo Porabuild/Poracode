@@ -44,9 +44,11 @@ import {
 import {
   dbGetThreadRuntimeItems,
   dbReadThreadRuntimeItems,
-  dbReadThreadRuntimeItemsPage,
   dbReplaceThreadRuntimeItems,
 } from "./runtimeItems";
+import { readConversationSearchBatch } from "./conversationSearchReads";
+import { readLegacyShellCatalog } from "./legacyCatalogReads";
+import { readCommittedRuntimeSnapshot } from "./runtimeSnapshotRead";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
 import { applyRuntimeEvents, runThreadRuntimeMutation } from "./runtimePersistenceRuntime";
 import { testThread } from "./runtimeItems.testFixtures";
@@ -1235,6 +1237,176 @@ describe("Rust-writer-backed reads", () => {
     expect(reads.hasPendingReads).toBe(false);
   });
 
+  it("serves timeline pages, snapshots, search, and profile rollups through the writer", async () => {
+    const searchQuery = { version: "1" as const, query: "hello" };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_thread_runtime_page":
+            return { items: [{ id: "item-1" }], nextCursor: 4 };
+          case "read_committed_runtime_snapshot":
+            return {
+              runtimePage: null,
+              runtimeItems: [],
+              latestGoal: null,
+              completedTurns: [],
+              contextUsage: null,
+              terminalScrollback: "tail",
+            };
+          case "read_conversation_search":
+            return {
+              version: 1,
+              entries: [],
+              nextCursor: null,
+              indexing: false,
+            };
+          case "read_conversation_search_batch":
+            return [{ threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" }];
+          case "read_profile_core_rollup":
+            return {
+              offset: 60,
+              firstRowId: 1,
+              lastRowId: 2,
+              accountStats: [["claude", { count: 2, firstId: 1 }]],
+              buckets: [
+                {
+                  dayIndex: 3,
+                  provider: "claude",
+                  totalThreads: 1,
+                  modeCounts: { $map: [["chat", 1]] },
+                  messagesSent: 0,
+                  goalsSet: 0,
+                  totalTurns: 1,
+                  longestTaskMs: 10,
+                  totalTurnMs: 10,
+                  hourCounts: { $map: [[4, 1]] },
+                  modelCounts: { $map: [] },
+                  fastTurns: 0,
+                  effortTurns: 0,
+                  effortCounts: { $map: [] },
+                  skillCounts: { $map: [] },
+                  totalSkillsUsed: 0,
+                  workflowRuns: 0,
+                  subagentRuns: 0,
+                  mcpToolCalls: 0,
+                  mcpCounts: { $map: [] },
+                  aiActions: {
+                    $map: [
+                      [
+                        "commit",
+                        {
+                          count: 1,
+                          providers: { $map: [["claude", 1]] },
+                          models: { $map: [] },
+                        },
+                      ],
+                    ],
+                  },
+                },
+              ],
+            };
+          case "read_profile_token_rollup":
+            return {
+              offset: 60,
+              scanTodayIndex: 100,
+              firstRowId: 1,
+              lastRowId: 2,
+              activityFirstTs: [["claude", 5]],
+              exactTokenProviders: [],
+              historicalBuckets: [],
+              recentSamples: [],
+            };
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    expect(await reads.read("runtimePage", ["thread-1", undefined, 10, 40])).toEqual({
+      items: [{ id: "item-1" }],
+      nextCursor: 4,
+    });
+    expect(await reads.read("runtimePage", ["thread-1", 7, 10])).toEqual({
+      items: [{ id: "item-1" }],
+      nextCursor: 4,
+    });
+    expect(await reads.read("runtimeSnapshot", ["thread-1", {}])).toEqual({
+      runtimePage: null,
+      runtimeItems: [],
+      latestGoal: null,
+      completedTurns: [],
+      contextUsage: null,
+      terminalScrollback: "tail",
+    });
+    expect(await reads.read("conversationSearch", [searchQuery])).toEqual({
+      version: 1,
+      entries: [],
+      nextCursor: null,
+      indexing: false,
+    });
+    expect(await reads.read("conversationSearchBatch", [])).toEqual([
+      { threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" },
+    ]);
+
+    const rollup = await reads.read("profileCoreRollup", [60]);
+    expect(rollup.offset).toBe(60);
+    expect(rollup.accountStats).toEqual([["claude", { count: 2, firstId: 1 }]]);
+    expect(rollup.buckets).toHaveLength(1);
+    expect(rollup.buckets[0]!.modeCounts).toEqual(new Map([["chat", 1]]));
+    expect(rollup.buckets[0]!.hourCounts).toEqual(new Map([[4, 1]]));
+    expect(rollup.buckets[0]!.aiActions.get("commit")?.providers).toEqual(new Map([["claude", 1]]));
+
+    const tokens = await reads.read("profileTokenRollup", [60, 100]);
+    expect(tokens).toEqual({
+      offset: 60,
+      scanTodayIndex: 100,
+      firstRowId: 1,
+      lastRowId: 2,
+      activityFirstTs: [["claude", 5]],
+      exactTokenProviders: [],
+      historicalBuckets: [],
+      recentSamples: [],
+    });
+    expect(tokens.firstExactTs).toBeUndefined();
+    expect(reads.hasPendingReads).toBe(false);
+
+    expect(executeOp.mock.calls).toEqual([
+      [
+        "read_thread_runtime_page",
+        { threadId: "thread-1", limit: 10, targetTimelineEntryCount: 40 },
+      ],
+      ["read_thread_runtime_page", { threadId: "thread-1", beforePosition: 7, limit: 10 }],
+      ["read_committed_runtime_snapshot", { threadId: "thread-1", options: {} }],
+      ["read_conversation_search", { query: searchQuery }],
+      ["read_conversation_search_batch", {}],
+      ["read_profile_core_rollup", { offset: 60 }],
+      ["read_profile_token_rollup", { offset: 60, todayIndex: 100 }],
+    ]);
+  });
+
+  it("raises the typed search cursor error returned by the writer", async () => {
+    const executeOp = vi.fn<() => Promise<unknown>>(async () => ({
+      $poracodeCursorError: "The search cursor does not match this query or index version.",
+    }));
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    await expect(
+      reads.read("conversationSearch", [{ version: "1", query: "hello", cursor: "cs1.mismatch" }]),
+    ).rejects.toMatchObject({
+      name: "ConversationSearchCursorError",
+      message: "The search cursor does not match this query or index version.",
+    });
+  });
+
   it("falls back to the worker when the Rust reader refuses a provider-owned payload", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async () => ({ $poracodeRustReadFallback: "inline-image" }),
@@ -1246,7 +1418,11 @@ describe("Rust-writer-backed reads", () => {
     expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
       dbReadThreadRuntimeItems("thread-1"),
     );
-    expect(executeOp).toHaveBeenCalledTimes(1);
+    expect(await reads.read("runtimeSnapshot", ["thread-1", {}])).toEqual(
+      readCommittedRuntimeSnapshot("thread-1", {}),
+    );
+    expect(await reads.read("conversationSearchBatch", [])).toEqual(readConversationSearchBatch());
+    expect(executeOp).toHaveBeenCalledTimes(3);
   });
 
   it("keeps the read-worker path for operations the Rust reader does not serve", async () => {
@@ -1259,8 +1435,8 @@ describe("Rust-writer-backed reads", () => {
       rustWriter(executeOp),
     );
     pools.push(reads);
-    expect(await reads.read("runtimePage", ["thread-1", undefined, 10, 40])).toEqual(
-      dbReadThreadRuntimeItemsPage("thread-1", undefined, 10, 40),
+    expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).toEqual(
+      readLegacyShellCatalog({ threadListLimit: 2 }),
     );
     expect(executeOp).not.toHaveBeenCalled();
   });

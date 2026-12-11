@@ -6,8 +6,11 @@ import {
   encodeExecdBinaryJsonFrame,
   encodeExecdBinaryPtyOutputFrame,
   type ExecdServiceReply,
+  type ExecdTerminalAutoResponseFrame,
+  type ExecdTerminalStatusFrame,
 } from "@/shared/contracts/execd";
 import { ExecdExecutorService, type ExecdPtyOutputFrame } from "./execdExecutorService";
+import { ExecdWindowsPty, type ExecdTerminalRuleOptions } from "./execdWindowsPty";
 
 const rootId = randomUUID();
 const executionGenerationId = randomUUID();
@@ -178,6 +181,168 @@ describe("execd binary framing", () => {
     expect(service.failure).toBeUndefined();
     expect(received).toHaveLength(3);
     expect(received[2]).toMatchObject({ type: "terminal-osc", events: binaryOsc.events });
+  });
+
+  it("routes terminal-status and terminal-auto-response frames to the matching pty", () => {
+    const service = internals();
+    service.rootId = rootId;
+    service.executions.set(executionGenerationId, execution);
+    service.streams.set(executionGenerationId, streamGenerationId);
+    const received: unknown[] = [];
+    service.children.set(executionGenerationId, {
+      matches: (frame) => frame.executionGenerationId === executionGenerationId,
+      receive: (frame) => received.push(frame),
+    });
+
+    const identity = {
+      operationId,
+      operationSeq: execution.operationSeq,
+      executionGenerationId,
+      leaseId,
+      streamGenerationId,
+    };
+    const status = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "terminal-status",
+      ruleId: "ready",
+      status: "needs_reply",
+      attention: "needs_reply",
+      line: "ready-for-prompt",
+      planMode: true,
+    };
+    const autoResponse = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "terminal-auto-response",
+      ruleId: "confirm",
+      response: "yes\n",
+      line: "ready-for-prompt",
+    };
+    service.receiveBytes(
+      Buffer.from(`${JSON.stringify(status)}\n${JSON.stringify(autoResponse)}\n`),
+    );
+
+    expect(service.failure).toBeUndefined();
+    expect(received).toEqual([status, autoResponse]);
+  });
+
+  it("passes start rule tables and delivers matches to pty callbacks", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const stub = {
+      streamGeneration: () => streamGenerationId,
+      sendExecution: (_execution: unknown, body: Record<string, unknown>) => {
+        sent.push(body);
+        return true;
+      },
+      waitForControl: () => {},
+      cancelControlWait: () => {},
+      fail: () => {},
+      forget: () => {},
+    };
+    const service = stub as unknown as ExecdExecutorService;
+    const authority = { rootId, rootEpoch: 5, authorityInstanceId: randomUUID() };
+    const statusRules = [
+      {
+        id: "ready",
+        status: "needs_reply" as const,
+        attention: "needs_reply" as const,
+        priority: 10,
+        condition: "always" as const,
+        kind: "regex" as const,
+        pattern: "^ready-for-prompt",
+      },
+    ];
+    const autoResponseRules = [
+      {
+        id: "confirm",
+        response: "yes\n",
+        priority: 5,
+        condition: "needs_reply" as const,
+        kind: "substring" as const,
+        pattern: "ready-for-prompt",
+      },
+    ];
+    const statuses: ExecdTerminalStatusFrame[] = [];
+    const autoResponses: ExecdTerminalAutoResponseFrame[] = [];
+    const launch = (rules?: ExecdTerminalRuleOptions) => {
+      // Each handle gets its own generation so the two launches stay distinct.
+      const generation = rules ? executionGenerationId : randomUUID();
+      return new ExecdWindowsPty(
+        "cmd.exe",
+        [],
+        { cwd: "C:\\repo", env: {} },
+        service,
+        {
+          operationId: generation,
+          operationSeq: execution.operationSeq,
+          executionGenerationId: generation,
+          leaseId: execution.leaseId,
+          scopeKey: execution.scopeKey,
+        },
+        authority,
+        undefined,
+        rules,
+      );
+    };
+    const pty = launch({
+      statusRules,
+      autoResponseRules,
+      onTerminalStatus: (frame) => statuses.push(frame),
+      onTerminalAutoResponse: (frame) => autoResponses.push(frame),
+    });
+    launch();
+    await Promise.resolve();
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ type: "start", statusRules, autoResponseRules });
+    expect(sent[1]).not.toHaveProperty("statusRules");
+    expect(sent[1]).not.toHaveProperty("autoResponseRules");
+
+    const identity = {
+      operationId: executionGenerationId,
+      operationSeq: execution.operationSeq,
+      executionGenerationId,
+      leaseId,
+      streamGenerationId,
+    };
+    pty.receive({
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "started",
+      pid: 123,
+      creationTicks: "123456",
+      cols: 80,
+      rows: 24,
+      outputByteCursor: 0,
+    });
+    const status: ExecdTerminalStatusFrame = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "terminal-status",
+      ruleId: "ready",
+      status: "needs_reply",
+      attention: "needs_reply",
+      line: "ready-for-prompt",
+    };
+    const autoResponse: ExecdTerminalAutoResponseFrame = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "terminal-auto-response",
+      ruleId: "confirm",
+      response: "yes\n",
+      line: "ready-for-prompt",
+    };
+    pty.receive(status);
+    pty.receive(autoResponse);
+
+    expect(statuses).toEqual([status]);
+    expect(autoResponses).toEqual([autoResponse]);
   });
 
   it("still accepts newline-delimited replies for unnegotiated executors", () => {

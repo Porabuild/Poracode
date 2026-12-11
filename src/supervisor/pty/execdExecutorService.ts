@@ -32,7 +32,7 @@ function ptyBootstrapEnvironment(source: NodeJS.ProcessEnv): Record<string, stri
   }
   return env;
 }
-import { ExecdWindowsPty } from "./execdWindowsPty";
+import { ExecdWindowsPty, type ExecdTerminalRuleOptions } from "./execdWindowsPty";
 import {
   ExecdFinalRecordCollector,
   type FinalRecordCollectorInput,
@@ -543,16 +543,26 @@ export class ExecdExecutorService {
     result: Readopted,
     pid: number,
     creationTicks: string,
+    terminal?: ExecdTerminalRuleOptions,
   ): ExecdWindowsPty {
     if (!this.authority || !this.pendingAdoptions.has(execution.executionGenerationId))
       throw new Error("Executor re-adoption is unavailable.");
     this.streams.set(execution.executionGenerationId, result.streamGenerationId);
     this.executions.set(execution.executionGenerationId, execution);
-    const pty = new ExecdWindowsPty(command, [], options, this, execution, this.authority, {
-      result,
-      pid,
-      creationTicks,
-    });
+    const pty = new ExecdWindowsPty(
+      command,
+      [],
+      options,
+      this,
+      execution,
+      this.authority,
+      {
+        result,
+        pid,
+        creationTicks,
+      },
+      terminal,
+    );
     this.children.set(execution.executionGenerationId, pty);
     return pty;
   }
@@ -570,6 +580,7 @@ export class ExecdExecutorService {
     args: string[],
     options: IWindowsPtyForkOptions,
     execution: ControlledPtyExecution,
+    terminal?: ExecdTerminalRuleOptions,
   ): ExecdWindowsPty {
     if (!this.authority || this.failure || this.stopping)
       throw new Error("Executor authority is not open.");
@@ -577,7 +588,16 @@ export class ExecdExecutorService {
       throw new Error("Executor generation is already in use.");
     this.streams.set(execution.executionGenerationId, randomUUID());
     this.executions.set(execution.executionGenerationId, execution);
-    const pty = new ExecdWindowsPty(command, args, options, this, execution, this.authority);
+    const pty = new ExecdWindowsPty(
+      command,
+      args,
+      options,
+      this,
+      execution,
+      this.authority,
+      undefined,
+      terminal,
+    );
     this.children.set(execution.executionGenerationId, pty);
     return pty;
   }

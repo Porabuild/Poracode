@@ -6,12 +6,15 @@
 //!
 //! Every connection starts with one hello frame from each side. The host side
 //! writes its hello on accept and requires the peer's first frame to be a
-//! `{"kind":"hello","protocolVersion":1,"role":"supervisor"}` hello before it
-//! accepts any request. After the handshake each JSON request is passed to the
-//! configured handler and its JSON response is written back as one frame.
-//! Malformed, oversized, wrong-version, wrong-role, repeated-hello, or
-//! non-JSON frames fail the connection closed.
+//! `{"kind":"hello","protocolVersion":1,"role":"supervisor","token":"..."}`
+//! hello carrying the listener's shared session token before it accepts any
+//! request. The token is compared in constant time and a missing or wrong
+//! token fails the connection closed. After the handshake each JSON request is
+//! passed to the configured handler and its JSON response is written back as
+//! one frame. Malformed, oversized, wrong-version, wrong-role, repeated-hello,
+//! unauthenticated, or non-JSON frames fail the connection closed.
 
+use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -45,6 +48,10 @@ pub struct FramedIpcHello {
     pub kind: String,
     pub protocol_version: u32,
     pub role: String,
+    /// Shared session token presented by the supervisor. The host never
+    /// sends its own token back, so host hellos omit the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl FramedIpcHello {
@@ -54,8 +61,28 @@ impl FramedIpcHello {
             kind: "hello".to_owned(),
             protocol_version: FRAMED_IPC_PROTOCOL_VERSION,
             role: FRAMED_IPC_ROLE_HOST.to_owned(),
+            token: None,
         }
     }
+}
+
+/// Constant-time comparison of the configured and presented session tokens.
+///
+/// The length check is folded into the accumulated difference and every byte
+/// of the longer input is visited, so a mismatch is not pointed at by timing.
+/// `black_box` keeps the optimizer from turning the loop back into an early
+/// exit.
+fn session_tokens_match(expected: &str, presented: &str) -> bool {
+    let expected = expected.as_bytes();
+    let presented = presented.as_bytes();
+    let mut difference = u8::from(expected.len() != presented.len());
+    let length = expected.len().max(presented.len());
+    for index in 0..length {
+        let left = expected.get(index).copied().unwrap_or(0);
+        let right = presented.get(index).copied().unwrap_or(0);
+        difference |= left ^ right;
+    }
+    black_box(difference) == 0
 }
 
 /// A request handler: one owned JSON request in, one JSON response out.
@@ -122,7 +149,7 @@ fn is_framed_ipc_hello(value: &Value) -> bool {
         )
 }
 
-fn parse_peer_hello(value: &Value) -> Result<FramedIpcHello, FramedIpcError> {
+fn parse_peer_hello(value: &Value, session_token: &str) -> Result<FramedIpcHello, FramedIpcError> {
     let hello: FramedIpcHello = serde_json::from_value(value.clone())
         .map_err(|_| FramedIpcError::Handshake("malformed hello".to_owned()))?;
     if hello.kind != "hello" {
@@ -140,6 +167,15 @@ fn parse_peer_hello(value: &Value) -> Result<FramedIpcHello, FramedIpcError> {
             hello.role
         )));
     }
+    let presented = hello
+        .token
+        .as_deref()
+        .ok_or_else(|| FramedIpcError::Handshake("missing session token".to_owned()))?;
+    if !session_tokens_match(session_token, presented) {
+        return Err(FramedIpcError::Handshake(
+            "invalid session token".to_owned(),
+        ));
+    }
     Ok(hello)
 }
 
@@ -154,11 +190,12 @@ fn write_json(stream: &mut TcpStream, value: &Value) -> Result<(), FramedIpcErro
 /// Serve one accepted connection to completion.
 ///
 /// The caller owns the stream; this function returns after EOF, a clean
-/// shutdown, or the first protocol violation. The peer's hello is verified
-/// before the first request reaches `handler`.
+/// shutdown, or the first protocol violation. The peer's hello, including
+/// the session token, is verified before the first request reaches `handler`.
 pub fn serve_connection(
     mut stream: TcpStream,
     handler: Arc<FramedIpcHandler>,
+    session_token: Arc<str>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), FramedIpcError> {
     let _ = stream.set_nodelay(true);
@@ -177,7 +214,7 @@ pub fn serve_connection(
                 Frame::Json(payload) => {
                     let value: Value = serde_json::from_slice(payload)?;
                     if !handshake_complete {
-                        parse_peer_hello(&value)?;
+                        parse_peer_hello(&value, &session_token)?;
                         handshake_complete = true;
                         continue;
                     }
@@ -214,14 +251,27 @@ pub struct FramedIpcListener {
 
 impl FramedIpcListener {
     /// Bind an ephemeral loopback port and start accepting connections.
-    pub fn bind(handler: Arc<FramedIpcHandler>) -> io::Result<Self> {
+    ///
+    /// `session_token` is the shared secret every supervisor connection must
+    /// present in its hello frame; an empty token is refused.
+    pub fn bind(
+        handler: Arc<FramedIpcHandler>,
+        session_token: impl Into<Arc<str>>,
+    ) -> io::Result<Self> {
+        let session_token = session_token.into();
+        if session_token.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "framed IPC session token must not be empty",
+            ));
+        }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_thread = thread::spawn(move || {
-            accept_loop(listener, handler, accept_shutdown);
+            accept_loop(listener, handler, session_token, accept_shutdown);
         });
         Ok(Self {
             addr,
@@ -251,7 +301,12 @@ impl Drop for FramedIpcListener {
     }
 }
 
-fn accept_loop(listener: TcpListener, handler: Arc<FramedIpcHandler>, shutdown: Arc<AtomicBool>) {
+fn accept_loop(
+    listener: TcpListener,
+    handler: Arc<FramedIpcHandler>,
+    session_token: Arc<str>,
+    shutdown: Arc<AtomicBool>,
+) {
     loop {
         if shutdown.load(Ordering::SeqCst) {
             return;
@@ -259,9 +314,10 @@ fn accept_loop(listener: TcpListener, handler: Arc<FramedIpcHandler>, shutdown: 
         match listener.accept() {
             Ok((stream, _peer)) => {
                 let handler = Arc::clone(&handler);
+                let token = Arc::clone(&session_token);
                 let connection_shutdown = Arc::clone(&shutdown);
                 thread::spawn(move || {
-                    let _ = serve_connection(stream, handler, connection_shutdown);
+                    let _ = serve_connection(stream, handler, token, connection_shutdown);
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -278,6 +334,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::net::Shutdown;
+
+    const TEST_TOKEN: &str = "test-session-token";
 
     fn test_handler() -> Arc<FramedIpcHandler> {
         Arc::new(|request: Value| {
@@ -334,11 +392,19 @@ mod tests {
         }
 
         fn send_hello(&mut self) {
-            self.write_json(&json!({
+            self.send_hello_with_token(Some(TEST_TOKEN));
+        }
+
+        fn send_hello_with_token(&mut self, token: Option<&str>) {
+            let mut hello = json!({
                 "kind": "hello",
                 "protocolVersion": FRAMED_IPC_PROTOCOL_VERSION,
                 "role": FRAMED_IPC_ROLE_SUPERVISOR,
-            }));
+            });
+            if let Some(token) = token {
+                hello["token"] = json!(token);
+            }
+            self.write_json(&hello);
         }
 
         fn expect_server_hello(&mut self) {
@@ -350,6 +416,8 @@ mod tests {
                 "{hello}"
             );
             assert_eq!(hello["role"], json!(FRAMED_IPC_ROLE_HOST), "{hello}");
+            // The host never echoes the shared session token back.
+            assert!(hello.get("token").is_none(), "{hello}");
         }
 
         fn expect_closed(&mut self) {
@@ -366,7 +434,7 @@ mod tests {
     }
 
     fn spawn_server() -> (FramedIpcListener, TestClient) {
-        let listener = FramedIpcListener::bind(test_handler()).expect("bind listener");
+        let listener = FramedIpcListener::bind(test_handler(), TEST_TOKEN).expect("bind listener");
         let client = TestClient::connect(&listener);
         (listener, client)
     }
@@ -388,6 +456,56 @@ mod tests {
     }
 
     #[test]
+    fn missing_session_token_fails_closed_before_any_request() {
+        let (mut listener, mut client) = spawn_server();
+        client.expect_server_hello();
+        client.send_hello_with_token(None);
+        client.expect_closed();
+        listener.shutdown();
+    }
+
+    #[test]
+    fn wrong_session_token_fails_closed_before_any_request() {
+        let (mut listener, mut client) = spawn_server();
+        client.expect_server_hello();
+        client.send_hello_with_token(Some("not-the-session-token"));
+        client.expect_closed();
+        listener.shutdown();
+    }
+
+    #[test]
+    fn token_comparison_matches_only_identical_tokens() {
+        assert!(session_tokens_match(TEST_TOKEN, TEST_TOKEN));
+        assert!(!session_tokens_match(TEST_TOKEN, "test-session-tokeN"));
+        assert!(!session_tokens_match(
+            TEST_TOKEN,
+            "test-session-token-and-more"
+        ));
+        assert!(!session_tokens_match(TEST_TOKEN, ""));
+        assert!(!session_tokens_match("", "anything"));
+    }
+
+    #[test]
+    fn listener_refuses_an_empty_session_token() {
+        let error = match FramedIpcListener::bind(test_handler(), "") {
+            Ok(_) => panic!("an empty session token must be refused"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    }
+
+    #[test]
+    fn an_authenticated_connection_never_starts_without_a_hello() {
+        let (mut listener, mut client) = spawn_server();
+        client.expect_server_hello();
+        // A request before the authenticated hello fails closed: no handler
+        // invocation can be observed because the connection is dropped.
+        client.write_json(&json!({"type": "ping", "id": 1}));
+        client.expect_closed();
+        listener.shutdown();
+    }
+
+    #[test]
     fn split_writes_are_reassembled_before_the_handshake_and_request() {
         let (mut listener, mut client) = spawn_server();
         client.expect_server_hello();
@@ -395,6 +513,7 @@ mod tests {
             "kind": "hello",
             "protocolVersion": FRAMED_IPC_PROTOCOL_VERSION,
             "role": FRAMED_IPC_ROLE_SUPERVISOR,
+            "token": TEST_TOKEN,
         }))
         .expect("hello JSON");
         let request = serde_json::to_vec(&json!({"type": "ping", "id": 7})).expect("request JSON");
@@ -492,7 +611,8 @@ mod tests {
 
     #[test]
     fn listener_serves_more_than_one_connection() {
-        let mut listener = FramedIpcListener::bind(test_handler()).expect("bind listener");
+        let mut listener =
+            FramedIpcListener::bind(test_handler(), TEST_TOKEN).expect("bind listener");
         for id in [1u64, 2] {
             let mut client = TestClient::connect(&listener);
             client.expect_server_hello();
