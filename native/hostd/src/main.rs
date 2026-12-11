@@ -22,7 +22,9 @@ use std::time::Duration;
 use poracode_hostd::auth::AuthStore;
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::events::EventBus;
-use poracode_hostd::framed_ipc::{FramedIpcHandler, FramedIpcListener};
+use poracode_hostd::framed_ipc::{
+    FramedIpcHandler, FramedIpcListener, dispatch_supervisor_operation,
+};
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
@@ -31,6 +33,7 @@ use poracode_hostd::relay_client::{
 };
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
+use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
 use serde_json::{Value, json};
 
 /// Environment fallback for the framed IPC shared session token.
@@ -174,6 +177,7 @@ struct ServeOptions {
     credstore: Option<PathBuf>,
     database: Option<PathBuf>,
     web_root: Option<PathBuf>,
+    acp_manifests: Option<PathBuf>,
     mint_pairing_token: bool,
     framed_ipc: bool,
     framed_ipc_token: Option<String>,
@@ -219,6 +223,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         credstore: None,
         database: None,
         web_root: None,
+        acp_manifests: None,
         mint_pairing_token: false,
         framed_ipc: false,
         framed_ipc_token: None,
@@ -307,6 +312,14 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     &mut index,
                     inline,
                     "--web-root",
+                )?));
+            }
+            "--acp-manifests" => {
+                options.acp_manifests = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--acp-manifests",
                 )?));
             }
             "--mint-pairing-token" => {
@@ -852,7 +865,13 @@ fn framed_ipc_db_alias(operation: &str) -> Option<&'static str> {
 
 /// Dispatch one authenticated framed IPC request:
 /// `{ id, operation, payload }` -> `{ id, ok, result | error }`.
-fn dispatch_framed_ipc_request(db: &EmbeddedDb, custody: CustodyGuard, request: &Value) -> Value {
+fn dispatch_framed_ipc_request(
+    db: &EmbeddedDb,
+    custody: CustodyGuard,
+    supervisor_sessions: &SupervisorSessionRegistry,
+    provider_dispatcher: &ProviderRuntimeDispatcher,
+    request: &Value,
+) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let Some(operation) = request.get("operation").and_then(Value::as_str) else {
         return framed_ipc_error(id, "invalid_request", "request.operation must be a string");
@@ -868,6 +887,17 @@ fn dispatch_framed_ipc_request(db: &EmbeddedDb, custody: CustodyGuard, request: 
         );
     }
     let payload = request.get("payload").cloned().unwrap_or(Value::Null);
+    if let Some(result) = dispatch_supervisor_operation(
+        operation,
+        &payload,
+        supervisor_sessions,
+        provider_dispatcher,
+    ) {
+        return match result {
+            Ok(result) => framed_ipc_ok(id, result),
+            Err(error) => framed_ipc_error(id, error.code, error.message),
+        };
+    }
     let (op, params) = match operation {
         "db.op" | "db.executeOp" => {
             let Some(op) = payload.get("op").and_then(Value::as_str) else {
@@ -897,8 +927,21 @@ fn dispatch_framed_ipc_request(db: &EmbeddedDb, custody: CustodyGuard, request: 
     }
 }
 
-fn framed_ipc_handler(db: Arc<EmbeddedDb>, custody: CustodyGuard) -> Arc<FramedIpcHandler> {
-    Arc::new(move |request: Value| Ok(dispatch_framed_ipc_request(&db, custody, &request)))
+fn framed_ipc_handler(
+    db: Arc<EmbeddedDb>,
+    custody: CustodyGuard,
+    supervisor_sessions: Arc<SupervisorSessionRegistry>,
+    provider_dispatcher: Arc<ProviderRuntimeDispatcher>,
+) -> Arc<FramedIpcHandler> {
+    Arc::new(move |request: Value| {
+        Ok(dispatch_framed_ipc_request(
+            &db,
+            custody,
+            &supervisor_sessions,
+            &provider_dispatcher,
+            &request,
+        ))
+    })
 }
 
 /// One configured supervisor framed IPC endpoint.
@@ -1041,6 +1084,32 @@ impl SupervisorAttachment {
     }
 }
 
+/// Build the provider runtime dispatcher: the default Class 2/3 lanes plus
+/// the Class 1 ACP manifests from `--acp-manifests <path>` when configured.
+///
+/// Without the flag the Class 1 manifest set is empty, so only the built-in
+/// Class 2 native and Class 3 sidecar providers resolve.
+fn resolve_provider_dispatcher(
+    manifests_path: Option<&std::path::Path>,
+) -> Result<ProviderRuntimeDispatcher, String> {
+    let Some(path) = manifests_path else {
+        return ProviderRuntimeDispatcher::from_manifests(Vec::new())
+            .map_err(|error| format!("provider runtime dispatcher refused: {error}"));
+    };
+    let json = std::fs::read_to_string(path).map_err(|error| {
+        format!(
+            "--acp-manifests {} could not be read: {error}",
+            path.display()
+        )
+    })?;
+    ProviderRuntimeDispatcher::from_manifests_json(&json).map_err(|error| {
+        format!(
+            "--acp-manifests {} is not a valid manifest document: {error}",
+            path.display()
+        )
+    })
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -1058,6 +1127,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     } else {
         None
     };
+    // The supervisor session registry and provider dispatcher are host state,
+    // not data-root state: build them before taking the owner lease so a
+    // refused manifest file cannot strand a lease or the embedded DB.
+    let supervisor_sessions = Arc::new(SupervisorSessionRegistry::new());
+    let provider_dispatcher = Arc::new(resolve_provider_dispatcher(
+        options.acp_manifests.as_deref(),
+    )?);
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
@@ -1142,7 +1218,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
-        .with_base_dir(root.clone());
+        .with_base_dir(root.clone())
+        .with_supervisor_sessions(Arc::clone(&supervisor_sessions))
+        .with_provider_dispatcher(Arc::clone(&provider_dispatcher));
     if let Some(web) = web {
         state = state.with_web(web);
     }
@@ -1195,7 +1273,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let mut framed_ipc_token = None;
     if options.framed_ipc {
         let (token, generated) = resolve_framed_ipc_token(options.framed_ipc_token.as_deref());
-        match FramedIpcListener::bind(framed_ipc_handler(Arc::clone(&db), custody), token.clone()) {
+        match FramedIpcListener::bind(
+            framed_ipc_handler(
+                Arc::clone(&db),
+                custody,
+                Arc::clone(&supervisor_sessions),
+                Arc::clone(&provider_dispatcher),
+            ),
+            token.clone(),
+        ) {
             Ok(listener) => {
                 framed_ipc = Some(listener);
                 framed_ipc_token = Some((token, generated));
@@ -1357,7 +1443,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]] [--relay-addr <host:port> --relay-server-id <id> --relay-secret <secret> [--relay-origin-secret <secret>]]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--acp-manifests <path>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]] [--relay-addr <host:port> --relay-server-id <id> --relay-secret <secret> [--relay-origin-secret <secret>]]"
                 .to_owned(),
         );
     }
@@ -1412,5 +1498,63 @@ mod tests {
         for value in ["bad\0value", "bad\rvalue", "bad\nvalue", "bad\tvalue"] {
             assert!(!valid_header_value(value), "{value:?}");
         }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn acp_manifests_flag_loads_class1_manifests_and_refuses_invalid_documents() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let manifest_path = directory.path().join("manifests.json");
+        std::fs::write(
+            &manifest_path,
+            json!([{
+                "id": "qwen",
+                "displayName": "Qwen Code",
+                "binary": "qwen",
+                "acpArgs": ["--acp"],
+                "supportsMcp": true,
+                "supportsSteering": false,
+                "supportsSessionResume": true,
+                "hookSupported": false
+            }])
+            .to_string(),
+        )
+        .expect("write manifests");
+
+        let parsed = parse_serve_args(&[
+            "--serve".to_owned(),
+            "--root".to_owned(),
+            "/tmp/hostd-root".to_owned(),
+            "--acp-manifests".to_owned(),
+            manifest_path.to_string_lossy().into_owned(),
+        ])
+        .expect("parse serve args");
+        assert_eq!(
+            parsed.acp_manifests.as_deref(),
+            Some(manifest_path.as_path())
+        );
+
+        let dispatcher = resolve_provider_dispatcher(Some(&manifest_path)).expect("dispatcher");
+        let plan = dispatcher.resolve("qwen").expect("class1 plan");
+        assert_eq!(
+            plan.class,
+            poracode_hostd::supervisor_core::ProviderClass::Class1Acp
+        );
+        assert!(dispatcher.resolve("codex").is_ok());
+
+        let defaults = resolve_provider_dispatcher(None).expect("default dispatcher");
+        assert!(defaults.resolve("qwen").is_err());
+        assert!(defaults.resolve("codex").is_ok());
+
+        let broken_path = directory.path().join("broken.json");
+        std::fs::write(&broken_path, "{not json").expect("write broken manifests");
+        let error = match resolve_provider_dispatcher(Some(&broken_path)) {
+            Ok(_) => String::new(),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("is not a valid manifest document"),
+            "{error}"
+        );
     }
 }

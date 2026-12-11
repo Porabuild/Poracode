@@ -25,8 +25,12 @@ use std::time::Duration;
 use poracode_framing::{
     FRAME_KIND_PTY_OUTPUT, Frame, FrameDecoder, FrameError, FrameLimit, encode_json_frame,
 };
+use poracode_supervisor::{
+    DispatcherError, ProviderRuntimeDispatcher, SessionRegistryError,
+    SupervisorSessionRegistration, SupervisorSessionRegistry, ThreadAttention, ThreadStatus,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Version of the framed IPC protocol (mirrors the TypeScript constant).
 pub const FRAMED_IPC_PROTOCOL_VERSION: u32 = 1;
@@ -328,6 +332,287 @@ fn accept_loop(
     }
 }
 
+/// A refused supervisor session/dispatcher operation on the framed channel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FramedSupervisorError {
+    /// Wire error code.
+    pub code: &'static str,
+    /// Client-safe message.
+    pub message: String,
+}
+
+/// Dispatch one supervisor session/provider operation on the framed channel.
+///
+/// Returns `None` when `operation` is not a supervisor operation so the
+/// caller can fall through to the database aliases. A registration resolves
+/// its runtime lane through the dispatcher, so the host never trusts a lane
+/// claimed by the client. State updates and removals are fenced by the
+/// execution generation exactly as the registry enforces them.
+pub fn dispatch_supervisor_operation(
+    operation: &str,
+    payload: &Value,
+    sessions: &SupervisorSessionRegistry,
+    dispatcher: &ProviderRuntimeDispatcher,
+) -> Option<Result<Value, FramedSupervisorError>> {
+    match operation {
+        "supervisor.listSessions" => Some(Ok(json!({
+            "sessions": sessions
+                .list()
+                .iter()
+                .map(crate::http::supervisor_session_json)
+                .collect::<Vec<_>>(),
+        }))),
+        "supervisor.resolveProvider" => Some(resolve_provider(payload, dispatcher)),
+        "supervisor.registerSession" => Some(register_session(payload, sessions, dispatcher)),
+        "supervisor.updateSessionState" => Some(update_session_state(payload, sessions)),
+        "supervisor.removeSession" => Some(remove_session(payload, sessions)),
+        _ => None,
+    }
+}
+
+fn resolve_provider(
+    payload: &Value,
+    dispatcher: &ProviderRuntimeDispatcher,
+) -> Result<Value, FramedSupervisorError> {
+    let provider_id = provider_id_from_payload(payload)?;
+    let plan = dispatcher.resolve(provider_id).map_err(dispatcher_error)?;
+    Ok(json!({ "plan": crate::http::launch_plan_json(&plan) }))
+}
+
+fn register_session(
+    payload: &Value,
+    sessions: &SupervisorSessionRegistry,
+    dispatcher: &ProviderRuntimeDispatcher,
+) -> Result<Value, FramedSupervisorError> {
+    let thread_id = required_str(payload, "threadId")?;
+    let provider_id = provider_id_from_payload(payload)?;
+    let plan = dispatcher.resolve(provider_id).map_err(dispatcher_error)?;
+    let instance_id = match (optional_str(payload, "instanceId")?, plan.instance_id) {
+        (Some(payload_instance), Some(plan_instance))
+            if payload_instance != plan_instance.as_str() =>
+        {
+            return Err(invalid_request(
+                "payload.instanceId conflicts with the provider id instance",
+            ));
+        }
+        (Some(payload_instance), _) => Some(payload_instance.to_owned()),
+        (None, plan_instance) => plan_instance,
+    };
+    let generation = required_generation(payload)?;
+    let started_at_ms = optional_u64(payload, "startedAtMs")?.unwrap_or_else(now_ms);
+    sessions
+        .register(SupervisorSessionRegistration {
+            thread_id: thread_id.to_owned(),
+            provider_id: plan.provider_id,
+            instance_id,
+            runtime_lane: plan.lane,
+            generation,
+            started_at_ms,
+        })
+        .map_err(session_registry_error)?;
+    Ok(json!({
+        "session": sessions
+            .get(thread_id)
+            .map(|session| crate::http::supervisor_session_json(&session)),
+    }))
+}
+
+fn update_session_state(
+    payload: &Value,
+    sessions: &SupervisorSessionRegistry,
+) -> Result<Value, FramedSupervisorError> {
+    let thread_id = required_str(payload, "threadId")?;
+    let generation = required_generation(payload)?;
+    let status = required_status(payload)?;
+    let attention = required_attention(payload)?;
+    let updated_at_ms = optional_u64(payload, "updatedAtMs")?.unwrap_or_else(now_ms);
+    sessions
+        .update_state(thread_id, generation, status, attention, updated_at_ms)
+        .map_err(session_registry_error)?;
+    Ok(json!({
+        "session": sessions
+            .get(thread_id)
+            .map(|session| crate::http::supervisor_session_json(&session)),
+    }))
+}
+
+fn remove_session(
+    payload: &Value,
+    sessions: &SupervisorSessionRegistry,
+) -> Result<Value, FramedSupervisorError> {
+    let thread_id = required_str(payload, "threadId")?;
+    let generation = required_generation(payload)?;
+    let removed = sessions
+        .remove(thread_id, generation)
+        .map_err(session_registry_error)?;
+    Ok(json!({
+        "session": crate::http::supervisor_session_json(&removed),
+    }))
+}
+
+fn provider_id_from_payload(payload: &Value) -> Result<&str, FramedSupervisorError> {
+    let provider_id = payload
+        .as_str()
+        .or_else(|| payload.get("providerId").and_then(Value::as_str))
+        .ok_or_else(|| invalid_request("payload.providerId must be a string"))?;
+    if provider_id.trim().is_empty() {
+        return Err(operation_error(
+            "invalid_provider_id",
+            "payload.providerId must not be empty",
+        ));
+    }
+    Ok(provider_id)
+}
+
+fn required_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, FramedSupervisorError> {
+    payload
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_request(format!("payload.{field} must be a string")))
+}
+
+fn optional_str<'a>(
+    payload: &'a Value,
+    field: &str,
+) -> Result<Option<&'a str>, FramedSupervisorError> {
+    match payload.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(invalid_request(format!(
+            "payload.{field} must be a string when present"
+        ))),
+    }
+}
+
+fn optional_u64(payload: &Value, field: &str) -> Result<Option<u64>, FramedSupervisorError> {
+    match payload.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| invalid_request(format!("payload.{field} must be a u64 when present"))),
+    }
+}
+
+fn required_generation(
+    payload: &Value,
+) -> Result<poracode_custody::ExecutionGeneration, FramedSupervisorError> {
+    let raw = required_str(payload, "generation")?;
+    parse_generation_hex(raw).ok_or_else(|| {
+        operation_error(
+            "invalid_generation",
+            "payload.generation must be 32 hex characters",
+        )
+    })
+}
+
+/// Parse a 32-character hex execution generation.
+pub fn parse_generation_hex(value: &str) -> Option<poracode_custody::ExecutionGeneration> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut generation = [0u8; 16];
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    for (index, pair) in pairs.iter().enumerate() {
+        generation[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
+    }
+    Some(poracode_custody::ExecutionGeneration(generation))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+const THREAD_STATUS_WIRE: [ThreadStatus; 8] = [
+    ThreadStatus::Inactive,
+    ThreadStatus::Launching,
+    ThreadStatus::Working,
+    ThreadStatus::Idle,
+    ThreadStatus::Finished,
+    ThreadStatus::NeedsApproval,
+    ThreadStatus::NeedsReply,
+    ThreadStatus::Error,
+];
+
+const THREAD_ATTENTION_WIRE: [ThreadAttention; 5] = [
+    ThreadAttention::None,
+    ThreadAttention::Working,
+    ThreadAttention::NeedsApproval,
+    ThreadAttention::NeedsReply,
+    ThreadAttention::Error,
+];
+
+fn required_status(payload: &Value) -> Result<ThreadStatus, FramedSupervisorError> {
+    let status = required_str(payload, "status")?;
+    THREAD_STATUS_WIRE
+        .into_iter()
+        .find(|candidate| candidate.as_str() == status)
+        .ok_or_else(|| operation_error("invalid_status", format!("unknown status {status:?}")))
+}
+
+fn required_attention(payload: &Value) -> Result<ThreadAttention, FramedSupervisorError> {
+    let attention = required_str(payload, "attention")?;
+    THREAD_ATTENTION_WIRE
+        .into_iter()
+        .find(|candidate| candidate.as_str() == attention)
+        .ok_or_else(|| {
+            operation_error(
+                "invalid_attention",
+                format!("unknown attention state {attention:?}"),
+            )
+        })
+}
+
+fn dispatcher_error(error: DispatcherError) -> FramedSupervisorError {
+    let code = match &error {
+        DispatcherError::UnknownProvider(_) => "provider_not_found",
+        DispatcherError::Manifest(_)
+        | DispatcherError::PaddedProviderId(_)
+        | DispatcherError::SeparatorInProviderId(_)
+        | DispatcherError::ReservedProviderId(_) => "invalid_provider_id",
+    };
+    operation_error(code, error.to_string())
+}
+
+fn session_registry_error(error: SessionRegistryError) -> FramedSupervisorError {
+    let code = match &error {
+        SessionRegistryError::EmptyId { .. } | SessionRegistryError::PaddedId { .. } => {
+            "invalid_session_id"
+        }
+        SessionRegistryError::DuplicateThread(_) => "duplicate_session",
+        SessionRegistryError::UnknownThread(_) => "unknown_session",
+        SessionRegistryError::GenerationMismatch { .. } => "generation_mismatch",
+    };
+    operation_error(code, error.to_string())
+}
+
+fn invalid_request(message: impl Into<String>) -> FramedSupervisorError {
+    operation_error("invalid_request", message)
+}
+
+fn operation_error(code: &'static str, message: impl Into<String>) -> FramedSupervisorError {
+    FramedSupervisorError {
+        code,
+        message: message.into(),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -622,5 +907,88 @@ mod tests {
             let _ = client.stream.shutdown(Shutdown::Both);
         }
         listener.shutdown();
+    }
+
+    #[test]
+    fn supervisor_session_operations_resolve_lanes_and_fence_generations() {
+        let sessions = SupervisorSessionRegistry::new();
+        let dispatcher =
+            ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("empty dispatcher");
+        let dispatch = |operation: &str, payload: Value| {
+            dispatch_supervisor_operation(operation, &payload, &sessions, &dispatcher)
+                .expect("supervisor operation")
+        };
+
+        let generation = "07".repeat(16);
+        let replacement = "09".repeat(16);
+        let register = dispatch(
+            "supervisor.registerSession",
+            json!({
+                "threadId": "t1",
+                "providerId": "claude:work",
+                "generation": generation,
+                "startedAtMs": 1_000,
+            }),
+        )
+        .expect("register");
+        assert_eq!(register["session"]["providerId"], json!("claude"));
+        assert_eq!(register["session"]["instanceId"], json!("work"));
+        assert_eq!(register["session"]["runtimeLane"], json!("node_sidecar"));
+        assert_eq!(register["session"]["status"], json!("launching"));
+
+        let mismatch = dispatch(
+            "supervisor.updateSessionState",
+            json!({
+                "threadId": "t1",
+                "generation": replacement,
+                "status": "working",
+                "attention": "working",
+                "updatedAtMs": 2_000,
+            }),
+        )
+        .expect_err("stale generation is refused");
+        assert_eq!(mismatch.code, "generation_mismatch");
+
+        let updated = dispatch(
+            "supervisor.updateSessionState",
+            json!({
+                "threadId": "t1",
+                "generation": generation,
+                "status": "needs_approval",
+                "attention": "needs_approval",
+                "updatedAtMs": 2_000,
+            }),
+        )
+        .expect("current generation update");
+        assert_eq!(updated["session"]["status"], json!("needs_approval"));
+
+        let stale_remove = dispatch(
+            "supervisor.removeSession",
+            json!({"threadId": "t1", "generation": replacement}),
+        )
+        .expect_err("stale generation removal is refused");
+        assert_eq!(stale_remove.code, "generation_mismatch");
+
+        let removed = dispatch(
+            "supervisor.removeSession",
+            json!({"threadId": "t1", "generation": generation}),
+        )
+        .expect("current generation removal");
+        assert_eq!(removed["session"]["threadId"], json!("t1"));
+        let listed = dispatch("supervisor.listSessions", json!({})).expect("list");
+        assert_eq!(listed["sessions"], json!([]));
+
+        let unknown = dispatch(
+            "supervisor.resolveProvider",
+            json!({"providerId": "not-a-provider"}),
+        )
+        .expect_err("unknown provider is refused");
+        assert_eq!(unknown.code, "provider_not_found");
+        let plan = dispatch("supervisor.resolveProvider", json!({"providerId": "codex"}))
+            .expect("resolve codex");
+        assert_eq!(plan["plan"]["lane"], json!("codex_json_rpc"));
+        assert!(
+            dispatch_supervisor_operation("db.op", &json!({}), &sessions, &dispatcher).is_none()
+        );
     }
 }

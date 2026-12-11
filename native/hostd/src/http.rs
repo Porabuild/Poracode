@@ -54,6 +54,10 @@ use sha2::{Digest, Sha256};
 use poracode_supervisor::hook_coordinator::{
     AgentEventDisposition, HookCoordinator, HookEventRejection,
 };
+use poracode_supervisor::{
+    AcpProviderManifest, DispatcherError, ProviderClass, ProviderRuntimeDispatcher, RuntimeLane,
+    RuntimeLaunchPlan, SupervisorSession, SupervisorSessionRegistry,
+};
 
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{
@@ -152,6 +156,8 @@ pub struct ServerState {
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    supervisor_sessions: Option<Arc<SupervisorSessionRegistry>>,
+    provider_dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
@@ -175,6 +181,8 @@ impl ServerState {
             auth: None,
             web: None,
             supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -292,6 +300,21 @@ impl ServerState {
     /// (`--supervisor-framed-addr`); without one the RPC route is 503.
     pub fn with_supervisor_bridge(mut self, bridge: Arc<SupervisorBridgeClient>) -> Self {
         self.supervisor_bridge = Some(bridge);
+        self
+    }
+
+    /// Attach the live supervisor session registry
+    /// (`GET /api/v1/supervisor/sessions`); without one the route is 503.
+    pub fn with_supervisor_sessions(mut self, sessions: Arc<SupervisorSessionRegistry>) -> Self {
+        self.supervisor_sessions = Some(sessions);
+        self
+    }
+
+    /// Attach the provider runtime dispatcher
+    /// (`GET /api/v1/supervisor/providers/{id}/plan`); without one the route
+    /// is 503.
+    pub fn with_provider_dispatcher(mut self, dispatcher: Arc<ProviderRuntimeDispatcher>) -> Self {
+        self.provider_dispatcher = Some(dispatcher);
         self
     }
 
@@ -602,6 +625,14 @@ fn default_error_message(code: &str) -> &'static str {
         "malformed_request" => "The HTTP request is malformed.",
         "supervisor_bridge_not_configured" => "The supervisor bridge is not configured.",
         "supervisor_bridge_error" => "The supervisor request failed.",
+        "supervisor_sessions_not_configured" => {
+            "The supervisor session registry is not configured."
+        }
+        "provider_dispatcher_not_configured" => {
+            "The provider runtime dispatcher is not configured."
+        }
+        "provider_not_found" => "Provider not found.",
+        "invalid_provider_id" => "Invalid provider id.",
         _ => "Request failed.",
     }
 }
@@ -1317,6 +1348,8 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     // Paired-session management is auth-store backed and needs no embedded
     // database, so it is served before the `db` requirement. `GET` already
     // passed the `session:read` gate above; `DELETE` needs `session:operate`.
+    // The supervisor session/dispatcher reads are in-memory host state and
+    // likewise need no embedded database.
     match (method, segments.as_slice()) {
         ("GET", ["api", "v1", "auth", "sessions"]) => return list_v1_auth_sessions(state),
         ("DELETE", ["api", "v1", "auth", "sessions", session_id]) => {
@@ -1324,6 +1357,12 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
                 Ok(()) => delete_v1_auth_session(state, session_id),
                 Err(response) => response,
             };
+        }
+        ("GET", ["api", "v1", "supervisor", "sessions"]) => {
+            return list_supervisor_sessions(state);
+        }
+        ("GET", ["api", "v1", "supervisor", "providers", provider_id, "plan"]) => {
+            return supervisor_provider_plan(state, provider_id);
         }
         _ => {}
     }
@@ -1527,6 +1566,107 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         Ok(value) => Response::json(200, value),
         Err(_) => Response::error(500, "database_error"),
     }
+}
+
+/// `GET /api/v1/supervisor/sessions`: the live supervisor sessions, ordered
+/// by thread id.
+fn list_supervisor_sessions(state: &ServerState) -> Response {
+    let Some(sessions) = &state.supervisor_sessions else {
+        return Response::error(503, "supervisor_sessions_not_configured");
+    };
+    let sessions: Vec<Value> = sessions
+        .list()
+        .iter()
+        .map(supervisor_session_json)
+        .collect();
+    Response::json(200, json!({ "sessions": sessions }))
+}
+
+/// `GET /api/v1/supervisor/providers/{id}/plan`: resolve one provider id
+/// (`provider` or `provider:instance`) to its typed launch plan.
+fn supervisor_provider_plan(state: &ServerState, provider_id: &str) -> Response {
+    let Some(dispatcher) = &state.provider_dispatcher else {
+        return Response::error(503, "provider_dispatcher_not_configured");
+    };
+    if provider_id.trim().is_empty() {
+        return Response::error(400, "invalid_provider_id");
+    }
+    match dispatcher.resolve(provider_id) {
+        Ok(plan) => Response::json(200, json!({ "plan": launch_plan_json(&plan) })),
+        Err(DispatcherError::UnknownProvider(_)) => Response::error(404, "provider_not_found"),
+        Err(_) => Response::error(400, "invalid_provider_id"),
+    }
+}
+
+/// Wire projection of one live supervisor session.
+pub fn supervisor_session_json(session: &SupervisorSession) -> Value {
+    json!({
+        "threadId": session.thread_id(),
+        "providerId": session.provider_id(),
+        "instanceId": session.instance_id(),
+        "runtimeLane": runtime_lane_name(session.runtime_lane()),
+        "generation": generation_hex(session.generation()),
+        "status": session.status().as_str(),
+        "attention": session.attention().as_str(),
+        "startedAtMs": session.started_at_ms(),
+        "updatedAtMs": session.updated_at_ms(),
+    })
+}
+
+/// Wire projection of one resolved provider launch plan.
+pub fn launch_plan_json(plan: &RuntimeLaunchPlan) -> Value {
+    json!({
+        "providerId": plan.provider_id,
+        "instanceId": plan.instance_id,
+        "class": provider_class_name(plan.class),
+        "lane": runtime_lane_name(plan.lane),
+        "manifest": plan.manifest.as_ref().map(manifest_json),
+    })
+}
+
+fn manifest_json(manifest: &AcpProviderManifest) -> Value {
+    json!({
+        "id": manifest.id,
+        "displayName": manifest.display_name,
+        "binary": manifest.binary,
+        "acpArgs": manifest.acp_args,
+        "supportsMcp": manifest.supports_mcp,
+        "supportsSteering": manifest.supports_steering,
+        "supportsSessionResume": manifest.supports_session_resume,
+        "hookSupported": manifest.hook_supported,
+    })
+}
+
+fn provider_class_name(class: ProviderClass) -> &'static str {
+    match class {
+        ProviderClass::Class1Acp => "class1_acp",
+        ProviderClass::Class2Native => "class2_native",
+        ProviderClass::Class3NodeSidecar => "class3_node_sidecar",
+    }
+}
+
+fn runtime_lane_name(lane: RuntimeLane) -> &'static str {
+    match lane {
+        RuntimeLane::Acp => "acp",
+        RuntimeLane::CodexJsonRpc => "codex_json_rpc",
+        RuntimeLane::OpenCodeHttpSse => "opencode_http_sse",
+        RuntimeLane::MuseMsp => "muse_msp",
+        RuntimeLane::PiJsonl => "pi_jsonl",
+        RuntimeLane::DevinAcp => "devin_acp",
+        RuntimeLane::AntigravityAcp => "antigravity_acp",
+        RuntimeLane::GrokAcp => "grok_acp",
+        RuntimeLane::ClaudeStreamJson => "claude_stream_json",
+        RuntimeLane::NodeSidecar => "node_sidecar",
+    }
+}
+
+fn generation_hex(generation: poracode_custody::ExecutionGeneration) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(32);
+    for byte in generation.0 {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// `POST /api/v1/supervisor/rpc`: forward one authenticated supervisor RPC.
@@ -3396,5 +3536,131 @@ mod tests {
             Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(response.status, 200, "{}", body_text(&response));
+    }
+
+    #[test]
+    fn supervisor_sessions_route_lists_live_sessions_and_requires_auth() {
+        let (state, _auth, access) = state_with_auth();
+        let sessions = Arc::new(SupervisorSessionRegistry::new());
+        sessions
+            .register(poracode_supervisor::SupervisorSessionRegistration {
+                thread_id: "thread-1".to_owned(),
+                provider_id: "claude".to_owned(),
+                instance_id: Some("work".to_owned()),
+                runtime_lane: RuntimeLane::NodeSidecar,
+                generation: poracode_custody::ExecutionGeneration([7; 16]),
+                started_at_ms: 1_000,
+            })
+            .expect("register session");
+        let state = state.with_supervisor_sessions(sessions);
+
+        let unauthenticated = Request {
+            method: "GET".to_owned(),
+            path: "/api/v1/supervisor/sessions".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
+
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/supervisor/sessions", &access),
+            &state,
+        );
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
+        assert_eq!(body["sessions"].as_array().map(Vec::len), Some(1), "{body}");
+        assert_eq!(body["sessions"][0]["threadId"], json!("thread-1"), "{body}");
+        assert_eq!(body["sessions"][0]["providerId"], json!("claude"), "{body}");
+        assert_eq!(body["sessions"][0]["instanceId"], json!("work"), "{body}");
+        assert_eq!(
+            body["sessions"][0]["runtimeLane"],
+            json!("node_sidecar"),
+            "{body}"
+        );
+        assert_eq!(
+            body["sessions"][0]["generation"],
+            json!("07070707070707070707070707070707"),
+            "{body}"
+        );
+        assert_eq!(body["sessions"][0]["status"], json!("launching"), "{body}");
+        assert_eq!(body["sessions"][0]["attention"], json!("none"), "{body}");
+        assert_eq!(body["sessions"][0]["startedAtMs"], json!(1_000), "{body}");
+
+        // Without an attached registry the route is unavailable, not empty.
+        let (bare, _bare_auth, bare_access) = state_with_auth();
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/supervisor/sessions", &bare_access),
+            &bare,
+        );
+        assert_eq!(response.status, 503);
+        assert_eq!(error_code(&response), "supervisor_sessions_not_configured");
+    }
+
+    #[test]
+    fn supervisor_plan_route_resolves_class1_class2_and_class3_providers() {
+        let manifests = json!([{
+            "id": "qwen",
+            "displayName": "Qwen Code",
+            "binary": "qwen",
+            "acpArgs": ["--acp"],
+            "supportsMcp": true,
+            "supportsSteering": false,
+            "supportsSessionResume": true,
+            "hookSupported": false
+        }]);
+        let dispatcher = ProviderRuntimeDispatcher::from_manifests_json(&manifests.to_string())
+            .expect("dispatch");
+        let (state, _auth, access) = state_with_auth();
+        let state = state.with_provider_dispatcher(Arc::new(dispatcher));
+        let plan_for = |provider_id: &str| {
+            api_dispatch(
+                &v1_request(
+                    "GET",
+                    &format!("/api/v1/supervisor/providers/{provider_id}/plan"),
+                    &access,
+                ),
+                &state,
+            )
+        };
+
+        let response = plan_for("codex");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(body["plan"]["providerId"], json!("codex"), "{body}");
+        assert_eq!(body["plan"]["class"], json!("class2_native"), "{body}");
+        assert_eq!(body["plan"]["lane"], json!("codex_json_rpc"), "{body}");
+        assert_eq!(body["plan"]["manifest"], Value::Null, "{body}");
+
+        let response = plan_for("claude:work");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(
+            body["plan"]["class"],
+            json!("class3_node_sidecar"),
+            "{body}"
+        );
+        assert_eq!(body["plan"]["lane"], json!("node_sidecar"), "{body}");
+        assert_eq!(body["plan"]["instanceId"], json!("work"), "{body}");
+
+        let response = plan_for("qwen");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(body["plan"]["class"], json!("class1_acp"), "{body}");
+        assert_eq!(body["plan"]["lane"], json!("acp"), "{body}");
+        assert_eq!(body["plan"]["manifest"]["id"], json!("qwen"), "{body}");
+        assert_eq!(
+            body["plan"]["manifest"]["supportsSteering"],
+            json!(false),
+            "{body}"
+        );
+
+        let response = plan_for("not-a-provider");
+        assert_eq!(response.status, 404);
+        assert_eq!(error_code(&response), "provider_not_found");
+
+        let response = plan_for(" ");
+        assert_eq!(response.status, 400);
+        assert_eq!(error_code(&response), "invalid_provider_id");
     }
 }

@@ -500,6 +500,283 @@ fn framed_ipc_dispatches_db_operations_onto_the_embedded_database() {
 }
 
 #[test]
+fn framed_ipc_supervisor_sessions_project_to_http_with_generation_fencing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--framed-ipc",
+            "--mint-pairing-token",
+        ],
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+    let pairing = running.ready["pairingToken"]
+        .as_str()
+        .expect("minted pairing token")
+        .to_owned();
+    let grant = exchange_pairing(&addr, &pairing);
+    let access = grant["accessToken"].as_str().expect("access").to_owned();
+    let token = running.ready["framedIpc"]["token"]
+        .as_str()
+        .expect("auto-generated framed IPC token")
+        .to_owned();
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some(&token));
+
+    // The registry starts empty and both reads require the bearer.
+    let listed = client.request(json!(1), "supervisor.listSessions", json!({}));
+    assert_eq!(listed["ok"], json!(true), "{listed}");
+    assert_eq!(listed["result"]["sessions"], json!([]), "{listed}");
+    let (status, _body) = http_json(&addr, "GET", "/api/v1/supervisor/sessions", None, None);
+    assert_eq!(status, 401);
+
+    // The dispatcher serves the default Class 2 and Class 3 lanes.
+    let codex = client.request(
+        json!(2),
+        "supervisor.resolveProvider",
+        json!({"providerId": "codex"}),
+    );
+    assert_eq!(codex["ok"], json!(true), "{codex}");
+    assert_eq!(
+        codex["result"]["plan"]["class"],
+        json!("class2_native"),
+        "{codex}"
+    );
+    assert_eq!(
+        codex["result"]["plan"]["lane"],
+        json!("codex_json_rpc"),
+        "{codex}"
+    );
+    let claude = client.request(
+        json!(3),
+        "supervisor.resolveProvider",
+        json!({"providerId": "claude:work"}),
+    );
+    assert_eq!(claude["ok"], json!(true), "{claude}");
+    assert_eq!(
+        claude["result"]["plan"]["class"],
+        json!("class3_node_sidecar"),
+        "{claude}"
+    );
+    assert_eq!(
+        claude["result"]["plan"]["lane"],
+        json!("node_sidecar"),
+        "{claude}"
+    );
+    assert_eq!(
+        claude["result"]["plan"]["instanceId"],
+        json!("work"),
+        "{claude}"
+    );
+    let unknown = client.request(
+        json!(4),
+        "supervisor.resolveProvider",
+        json!({"providerId": "not-a-provider"}),
+    );
+    assert_eq!(unknown["ok"], json!(false), "{unknown}");
+    assert_eq!(
+        unknown["error"]["code"],
+        json!("provider_not_found"),
+        "{unknown}"
+    );
+
+    let generation = "07".repeat(16);
+    let replacement = "09".repeat(16);
+    let registered = client.request(
+        json!(5),
+        "supervisor.registerSession",
+        json!({
+            "threadId": "thread-e2e",
+            "providerId": "claude",
+            "instanceId": "work",
+            "generation": generation.clone(),
+            "startedAtMs": 1_000,
+        }),
+    );
+    assert_eq!(registered["ok"], json!(true), "{registered}");
+    assert_eq!(
+        registered["result"]["session"]["threadId"],
+        json!("thread-e2e"),
+        "{registered}"
+    );
+    assert_eq!(
+        registered["result"]["session"]["runtimeLane"],
+        json!("node_sidecar"),
+        "{registered}"
+    );
+    assert_eq!(
+        registered["result"]["session"]["status"],
+        json!("launching"),
+        "{registered}"
+    );
+
+    // The HTTP read projects the framed registration.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/sessions",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["sessions"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        body["sessions"][0]["threadId"],
+        json!("thread-e2e"),
+        "{body}"
+    );
+    assert_eq!(body["sessions"][0]["instanceId"], json!("work"), "{body}");
+    assert_eq!(
+        body["sessions"][0]["generation"],
+        json!(generation),
+        "{body}"
+    );
+    assert_eq!(body["sessions"][0]["status"], json!("launching"), "{body}");
+    assert_eq!(body["sessions"][0]["startedAtMs"], json!(1_000), "{body}");
+
+    // The HTTP plan routes use the same dispatcher.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/providers/codex/plan",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["plan"]["lane"], json!("codex_json_rpc"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/providers/claude/plan",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["plan"]["class"],
+        json!("class3_node_sidecar"),
+        "{body}"
+    );
+    assert_eq!(body["plan"]["lane"], json!("node_sidecar"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/providers/not-a-provider/plan",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], json!("provider_not_found"), "{body}");
+
+    // A stale generation cannot update the live session.
+    let stale_update = client.request(
+        json!(6),
+        "supervisor.updateSessionState",
+        json!({
+            "threadId": "thread-e2e",
+            "generation": replacement.clone(),
+            "status": "error",
+            "attention": "error",
+            "updatedAtMs": 2_000,
+        }),
+    );
+    assert_eq!(stale_update["ok"], json!(false), "{stale_update}");
+    assert_eq!(
+        stale_update["error"]["code"],
+        json!("generation_mismatch"),
+        "{stale_update}"
+    );
+    let (_, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/sessions",
+        Some(&access),
+        None,
+    );
+    assert_eq!(body["sessions"][0]["status"], json!("launching"), "{body}");
+
+    // The owning generation updates the projected status and attention.
+    let updated = client.request(
+        json!(7),
+        "supervisor.updateSessionState",
+        json!({
+            "threadId": "thread-e2e",
+            "generation": generation.clone(),
+            "status": "needs_approval",
+            "attention": "needs_approval",
+            "updatedAtMs": 2_000,
+        }),
+    );
+    assert_eq!(updated["ok"], json!(true), "{updated}");
+    assert_eq!(
+        updated["result"]["session"]["status"],
+        json!("needs_approval"),
+        "{updated}"
+    );
+    let (_, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/sessions",
+        Some(&access),
+        None,
+    );
+    assert_eq!(
+        body["sessions"][0]["attention"],
+        json!("needs_approval"),
+        "{body}"
+    );
+    assert_eq!(body["sessions"][0]["updatedAtMs"], json!(2_000), "{body}");
+
+    // Removal is fenced too: a stale exit leaves the session in place.
+    let stale_remove = client.request(
+        json!(8),
+        "supervisor.removeSession",
+        json!({"threadId": "thread-e2e", "generation": replacement}),
+    );
+    assert_eq!(stale_remove["ok"], json!(false), "{stale_remove}");
+    assert_eq!(
+        stale_remove["error"]["code"],
+        json!("generation_mismatch"),
+        "{stale_remove}"
+    );
+    let (_, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/sessions",
+        Some(&access),
+        None,
+    );
+    assert_eq!(body["sessions"].as_array().map(Vec::len), Some(1), "{body}");
+
+    // The owning generation removes the session and the projection empties.
+    let removed = client.request(
+        json!(9),
+        "supervisor.removeSession",
+        json!({"threadId": "thread-e2e", "generation": generation}),
+    );
+    assert_eq!(removed["ok"], json!(true), "{removed}");
+    assert_eq!(
+        removed["result"]["session"]["threadId"],
+        json!("thread-e2e"),
+        "{removed}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/sessions",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["sessions"], json!([]), "{body}");
+
+    drop(client);
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn owner_lease_is_exclusive_and_reacquired_after_clean_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

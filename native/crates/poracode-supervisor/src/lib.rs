@@ -4,7 +4,8 @@
 //! The supervisor crate owns everything about one agent execution's lifetime
 //! up to the process boundary: admission against the host root's held custody
 //! identity, the bounded runtime-event queues that feed clients, the
-//! sub-agent registry with its retention caps, the declarative Class 1 ACP
+//! sub-agent registry with its retention caps, the MCP tool allow/deny filter,
+//! the bounded `SKILL.md` scanner, the declarative Class 1 ACP
 //! provider manifest schema, the ACP JSON-RPC client, the Antigravity and Grok
 //! ACP wrappers, the codex `app-server` JSON-RPC client, the Pi JSONL client,
 //! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
@@ -33,7 +34,9 @@ pub mod muse_client;
 pub mod opencode_client;
 pub mod pi_client;
 pub mod session_registry;
+pub mod skills_scanner;
 pub mod subagents;
+pub mod tool_filter;
 
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
 pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
@@ -110,8 +113,12 @@ pub use session_registry::{
     SessionRegistryError, SupervisorSession, SupervisorSessionRegistration,
     SupervisorSessionRegistry,
 };
+pub use skills_scanner::{
+    DiscoveredSkill, MAX_SKILL_FILE_BYTES, MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, scan_skills,
+};
 pub use subagents::{
     MAX_ACTIVE_CHILDREN_PER_PARENT, MAX_RETAINED_SETTLED_RUNS_PER_PARENT,
     MAX_RETAINED_TRANSCRIPT_CHARS, SubagentError, SubagentRegistry, SubagentRegistryLimits,
     SubagentRun, SubagentRunStatus,
 };
+pub use tool_filter::McpToolFilterPolicy;

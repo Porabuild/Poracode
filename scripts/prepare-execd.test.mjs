@@ -10,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -94,6 +95,27 @@ const correctHello = {
     "stream-writeback-v1",
   ],
 };
+function posixHello(platform, arch = "x64") {
+  return {
+    helper: "poracode-execd",
+    helperVersion: "0.5.0",
+    protocolVersion: 5,
+    platform,
+    arch,
+    capabilities: [
+      "posix-pty-v1",
+      "executor-inventory-v2",
+      "epoch-barrier-v1",
+      "process-group-custody-v1",
+      "pipe-custody-v1",
+      "unix-socket-custody-v1",
+      "mutual-hmac-v1",
+      "lease-renewal-v1",
+      "execution-readoption-v1",
+      "stream-writeback-v1",
+    ],
+  };
+}
 function fakeCompiler(command, args, options) {
   if (command !== "cargo") {
     assert.deepEqual(args, ["--hello"]);
@@ -211,8 +233,62 @@ void test("handshakes the host, structurally checks the cross target, and remove
       "win32-x64/execd-v1.exe",
     ],
   );
+  if (process.platform !== "win32")
+    for (const target of ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"])
+      assert.equal(statSync(join(f.outDir, target, "execd-v1")).mode & 0o777, 0o755);
   assert(tempDirs.every((dir) => !existsSync(dir)));
 });
+
+for (const platform of ["darwin", "linux"])
+  void test(`stages a ${platform} host with the POSIX execd-v1 name, executable mode, and exact --hello`, () => {
+    const f = fixture(`posix-host-${platform}`);
+    const target = `${platform}-x64`;
+    const staged = join(f.outDir, target, "execd-v1");
+    const helloPaths = [];
+    const run = (command, args, options) => {
+      if (command === "cargo") return fakeCompiler(command, args, options);
+      assert.deepEqual(args, ["--hello"]);
+      helloPaths.push(command);
+      return JSON.stringify(posixHello(platform));
+    };
+    const options = { hostPlatform: platform, hostOnly: true, run };
+    const manifest = build(f, options);
+    assert.deepEqual(Object.keys(manifest.targets), [target]);
+    assert.equal(manifest.targets[target].relativePath, `${target}/execd-v1`);
+    assert.equal(readExecdArtifact(f.outDir, target).path, staged);
+    assert.deepEqual(
+      execdResource(f.outDir).files.map((file) => file.path),
+      [`${target}/execd-v1`, "manifest.json"],
+    );
+    assert.equal(posixHello(platform).capabilities.length, 10);
+    assert(posixHello(platform).capabilities.includes("pipe-custody-v1"));
+    // Windows cannot represent POSIX mode bits; chmod there only toggles the write bit.
+    if (process.platform !== "win32") assert.equal(statSync(staged).mode & 0o777, 0o755);
+    assert.equal(helloPaths.length, 1);
+    assert(helloPaths[0].endsWith(join("launcher", "poracode-execd")));
+    assert(!helloPaths[0].endsWith(".exe"));
+    assert.deepEqual(build(f, options), manifest);
+    assert.deepEqual(helloPaths, [helloPaths[0], staged]);
+    assert(!existsSync(`${staged}.exe`));
+  });
+
+for (const platform of ["darwin", "linux"])
+  void test(`refuses a Windows or truncated POSIX --hello for a ${platform} host`, () => {
+    const f = fixture(`posix-hello-${platform}`);
+    const options = { hostPlatform: platform, hostOnly: true };
+    const windowsContract = (command, args, runOptions) =>
+      command === "cargo" ? fakeCompiler(command, args, runOptions) : JSON.stringify(correctHello);
+    assert.throws(() => build(f, { ...options, run: windowsContract }), /--hello/);
+    assert(!existsSync(f.outDir));
+    const truncated = posixHello(platform);
+    truncated.capabilities = truncated.capabilities.filter(
+      (capability) => capability !== "pipe-custody-v1",
+    );
+    const truncatedContract = (command, args, runOptions) =>
+      command === "cargo" ? fakeCompiler(command, args, runOptions) : JSON.stringify(truncated);
+    assert.throws(() => build(f, { ...options, run: truncatedContract }), /--hello/);
+    assert(!existsSync(f.outDir));
+  });
 
 void test(
   "accepts differently cased Windows source and output paths",
