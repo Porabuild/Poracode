@@ -53,7 +53,7 @@ const RAIL_SENSORS = [
 const STRIP = {
   row: { className: "flex flex-row items-center overflow-hidden", gap: RAIL_ROW_GAP },
   column: {
-    className: "mb-1 flex w-full flex-col items-center border-b border-[var(--hairline)] pb-2",
+    className: "flex w-full flex-col items-center pb-2",
     gap: RAIL_COLUMN_GAP,
   },
 } as const;
@@ -148,10 +148,18 @@ function UsageRailStrip(props: {
   providers: readonly UsageProvider[];
   shownCount: number;
   orientation: "row" | "column";
+  columnDivider?: boolean;
   onReorder: ReorderHandler;
   connectionId: string | null;
 }) {
-  const { providers, shownCount, orientation, onReorder, connectionId } = props;
+  const {
+    providers,
+    shownCount,
+    orientation,
+    columnDivider = true,
+    onReorder,
+    connectionId,
+  } = props;
   const shown = providers.slice(0, shownCount);
   // Namespace the sortable group per orientation so the row + column instances
   // (one of which may be mounted but hidden) never share registrations.
@@ -171,9 +179,14 @@ function UsageRailStrip(props: {
     onReorder(ids);
   }
 
+  const stripClassName =
+    orientation === "column" && columnDivider
+      ? `${STRIP.column.className} mb-1 border-b border-[var(--hairline)]`
+      : STRIP[orientation].className;
+
   return (
     <DragDropProvider sensors={RAIL_SENSORS} onDragEnd={handleDragEnd}>
-      <div className={STRIP[orientation].className} style={{ gap: STRIP[orientation].gap }}>
+      <div className={stripClassName} style={{ gap: STRIP[orientation].gap }}>
         {shown.map((p, index) => (
           <ProviderUsageRailItem
             key={p.id}
@@ -196,11 +209,15 @@ function UsageRailStrip(props: {
  * keeps a fixed height as the sidebar is resized.
  */
 function UsageRailRow(
-  props: Omit<Parameters<typeof UsageRailStrip>[0], "shownCount" | "orientation"> & {
+  props: Omit<
+    Parameters<typeof UsageRailStrip>[0],
+    "shownCount" | "orientation" | "columnDivider"
+  > & {
     environmentSelector: ReactNode;
+    compactRow?: boolean;
   },
 ) {
-  const { providers, environmentSelector } = props;
+  const { providers, environmentSelector, compactRow = false } = props;
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [slots, setSlots] = useState(0);
 
@@ -228,12 +245,16 @@ function UsageRailRow(
   // `px-2` aligns the circles with the footer button icons.
   return (
     <div className="px-2">
-      <div className="mb-1.5 flex items-center gap-2 text-[10px] text-muted/70">
-        <span className="shrink-0 whitespace-nowrap leading-4 font-semibold uppercase tracking-wider">
-          <Trans>Usage</Trans>
-        </span>
-        {environmentSelector}
-      </div>
+      {!compactRow || environmentSelector ? (
+        <div className="mb-1.5 flex items-center gap-2 text-[10px] text-muted/70">
+          {!compactRow ? (
+            <span className="shrink-0 whitespace-nowrap leading-4 font-semibold uppercase tracking-wider">
+              <Trans>Usage</Trans>
+            </span>
+          ) : null}
+          {environmentSelector}
+        </div>
+      ) : null}
       <div ref={rowRef}>
         <UsageRailStrip
           {...props}
@@ -250,22 +271,12 @@ function UsageRailRow(
   );
 }
 
-/**
- * A compact rail of per-provider usage rings for the sidebar footer. Hidden when
- * the user turns off `usage.showInSidebar`. Hydrates when the host is ready and
- * on reconnect; stale cache reads trigger the supervisor's background refresh.
- * Circles are drag-sortable and persist to `usage.providerOrder`, shared with
- * the docked usage panel.
- */
-export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
-  const { t } = useLingui();
-  const orientation = props.orientation ?? "row";
+function useProviderUsageRailState(hydrate: boolean) {
   const showInSidebar = useSharedSettings((s) => s.usage.showInSidebar);
   const disabledProviders = useSharedSettings((s) => s.usage.disabledProviders);
   const sidebarHiddenProviders = useSharedSettings((s) => s.usage.sidebarHiddenProviders);
   const providerOrder = useSharedSettings((s) => s.usage.providerOrder);
   const agentInstances = useSharedSettings((s) => s.agentInstances);
-  const setUsageSetting = useSharedSettings((s) => s.setUsageSetting);
   const scope = useUsagePanelScope();
   const connectionId = scope.remote ? (scope.effectiveId ?? "") : null;
   const view = useHostUsageView(connectionId ?? "", 0, false, showInSidebar);
@@ -275,9 +286,8 @@ export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
       : scope.remote ||
         s.servers.some((server) => s.runtime[remoteConnectionKey(server)]?.status === "online"),
   );
-  const setDesktopId = useUsageScopeStore((s) => s.setDesktopId);
 
-  useProviderUsageHydration(showInSidebar && !scope.remote);
+  useProviderUsageHydration(hydrate && showInSidebar && !scope.remote);
 
   // Full set drives the persisted order; the rail only offers the providers the
   // user hasn't individually hidden and that have usage worth a ring — a
@@ -311,21 +321,70 @@ export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
     return [{ ...(runtimes.find((provider) => provider.id === id) ?? runtimes[0]!), label }];
   });
 
+  return {
+    showInSidebar,
+    showEnvironment,
+    scope,
+    connectionId,
+    allProviders,
+    providers,
+  };
+}
+
+/**
+ * Summary of what `ProviderUsageRail` will render so the collapsed rail layout
+ * budget stays aligned without duplicating provider-eligibility logic.
+ */
+export function useSidebarUsageRailSummary() {
+  const { showInSidebar, showEnvironment, providers } = useProviderUsageRailState(false);
+  return {
+    visible: showInSidebar && (providers.length > 0 || showEnvironment),
+    providerCount: providers.length,
+    showEnvironment,
+  };
+}
+
+/**
+ * A compact rail of per-provider usage rings for the sidebar footer. Hidden when
+ * the user turns off `usage.showInSidebar`. Hydrates when the host is ready and
+ * on reconnect; stale cache reads trigger the supervisor's background refresh.
+ * Circles are drag-sortable and persist to `usage.providerOrder`, shared with
+ * the docked usage panel.
+ */
+export function ProviderUsageRail(props: {
+  orientation?: "row" | "column";
+  columnMaxCircles?: number;
+  hideEnvironmentSelector?: boolean;
+  columnDivider?: boolean;
+  compactRow?: boolean;
+}) {
+  const { t } = useLingui();
+  const orientation = props.orientation ?? "row";
+  const columnMaxCircles = props.columnMaxCircles ?? RAIL_COLUMN_MAX;
+  const hideEnvironmentSelector = props.hideEnvironmentSelector ?? false;
+  const columnDivider = props.columnDivider ?? true;
+  const compactRow = props.compactRow ?? false;
+  const setUsageSetting = useSharedSettings((s) => s.setUsageSetting);
+  const setDesktopId = useUsageScopeStore((s) => s.setDesktopId);
+  const { showInSidebar, showEnvironment, scope, connectionId, allProviders, providers } =
+    useProviderUsageRailState(true);
+
   if (!showInSidebar || (providers.length === 0 && !showEnvironment)) return null;
-  const environmentSelector = showEnvironment ? (
-    <RemoteServerPicker
-      value={scope.effectiveId}
-      includeLocal={!scope.remoteSession}
-      onChange={setDesktopId}
-      buttonClassName={
-        orientation === "column"
-          ? "size-7 min-h-7 min-w-7 gap-0 p-0 [&>span:not(:first-child)]:hidden [&>svg:last-child]:hidden"
-          : "h-4 min-h-4 min-w-0 max-w-full gap-1 px-0 text-muted/70 [&>span:first-child]:size-2.5 [&>span:first-child>span]:size-[3px] [&>span]:text-[10px] [&>span]:leading-4 [&>svg]:my-0 [&>svg]:size-3"
-      }
-      {...(orientation === "row" ? { triggerClassName: "inline-flex min-w-0 items-center" } : {})}
-      opensUpward
-    />
-  ) : null;
+  const environmentSelector =
+    showEnvironment && !hideEnvironmentSelector ? (
+      <RemoteServerPicker
+        value={scope.effectiveId}
+        includeLocal={!scope.remoteSession}
+        onChange={setDesktopId}
+        buttonClassName={
+          orientation === "column"
+            ? "size-7 min-h-7 min-w-7 gap-0 p-0 [&>span:not(:first-child)]:hidden [&>svg:last-child]:hidden"
+            : "h-4 min-h-4 min-w-0 max-w-full gap-1 px-0 text-muted/70 [&>span:first-child]:size-2.5 [&>span:first-child>span]:size-[3px] [&>span]:text-[10px] [&>span]:leading-4 [&>svg]:my-0 [&>svg]:size-3"
+        }
+        {...(orientation === "row" ? { triggerClassName: "inline-flex min-w-0 items-center" } : {})}
+        opensUpward
+      />
+    ) : null;
 
   function handleReorder(orderedRenderedIds: readonly string[]) {
     // Splice the strip's new order back into the full order so hidden and
@@ -336,30 +395,43 @@ export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
     startTransition(() => setUsageSetting("providerOrder", next));
   }
 
-  // The collapsed rail is a fixed cap rather than a measured fit — it is one
-  // narrow column sharing vertical space with the footer nav.
   const stripProps = {
     providers,
     onReorder: handleReorder,
     connectionId,
   };
   return orientation === "column" ? (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex w-full flex-col items-center gap-1">
       {environmentSelector}
       {providers.length ? (
-        <UsageRailStrip {...stripProps} shownCount={RAIL_COLUMN_MAX} orientation="column" />
+        <UsageRailStrip
+          {...stripProps}
+          shownCount={Math.max(0, columnMaxCircles)}
+          orientation="column"
+          columnDivider={columnDivider}
+        />
       ) : (
-        <button
-          type="button"
-          aria-label={t`Usage`}
-          onClick={openUsagePanel}
-          className="p-1.5 text-muted"
+        <div
+          className={`flex w-full flex-col items-center pb-2 ${
+            columnDivider ? "mb-1 border-b border-[var(--hairline)]" : ""
+          }`}
         >
-          <Gauge className="size-4" />
-        </button>
+          <button
+            type="button"
+            aria-label={t`Usage`}
+            onClick={openUsagePanel}
+            className="p-1.5 text-muted"
+          >
+            <Gauge className="size-4" />
+          </button>
+        </div>
       )}
     </div>
   ) : (
-    <UsageRailRow {...stripProps} environmentSelector={environmentSelector} />
+    <UsageRailRow
+      {...stripProps}
+      environmentSelector={environmentSelector}
+      compactRow={compactRow}
+    />
   );
 }

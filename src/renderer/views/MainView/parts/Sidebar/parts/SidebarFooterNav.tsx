@@ -1,8 +1,7 @@
-import { Dropdown, Label } from "@heroui/react";
-import { Bug, ChevronsDown, ChevronsUp, Ellipsis, PanelLeftClose, Settings2 } from "lucide-react";
+import { Bug, ChevronsDown, ChevronsUp, PanelLeftClose, Settings2 } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { SidebarButton, sidebarIconButtonClass } from "@/renderer/components/common/SidebarButton";
+import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { sidebarFooterNavClass } from "@/renderer/components/layout/sidebarChrome";
 import { DeferredFeedbackDialog, DeferredSettingsOverlay } from "@/renderer/deferredFeatures";
 import { openRemoteAccessSettings, openSettings } from "@/renderer/actions/panelActions";
@@ -15,6 +14,10 @@ import {
   type RemoteAccessSidebarStatus,
   RemoteAccessSidebarTooltip,
 } from "@/renderer/views/MainView/parts/Sidebar/parts/RemoteAccessSidebarIcon";
+import {
+  SidebarOverflowMenu,
+  type SidebarOverflowActionItem,
+} from "@/renderer/views/MainView/parts/Sidebar/parts/SidebarOverflowMenu";
 import { useSidebarShortcuts } from "@/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts";
 import {
   SidebarWorkspaceSwitcher,
@@ -36,16 +39,6 @@ function prewarmSettings(): void {
 /** Icon buttons are 32px wide on a 4px gap. */
 const FOOTER_ITEM_PITCH_PX = 36;
 
-interface FooterActionItem {
-  key: string;
-  icon: ReactNode;
-  label: string;
-  isActive: boolean;
-  onPress: () => void;
-  onPreload?: () => void;
-  tooltip?: ReactNode;
-}
-
 /**
  * Sticky footer nav of the expanded sidebar: workspace switcher, optional
  * update/changelog entries, the configurable shortcuts, Settings/Remote
@@ -61,8 +54,10 @@ interface FooterActionItem {
 export function SidebarFooterNav(props: {
   remoteAccessStatus: RemoteAccessSidebarStatus;
   showRemoteAccess?: boolean;
+  /** Temporarily collapse to the icon row when the expanded sidebar is short. */
+  forceCollapsed?: boolean;
 }) {
-  const { remoteAccessStatus, showRemoteAccess = true } = props;
+  const { remoteAccessStatus, showRemoteAccess = true, forceCollapsed = false } = props;
   const { t } = useLingui();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const feedback = (
@@ -85,6 +80,7 @@ export function SidebarFooterNav(props: {
   // Surfaced Settings destinations own their active state instead of the generic entry.
   const remoteAccessSettingsActive = settingsOpen && settingsSection === "remoteAccess";
   const footerCollapsed = useSidebarUiStore((s) => s.footerCollapsed);
+  const effectiveFooterCollapsed = footerCollapsed || forceCollapsed;
   const toggleFooterCollapsed = useSidebarUiStore((s) => s.toggleFooterCollapsed);
   const sidebarShortcuts = useSidebarShortcuts();
   const otherSettingsActive =
@@ -117,7 +113,7 @@ export function SidebarFooterNav(props: {
   useLayoutEffect(() => {
     // The row only exists while the footer is collapsed; without it there is
     // nothing to observe.
-    if (!footerCollapsed) return;
+    if (!effectiveFooterCollapsed) return;
     const el = rowRef.current;
     if (!el) return;
     const read = () => el.getBoundingClientRect().width;
@@ -151,9 +147,9 @@ export function SidebarFooterNav(props: {
     };
     // The row only exists while the footer is collapsed, so re-run when that
     // toggles to attach (or detach) the observer.
-  }, [footerCollapsed]);
+  }, [effectiveFooterCollapsed]);
 
-  if (footerCollapsed) {
+  if (effectiveFooterCollapsed) {
     const hideSidebarButton = (
       <SidebarButton
         iconOnly
@@ -166,7 +162,9 @@ export function SidebarFooterNav(props: {
     // ml-auto pins the expand toggle to the right edge of the row whenever
     // there is free space (no overflow); the wrapper owns the margin because
     // SidebarButton's className lands on the inner button, not the flex item.
-    const expandButton = (
+    // Hidden while auto-compacted by short viewport height so the user never
+    // clicks an expand toggle that cannot fit.
+    const expandButton = forceCollapsed ? null : (
       <div className="ml-auto flex min-h-0 flex-col">
         <SidebarButton
           iconOnly
@@ -186,7 +184,7 @@ export function SidebarFooterNav(props: {
         <WhatsNewButton key="whatsNew" iconOnly tooltipPlacement="top" />
       ) : null,
     ].filter(Boolean);
-    const actionItems: FooterActionItem[] = [
+    const actionItems: SidebarOverflowActionItem[] = [
       ...sidebarShortcuts.map((shortcut) => ({
         key: shortcut.id,
         icon: shortcut.icon,
@@ -218,16 +216,17 @@ export function SidebarFooterNav(props: {
         : []),
     ];
 
-    // Hide + expand are pinned, so they always claim two slots; the kebab
-    // claims one more whenever anything overflows.
+    // Hide + feedback (+ optional expand) are pinned, so they claim 2 or 3
+    // slots; the kebab claims one more whenever anything overflows.
+    const pinnedSlots = 2 + (expandButton ? 1 : 0);
     const capacity =
       settledWidth === null
         ? Number.POSITIVE_INFINITY
         : Math.floor((settledWidth + 4) / FOOTER_ITEM_PITCH_PX);
-    const totalCount = 3 + specialItems.length + actionItems.length;
+    const totalCount = pinnedSlots + specialItems.length + actionItems.length;
     const needsOverflow = totalCount > capacity;
     const visibleActionCount = needsOverflow
-      ? Math.max(0, capacity - 3 - specialItems.length - 1)
+      ? Math.max(0, capacity - pinnedSlots - specialItems.length - 1)
       : actionItems.length;
     const visibleActions = actionItems.slice(0, visibleActionCount);
     const overflowedActions = actionItems.slice(visibleActionCount);
@@ -252,52 +251,7 @@ export function SidebarFooterNav(props: {
             />
           ))}
           {needsOverflow && overflowedActions.length > 0 ? (
-            <Dropdown
-              onOpenChange={(open) => {
-                // Overflowed entries lose the row's hover/focus preload, so the
-                // menu opening is the earliest signal that one may be picked —
-                // it still buys the lazy Settings chunk a head start.
-                if (open) {
-                  for (const item of overflowedActions) item.onPreload?.();
-                }
-              }}
-            >
-              <Dropdown.Trigger
-                aria-label={t`More`}
-                // The trigger stands in for the icons it hides, so it carries
-                // their active state when the current destination is in there.
-                className={sidebarIconButtonClass({
-                  isActive: overflowedActions.some((item) => item.isActive),
-                })}
-              >
-                <Ellipsis className="size-4" />
-              </Dropdown.Trigger>
-              <Dropdown.Popover placement="top end">
-                <Dropdown.Menu
-                  aria-label={t`More`}
-                  className="poracode-menu min-w-48"
-                  selectionMode="single"
-                  selectedKeys={overflowedActions
-                    .filter((item) => item.isActive)
-                    .map((item) => item.key)}
-                  onAction={(key) => {
-                    overflowedActions.find((item) => item.key === String(key))?.onPress();
-                  }}
-                >
-                  {overflowedActions.map((item) => (
-                    <Dropdown.Item key={item.key} id={item.key} textValue={item.label}>
-                      {/* Row icons inherit the button's color; menu entries
-                          follow the muted-icon convention instead. */}
-                      <span className="flex size-4 shrink-0 items-center justify-center text-muted">
-                        {item.icon}
-                      </span>
-                      <Label>{item.label}</Label>
-                      <Dropdown.ItemIndicator />
-                    </Dropdown.Item>
-                  ))}
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>
+            <SidebarOverflowMenu items={overflowedActions} placement="top end" />
           ) : null}
           {feedback}
           {expandButton}

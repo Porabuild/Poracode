@@ -358,4 +358,13 @@ describe("SidebarFooterNav", () => {
       expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
     });
   });
+
+  it("auto-collapses without mutating persisted state or showing Expand footer when forceCollapsed is set", () => {
+    render(<SidebarFooterNav remoteAccessStatus="off" forceCollapsed />);
+
+    expect(useSidebarUiStore.getState().footerCollapsed).toBe(false);
+    expect(screen.getByRole("button", { name: "Hide sidebar" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand footer" })).not.toBeInTheDocument();
+  });
 });
