@@ -76,19 +76,11 @@ function CollapsedThreadRailButton(props: {
   );
 }
 
-export function CollapsedThreadRail() {
-  const { t } = useLingui();
-  const currentThreadIds = useCurrentThreadIds();
-  const railRef = useRef<HTMLDivElement>(null);
-  const [slots, setSlots] = useState(0);
-  const [overflowOpen, setOverflowOpen] = useState(false);
+function useActiveCollapsedRailThreads(): Thread[] {
   const auxiliaryIds = useAuxiliaryThreadWindows((s) => s.hiddenThreadIds);
   const homeScopeEnabled = useSharedSettings((s) => s.homeScopeEnabled);
-  const showProjectName = usePanelStore((s) => s.threadListLayout === "flat");
   const isThreadInActiveWorkspace = useWorkspaceThreadFilter();
-  const projects = useAppStore((s) => s.projects);
-  const projectsById = new Map(projects.map((project) => [project.id, project]));
-  const activeThreads = useAppStore(
+  return useAppStore(
     useShallow((state) =>
       state.threads.filter(
         (thread) =>
@@ -101,26 +93,53 @@ export function CollapsedThreadRail() {
       ),
     ),
   );
+}
+
+export function useCollapsedRailActiveThreadCount(): number {
+  return useActiveCollapsedRailThreads().length;
+}
+
+export function CollapsedThreadRail(props: { maxSlots?: number } = {}) {
+  const { maxSlots } = props;
+  const { t } = useLingui();
+  const currentThreadIds = useCurrentThreadIds();
+  const railRef = useRef<HTMLDivElement>(null);
+  const [measuredSlots, setMeasuredSlots] = useState(0);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const showProjectName = usePanelStore((s) => s.threadListLayout === "flat");
+  const projects = useAppStore((s) => s.projects);
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
+  const activeThreads = useActiveCollapsedRailThreads();
   useLayoutEffect(() => {
+    if (maxSlots !== undefined) return;
     const el = railRef.current;
     if (!el) return;
     // 32px buttons with a 2px gap; the container height is set by the sidebar.
-    const measure = () => setSlots(Math.max(1, Math.floor((el.clientHeight + 2) / 34)));
+    const measure = () => setMeasuredSlots(Math.max(1, Math.floor((el.clientHeight + 2) / 34)));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [maxSlots]);
 
+  const slots = maxSlots ?? measuredSlots;
   const shownCount = activeThreads.length <= slots ? activeThreads.length : Math.max(0, slots - 1);
   const overflowed = activeThreads.slice(shownCount);
   const hasActiveOverflow = overflowed.some((thread) => currentThreadIds.includes(thread.id));
   if (overflowed.length === 0 && overflowOpen) setOverflowOpen(false);
 
+  if (maxSlots !== undefined && activeThreads.length === 0) {
+    return null;
+  }
+
   return (
     <div
       ref={railRef}
-      className="flex min-h-8 flex-1 flex-col gap-0.5 overflow-hidden [&>*]:shrink-0"
+      className={
+        maxSlots !== undefined
+          ? "flex shrink-0 flex-col gap-0.5 [&>*]:shrink-0"
+          : "flex min-h-8 flex-1 flex-col gap-0.5 overflow-hidden [&>*]:shrink-0"
+      }
     >
       {activeThreads.slice(0, shownCount).map((thread) => {
         const projectName = showProjectName ? projectsById.get(thread.projectId)?.name : undefined;
