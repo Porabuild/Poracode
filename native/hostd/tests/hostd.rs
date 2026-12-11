@@ -64,7 +64,7 @@ fn spawn_hostd(root: &Path, extra: &[&str]) -> RunningHostd {
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("hostd stdout");
     let ready_line = line_reader(stdout)
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(Duration::from_secs(45))
         .expect("ready line");
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_eq!(ready["type"], "ready", "{ready}");

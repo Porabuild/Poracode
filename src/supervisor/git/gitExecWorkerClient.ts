@@ -420,27 +420,29 @@ class GitExecWorkerClient {
   }
 
   private handleStdoutChunk(chunk: string): void {
+    const searchFrom = this.stdoutBuffer.length;
     this.stdoutBuffer += chunk;
-    const cap = this.stdoutLineCap();
-    if (this.stdoutBuffer.length > cap && this.stdoutBuffer.indexOf("\n") === -1) {
-      const error = new Error(
-        `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
-      );
-      const child = this.child;
-      this.child = null;
-      this.childBinaryPath = undefined;
-      this.stdoutBuffer = "";
-      this.rejectAll(error);
-      try {
-        child?.kill();
-      } catch {
-        // Already exited.
+    let newlineIdx = this.stdoutBuffer.indexOf("\n", searchFrom);
+    if (newlineIdx === -1) {
+      const cap = this.stdoutLineCap();
+      if (this.stdoutBuffer.length > cap) {
+        const error = new Error(
+          `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
+        );
+        const child = this.child;
+        this.child = null;
+        this.childBinaryPath = undefined;
+        this.stdoutBuffer = "";
+        this.rejectAll(error);
+        try {
+          child?.kill();
+        } catch {
+          // Already exited.
+        }
       }
       return;
     }
-    for (;;) {
-      const newlineIdx = this.stdoutBuffer.indexOf("\n");
-      if (newlineIdx === -1) break;
+    for (; newlineIdx !== -1; newlineIdx = this.stdoutBuffer.indexOf("\n")) {
       const rawLine = this.stdoutBuffer.slice(0, newlineIdx).trim();
       this.stdoutBuffer = this.stdoutBuffer.slice(newlineIdx + 1);
       if (!rawLine) continue;

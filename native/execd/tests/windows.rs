@@ -97,7 +97,7 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 fn envelope(kind: &str, body: Value) -> Value {
-    merge(json!({"v":4,"rootId":ROOT,"type":kind}), body)
+    merge(json!({"v":5,"rootId":ROOT,"type":kind}), body)
 }
 /// Final-record byte ranges are volatile runtime state: they appear when an
 /// execution retires with unacknowledged output (the harness never acks) and
@@ -204,7 +204,7 @@ fn spawn_provisioned(dir: &Dir, mode: &str) -> (Child, Value, String, String) {
         bootstrap,
         "{}",
         json!({"rootId":ROOT,"executorInstanceId":instance,
-        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":4,"storeMode":mode})
+        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":5,"storeMode":mode})
     )
     .unwrap();
     bootstrap.flush().unwrap();
@@ -286,7 +286,7 @@ fn connect_custom(
         transcript.push(0);
     }
     writeln!(pipe, "{}", json!({"type":"connect","rootId":ROOT,"executorInstanceId":instance,
-        "protocolVersion":4,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
+        "protocolVersion":5,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
         "incarnation":incarnation,"clientProof":hex(&hmac_key(key, &transcript))})).unwrap();
     pipe.flush().unwrap();
     let mut line = String::new();
@@ -454,8 +454,8 @@ impl Service {
     fn new(dir: &Dir, mode: &str) -> Self {
         let (child, ready, endpoint, instance) = spawn_provisioned(dir, mode);
         assert_eq!(ready["type"], "service-ready");
-        assert_eq!(ready["protocolVersion"], 4);
-        assert_eq!(ready["executorVersion"], "0.4.0");
+        assert_eq!(ready["protocolVersion"], 5);
+        assert_eq!(ready["executorVersion"], "0.5.0");
         assert_eq!(
             ready["capabilities"],
             json!([

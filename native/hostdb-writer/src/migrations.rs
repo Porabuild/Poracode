@@ -500,12 +500,20 @@ pub fn migrate_database(db_path: &Path) -> Result<i64, String> {
 }
 
 pub fn migrate_on_connection(conn: &Connection) -> Result<i64, String> {
+    migrate_on_connection_with_wal(conn, false)
+}
+
+fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, String> {
     configure_connection(conn, false)?;
     let page_count: i64 = conn
         .query_row("PRAGMA page_count", [], |row| row.get(0))
         .unwrap_or(0);
     if page_count == 0 {
         let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
+    }
+    if wal {
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
     }
     conn.execute_batch(BASE_SCHEMA_DDL)
         .map_err(|e| e.to_string())?;
@@ -542,8 +550,7 @@ pub fn open_and_migrate(db_path: &Path) -> Result<Connection, String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
-    migrate_on_connection(&conn)?;
-    configure_connection(&conn, true)?;
+    migrate_on_connection_with_wal(&conn, true)?;
     Ok(conn)
 }
 
