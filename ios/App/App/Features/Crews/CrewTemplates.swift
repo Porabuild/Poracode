@@ -117,7 +117,7 @@ enum CrewTemplates {
   static let all: [CrewTemplate] = [
     .init(id: "pair", englishName: "Lead + Sidekick",
       englishDescription: "The lead plans and reviews; a cheaper sidekick explores, builds and verifies.",
-      policy: .crewOnly, roles: [(id: "sidekick", parallel: 1)]),
+      policy: .crewOnly, roles: [(id: "sidekick", parallel: 2)]),
     .init(id: "ship", englishName: "Ship crew",
       englishDescription: "A scout maps the code, a builder implements and verifies, and a reviewer checks the diff; the lead plans and decides.",
       policy: .crewOnly, roles: [(id: "scout", parallel: 1), (id: "builder", parallel: 1), (id: "reviewer", parallel: 1)]),

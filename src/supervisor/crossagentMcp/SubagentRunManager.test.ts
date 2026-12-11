@@ -51,8 +51,8 @@ describe("SubagentRunManager", () => {
       });
       await flush();
       const prompt = h.handles[0]!.startTurns[0]!.prompt;
-      expect(prompt).toContain("Do not spawn nested agents or delegate through any tool");
-      expect(prompt).toContain("unless this assignment explicitly permits it");
+      expect(prompt).toContain("Complete only the assigned scope");
+      expect(prompt).toContain("do not spawn nested agents");
       expect(prompt).toContain("Read the assigned files. Return exactly one finding.");
       expect(prompt.includes("crossagents-result")).toBe(resultMode === "compact");
       h.handles[0]!.completeTurn("completed");

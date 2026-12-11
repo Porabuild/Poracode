@@ -121,7 +121,7 @@ describe("crew templates", () => {
     expect(CREW_TEMPLATE_DESCRIPTORS.find((template) => template.id === "pair")).toMatchObject({
       name: { message: "Lead + Sidekick" },
       policy: "crew-only",
-      roles: [{ roleId: DEFAULT_CREW_ROLE_ID }],
+      roles: [{ roleId: DEFAULT_CREW_ROLE_ID, parallel: 2 }],
     });
     expect(
       CREW_ROLE_TEMPLATE_DESCRIPTORS.find((role) => role.id === DEFAULT_CREW_ROLE_ID),
