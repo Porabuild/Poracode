@@ -819,7 +819,20 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     let mut service = Service::new(&dir, "open");
     service.open(1);
     let running = execution(1001);
-    service.start_program(&running, "active", "powershell.exe", vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), "if ([Console]::ReadLine() -eq 'wake') { [Console]::WriteLine('AFTER_CAPACITY_OK') }; Start-Sleep -Seconds 120".into()]);
+    let mut running_env = environment();
+    running_env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wake_and_sleep".into());
+    let helper = std::env::current_exe().unwrap();
+    service.start_program_with_env(
+        &running,
+        "active",
+        &helper.to_string_lossy(),
+        vec![
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
+        ],
+        running_env,
+    );
     let started = loop {
         let frame = service.next();
         assert_ne!(frame["type"], "error");
@@ -853,6 +866,18 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     drop(job);
     let mut saturated = None;
     for seq in 1003..1600 {
+        if seq % 25 == 0 {
+            // Keep the active execution's 30s lease alive while hundreds of
+            // durable refusal commits run sequentially on slow CI disks.
+            service.send("renew", running.clone());
+            loop {
+                let frame = service.next();
+                assert_ne!(frame["type"], "error", "{frame}");
+                if frame["type"] == "renewed" {
+                    break;
+                }
+            }
+        }
         let candidate = execution(seq);
         let name = format!(
             "Local\\poracode-execd-{ROOT}-{}",
@@ -1014,6 +1039,41 @@ fn child_process_fixture_helper() {
             let _ = std::io::stdout().flush();
             thread::sleep(Duration::from_secs(120));
         }
+        "wake_and_sleep" => {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            if line.trim() == "wake" {
+                println!("AFTER_CAPACITY_OK");
+                let _ = std::io::stdout().flush();
+            }
+            thread::sleep(Duration::from_secs(120));
+        }
+        "wait_and_mark" => {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let marker = std::env::var("EXECD_ORDER_MARKER").unwrap();
+            std::fs::write(marker, "ok").unwrap();
+            thread::sleep(Duration::from_secs(120));
+        }
+        "pressure_echo" => {
+            let ready = std::env::var("EXECD_READY_MARKER").unwrap();
+            let emitted = std::env::var("EXECD_EMIT_MARKER").unwrap();
+            let order = std::env::var("EXECD_ORDER_MARKER").unwrap();
+            std::fs::write(ready, "ready").unwrap();
+            let mut emit = String::new();
+            let _ = std::io::stdin().read_line(&mut emit);
+            let emit = emit.trim().to_owned();
+            println!("ACTIVE_OUTPUT_{emit}");
+            let _ = std::io::stdout().flush();
+            std::fs::write(emitted, &emit).unwrap();
+            let mut input = String::new();
+            let _ = std::io::stdin().read_line(&mut input);
+            std::fs::write(order, input.trim()).unwrap();
+            thread::sleep(Duration::from_secs(120));
+        }
+        "sleep_30" => {
+            thread::sleep(Duration::from_secs(30));
+        }
         other => panic!("unexpected child mode: {other}"),
     }
 }
@@ -1152,12 +1212,12 @@ fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
 #[test]
 fn frame_deadline_applies_to_a_partial_frame() {
     let mut child = ChildGuard(
-        Command::new("powershell.exe")
+        Command::new("cmd.exe")
             .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-Command",
-                "[Console]::Write('{'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+                "/d",
+                "/q",
+                "/c",
+                "<nul set /p ={& ping -n 30 127.0.0.1 >nul",
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1848,13 +1908,18 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     }
     fn waiting_start(e: &Value, scope: &str, marker: &std::path::Path) -> Value {
         let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wait_and_mark".into());
         env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        let helper = std::env::current_exe().unwrap();
         start(
             e,
             scope,
-            "powershell.exe",
-            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
-                "[Console]::ReadLine() | Out-Null; [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, 'ok'); Start-Sleep -Seconds 120".into()],
+            &helper.to_string_lossy(),
+            vec![
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
+            ],
             json!(env),
         )
     }
@@ -1866,15 +1931,20 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         marker: &std::path::Path,
     ) -> Value {
         let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pressure_echo".into());
         env.insert("EXECD_READY_MARKER".into(), ready.to_string_lossy().into());
         env.insert("EXECD_EMIT_MARKER".into(), emitted.to_string_lossy().into());
         env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        let helper = std::env::current_exe().unwrap();
         start(
             e,
             scope,
-            "powershell.exe",
-            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
-                "[IO.File]::WriteAllText($env:EXECD_READY_MARKER, 'ready'); $emit = [Console]::ReadLine(); [Console]::WriteLine('ACTIVE_OUTPUT_' + $emit); [IO.File]::WriteAllText($env:EXECD_EMIT_MARKER, $emit); $input = [Console]::ReadLine(); [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, $input); Start-Sleep -Seconds 120".into()],
+            &helper.to_string_lossy(),
+            vec![
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
+            ],
             json!(env),
         )
     }
@@ -3605,9 +3675,11 @@ fn created_process_before_started_commit_is_terminated_via_named_job() {
     let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
     assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
     record_starting(&dir, &e, &name);
+    let helper = std::env::current_exe().unwrap();
     let mut process = ChildGuard(
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+        Command::new(&helper)
+            .args(["--exact", "child_process_fixture_helper", "--nocapture"])
+            .env("PORACODE_EXECD_CHILD_MODE", "sleep_30")
             .spawn()
             .unwrap(),
     );
