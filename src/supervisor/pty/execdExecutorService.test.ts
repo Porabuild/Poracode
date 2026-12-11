@@ -103,6 +103,83 @@ describe("execd binary framing", () => {
     expect(Buffer.from(reply.data).equals(raw)).toBe(true);
   });
 
+  it("routes terminal-osc control frames to the matching pty consumer", () => {
+    const service = internals();
+    service.rootId = rootId;
+    service.executions.set(executionGenerationId, execution);
+    service.streams.set(executionGenerationId, streamGenerationId);
+    const received: unknown[] = [];
+    service.children.set(executionGenerationId, {
+      matches: (frame) => frame.executionGenerationId === executionGenerationId,
+      receive: (frame) => received.push(frame),
+    });
+
+    const identity = {
+      operationId,
+      operationSeq: execution.operationSeq,
+      executionGenerationId,
+      leaseId,
+      streamGenerationId,
+    };
+    const osc = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "terminal-osc",
+      events: [
+        { kind: "title", code: 0, text: "Build" },
+        {
+          kind: "notification",
+          code: 9,
+          title: "",
+          body: "agent-turn-complete",
+          payload: null,
+        },
+      ],
+      latestTitle: "Build",
+      latestCwd: null,
+    };
+    const output = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      ...identity,
+      type: "output",
+      fromByte: 0,
+      toByte: 3,
+      data: Buffer.from("abc").toString("base64"),
+    };
+    // The executor emits the OSC batch first and the matching output frame
+    // immediately after; both must reach the pty in that order.
+    service.receiveBytes(Buffer.from(`${JSON.stringify(osc)}\n${JSON.stringify(output)}\n`));
+
+    expect(service.failure).toBeUndefined();
+    expect(received.map((frame) => (frame as { type: string }).type)).toEqual([
+      "terminal-osc",
+      "output",
+    ]);
+    expect(received[0]).toMatchObject({ type: "terminal-osc", events: osc.events });
+
+    // Binary JSON framing carries the same control frame in production.
+    const binaryOsc = {
+      ...osc,
+      events: [
+        {
+          kind: "program-status",
+          code: 7501,
+          state: "idle",
+          reason: null,
+          app: null,
+        },
+      ],
+      latestTitle: null,
+      latestCwd: null,
+    };
+    service.receiveBytes(encodeExecdBinaryJsonFrame(encoder.encode(JSON.stringify(binaryOsc))));
+    expect(service.failure).toBeUndefined();
+    expect(received).toHaveLength(3);
+    expect(received[2]).toMatchObject({ type: "terminal-osc", events: binaryOsc.events });
+  });
+
   it("still accepts newline-delimited replies for unnegotiated executors", () => {
     const service = internals();
     service.rootId = rootId;

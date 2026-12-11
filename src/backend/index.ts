@@ -27,6 +27,12 @@ import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { getRuntimePersistenceSample } from "@/host/db/runtimePersistenceRuntime";
 import { serverLogFilePath, startServerLogFile } from "@/server/serverLogFile";
 import { SupervisorIpcSender } from "@/supervisor/supervisorIpcSender";
+import {
+  FramedIpcTransport,
+  createProcessIpcTransport,
+  type FramedIpcChannel,
+} from "@/shared/ipc/transport/framedIpcTransport";
+import { connect } from "node:net";
 import type { SupervisorEvent } from "@/shared/ipc";
 
 /** Bare wholesale-replace RPCs refused at the mutation owner (see the
@@ -90,17 +96,30 @@ function stopRuntimeWork(): Promise<void> {
   return runtimeStop;
 }
 
+/**
+ * The channel to the owning main process. Defaults to Node fork IPC; setting
+ * `PORACODE_BACKEND_FRAMED_SOCKET` opts into the versioned framed protocol over
+ * a Unix socket / named pipe instead, with the same channel contract.
+ */
+function createBackendHostChannel(): FramedIpcChannel<unknown, unknown> {
+  const socketPath = process.env.PORACODE_BACKEND_FRAMED_SOCKET;
+  if (!socketPath) return createProcessIpcTransport();
+  return new FramedIpcTransport(connect({ path: socketPath }), { role: "supervisor" });
+}
+
+const hostChannel = createBackendHostChannel();
+
 const sender = new SupervisorIpcSender<BackendHostOutboundMessage>({
   ...(performanceDiagnostics ? { queueDiagnostics: performanceDiagnostics.queueCapture } : {}),
   send: (message, callback) => {
-    if (!process.connected || !process.send) {
+    if (!hostChannel.isConnected) {
       callback(new Error("Backend-host IPC channel is disconnected."));
       return true;
     }
-    return process.send(message, callback);
+    return hostChannel.send(message, callback);
   },
   onError: (error) => {
-    if (process.connected) console.error("[backend-host] IPC send failed:", error);
+    if (hostChannel.isConnected) console.error("[backend-host] IPC send failed:", error);
   },
   onFatalError: () => {
     void shutdown(1, false);
@@ -262,7 +281,8 @@ async function initialize(
       ? {
           ownerGeneration: localControl.ownerGeneration,
           assertOwnerActive: () => {
-            if (!process.connected) throw new Error("The desktop control owner is disconnected.");
+            if (!hostChannel.isConnected)
+              throw new Error("The desktop control owner is disconnected.");
             validateDesktopControlGrant({
               grant: localControl,
               dataRoot: baseDir,
@@ -495,7 +515,7 @@ async function executeRequest(
   }
 }
 
-process.on("message", (message: unknown) => {
+hostChannel.onMessage((message: unknown) => {
   // Opt-in dev describe handle (see the diagnostics exposure region above).
   if (diagnosticsDescribeEnabled && isBackendDiagnosticsDescribe(message)) {
     replySuccess(message.id, describeBackendDiagnostics());
@@ -542,7 +562,7 @@ async function shutdown(exitCode: number, flush: boolean): Promise<void> {
       async () => {
         // An escalated stop has no owner left to deliver final messages to,
         // and the flush would only postpone the database close below it.
-        if (flush && process.connected && !shutdownSignals.isLate())
+        if (flush && hostChannel.isConnected && !shutdownSignals.isLate())
           await sender.flushAndWait(1_000);
       },
       () => {
@@ -562,7 +582,7 @@ async function shutdown(exitCode: number, flush: boolean): Promise<void> {
   });
 }
 
-process.on("disconnect", () => {
+hostChannel.onClose(() => {
   void shutdown(0, false);
 });
 

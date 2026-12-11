@@ -190,6 +190,56 @@ const bootEvidence = {
   capabilities,
 };
 
+/**
+ * Mirrors the executor's opt-in parser for `PORACODE_EXECD_TERMINAL_OSC`.
+ * Only `1`/`true` (case-insensitive) enable structured `terminal-osc` frames.
+ */
+export function parseExecdTerminalOscFlag(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
+}
+// OSC bodies are capped at 64 KiB by the executor's terminal stripper.
+const oscText = z.string().max(65_536);
+const oscTitleCode = z.union([z.literal(0), z.literal(1), z.literal(2)]);
+const oscNotificationCode = z.union([z.literal(9), z.literal(777), z.literal(99)]);
+const oscShellCode = z.union([z.literal(133), z.literal(633)]);
+const execdOscShellEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("prompt-start") }),
+  z.strictObject({ kind: z.literal("prompt-end") }),
+  z.strictObject({ kind: z.literal("command-pre-exec") }),
+  z.strictObject({ kind: z.literal("command-finished"), exitCode: z.int().nullable() }),
+  z.strictObject({
+    kind: z.literal("command-line"),
+    command: oscText,
+    nonce: oscText.nullable(),
+  }),
+  z.strictObject({ kind: z.literal("property"), key: oscText, value: oscText }),
+]);
+/** One OSC event already extracted by the executor from a PTY output chunk. */
+export const execdTerminalOscEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("title"), code: oscTitleCode, text: oscText }),
+  z.strictObject({ kind: z.literal("cwd"), path: oscText }),
+  z.strictObject({
+    kind: z.literal("notification"),
+    code: oscNotificationCode,
+    title: oscText,
+    body: oscText,
+    payload: oscText.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("shell"),
+    code: oscShellCode,
+    event: execdOscShellEventSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("program-status"),
+    code: z.literal(7501),
+    state: z.enum(["idle", "working", "blocked", "done", "error", "clear"]),
+    reason: oscText.nullable(),
+    app: oscText.nullable(),
+  }),
+]);
+export type ExecdTerminalOscEvent = z.infer<typeof execdTerminalOscEventSchema>;
+
 /** The only stdio input; all subsequent control frames use the named pipe. */
 export const execdProvisioningSchema = z
   .strictObject({
@@ -468,6 +518,14 @@ export const execdServiceReplySchema = z
       z.strictObject({
         ...serviceCommon,
         ...execution,
+        type: z.literal("terminal-osc"),
+        events: z.array(execdTerminalOscEventSchema).min(1),
+        latestTitle: oscText.nullable(),
+        latestCwd: oscText.nullable(),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
         type: z.literal("exited"),
         exitCode: z.int(),
       }),
@@ -486,6 +544,7 @@ export const execdServiceReplySchema = z
     "Replay output must lie within the retained range.",
   );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
+export type ExecdTerminalOscFrame = Extract<ExecdServiceReply, { type: "terminal-osc" }>;
 
 /**
  * Opt-in length-prefixed binary framing mirroring `poracode-framing`.

@@ -11,6 +11,7 @@ import {
   execdProvisioningSchema,
   execdServiceRequestSchema,
   parseExecdServiceReply,
+  parseExecdTerminalOscFlag,
   type ExecdAuthority,
   type ExecdBinaryFrame,
   type ExecdProvisioning,
@@ -217,6 +218,7 @@ export class ExecdExecutorService {
   }
 
   private async startAttempt(executable: string, stateDir: string): Promise<Ready> {
+    const terminalOsc = process.env.PORACODE_EXECD_TERMINAL_OSC;
     const child = spawn(executable, ["--serve", stateDir], {
       env: {
         ...ptyBootstrapEnvironment(process.env),
@@ -224,6 +226,9 @@ export class ExecdExecutorService {
         // framing when it predates the codec, so mixed deployments still work;
         // replies are sniffed per frame on the receive side.
         PORACODE_EXECD_BINARY_FRAMING: process.env.PORACODE_EXECD_NDJSON === "1" ? "0" : "1",
+        // Forward the structured OSC opt-in so the executor and the host agree
+        // on whether `terminal-osc` frames replace the Node-side extractor.
+        ...(parseExecdTerminalOscFlag(terminalOsc) ? { PORACODE_EXECD_TERMINAL_OSC: "1" } : {}),
       },
       stdio: ["pipe", "pipe", "pipe"],
       // Avoid libuv's kill-on-close (Windows job object / POSIX process

@@ -60,6 +60,10 @@ import {
   ScheduleRunCoordinator,
   type ScheduleService,
 } from "@/host/schedules";
+import {
+  routeScheduleRunUpdateInBackground,
+  routeScheduleWriteInBackground,
+} from "@/host/schedules/writeRouting";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
 import { SupervisorUnavailableError } from "@/host/supervisor/SupervisorClient";
 import type {
@@ -245,12 +249,15 @@ export class BackendDurableServices {
       getThread: dbGetThread,
       getThreadRuntimeItemCursor: dbGetThreadRuntimeItemCursor,
       getThreadRuntimeItemsAfter: dbGetThreadRuntimeItemsAfter,
-      onRunStatus: (scheduleId, lastStatus, lastError) =>
-        dbPatchScheduleRuntime(scheduleId, {
-          lastStatus,
-          lastError,
-          updatedAt: new Date().toISOString(),
-        }),
+      onRunStatus: (scheduleId, lastStatus, lastError) => {
+        const patch = { lastStatus, lastError, updatedAt: new Date().toISOString() };
+        routeScheduleWriteInBackground(
+          "patch_schedule_runtime",
+          { id: scheduleId, patch },
+          () => dbPatchScheduleRuntime(scheduleId, patch),
+          (error) => options.reportError?.(error),
+        );
+      },
       ...(options.reportError ? { onError: options.reportError } : {}),
       getAgentStatuses: (wslDistros) => supervisor.call("getAgentStatuses", { wslDistros }),
       sendThreadCommand: options.sendThreadCommand,
@@ -276,22 +283,34 @@ export class BackendDurableServices {
       },
       onRetryingRun: (id) => {
         const result = dbGetScheduleRun(id)?.result;
-        if (result)
-          dbUpdateScheduleRun(id, {
-            result: { ...result, unread: false, archivedAt: null, stopReason: "retry-pending" },
-          });
+        if (!result) return;
+        const patch = {
+          result: { ...result, unread: false, archivedAt: null, stopReason: "retry-pending" },
+        };
+        routeScheduleRunUpdateInBackground(
+          id,
+          patch,
+          () => dbUpdateScheduleRun(id, patch),
+          (error) => options.reportError?.(error),
+        );
       },
       onRetryWaitFinished: (id, continuing) => {
         const result = dbGetScheduleRun(id)?.result;
-        if (result)
-          dbUpdateScheduleRun(id, {
-            result: {
-              ...result,
-              unread: !continuing,
-              archivedAt: continuing ? new Date().toISOString() : null,
-              stopReason: continuing ? "retry-attempt" : "retry-cancelled",
-            },
-          });
+        if (!result) return;
+        const patch = {
+          result: {
+            ...result,
+            unread: !continuing,
+            archivedAt: continuing ? new Date().toISOString() : null,
+            stopReason: continuing ? "retry-attempt" : "retry-cancelled",
+          },
+        };
+        routeScheduleRunUpdateInBackground(
+          id,
+          patch,
+          () => dbUpdateScheduleRun(id, patch),
+          (error) => options.reportError?.(error),
+        );
       },
       ...(options.reportError
         ? { onError: (_scheduleId: string, error: unknown) => options.reportError?.(error) }

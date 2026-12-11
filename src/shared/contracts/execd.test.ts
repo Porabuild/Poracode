@@ -9,6 +9,7 @@ import {
   execdServiceReplySchema,
   execdServiceRequestSchema,
   parseExecdServiceReply,
+  parseExecdTerminalOscFlag,
 } from "./execd";
 import { execdManifestSchema } from "./execdArtifact";
 import { execdControlRequestSchema } from "@/shared/execdControl";
@@ -254,6 +255,76 @@ describe("executor service v4 contracts", () => {
     ];
     for (const frame of replies)
       expect(parseExecdServiceReply(encoder.encode(JSON.stringify(frame)))).toEqual(frame);
+  });
+
+  it("parses the executor terminal-osc event stream", () => {
+    expect([undefined, "0", "false", "1", "TRUE"].map(parseExecdTerminalOscFlag)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    const terminalOsc = {
+      ...service,
+      ...execution,
+      type: "terminal-osc",
+      events: [
+        { kind: "title", code: 0, text: "Build" },
+        { kind: "cwd", path: "/work/project" },
+        {
+          kind: "notification",
+          code: 99,
+          title: "T",
+          body: "B",
+          payload: '{"k":1}',
+        },
+        {
+          kind: "shell",
+          code: 633,
+          event: { kind: "command-finished", exitCode: 0 },
+        },
+        {
+          kind: "program-status",
+          code: 7501,
+          state: "working",
+          reason: null,
+          app: "demo",
+        },
+      ],
+      latestTitle: "Build",
+      latestCwd: "/work/project",
+    };
+    expect(parseExecdServiceReply(encoder.encode(JSON.stringify(terminalOsc)))).toEqual(
+      terminalOsc,
+    );
+    expect(
+      parseExecdServiceReply(
+        encoder.encode(
+          JSON.stringify({
+            ...terminalOsc,
+            events: [
+              {
+                kind: "shell",
+                code: 133,
+                event: { kind: "command-pre-exec" },
+              },
+            ],
+            latestTitle: null,
+            latestCwd: null,
+          }),
+        ),
+      ),
+    ).toMatchObject({ type: "terminal-osc", latestTitle: null });
+    for (const invalid of [
+      { ...terminalOsc, events: [] },
+      { ...terminalOsc, latestTitle: undefined },
+      { ...terminalOsc, events: [{ kind: "title", code: 4, text: "x" }] },
+      { ...terminalOsc, events: [{ kind: "notification", code: 8, title: "", body: "" }] },
+      { ...terminalOsc, events: [{ kind: "program-status", code: 7501, state: "busy" }] },
+      { ...terminalOsc, events: [{ kind: "unknown" }] },
+    ])
+      expect(execdServiceReplySchema.safeParse(invalid).success).toBe(false);
   });
 
   it("requires challenge evidence and bounded orphan inventory", () => {

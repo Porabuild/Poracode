@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ExecdTerminalOscFrame } from "@/shared/contracts/execd";
+import type { OscProgramStatus, OscShellEvent, OscTitle } from "@/shared/osc";
 import { programStatusOscHint } from "../agents/base";
 import { ThreadOutputPipeline, resolveThreadStatusSource } from "./threadOutputPipeline";
 import type { SessionRuntime } from "./sessionTypes";
@@ -562,6 +564,161 @@ describe("ThreadOutputPipeline / CLI hook disables L2", () => {
 
     expect(session.status).toBe("needs_approval");
     expect(session.attention).toBe("needs_approval");
+  });
+
+  it("uses executor-extracted OSC events without rescanning raw PTY data", () => {
+    const p = pipeline();
+    const handleOscNotification = vi.fn<
+      (notification: { code: number; body: string }) => {
+        status: "idle";
+        attention: "none";
+        corroborated: true;
+      }
+    >(() => ({ status: "idle", attention: "none", corroborated: true }));
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => [
+      {
+        type: "terminal-osc",
+        events: [
+          {
+            kind: "notification",
+            code: 9,
+            title: "",
+            body: "from-rust",
+            payload: null,
+          },
+        ],
+        latestTitle: null,
+        latestCwd: null,
+      } as unknown as ExecdTerminalOscFrame,
+    ]);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscNotification,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: true,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "text\x1b]9;raw-only\x07more");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    // The raw OSC 9 in `data` was not parsed again; only the executor event
+    // reached the adapter.
+    expect(handleOscNotification).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification.mock.calls[0]?.[0]).toMatchObject({
+      code: 9,
+      body: "from-rust",
+    });
+    expect(session.status).toBe("idle");
+  });
+
+  it("keeps raw-stream extraction for executors that never proved OSC extraction", () => {
+    const p = pipeline();
+    const handleOscNotification = vi.fn<
+      (notification: { code: number; body: string }) => {
+        status: "idle";
+        attention: "none";
+        corroborated: true;
+      }
+    >(() => ({ status: "idle", attention: "none", corroborated: true }));
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => []);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscNotification,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: false,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "\x1b]9;from-node\x07");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification.mock.calls[0]?.[0]).toMatchObject({ code: 9, body: "from-node" });
+    expect(session.status).toBe("idle");
+  });
+
+  it("maps executor OSC frames into the shared hint handlers", () => {
+    const p = pipeline();
+    const handleOscTitle = vi.fn<(title: OscTitle) => null>(() => null);
+    const handleOscShellEvent = vi.fn<(event: OscShellEvent) => null>(() => null);
+    const handleOscProgramStatus = vi.fn<(status: OscProgramStatus) => null>(() => null);
+    const session = {
+      threadId: "t1",
+      status: "idle",
+      attention: "none",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscTitle,
+        handleOscShellEvent,
+        handleOscProgramStatus,
+      },
+      pty: { write: vi.fn<(data: string) => void>() },
+    } as unknown as SessionRuntime;
+
+    p.handlePreExtractedOscEvents(session, [
+      {
+        type: "terminal-osc",
+        events: [
+          { kind: "title", code: 0, text: "Build" },
+          {
+            kind: "shell",
+            code: 633,
+            event: { kind: "command-finished", exitCode: 0 },
+          },
+          {
+            kind: "program-status",
+            code: 7501,
+            state: "working",
+            reason: null,
+            app: "demo",
+          },
+        ],
+        latestTitle: "Build",
+        latestCwd: null,
+      } as unknown as ExecdTerminalOscFrame,
+    ]);
+
+    expect(handleOscTitle).toHaveBeenCalledWith({ code: 0, text: "Build" });
+    expect(handleOscShellEvent).toHaveBeenCalledWith({
+      code: 633,
+      kind: "command-finished",
+      exitCode: 0,
+    });
+    expect(handleOscProgramStatus).toHaveBeenCalledWith({
+      code: 7501,
+      state: "working",
+      kind: undefined,
+      app: "demo",
+    });
   });
 
   it("uses Codex spinner titles as L2 fallback when hook env is present but hooks stay silent", async () => {

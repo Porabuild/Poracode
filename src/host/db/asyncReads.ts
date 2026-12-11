@@ -57,6 +57,25 @@ const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = 
       return typeof value === "string" ? value : null;
     },
   },
+  runtimeCursor: { op: "read_thread_runtime_cursor", params: (args) => ({ threadId: args[0] }) },
+  completedTurns: { op: "read_completed_turns", params: (args) => ({ threadId: args[0] }) },
+  contextUsage: { op: "read_context_usage", params: (args) => ({ threadId: args[0] }) },
+  tokenUsage: { op: "read_token_usage", params: (args) => ({ threadId: args[0] }) },
+  notes: { op: "read_project_notes", params: (args) => ({ projectId: args[0] }) },
+  promptIndex: {
+    op: "read_prompt_index",
+    params: (args) => ({
+      threadId: args[0],
+      ...(typeof args[1] === "number" ? { maxPrompts: args[1] } : {}),
+    }),
+  },
+  scheduleRuns: {
+    op: "read_schedule_runs",
+    params: (args) => ({
+      scheduleId: args[0],
+      ...(typeof args[1] === "number" ? { limit: args[1] } : {}),
+    }),
+  },
 };
 
 interface ReadJob {

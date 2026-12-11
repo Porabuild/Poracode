@@ -8,8 +8,10 @@ import {
   FRAMED_IPC_MAX_FRAME_BYTES,
   FRAMED_IPC_PROTOCOL_VERSION,
   FramedIpcTransport,
+  createProcessIpcTransport,
   type FramedIpcHello,
   type FramedIpcTransportOptions,
+  type ProcessIpcSource,
 } from "./framedIpcTransport";
 
 const cleanups: Array<() => void> = [];
@@ -266,5 +268,71 @@ describe("FramedIpcTransport", () => {
 
     await expect(closed).resolves.toBeUndefined();
     expect(supervisor.isConnected).toBe(false);
+  });
+});
+
+class FakeProcessIpc extends EventEmitter {
+  connected = true;
+  readonly sent: unknown[] = [];
+  readonly send = vi.fn<(message: unknown, callback?: (error: Error | null) => void) => boolean>(
+    (message, callback) => {
+      this.sent.push(message);
+      callback?.(null);
+      return true;
+    },
+  );
+}
+
+function asProcessSource(source: FakeProcessIpc): ProcessIpcSource {
+  return source as unknown as ProcessIpcSource;
+}
+
+describe("ProcessIpcTransport", () => {
+  it("routes sends, inbound messages, and disconnect through the process channel", async () => {
+    const source = new FakeProcessIpc();
+    const transport = createProcessIpcTransport(asProcessSource(source));
+    const messages: unknown[] = [];
+    transport.onMessage((message) => messages.push(message));
+    const closed = vi.fn<() => void>();
+    transport.onClose(closed);
+
+    expect(transport.isConnected).toBe(true);
+    const sent = vi.fn<(error: Error | null) => void>();
+    expect(transport.send({ id: 1 }, sent)).toBe(true);
+    await Promise.resolve();
+    expect(source.sent).toEqual([{ id: 1 }]);
+    expect(sent).toHaveBeenCalledWith(null);
+
+    source.emit("message", { id: 2 });
+    expect(messages).toEqual([{ id: 2 }]);
+
+    source.connected = false;
+    source.emit("disconnect");
+
+    expect(closed).toHaveBeenCalledOnce();
+    expect(transport.isConnected).toBe(false);
+    const refused = vi.fn<(error: Error | null) => void>();
+    expect(transport.send({ id: 3 }, refused)).toBe(false);
+    await Promise.resolve();
+    expect(refused).toHaveBeenCalledWith(expect.any(Error));
+    transport.close();
+  });
+
+  it("closes only the adapter, leaving the underlying process connected", () => {
+    const source = new FakeProcessIpc();
+    const transport = createProcessIpcTransport(asProcessSource(source));
+    transport.onMessage(() => undefined);
+    transport.close();
+
+    expect(transport.isConnected).toBe(false);
+    expect(source.listenerCount("message")).toBe(0);
+    expect(source.listenerCount("disconnect")).toBe(0);
+    expect(source.connected).toBe(true);
+  });
+
+  it("wraps the current process's parent IPC channel by default", () => {
+    const transport = createProcessIpcTransport();
+    expect(transport.isConnected).toBe(process.connected === true);
+    transport.close();
   });
 });

@@ -1,6 +1,8 @@
 //! Read operations served by the Rust writer (`read_bounded_transcript`,
 //! `read_projects`, `read_threads`, `read_tray_snapshot`, `read_state_keys`,
-//! `read_schedules`).
+//! `read_schedules`, `read_thread_runtime_cursor`, `read_completed_turns`,
+//! `read_context_usage`, `read_token_usage`, `read_project_notes`,
+//! `read_prompt_index`, `read_schedule_runs`).
 //!
 //! Bounded transcript reads price every item from stored lengths (payload JSON
 //! plus assembled stream head and retained tail), walk the thread newest-first,
@@ -23,6 +25,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
+use crate::js_json::json_string;
 use crate::writer::{OpResult, failed, req_str, sql_failed};
 
 /// Fixed per-item allowance for the formatted row label, separators, and the
@@ -1004,6 +1007,401 @@ pub fn op_read_schedules(conn: &Connection, _params: &Value) -> OpResult<Value> 
     Ok(Value::Array(schedules))
 }
 
+// ── Thread metadata, notes, prompt index, and schedule-run reads ─────
+
+const DEFAULT_SCHEDULE_RUN_LIMIT: i64 = 20;
+const PROMPT_INDEX_MAX_PROMPTS: i64 = 2_000;
+const PROMPT_INDEX_TEXT_LENGTH: i64 = 300;
+
+fn optional_non_negative_int(params: &Value, key: &str, default: i64) -> OpResult<i64> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_i64()
+            .filter(|number| *number >= 0)
+            .ok_or_else(|| failed(format!("params.{key} must be a non-negative integer"))),
+    }
+}
+
+/// `dbReadThreadRuntimeItemCursor`: the committed prefix's highest position, or
+/// -1 before the first item.
+pub fn op_read_thread_runtime_cursor(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let position: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(position), -1) FROM thread_runtime_items WHERE thread_id = ?",
+            [thread_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    Ok(Value::from(position))
+}
+
+/// `dbGetThreadCompletedTurns`: one timing row per completed turn in `idx`
+/// order. `anchorItemId` is null, never absent.
+pub fn op_read_completed_turns(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT started_at, ended_at, anchor_item_id FROM thread_completed_turns \
+             WHERE thread_id = ? ORDER BY idx ASC",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([thread_id.as_str()], |row| {
+            Ok(Value::Object(Map::from_iter([
+                ("startedAt".to_string(), Value::String(row.get(0)?)),
+                ("endedAt".to_string(), Value::String(row.get(1)?)),
+                ("anchorItemId".to_string(), text_or_null(row.get(2)?)),
+            ])))
+        })
+        .map_err(sql_failed)?;
+    let mut turns = Vec::new();
+    for row in rows {
+        turns.push(row.map_err(sql_failed)?);
+    }
+    Ok(Value::Array(turns))
+}
+
+/// `dbGetThreadContextUsage`: the stored JSON object, or null when the row is
+/// absent or the stored text does not parse to a JS object/array.
+pub fn op_read_context_usage(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT usage FROM thread_context_usage WHERE thread_id = ?",
+            [thread_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    Ok(match raw {
+        Some(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) if value.is_object() || value.is_array() => value,
+            _ => Value::Null,
+        },
+        None => Value::Null,
+    })
+}
+
+/// `dbGetThreadTokenUsage`: per-member ledger totals ordered by
+/// `member, provider, model`; null when the thread has no ledger rows.
+pub fn op_read_token_usage(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT member, provider, model, input, output, cache_read, cache_write, total, \
+             cost_usd, priced_total FROM thread_token_usage WHERE thread_id = ? \
+             ORDER BY member, provider, model",
+        )
+        .map_err(sql_failed)?;
+    let rows = stmt
+        .query_map([thread_id.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, f64>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    let mut members = Vec::new();
+    for row in rows {
+        let (
+            member,
+            provider,
+            model,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            total,
+            cost_usd,
+            priced_total,
+        ) = row.map_err(sql_failed)?;
+        let mut entry = Map::new();
+        entry.insert("member".into(), Value::String(member));
+        entry.insert("provider".into(), Value::String(provider));
+        if !model.is_empty() {
+            entry.insert("model".into(), Value::String(model));
+        }
+        entry.insert(
+            "tokens".into(),
+            serde_json::json!({
+                "input": input,
+                "output": output,
+                "cacheRead": cache_read,
+                "cacheWrite": cache_write,
+            }),
+        );
+        entry.insert("total".into(), Value::from(total));
+        entry.insert("costUsd".into(), Value::from(cost_usd));
+        entry.insert("pricedTotal".into(), Value::from(priced_total));
+        members.push(Value::Object(entry));
+    }
+    if members.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::json!({"version": 1, "members": members}))
+}
+
+/// `dbGetProjectNotes`: the parsed doc/todos plus the SHA-256 revision over
+/// the raw stored tuple, matching `rowRevision` byte-for-byte.
+pub fn op_read_project_notes(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let project_id = req_str(params, "projectId")?;
+    let row: Option<(Option<String>, Option<String>, String, Option<String>)> = conn
+        .query_row(
+            "SELECT doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?",
+            [project_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    let Some((doc_raw, todos_raw, updated_at, revision)) = row else {
+        return Ok(Value::Null);
+    };
+    let doc = match doc_raw.as_deref().filter(|text| !text.is_empty()) {
+        Some(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    let todos = match todos_raw.as_deref().filter(|text| !text.is_empty()) {
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(items)) => Value::Array(items),
+            _ => Value::Array(Vec::new()),
+        },
+        None => Value::Array(Vec::new()),
+    };
+    let revision_input = json_string(&Value::Array(vec![
+        revision.map_or(Value::Null, Value::String),
+        Value::String(updated_at.clone()),
+        doc_raw.map_or(Value::Null, Value::String),
+        todos_raw.map_or(Value::Null, Value::String),
+    ]));
+    let revision = crate::migrations::transforms::sha256_hex(revision_input.as_bytes());
+    Ok(serde_json::json!({
+        "projectId": project_id,
+        "doc": doc,
+        "todos": todos,
+        "updatedAt": updated_at,
+        "revision": revision,
+    }))
+}
+
+/// `dbReadThreadPromptIndex`: the newest top-level user prompts, oldest-first
+/// among the returned window, with the same SQLite preview assembly.
+pub fn op_read_prompt_index(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let max_prompts = optional_non_negative_int(params, "maxPrompts", PROMPT_INDEX_MAX_PROMPTS)?;
+    let limit = max_prompts
+        .checked_add(1)
+        .ok_or_else(|| failed("params.maxPrompts is too large"))?;
+    let mut stmt = conn.prepare(PROMPT_INDEX_SQL).map_err(sql_failed)?;
+    let rows = stmt
+        .query_map(
+            params![
+                PROMPT_INDEX_TEXT_LENGTH,
+                PROMPT_INDEX_TEXT_LENGTH,
+                PROMPT_INDEX_TEXT_LENGTH,
+                PROMPT_INDEX_TEXT_LENGTH,
+                PROMPT_INDEX_TEXT_LENGTH,
+                thread_id,
+                limit
+            ],
+            |row| {
+                Ok(serde_json::json!({
+                    "itemId": row.get::<_, String>(0)?,
+                    "position": row.get::<_, i64>(1)?,
+                    "text": row.get::<_, String>(2)?,
+                }))
+            },
+        )
+        .map_err(sql_failed)?;
+    let mut prompts = Vec::new();
+    for row in rows {
+        prompts.push(row.map_err(sql_failed)?);
+    }
+    let truncated = prompts.len() as i64 > max_prompts;
+    prompts.truncate(usize::try_from(max_prompts).unwrap_or(usize::MAX));
+    prompts.reverse();
+    Ok(serde_json::json!({"prompts": prompts, "truncated": truncated}))
+}
+
+const PROMPT_INDEX_SQL: &str = r#"SELECT item_id, position,
+  COALESCE((
+    SELECT CASE
+      WHEN trim(preview.text, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8232, 8233, 8239, 8287, 12288, 65279)) = ''
+        THEN COALESCE(preview.attachment, '')
+      ELSE preview.text END
+    FROM (
+      SELECT
+        substr(COALESCE(group_concat(
+          CASE json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].kind')
+            WHEN 'text' THEN substr(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].text'), ''), 1, ?)
+            WHEN 'skill' THEN CASE
+              WHEN COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].pluginName'), '') <> ''
+                THEN '@' || json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].pluginName')
+              ELSE COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].invocation'), '') END
+            WHEN 'mcp' THEN '@' || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].name'), '')
+            WHEN 'thread' THEN '@' || CASE
+              WHEN COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].title'), '') <> '' THEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].title')
+              ELSE COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].threadId'), '') END
+            WHEN 'diff_comment' THEN substr(
+              'Review comment on ' || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].path'), '')
+              || ':' || CASE WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].side') = 'old' THEN '-' ELSE '+' END
+              || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].lineNumber'), '')
+              || ' (' || CASE WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].staged') THEN 'staged' ELSE 'unstaged' END
+              || '):' || char(10)
+              || trim(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].body'), ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8232, 8233, 8239, 8287, 12288, 65279)), 1, ?)
+            WHEN 'file' THEN CASE
+              WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].source') = 'attachment' THEN ''
+              ELSE substr(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].path'), ''), 1, ?) END
+            ELSE ''
+          END, '' ORDER BY block.key), ''), 1, ?) AS text,
+        (SELECT substr(display, 1, ?)
+         FROM (
+           SELECT CASE
+             WHEN json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].name') IS NOT NULL
+               THEN json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].name')
+             ELSE replace(
+               replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'),
+               rtrim(
+                 replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'),
+                 replace(replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'), '/', ' ')),
+               '')
+           END AS display
+           FROM json_each(thread_runtime_items.payload, '$.content') AS attachment
+           WHERE json_type(thread_runtime_items.payload, '$.content') = 'array'
+             AND json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].kind') IN ('image', 'file')
+             AND json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].source') = 'attachment'
+           ORDER BY attachment.key
+         )
+         WHERE display <> ''
+         LIMIT 1) AS attachment
+      FROM json_each(thread_runtime_items.payload, '$.content') AS block
+      WHERE json_type(thread_runtime_items.payload, '$.content') = 'array'
+    ) AS preview
+  ), '') AS text
+FROM thread_runtime_items
+WHERE thread_id = ? AND type = 'user_message' AND parent_item_id IS NULL
+  AND json_valid(payload)
+  AND COALESCE(json_extract(payload, '$.automatic'), 0) <> 1
+ORDER BY position DESC
+LIMIT ?"#;
+
+const SCHEDULE_RUN_SELECT: &str = "SELECT id, schedule_id, thread_id, scheduled_for, trigger, \
+     attempt, iteration, started_at, completed_at, status, summary, error, result, \
+     automation_snapshot, unread, archived_at FROM scheduled_task_runs \
+     WHERE schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?";
+
+struct ScheduleRunRow {
+    id: String,
+    schedule_id: String,
+    thread_id: String,
+    scheduled_for: Option<String>,
+    trigger: Option<String>,
+    attempt: Option<i64>,
+    iteration: Option<i64>,
+    started_at: String,
+    completed_at: Option<String>,
+    status: String,
+    summary: Option<String>,
+    error: Option<String>,
+    result: Option<String>,
+    automation_snapshot: Option<String>,
+    unread: i64,
+    archived_at: Option<String>,
+}
+
+fn read_schedule_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRunRow> {
+    Ok(ScheduleRunRow {
+        id: row.get(0)?,
+        schedule_id: row.get(1)?,
+        thread_id: row.get(2)?,
+        scheduled_for: row.get(3)?,
+        trigger: row.get(4)?,
+        attempt: row.get(5)?,
+        iteration: row.get(6)?,
+        started_at: row.get(7)?,
+        completed_at: row.get(8)?,
+        status: row.get(9)?,
+        summary: row.get(10)?,
+        error: row.get(11)?,
+        result: row.get(12)?,
+        automation_snapshot: row.get(13)?,
+        unread: row.get(14)?,
+        archived_at: row.get(15)?,
+    })
+}
+
+fn schedule_run_value(row: ScheduleRunRow) -> OpResult<Value> {
+    let scheduled_for = non_empty(row.scheduled_for).unwrap_or_else(|| row.started_at.clone());
+    let trigger = row.trigger.unwrap_or_else(|| "scheduled".to_string());
+    let attempt = row.attempt.unwrap_or(1);
+    let iteration = row.iteration.unwrap_or(1);
+    let result = match parse_json_column(row.result, "scheduled_task_runs.result")? {
+        None => Value::Null,
+        Some(value) => {
+            let Some(mut result) = value.as_object().cloned() else {
+                return Err(failed("scheduled_task_runs.result must be an object"));
+            };
+            // The ledger columns win over the persisted copy.
+            result.insert("unread".into(), Value::Bool(row.unread == 1));
+            result.insert("archivedAt".into(), text_or_null(row.archived_at));
+            Value::Object(result)
+        }
+    };
+    let automation_snapshot = match parse_json_column(
+        row.automation_snapshot,
+        "scheduled_task_runs.automation_snapshot",
+    )? {
+        Some(value) if value.is_object() => value,
+        Some(_) => {
+            return Err(failed(
+                "scheduled_task_runs.automation_snapshot must be an object",
+            ));
+        }
+        None => default_schedule_automation(),
+    };
+    let mut run = Map::new();
+    run.insert("id".into(), Value::String(row.id));
+    run.insert("scheduleId".into(), Value::String(row.schedule_id));
+    run.insert("threadId".into(), Value::String(row.thread_id));
+    run.insert("scheduledFor".into(), Value::String(scheduled_for));
+    run.insert("trigger".into(), Value::String(trigger));
+    run.insert("attempt".into(), Value::from(attempt));
+    run.insert("iteration".into(), Value::from(iteration));
+    run.insert("startedAt".into(), Value::String(row.started_at));
+    run.insert("completedAt".into(), text_or_null(row.completed_at));
+    run.insert("status".into(), Value::String(row.status));
+    run.insert("summary".into(), text_or_null(row.summary));
+    run.insert("error".into(), text_or_null(row.error));
+    run.insert("result".into(), result);
+    run.insert("automationSnapshot".into(), automation_snapshot);
+    Ok(Value::Object(run))
+}
+
+/// `dbListScheduleRuns`: one schedule's run history, newest first, capped by
+/// `limit` (20 by default).
+pub fn op_read_schedule_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let schedule_id = req_str(params, "scheduleId")?;
+    let limit = optional_non_negative_int(params, "limit", DEFAULT_SCHEDULE_RUN_LIMIT)?;
+    let mut stmt = conn.prepare(SCHEDULE_RUN_SELECT).map_err(sql_failed)?;
+    let rows = stmt
+        .query_map(params![schedule_id, limit], read_schedule_run_row)
+        .map_err(sql_failed)?;
+    let mut runs = Vec::new();
+    for row in rows {
+        runs.push(schedule_run_value(row.map_err(sql_failed)?)?);
+    }
+    Ok(Value::Array(runs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1699,6 +2097,469 @@ mod tests {
                 "retryPolicy": {"kind": "none"},
                 "completionPolicy": {"kind": "none"},
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_thread_runtime_cursor_returns_max_position_or_minus_one() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_thread_runtime_cursor",
+                json!({"threadId": "t1"})
+            )?,
+            json!(-1)
+        );
+        insert_item(&conn, "i1", 0, "assistant_message", Some("{}"), "{}")?;
+        insert_item(&conn, "i7", 7, "assistant_message", Some("{}"), "{}")?;
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_thread_runtime_cursor",
+                json!({"threadId": "t1"})
+            )?,
+            json!(7)
+        );
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_thread_runtime_cursor",
+                json!({"threadId": "missing"})
+            )?,
+            json!(-1)
+        );
+        assert!(read_op(&conn, "read_thread_runtime_cursor", json!({})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_completed_turns_matches_db_get_thread_completed_turns_shape() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) \
+             VALUES ('t1', 1, 's2', 'e2', NULL), ('t1', 0, 's1', 'e1', 'a1')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let turns = read_op(&conn, "read_completed_turns", json!({"threadId": "t1"}))?;
+        assert_eq!(
+            turns,
+            json!([
+                {"startedAt": "s1", "endedAt": "e1", "anchorItemId": "a1"},
+                {"startedAt": "s2", "endedAt": "e2", "anchorItemId": null},
+            ])
+        );
+        assert_eq!(
+            object_keys(&turns[0])?,
+            vec!["startedAt", "endedAt", "anchorItemId"]
+        );
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_completed_turns",
+                json!({"threadId": "missing"})
+            )?,
+            json!([])
+        );
+        assert!(read_op(&conn, "read_completed_turns", json!({})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_context_usage_returns_the_stored_object_or_null() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        assert_eq!(
+            read_op(&conn, "read_context_usage", json!({"threadId": "t1"}))?,
+            Value::Null
+        );
+        conn.execute(
+            "INSERT INTO thread_context_usage (thread_id, usage) VALUES ('t1', ?)",
+            [r#"{"usedTokens":1200,"maxTokens":20000,"breakdown":[{"id":"system","label":"System","tokens":400}]}"#],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            read_op(&conn, "read_context_usage", json!({"threadId": "t1"}))?,
+            json!({
+                "usedTokens": 1200,
+                "maxTokens": 20000,
+                "breakdown": [{"id": "system", "label": "System", "tokens": 400}],
+            })
+        );
+        // Malformed JSON and non-object JSON are inert, matching safeParse.
+        for stored in ["{", "null", "5", "\"text\""] {
+            conn.execute(
+                "UPDATE thread_context_usage SET usage = ? WHERE thread_id = 't1'",
+                [stored],
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(
+                read_op(&conn, "read_context_usage", json!({"threadId": "t1"}))?,
+                Value::Null,
+                "{stored} must project as null"
+            );
+        }
+        conn.execute(
+            "UPDATE thread_context_usage SET usage = '[1]' WHERE thread_id = 't1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            read_op(&conn, "read_context_usage", json!({"threadId": "t1"}))?,
+            json!([1])
+        );
+        assert_eq!(
+            read_op(&conn, "read_context_usage", json!({"threadId": "missing"}))?,
+            Value::Null
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_token_usage_matches_db_get_thread_token_usage_shape() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        assert_eq!(
+            read_op(&conn, "read_token_usage", json!({"threadId": "t1"}))?,
+            Value::Null
+        );
+        conn.execute(
+            "INSERT INTO thread_token_usage \
+               (thread_id, member, provider, model, input, output, cache_read, cache_write, \
+                total, cost_usd, priced_total, updated_at) \
+             VALUES \
+               ('t1', 'role:b', 'codex', 'gpt-5', 10, 20, 3, 4, 37, 0.000003, 30, 1), \
+               ('t1', 'lead', 'claude', '', 5, 6, 0, 0, 11, 0.5, 11, 1)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let usage = read_op(&conn, "read_token_usage", json!({"threadId": "t1"}))?;
+        assert_eq!(usage["version"], json!(1));
+        let members = usage["members"].as_array().ok_or("members missing")?;
+        assert_eq!(members.len(), 2);
+        assert_eq!(
+            members[0],
+            json!({
+                "member": "lead",
+                "provider": "claude",
+                "tokens": {"input": 5, "output": 6, "cacheRead": 0, "cacheWrite": 0},
+                "total": 11,
+                "costUsd": 0.5,
+                "pricedTotal": 11,
+            })
+        );
+        assert!(
+            members[0].get("model").is_none(),
+            "an empty model is absent"
+        );
+        assert_eq!(members[1]["model"], "gpt-5");
+        assert_eq!(members[1]["member"], "role:b");
+        assert_eq!(members[1]["tokens"]["cacheRead"], json!(3));
+        assert_eq!(
+            object_keys(&members[0])?,
+            vec![
+                "member",
+                "provider",
+                "tokens",
+                "total",
+                "costUsd",
+                "pricedTotal"
+            ]
+        );
+        // The cost is a JS number: ECMAScript formatting keeps small decimals
+        // out of exponent notation.
+        assert!(
+            crate::js_json::json_string(&usage).contains(r#""costUsd":0.000003"#),
+            "small cost must use JSON.stringify formatting"
+        );
+        assert_eq!(
+            read_op(&conn, "read_token_usage", json!({"threadId": "missing"}))?,
+            Value::Null
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_project_notes_matches_db_get_project_notes_shape() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        assert_eq!(
+            read_op(&conn, "read_project_notes", json!({"projectId": "p1"}))?,
+            Value::Null
+        );
+        conn.execute(
+            "INSERT INTO project_notes (project_id, doc, todos, updated_at, revision) \
+             VALUES \
+               ('p1', '{\"model\":\"m\"}', '[{\"id\":\"todo-1\",\"text\":\"Ship\",\"done\":false}]', \
+                '2026-01-02T00:00:00.000Z', 'rev-1'), \
+               ('p2', NULL, 'not-json', '2026-01-03T00:00:00.000Z', NULL)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let notes = read_op(&conn, "read_project_notes", json!({"projectId": "p1"}))?;
+        assert_eq!(
+            object_keys(&notes)?,
+            vec!["projectId", "doc", "todos", "updatedAt", "revision"]
+        );
+        assert_eq!(notes["projectId"], "p1");
+        assert_eq!(notes["doc"], json!({"model": "m"}));
+        assert_eq!(
+            notes["todos"],
+            json!([{"id": "todo-1", "text": "Ship", "done": false}])
+        );
+        assert_eq!(
+            notes["revision"], "190b2d3ab3d39a755921d8a9f9f1e254121598b7c3e493c0e2d556cc7315376f",
+            "revision must hash JSON.stringify([revision, updatedAt, doc, todos])"
+        );
+
+        let invalid = read_op(&conn, "read_project_notes", json!({"projectId": "p2"}))?;
+        assert_eq!(invalid["doc"], Value::Null);
+        assert_eq!(invalid["todos"], json!([]));
+        assert_eq!(
+            invalid["revision"],
+            "6f4cededa4a58b8562b9adff408494d7cbb496b946bf2c39931457cb17977167"
+        );
+        assert!(read_op(&conn, "read_project_notes", json!({})).is_err());
+        Ok(())
+    }
+
+    fn insert_prompt(
+        conn: &Connection,
+        item_id: &str,
+        position: i64,
+        payload: &str,
+        parent_item_id: Option<&str>,
+    ) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO thread_runtime_items \
+               (thread_id, item_id, position, type, state, payload, streams, parent_item_id) \
+             VALUES ('t1', ?, ?, 'user_message', 'completed', ?, '{}', ?)",
+            params![item_id, position, payload, parent_item_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn read_prompt_index_matches_db_read_thread_prompt_index() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_prompt(
+            &conn,
+            "p1",
+            0,
+            r#"{"content":[{"kind":"text","text":"hello"}]}"#,
+            None,
+        )?;
+        insert_prompt(
+            &conn,
+            "p2",
+            1,
+            r#"{"content":[{"kind":"skill","pluginName":"ops"}]}"#,
+            None,
+        )?;
+        insert_prompt(
+            &conn,
+            "p3",
+            2,
+            r#"{"content":[{"kind":"text","text":"   "},{"kind":"image","source":"attachment","name":"shot.png","path":"/tmp/shot.png"}]}"#,
+            None,
+        )?;
+        insert_prompt(
+            &conn,
+            "p4",
+            3,
+            r#"{"content":[{"kind":"text","text":"automatic"}],"automatic":true}"#,
+            None,
+        )?;
+        insert_prompt(
+            &conn,
+            "p5",
+            4,
+            r#"{"content":[{"kind":"text","text":"see "},{"kind":"mcp","name":"github"},{"kind":"file","path":"src/a.ts","source":"user"}]}"#,
+            None,
+        )?;
+        insert_prompt(
+            &conn,
+            "child",
+            5,
+            r#"{"content":[{"kind":"text","text":"child"}]}"#,
+            Some("p1"),
+        )?;
+
+        let page = read_op(
+            &conn,
+            "read_prompt_index",
+            json!({"threadId": "t1", "maxPrompts": 3}),
+        )?;
+        assert_eq!(page["truncated"], Value::Bool(true));
+        assert_eq!(
+            page["prompts"],
+            json!([
+                {"itemId": "p2", "position": 1, "text": "@ops"},
+                {"itemId": "p3", "position": 2, "text": "shot.png"},
+                {"itemId": "p5", "position": 4, "text": "see @githubsrc/a.ts"},
+            ])
+        );
+        assert_eq!(
+            object_keys(&page["prompts"][0])?,
+            vec!["itemId", "position", "text"]
+        );
+
+        let all = read_op(&conn, "read_prompt_index", json!({"threadId": "t1"}))?;
+        assert_eq!(all["truncated"], Value::Bool(false));
+        let ids: Vec<&str> = all["prompts"]
+            .as_array()
+            .ok_or("prompts missing")?
+            .iter()
+            .map(|prompt| prompt["itemId"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(ids, vec!["p1", "p2", "p3", "p5"]);
+        assert_eq!(all["prompts"][0]["text"], "hello");
+
+        assert_eq!(
+            read_op(&conn, "read_prompt_index", json!({"threadId": "missing"}))?,
+            json!({"prompts": [], "truncated": false})
+        );
+        assert!(read_op(&conn, "read_prompt_index", json!({})).is_err());
+        assert!(
+            read_op(
+                &conn,
+                "read_prompt_index",
+                json!({"threadId": "t1", "maxPrompts": -1})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_schedule_runs_matches_db_list_schedule_runs_shape_and_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        for id in ["s1", "s2"] {
+            conn.execute(
+                "INSERT INTO scheduled_tasks \
+                   (id, name, prompt, agent_kind, config, recurrence, enabled, last_status, \
+                    created_at, updated_at) \
+                 VALUES (?, 'S', 'do', 'claude', '{}', '{\"kind\":\"manual\"}', 1, 'never', \
+                    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                [id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        conn.execute(
+            "INSERT INTO scheduled_task_runs \
+               (id, schedule_id, thread_id, scheduled_for, trigger, attempt, iteration, \
+                started_at, completed_at, status, summary, error, result, automation_snapshot, \
+                unread, archived_at) \
+             VALUES \
+               ('r1', 's1', 't1', '', 'scheduled', 1, 2, '2026-01-01T00:00:00.000Z', NULL, \
+                'running', NULL, NULL, NULL, NULL, 0, NULL), \
+               ('r2', 's1', 't1', '2026-01-02T00:00:00.000Z', 'manual', 2, 3, \
+                '2026-01-02T00:00:00.000Z', '2026-01-02T01:00:00.000Z', 'succeeded', 'done', NULL, \
+                '{\"outcome\":\"findings\",\"summary\":\"done\",\"severity\":\"warning\",\"unread\":false,\"archivedAt\":null,\"changedFiles\":[\"src/a.ts\"],\"stopReason\":null}', \
+                '{\"version\":1,\"mode\":{\"kind\":\"new-thread\"},\"maxRuntimeSeconds\":600,\"maxIterations\":2,\"stopOnError\":true,\"misfirePolicy\":\"skip\",\"retryPolicy\":{\"kind\":\"none\"},\"completionPolicy\":{\"kind\":\"none\"}}', \
+                1, '2026-01-03T00:00:00.000Z'), \
+               ('r3', 's2', 't1', NULL, 'scheduled', 1, 1, '2026-01-04T00:00:00.000Z', NULL, \
+                'running', NULL, NULL, NULL, NULL, 0, NULL)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let runs = read_op(&conn, "read_schedule_runs", json!({"scheduleId": "s1"}))?;
+        let runs = runs.as_array().ok_or("runs must be an array")?;
+        let ids: Vec<&str> = runs
+            .iter()
+            .map(|run| run["id"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(ids, vec!["r2", "r1"]);
+
+        assert_eq!(
+            object_keys(&runs[0])?,
+            vec![
+                "id",
+                "scheduleId",
+                "threadId",
+                "scheduledFor",
+                "trigger",
+                "attempt",
+                "iteration",
+                "startedAt",
+                "completedAt",
+                "status",
+                "summary",
+                "error",
+                "result",
+                "automationSnapshot",
+            ]
+        );
+        assert_eq!(runs[0]["trigger"], "manual");
+        assert_eq!(runs[0]["attempt"], json!(2));
+        assert_eq!(runs[0]["iteration"], json!(3));
+        assert_eq!(runs[0]["completedAt"], "2026-01-02T01:00:00.000Z");
+        assert_eq!(runs[0]["result"]["outcome"], "findings");
+        assert_eq!(
+            runs[0]["result"]["unread"],
+            Value::Bool(true),
+            "the ledger unread flag wins over the persisted copy"
+        );
+        assert_eq!(runs[0]["result"]["archivedAt"], "2026-01-03T00:00:00.000Z");
+        assert_eq!(runs[0]["result"]["changedFiles"], json!(["src/a.ts"]));
+        assert_eq!(
+            runs[0]["automationSnapshot"]["maxRuntimeSeconds"],
+            json!(600)
+        );
+        assert_eq!(runs[0]["automationSnapshot"]["misfirePolicy"], "skip");
+
+        assert_eq!(runs[1]["trigger"], "scheduled");
+        assert_eq!(
+            runs[1]["scheduledFor"], "2026-01-01T00:00:00.000Z",
+            "an empty scheduled_for falls back to started_at"
+        );
+        assert_eq!(runs[1]["completedAt"], Value::Null);
+        assert_eq!(runs[1]["result"], Value::Null);
+        assert_eq!(
+            runs[1]["automationSnapshot"],
+            json!({
+                "version": 1,
+                "mode": {"kind": "new-thread"},
+                "maxRuntimeSeconds": 3600,
+                "maxIterations": Value::Null,
+                "stopOnError": false,
+                "misfirePolicy": "coalesce",
+                "retryPolicy": {"kind": "none"},
+                "completionPolicy": {"kind": "none"},
+            })
+        );
+
+        let limited = read_op(
+            &conn,
+            "read_schedule_runs",
+            json!({"scheduleId": "s1", "limit": 1}),
+        )?;
+        assert_eq!(limited.as_array().map(Vec::len), Some(1));
+        assert_eq!(limited[0]["id"], "r2");
+        assert_eq!(
+            read_op(
+                &conn,
+                "read_schedule_runs",
+                json!({"scheduleId": "missing"})
+            )?,
+            json!([])
+        );
+        assert!(
+            read_op(
+                &conn,
+                "read_schedule_runs",
+                json!({"scheduleId": "s1", "limit": -1})
+            )
+            .is_err()
         );
         Ok(())
     }

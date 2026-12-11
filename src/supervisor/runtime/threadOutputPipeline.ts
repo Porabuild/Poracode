@@ -1,12 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
 import type { ThreadAttention, ThreadStatus, ThreadStatusSource } from "@/shared/contracts";
-import { extractOscEventsFromPtyStream } from "@/shared/osc";
+import type { ExecdTerminalOscFrame } from "@/shared/contracts/execd";
+import {
+  extractOscEventsFromPtyStream,
+  type OscExtractionResult,
+  type OscNotification,
+  type OscProgramStatus,
+  type OscShellEvent,
+  type OscTitle,
+} from "@/shared/osc";
 import { knownTerminalColumns } from "@/shared/terminalColumnHistory";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
 import { isThreadConfigEqual, isThreadTurnActive } from "@/shared/contracts";
 import type { TerminalStatusHint } from "../agents/base";
-import { execdStreamCommitOf } from "../pty/execdWindowsPty";
+import { execdStreamCommitOf, execdTerminalOscOf } from "../pty/execdWindowsPty";
 import { BufferedLogWriter } from "./bufferedLogWriter";
 import type {
   SessionRuntime,
@@ -32,6 +40,94 @@ const CLI_HOOK_FIRST_EVENT_GRACE_MS = 600;
 function isPoracodeOscDebugEnabled(): boolean {
   const v = process.env.PORACODE_DEBUG_OSC;
   return v === "1" || v === "true" || v === "yes";
+}
+
+type OscEventGroups = Pick<
+  OscExtractionResult,
+  "notifications" | "titles" | "shell" | "programStatus"
+>;
+
+function parseExecdOscPayload(payload: string | null): Record<string, unknown> | undefined {
+  if (payload === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return parsed as Record<string, unknown>;
+  } catch {
+    // The executor only serializes valid JSON object payloads.
+  }
+  return undefined;
+}
+
+function execdOscEventGroups(frames: readonly ExecdTerminalOscFrame[]): OscEventGroups {
+  const notifications: OscNotification[] = [];
+  const titles: OscTitle[] = [];
+  const shell: OscShellEvent[] = [];
+  const programStatus: OscProgramStatus[] = [];
+  for (const frame of frames) {
+    for (const event of frame.events) {
+      switch (event.kind) {
+        case "title":
+          titles.push({ code: event.code, text: event.text });
+          break;
+        case "cwd":
+          // Shared OSC extraction never consumed OSC 7; keep that behavior.
+          break;
+        case "notification":
+          notifications.push({
+            code: event.code,
+            title: event.title,
+            body: event.body,
+            payload: parseExecdOscPayload(event.payload),
+          });
+          break;
+        case "shell": {
+          const shellEvent = event.event;
+          switch (shellEvent.kind) {
+            case "prompt-start":
+            case "prompt-end":
+            case "command-pre-exec":
+              shell.push({ code: event.code, kind: shellEvent.kind });
+              break;
+            case "command-finished":
+              shell.push({
+                code: event.code,
+                kind: shellEvent.kind,
+                exitCode: shellEvent.exitCode ?? undefined,
+              });
+              break;
+            case "command-line":
+              // The executor only emits marker E for OSC 633.
+              shell.push({
+                code: 633,
+                kind: shellEvent.kind,
+                command: shellEvent.command,
+                nonce: shellEvent.nonce ?? undefined,
+              });
+              break;
+            case "property":
+              shell.push({
+                code: 633,
+                kind: shellEvent.kind,
+                key: shellEvent.key,
+                value: shellEvent.value,
+              });
+              break;
+          }
+          break;
+        }
+        case "program-status":
+          programStatus.push({
+            code: 7501,
+            state: event.state,
+            kind: event.reason ?? undefined,
+            app: event.app ?? undefined,
+          });
+          break;
+      }
+    }
+  }
+  return { notifications, titles, shell, programStatus };
 }
 
 export interface ThreadOutputPipelineOptions extends ThreadOutputPipelineCallbacks {
@@ -448,127 +544,32 @@ export class ThreadOutputPipeline {
     });
 
     const ptyCarryIn = session.ptyOscCarry;
-    const {
-      carryOut,
-      notifications,
-      titles,
-      shell,
-      programStatus,
-      cleaned: dataAfterOsc,
-    } = extractOscEventsFromPtyStream(ptyCarryIn, data);
-    session.ptyOscCarry = carryOut;
-
+    const executorOsc = session.pty ? execdTerminalOscOf(session.pty) : undefined;
+    const preExtractedFrames = executorOsc?.take() ?? [];
     const disableCliHookPlugin = this.options.readDisableCliHookPlugin();
     const hookOwnsStatus = this.cliHookOwnsStatus(session, disableCliHookPlugin);
-
-    const applyOscHint = (hint: TerminalStatusHint): void => {
-      if (this.shouldSuppressLaunchWorkingHint(session, hint)) {
-        return;
-      }
-      this.armCliHookTerminalFallback(session);
-      if (hookOwnsStatus) {
-        return;
-      }
-      this.updateState(session, hint.status, hint.attention);
-    };
-
-    for (const notification of notifications) {
-      this.options.emit({
-        type: "thread-osc-notification",
-        threadId: session.threadId,
-        title: notification.title,
-        body: notification.body,
-      });
-
-      const oscHint = session.adapter.handleOscNotification?.(notification);
+    let dataAfterOsc = data;
+    if (preExtractedFrames.length > 0 || executorOsc?.extracted) {
+      // The executor scanned this PTY stream in Rust and sent the events in
+      // `terminal-osc` frames, so never rescan the raw bytes for OSC here.
+      session.ptyOscCarry = "";
+      if (preExtractedFrames.length > 0)
+        this.handlePreExtractedOscEvents(session, preExtractedFrames);
+    } else {
+      const extracted = extractOscEventsFromPtyStream(ptyCarryIn, data);
+      dataAfterOsc = extracted.cleaned;
+      session.ptyOscCarry = extracted.carryOut;
+      this.applyOscEvents(session, extracted);
       if (isPoracodeOscDebugEnabled()) {
-        const j = (s: string, max: number) =>
-          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
-        const hintText = oscHint
-          ? `hint=${oscHint.status}/${oscHint.attention} corroborated=${String(oscHint.corroborated)}`
-          : "hint=(null — event not mapped to Poracode status)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `code=${notification.code} title=${j(notification.title, 64)} body=${j(notification.body, 200)} ` +
-            `${hintText}`,
-        );
-      }
-      if (oscHint) {
-        applyOscHint(oscHint);
-      }
-    }
-
-    for (const title of titles) {
-      const titleHint = session.adapter.handleOscTitle?.(title);
-      if (isPoracodeOscDebugEnabled()) {
-        const j = (s: string, max: number) =>
-          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
-        const hintText = titleHint
-          ? `hint=${titleHint.status}/${titleHint.attention}`
-          : "hint=(null — title not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `titleCode=${title.code} text=${j(title.text, 160)} ${hintText}`,
-        );
-      }
-      if (titleHint) {
-        applyOscHint(titleHint);
-      }
-    }
-
-    for (const shellEvent of shell) {
-      this.options.emit({
-        type: "thread-osc-shell",
-        threadId: session.threadId,
-        event: shellEvent,
-      });
-
-      const shellHint = session.adapter.handleOscShellEvent?.(shellEvent);
-      if (isPoracodeOscDebugEnabled()) {
-        const summary =
-          shellEvent.kind === "command-finished"
-            ? `${shellEvent.kind} exit=${shellEvent.exitCode ?? "?"}`
-            : shellEvent.kind === "command-line"
-              ? `${shellEvent.kind} cmd=${JSON.stringify(shellEvent.command.slice(0, 160))}`
-              : shellEvent.kind === "property"
-                ? `${shellEvent.kind} ${shellEvent.key}=${JSON.stringify(shellEvent.value.slice(0, 160))}`
-                : shellEvent.kind;
-        const hintText = shellHint
-          ? `hint=${shellHint.status}/${shellHint.attention}`
-          : "hint=(null — shell event not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `osc=633 ${summary} ${hintText}`,
-        );
-      }
-      if (shellHint) {
-        applyOscHint(shellHint);
-      }
-    }
-
-    for (const status of programStatus) {
-      const statusHint = session.adapter.handleOscProgramStatus?.(status);
-      if (isPoracodeOscDebugEnabled()) {
-        const hintText = statusHint
-          ? `hint=${statusHint.status}/${statusHint.attention}`
-          : "hint=(null — program status not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `osc=7501 state=${status.state} kind=${status.kind ?? "-"} app=${status.app ?? "-"} ` +
-            hintText,
-        );
-      }
-      if (statusHint) {
-        applyOscHint(statusHint);
-      }
-    }
-
-    if (isPoracodeOscDebugEnabled()) {
-      if ((ptyCarryIn && ptyCarryIn.length > 0) || (carryOut && carryOut.length > 0)) {
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `oscCarryInBytes=${(ptyCarryIn ?? "").length} oscCarryOutBytes=${carryOut.length} (split OSC reassembly)`,
-        );
+        if (
+          (ptyCarryIn && ptyCarryIn.length > 0) ||
+          (extracted.carryOut && extracted.carryOut.length > 0)
+        ) {
+          console.log(
+            `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+              `oscCarryInBytes=${(ptyCarryIn ?? "").length} oscCarryOutBytes=${extracted.carryOut.length} (split OSC reassembly)`,
+          );
+        }
       }
     }
 
@@ -817,6 +818,127 @@ export class ThreadOutputPipeline {
 
       if (hint?.status === "idle") {
         this.flushPendingTerminalWritesIfIdle(session);
+      }
+    }
+  }
+
+  /**
+   * Apply OSC events the executor already extracted for a PTY output chunk.
+   * This is the pre-extracted counterpart of the local
+   * `extractOscEventsFromPtyStream` path: it feeds the same hint, title, shell,
+   * and program-status handlers without rescanning raw PTY bytes.
+   */
+  handlePreExtractedOscEvents(
+    session: SessionRuntime,
+    frames: readonly ExecdTerminalOscFrame[],
+  ): void {
+    if (frames.length === 0) return;
+    this.applyOscEvents(session, execdOscEventGroups(frames));
+  }
+
+  private applyOscEvents(session: SessionRuntime, events: OscEventGroups): void {
+    const disableCliHookPlugin = this.options.readDisableCliHookPlugin();
+    const hookOwnsStatus = this.cliHookOwnsStatus(session, disableCliHookPlugin);
+
+    const applyOscHint = (hint: TerminalStatusHint): void => {
+      if (this.shouldSuppressLaunchWorkingHint(session, hint)) {
+        return;
+      }
+      this.armCliHookTerminalFallback(session);
+      if (hookOwnsStatus) {
+        return;
+      }
+      this.updateState(session, hint.status, hint.attention);
+    };
+
+    for (const notification of events.notifications) {
+      this.options.emit({
+        type: "thread-osc-notification",
+        threadId: session.threadId,
+        title: notification.title,
+        body: notification.body,
+      });
+
+      const oscHint = session.adapter.handleOscNotification?.(notification);
+      if (isPoracodeOscDebugEnabled()) {
+        const j = (s: string, max: number) =>
+          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
+        const hintText = oscHint
+          ? `hint=${oscHint.status}/${oscHint.attention} corroborated=${String(oscHint.corroborated)}`
+          : "hint=(null — event not mapped to Poracode status)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `code=${notification.code} title=${j(notification.title, 64)} body=${j(notification.body, 200)} ` +
+            `${hintText}`,
+        );
+      }
+      if (oscHint) {
+        applyOscHint(oscHint);
+      }
+    }
+
+    for (const title of events.titles) {
+      const titleHint = session.adapter.handleOscTitle?.(title);
+      if (isPoracodeOscDebugEnabled()) {
+        const j = (s: string, max: number) =>
+          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
+        const hintText = titleHint
+          ? `hint=${titleHint.status}/${titleHint.attention}`
+          : "hint=(null — title not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `titleCode=${title.code} text=${j(title.text, 160)} ${hintText}`,
+        );
+      }
+      if (titleHint) {
+        applyOscHint(titleHint);
+      }
+    }
+
+    for (const shellEvent of events.shell) {
+      this.options.emit({
+        type: "thread-osc-shell",
+        threadId: session.threadId,
+        event: shellEvent,
+      });
+
+      const shellHint = session.adapter.handleOscShellEvent?.(shellEvent);
+      if (isPoracodeOscDebugEnabled()) {
+        const summary =
+          shellEvent.kind === "command-finished"
+            ? `${shellEvent.kind} exit=${shellEvent.exitCode ?? "?"}`
+            : shellEvent.kind === "command-line"
+              ? `${shellEvent.kind} cmd=${JSON.stringify(shellEvent.command.slice(0, 160))}`
+              : shellEvent.kind === "property"
+                ? `${shellEvent.kind} ${shellEvent.key}=${JSON.stringify(shellEvent.value.slice(0, 160))}`
+                : shellEvent.kind;
+        const hintText = shellHint
+          ? `hint=${shellHint.status}/${shellHint.attention}`
+          : "hint=(null — shell event not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `osc=633 ${summary} ${hintText}`,
+        );
+      }
+      if (shellHint) {
+        applyOscHint(shellHint);
+      }
+    }
+
+    for (const status of events.programStatus) {
+      const statusHint = session.adapter.handleOscProgramStatus?.(status);
+      if (isPoracodeOscDebugEnabled()) {
+        const hintText = statusHint
+          ? `hint=${statusHint.status}/${statusHint.attention}`
+          : "hint=(null — program status not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `osc=7501 state=${status.state} kind=${status.kind ?? "-"} app=${status.app ?? "-"} ` +
+            hintText,
+        );
+      }
+      if (statusHint) {
+        applyOscHint(statusHint);
       }
     }
   }

@@ -1059,6 +1059,96 @@ describe("Rust-writer-backed reads", () => {
     expect(reads.hasPendingReads).toBe(false);
   });
 
+  it("serves thread metadata, notes, prompt-index, and schedule-run reads through the writer", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_thread_runtime_cursor":
+            return 7;
+          case "read_completed_turns":
+            return [{ startedAt: "s", endedAt: "e", anchorItemId: null }];
+          case "read_context_usage":
+            return { usedTokens: 1200, maxTokens: 20000 };
+          case "read_token_usage":
+            return { version: 1, members: [] };
+          case "read_project_notes":
+            return {
+              projectId: "project-1",
+              doc: null,
+              todos: [],
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              revision: "hash",
+            };
+          case "read_prompt_index":
+            return { prompts: [], truncated: false };
+          case "read_schedule_runs":
+            return [];
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("runtimeCursor", ["thread-1"])).toBe(7);
+      expect(await reads.read("completedTurns", ["thread-1"])).toEqual([
+        { startedAt: "s", endedAt: "e", anchorItemId: null },
+      ]);
+      expect(await reads.read("contextUsage", ["thread-1"])).toEqual({
+        usedTokens: 1200,
+        maxTokens: 20000,
+      });
+      expect(await reads.read("tokenUsage", ["thread-1"])).toEqual({ version: 1, members: [] });
+      expect(await reads.read("notes", ["project-1"])).toEqual({
+        projectId: "project-1",
+        doc: null,
+        todos: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: "hash",
+      });
+      expect(await reads.read("promptIndex", ["thread-1"])).toEqual({
+        prompts: [],
+        truncated: false,
+      });
+      expect(await reads.read("promptIndex", ["thread-1", 5])).toEqual({
+        prompts: [],
+        truncated: false,
+      });
+      expect(await reads.read("scheduleRuns", ["schedule-1"])).toEqual([]);
+      expect(await reads.read("scheduleRuns", ["schedule-1", 3])).toEqual([]);
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_thread_runtime_cursor", { threadId: "thread-1" }],
+      ["read_completed_turns", { threadId: "thread-1" }],
+      ["read_context_usage", { threadId: "thread-1" }],
+      ["read_token_usage", { threadId: "thread-1" }],
+      ["read_project_notes", { projectId: "project-1" }],
+      ["read_prompt_index", { threadId: "thread-1" }],
+      ["read_prompt_index", { threadId: "thread-1", maxPrompts: 5 }],
+      ["read_schedule_runs", { scheduleId: "schedule-1" }],
+      ["read_schedule_runs", { scheduleId: "schedule-1", limit: 3 }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
   it("keeps the read-worker path for operations the Rust reader does not serve", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async () => {
