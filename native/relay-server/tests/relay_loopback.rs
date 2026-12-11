@@ -29,6 +29,12 @@ fn start_relay(config: RelaxedConfig) -> RelayHandle {
     if let Some(limit) = config.max_websocket_outbound {
         relay_config.max_websocket_outbound_buffer_bytes = Some(limit);
     }
+    if let Some(timeout) = config.request_timeout {
+        relay_config.request_timeout = timeout;
+    }
+    if let Some(forward_base_url) = config.forward_base_url {
+        relay_config.forward_base_url = Some(forward_base_url);
+    }
     Relay::start(relay_config).unwrap()
 }
 
@@ -37,6 +43,8 @@ struct RelaxedConfig {
     max_body: Option<usize>,
     max_websocket_payload: Option<usize>,
     max_websocket_outbound: Option<usize>,
+    request_timeout: Option<Duration>,
+    forward_base_url: Option<String>,
 }
 
 fn address(relay: &RelayHandle) -> SocketAddr {
@@ -327,16 +335,26 @@ fn decode_chunked(mut bytes: &[u8]) -> Vec<u8> {
 }
 
 fn register_host(address: SocketAddr, server_id: &str, secret: &str) -> (WsClient, Value) {
+    register_host_with_origin(address, server_id, secret, None)
+}
+
+fn register_host_with_origin(
+    address: SocketAddr,
+    server_id: &str,
+    secret: &str,
+    origin_secret: Option<&str>,
+) -> (WsClient, Value) {
     let mut host = WsClient::connect(address, "/host", &[]);
-    host.send_text(
-        &json!({
-            "t": "register",
-            "protocolVersion": 3,
-            "serverId": server_id,
-            "secret": secret,
-        })
-        .to_string(),
-    );
+    let mut frame = json!({
+        "t": "register",
+        "protocolVersion": 3,
+        "serverId": server_id,
+        "secret": secret,
+    });
+    if let Some(origin_secret) = origin_secret {
+        frame["originSecret"] = json!(origin_secret);
+    }
+    host.send_text(&frame.to_string());
     let registered = host.read_json();
     (host, registered)
 }
@@ -553,11 +571,100 @@ fn host_disconnect_fails_pending_requests() {
 }
 
 #[test]
+fn visitor_disconnect_cancels_the_host_request_before_the_deadline() {
+    let relay = start_relay(RelaxedConfig {
+        request_timeout: Some(Duration::from_secs(30)),
+        ..RelaxedConfig::default()
+    });
+    let (mut host, _) = register_host(address(&relay), "srv", "secret");
+    let mut visitor = Buffered::connect(address(&relay));
+    visitor.write_all(b"GET /s/srv/slow HTTP/1.1\r\nHost: relay\r\n\r\n");
+    let request = host.read_json();
+    assert_eq!(request["t"], "req");
+    let id = request["id"].as_str().unwrap().to_owned();
+    let disconnected = std::time::Instant::now();
+    drop(visitor);
+    let cancel = host.read_json();
+    let elapsed = disconnected.elapsed();
+    assert_eq!(cancel["t"], "req-cancel");
+    assert_eq!(cancel["id"], id);
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "req-cancel took {elapsed:?}, expected well under the 30s deadline"
+    );
+}
+
+#[test]
+fn forward_origin_registration_routes_child_hostname_http_requests() {
+    let relay = start_relay(RelaxedConfig {
+        forward_base_url: Some("https://forward.test".to_owned()),
+        ..RelaxedConfig::default()
+    });
+    let origin_secret = base64url(&[7u8; 32]);
+    let (mut host, registered) =
+        register_host_with_origin(address(&relay), "srv", "secret", Some(&origin_secret));
+    assert_eq!(
+        registered["forwardOrigin"]["baseUrl"],
+        "https://forward.test"
+    );
+    let owner = registered["forwardOrigin"]["ownerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(owner.len(), 24);
+    assert!(
+        owner
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+    let forward_id = "01234567-89ab-4cde-8f01-23456789abcd";
+    let label = format!("f-{owner}-{}", forward_id.replace('-', ""));
+    let authority = format!("{label}.forward.test");
+    let origin = format!("https://{authority}");
+
+    let mut visitor = Buffered::connect(address(&relay));
+    let request = format!("GET /api/data?x=1 HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    visitor.write_all(request.as_bytes());
+    let forwarded = host.read_json();
+    assert_eq!(forwarded["t"], "req");
+    assert_eq!(forwarded["method"], "GET");
+    assert_eq!(forwarded["path"], "/api/data?x=1");
+    assert_eq!(forwarded["forward"]["forwardId"], forward_id);
+    assert_eq!(forwarded["forward"]["origin"], origin);
+    let id = forwarded["id"].as_str().unwrap().to_owned();
+    host.send_text(
+        &json!({
+            "t": "res",
+            "id": id,
+            "status": 200,
+            "headers": {"content-type": "text/plain"},
+            "body": base64(b"forwarded"),
+        })
+        .to_string(),
+    );
+    let response = parse_response(&visitor.read_to_end());
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"forwarded");
+
+    // Unknown child hostnames never reach a host; reserved origins stay 404.
+    let unknown = request_bytes(
+        address(&relay),
+        b"GET /api/data HTTP/1.1\r\nHost: f-000000000000000000000000-00000000000000000000000000000000.forward.test\r\n\r\n",
+    );
+    assert_eq!(unknown.status, 404);
+
+    // A host that registers without an origin secret gets no forward origin.
+    let (_, plain) = register_host(address(&relay), "srv-plain", "secret-2");
+    assert!(plain.get("forwardOrigin").is_none());
+}
+
+#[test]
 fn oversized_requests_are_rejected_before_the_control_socket() {
     let relay = start_relay(RelaxedConfig {
         max_body: Some(1024 * 1024),
         max_websocket_payload: Some(1024),
         max_websocket_outbound: Some(1024),
+        ..RelaxedConfig::default()
     });
     let (mut host, _) = register_host(address(&relay), "srv", "secret");
     let body = vec![b'x'; 4096];
@@ -580,6 +687,7 @@ fn oversized_binary_channel_payloads_close_only_that_channel() {
         max_body: Some(1024 * 1024),
         max_websocket_payload: Some(2048),
         max_websocket_outbound: Some(2048),
+        ..RelaxedConfig::default()
     });
     let (mut host, _) = register_host(address(&relay), "srv", "secret");
     let mut visitor = WsClient::connect(address(&relay), "/s/srv/ws", &[]);
@@ -614,6 +722,13 @@ fn shutdown_stops_listening_and_closes_clients() {
         }
     }
     panic!("control socket stayed open after shutdown");
+}
+
+fn base64url(data: &[u8]) -> String {
+    base64(data)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
 }
 
 fn base64(data: &[u8]) -> String {

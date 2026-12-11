@@ -8,9 +8,9 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_supervisor::acp_client::{
-    AcpProcess, ClientInfo, ContentBlock, McpServer, SessionUpdateKind,
+    AcpClientHandler, AcpProcess, ClientInfo, ContentBlock, McpServer, RpcError, SessionUpdateKind,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 struct TempLog(PathBuf);
 
@@ -43,6 +43,26 @@ impl TempLog {
 impl Drop for TempLog {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct ClientRequestHandler {
+    permission_params: Vec<Value>,
+    read_params: Vec<Value>,
+}
+
+impl AcpClientHandler for ClientRequestHandler {
+    fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+        self.permission_params.push(params);
+        Ok(json!({
+            "outcome": { "outcome": "selected", "optionId": "allow-once" }
+        }))
+    }
+
+    fn fs_read_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
+        self.read_params.push(params);
+        Ok(json!({ "content": "handler file contents" }))
     }
 }
 
@@ -183,4 +203,84 @@ fn acp_client_handshake_streaming_and_cancel_over_child_stdio() {
         .expect("session/cancel in log");
     assert!(cancel.get("id").is_none());
     assert_eq!(cancel["params"]["sessionId"], "fake-session");
+}
+
+#[test]
+fn acp_client_dispatches_mid_turn_agent_requests_to_the_handler() {
+    let log = TempLog::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fake_acp_agent"));
+    command.arg("--log").arg(log.path());
+    let mut process = AcpProcess::spawn(command).expect("spawn fake agent");
+    let mut handler = ClientRequestHandler::default();
+
+    let updates = {
+        let client = process.client_mut();
+
+        client
+            .initialize(&ClientInfo::new("poracode-supervisor-test", "0.1.0"))
+            .expect("initialize");
+        let session_id = client
+            .session_new("/work/project", &[])
+            .expect("session/new");
+
+        let mut updates = Vec::new();
+        let response = client
+            .session_prompt_with_handler(
+                &session_id,
+                &[ContentBlock::text(
+                    "[client-requests] read the workspace notes",
+                )],
+                &mut |update| updates.push(update.clone()),
+                &mut handler,
+            )
+            .expect("session/prompt with handler");
+        assert_eq!(response.stop_reason, "end_turn");
+        updates
+    };
+
+    process.kill().expect("kill fake agent");
+    drop(process);
+
+    assert_eq!(handler.permission_params.len(), 1);
+    assert_eq!(handler.permission_params[0]["sessionId"], "fake-session");
+    assert_eq!(
+        handler.permission_params[0]["toolCall"]["toolCallId"],
+        "tool-1"
+    );
+    assert_eq!(
+        handler.permission_params[0]["options"][0]["optionId"],
+        "allow-once"
+    );
+    assert_eq!(handler.read_params.len(), 1);
+    assert_eq!(handler.read_params[0]["sessionId"], "fake-session");
+    assert_eq!(handler.read_params[0]["path"], "/work/project/notes.txt");
+
+    assert_eq!(updates.len(), 5);
+    assert_eq!(
+        updates[0].kind,
+        SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+            text: "Hello from the fake agent".to_owned()
+        })
+    );
+    assert_eq!(
+        updates[4].kind,
+        SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+            text: "Read file: handler file contents".to_owned()
+        })
+    );
+
+    let events = log.read();
+    let permission_response = events
+        .iter()
+        .find(|event| event["id"] == 1001)
+        .expect("permission response in log");
+    assert_eq!(
+        permission_response["result"]["outcome"]["optionId"],
+        "allow-once"
+    );
+    let read_response = events
+        .iter()
+        .find(|event| event["id"] == 1002)
+        .expect("fs/read_text_file response in log");
+    assert_eq!(read_response["result"]["content"], "handler file contents");
 }

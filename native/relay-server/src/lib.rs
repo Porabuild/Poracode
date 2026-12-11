@@ -21,6 +21,7 @@
 //! the upgrade handshake are implemented here, mirroring `native/hostd/src/ws.rs`.
 
 mod base64;
+mod forward;
 mod http;
 mod ids;
 mod limits;

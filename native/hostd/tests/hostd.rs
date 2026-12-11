@@ -576,6 +576,66 @@ fn http_healthz_metrics_and_unknown_route_then_stdin_eof_shutdown() {
 }
 
 #[test]
+fn serve_writes_a_timestamped_host_log_that_poracode_cli_logs_can_tail() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let port = running.port;
+    let log_path = root.join("logs").join("host.log");
+
+    let while_serving = std::fs::read_to_string(&log_path).expect("host log while serving");
+    assert!(
+        while_serving.contains(" [poracode-hostd] starting "),
+        "{while_serving}"
+    );
+    assert!(
+        while_serving.contains(&format!(" [poracode-hostd] ready http://127.0.0.1:{port} ")),
+        "{while_serving}"
+    );
+    assert!(
+        !while_serving.contains("[poracode-hostd] shutdown"),
+        "{while_serving}"
+    );
+    for line in while_serving.lines() {
+        let stamp = line.get(..24).unwrap_or_default();
+        assert_eq!(stamp.get(4..5), Some("-"), "{line}");
+        assert_eq!(stamp.get(7..8), Some("-"), "{line}");
+        assert_eq!(stamp.get(10..11), Some("T"), "{line}");
+        assert_eq!(stamp.get(19..20), Some("."), "{line}");
+        assert_eq!(stamp.get(23..24), Some("Z"), "{line}");
+    }
+
+    stop_on_stdin_eof(running);
+
+    let after_shutdown = std::fs::read_to_string(&log_path).expect("host log after shutdown");
+    assert!(
+        after_shutdown.contains(" [poracode-hostd] shutdown"),
+        "{after_shutdown}"
+    );
+    assert!(
+        after_shutdown.len() > while_serving.len(),
+        "{after_shutdown}"
+    );
+    assert!(after_shutdown.ends_with('\n'), "{after_shutdown}");
+}
+
+#[test]
+fn unwritable_host_log_path_does_not_block_serving() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(&root).expect("host root");
+    // `<root>/logs` as a file makes the log directory uncreatable; the owner
+    // must still start and serve.
+    std::fs::write(root.join("logs"), b"not a directory").expect("blocking logs file");
+
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let (status, body) = http_get(&format!("127.0.0.1:{}", running.port), "/healthz");
+    assert_eq!(status, 200);
+    assert_eq!(body, json!({ "ok": true }));
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn metrics_rejects_non_loopback_peers() {
     // A UDP "connect" only fixes the peer address; it sends no traffic.
     let probe = match UdpSocket::bind("0.0.0.0:0") {
@@ -2538,6 +2598,13 @@ fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
         json!("session.needs_approval"),
         "{event}"
     );
+    // The frame carries the coordinator's normalized transition.
+    assert_eq!(event["event"]["status"], json!("needs_approval"), "{event}");
+    assert_eq!(
+        event["event"]["attention"],
+        json!("needs_approval"),
+        "{event}"
+    );
 
     let hook_auth = "Bearer e2e-hook-secret";
     let (status, _head, body) = http_raw(
@@ -2571,6 +2638,8 @@ fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], json!("invalid_envelope"), "{body}");
 
+    // A plugin newer than this host is accepted with a downgraded 200 and
+    // still publishes the coordinator's transition.
     let mut future = json!({
         "protocolVersion": 2,
         "agentKind": "claude",
@@ -2586,8 +2655,20 @@ fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
         Some("e2e-hook-secret"),
         Some(future.clone()),
     );
-    assert_eq!(status, 426, "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["downgraded"], json!(true), "{body}");
     assert_eq!(body["supportedProtocol"], json!(1), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["event"]["intent"],
+        json!("session.turn_finished"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["status"], json!("idle"), "{event}");
+    assert_eq!(event["event"]["attention"], json!("none"), "{event}");
+
+    // A plugin older than the supported window is refused with the window.
     future["protocolVersion"] = json!(0);
     let (status, body) = http_json(
         &addr,
@@ -2597,6 +2678,9 @@ fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
         Some(future),
     );
     assert_eq!(status, 426, "{body}");
+    assert_eq!(body["error"], json!("upgrade_required"), "{body}");
+    assert_eq!(body["supportedProtocol"], json!(1), "{body}");
+    assert_eq!(body["minProtocol"], json!(1), "{body}");
 
     // The 64 KiB cap is enforced before JSON parsing.
     let oversized = json!("x".repeat(64 * 1024));

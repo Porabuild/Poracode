@@ -9,10 +9,11 @@
 //! Scope: the four calls the supervisor needs from a Class 1 agent —
 //! `initialize`, `session/new`, `session/prompt`, and `session/cancel`.
 //! `session/prompt` dispatches `session/update` notifications to a callback
-//! until the turn response arrives. Agent-initiated client requests (for
-//! example `session/request_permission`) are answered with JSON-RPC
-//! `method not found`; the filesystem, terminal, and permission client
-//! methods land with the structured runtime that needs them.
+//! until the turn response arrives. Agent-initiated client requests
+//! (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`,
+//! and the `terminal/*` methods) are dispatched to an [`AcpClientHandler`] and
+//! answered with its JSON-RPC `result` or error; the default [`NoopHandler`]
+//! answers `method not found`.
 //!
 //! Vendor payloads are normalized at this boundary: an unknown
 //! `session/update` kind still reaches the callback as
@@ -399,12 +400,95 @@ impl From<io::Error> for AcpClientError {
     }
 }
 
+/// A JSON-RPC error sent back to the agent for an agent-initiated request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RpcError {
+    /// JSON-RPC error code (for example `-32601` for an unknown method).
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured error data.
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    /// An error with no structured data.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    /// The standard JSON-RPC `method not found` error for `method`.
+    pub fn method_not_found(method: &str) -> Self {
+        Self::new(-32601, format!("method not found: {method}"))
+    }
+}
+
+/// Handler for client-side ACP methods an agent may call mid-turn.
+///
+/// Every method defaults to a JSON-RPC `method not found` error, so a handler
+/// implements only the capabilities it supports. Note that
+/// [`AcpClient::initialize`] still advertises no filesystem or terminal
+/// capabilities, so an agent that gates these requests on `clientCapabilities`
+/// will not send them yet.
+pub trait AcpClientHandler {
+    /// Reply to a `session/request_permission` request.
+    fn request_permission(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("session/request_permission"))
+    }
+
+    /// Reply to an `fs/read_text_file` request.
+    fn fs_read_text_file(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("fs/read_text_file"))
+    }
+
+    /// Reply to an `fs/write_text_file` request.
+    fn fs_write_text_file(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("fs/write_text_file"))
+    }
+
+    /// Reply to a `terminal/create` request.
+    fn terminal_create(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("terminal/create"))
+    }
+
+    /// Reply to a `terminal/output` request.
+    fn terminal_output(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("terminal/output"))
+    }
+
+    /// Reply to a `terminal/wait_for_exit` request.
+    fn terminal_wait_for_exit(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("terminal/wait_for_exit"))
+    }
+
+    /// Reply to a `terminal/kill` request.
+    fn terminal_kill(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("terminal/kill"))
+    }
+
+    /// Reply to a `terminal/release` request.
+    fn terminal_release(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found("terminal/release"))
+    }
+}
+
+/// An [`AcpClientHandler`] that supports no client-side methods.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopHandler;
+
+impl AcpClientHandler for NoopHandler {}
+
 /// A blocking ACP client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. The client serializes its own request ids and
 /// returns the first JSON-RPC response whose id matches the request it sent;
 /// unrelated notifications (`session/update`) are dispatched to the prompt
-/// callback and agent-initiated requests are answered `method not found`.
+/// callback and agent-initiated requests are dispatched to an
+/// [`AcpClientHandler`].
 pub struct AcpClient<R, W> {
     reader: BufReader<R>,
     writer: W,
@@ -485,18 +569,37 @@ impl<R: Read, W: Write> AcpClient<R, W> {
 
     /// Send one prompt turn, dispatching `session/update` notifications to
     /// `on_update` until the agent returns the turn response.
+    ///
+    /// Agent-initiated client requests are answered by a [`NoopHandler`],
+    /// which reports every method as not found. Use
+    /// [`Self::session_prompt_with_handler`] to serve them.
     pub fn session_prompt(
         &mut self,
         session_id: &str,
         content: &[ContentBlock],
         on_update: &mut dyn FnMut(&SessionUpdate),
     ) -> Result<PromptResponse, AcpClientError> {
+        let mut handler = NoopHandler;
+        self.session_prompt_with_handler(session_id, content, on_update, &mut handler)
+    }
+
+    /// Send one prompt turn, dispatching `session/update` notifications to
+    /// `on_update` and agent-initiated client requests to `handler` until the
+    /// agent returns the turn response.
+    pub fn session_prompt_with_handler(
+        &mut self,
+        session_id: &str,
+        content: &[ContentBlock],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<PromptResponse, AcpClientError> {
         ensure_session_id(session_id)?;
         let params = json!({
             "sessionId": session_id,
             "prompt": content
         });
-        let result = self.request_streaming("session/prompt", params, on_update)?;
+        let result =
+            self.request_streaming_with_handler("session/prompt", params, on_update, handler)?;
         serde_json::from_value(result).map_err(|error| {
             AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
         })
@@ -513,14 +616,16 @@ impl<R: Read, W: Write> AcpClient<R, W> {
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AcpClientError> {
         let mut ignore = |_: &SessionUpdate| {};
-        self.request_streaming(method, params, &mut ignore)
+        let mut handler = NoopHandler;
+        self.request_streaming_with_handler(method, params, &mut ignore, &mut handler)
     }
 
-    fn request_streaming(
+    fn request_streaming_with_handler(
         &mut self,
         method: &str,
         params: Value,
         on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
     ) -> Result<Value, AcpClientError> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
@@ -549,9 +654,10 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                     AcpClientError::InvalidMessage("JSON-RPC method must be a string".to_owned())
                 })?;
                 if let Some(request_id) = object.get("id") {
-                    // Agent-initiated request. This client implements no
-                    // client-side methods yet, so answer per JSON-RPC.
-                    self.send_method_not_found(request_id.clone(), method_name)?;
+                    // Agent-initiated request: dispatch it to the handler and
+                    // answer with its result or error.
+                    let params = object.get("params").cloned().unwrap_or(Value::Null);
+                    self.dispatch_agent_request(request_id.clone(), method_name, params, handler)?;
                     continue;
                 }
                 if method_name == "session/update" {
@@ -621,14 +727,50 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         }))
     }
 
-    fn send_method_not_found(&mut self, id: Value, method: &str) -> Result<(), AcpClientError> {
+    fn dispatch_agent_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<(), AcpClientError> {
+        let outcome = match method {
+            "session/request_permission" => handler.request_permission(params),
+            "fs/read_text_file" => handler.fs_read_text_file(params),
+            "fs/write_text_file" => handler.fs_write_text_file(params),
+            "terminal/create" => handler.terminal_create(params),
+            "terminal/output" => handler.terminal_output(params),
+            "terminal/wait_for_exit" => handler.terminal_wait_for_exit(params),
+            "terminal/kill" => handler.terminal_kill(params),
+            "terminal/release" => handler.terminal_release(params),
+            _ => Err(RpcError::method_not_found(method)),
+        };
+        match outcome {
+            Ok(result) => self.send_result(id, result),
+            Err(error) => self.send_rpc_error(id, &error),
+        }
+    }
+
+    fn send_result(&mut self, id: Value, result: Value) -> Result<(), AcpClientError> {
         self.send_message(&json!({
             "jsonrpc": "2.0",
             "id": id,
-            "error": {
-                "code": -32601,
-                "message": format!("method not found: {method}")
-            }
+            "result": result
+        }))
+    }
+
+    fn send_rpc_error(&mut self, id: Value, error: &RpcError) -> Result<(), AcpClientError> {
+        let mut payload = json!({
+            "code": error.code,
+            "message": error.message,
+        });
+        if let Some(data) = &error.data {
+            payload["data"] = data.clone();
+        }
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": payload
         }))
     }
 }
@@ -810,6 +952,67 @@ mod tests {
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).expect("written JSON"))
             .collect()
+    }
+
+    #[derive(Default)]
+    struct RecordingHandler {
+        calls: Vec<&'static str>,
+        permission_params: Value,
+    }
+
+    impl AcpClientHandler for RecordingHandler {
+        fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+            self.calls.push("session/request_permission");
+            self.permission_params = params;
+            Ok(json!({
+                "outcome": { "outcome": "selected", "optionId": "allow-once" }
+            }))
+        }
+
+        fn fs_read_text_file(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("fs/read_text_file");
+            Ok(json!({ "content": "file body" }))
+        }
+
+        fn fs_write_text_file(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("fs/write_text_file");
+            Ok(json!({}))
+        }
+
+        fn terminal_create(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("terminal/create");
+            Ok(json!({ "terminalId": "terminal-1" }))
+        }
+
+        fn terminal_output(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("terminal/output");
+            Ok(json!({ "output": "done", "truncated": false }))
+        }
+
+        fn terminal_wait_for_exit(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("terminal/wait_for_exit");
+            Ok(json!({ "exitCode": 0 }))
+        }
+
+        fn terminal_kill(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("terminal/kill");
+            Ok(json!({}))
+        }
+
+        fn terminal_release(&mut self, _params: Value) -> Result<Value, RpcError> {
+            self.calls.push("terminal/release");
+            Ok(json!({}))
+        }
+    }
+
+    struct FailingHandler;
+
+    impl AcpClientHandler for FailingHandler {
+        fn terminal_create(&mut self, _params: Value) -> Result<Value, RpcError> {
+            let mut error = RpcError::new(-32602, "missing command");
+            error.data = Some(json!({ "field": "command" }));
+            Err(error)
+        }
     }
 
     fn initialize_response(protocol_version: u32) -> Value {
@@ -1128,6 +1331,169 @@ mod tests {
                 .expect("message")
                 .contains("session/request_permission")
         );
+    }
+
+    #[test]
+    fn session_prompt_with_handler_dispatches_every_client_method() {
+        let methods = [
+            "session/request_permission",
+            "fs/read_text_file",
+            "fs/write_text_file",
+            "terminal/create",
+            "terminal/output",
+            "terminal/wait_for_exit",
+            "terminal/kill",
+            "terminal/release",
+        ];
+        let mut lines = Vec::new();
+        for (index, method) in methods.iter().enumerate() {
+            lines.push(json!({
+                "jsonrpc": "2.0",
+                "id": 100 + index,
+                "method": method,
+                "params": { "sessionId": "session-1", "index": index }
+            }));
+        }
+        lines.push(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "stopReason": "end_turn" }
+        }));
+        let mut client = scripted(&lines);
+        let mut handler = RecordingHandler::default();
+
+        let response = client
+            .session_prompt_with_handler(
+                "session-1",
+                &[ContentBlock::text("Ping")],
+                &mut |_| {},
+                &mut handler,
+            )
+            .expect("session/prompt");
+
+        assert_eq!(response.stop_reason, "end_turn");
+        assert_eq!(handler.calls, methods);
+        assert_eq!(handler.permission_params["sessionId"], "session-1");
+        assert_eq!(handler.permission_params["index"], 0);
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["method"], "session/prompt");
+        assert_eq!(messages.len(), methods.len() + 1);
+        assert_eq!(messages[1]["result"]["outcome"]["optionId"], "allow-once");
+        assert_eq!(messages[2]["result"]["content"], "file body");
+        assert_eq!(messages[4]["result"]["terminalId"], "terminal-1");
+        assert_eq!(messages[5]["result"]["output"], "done");
+        assert_eq!(messages[6]["result"]["exitCode"], 0);
+        for (index, _) in methods.iter().enumerate() {
+            assert_eq!(messages[index + 1]["id"], 100 + index as u64);
+            assert!(messages[index + 1].get("error").is_none());
+        }
+    }
+
+    #[test]
+    fn a_handler_error_is_returned_to_the_agent_and_the_turn_continues() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "terminal/create",
+                "params": { "sessionId": "session-1" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        let mut handler = FailingHandler;
+
+        let response = client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut handler)
+            .expect("session/prompt");
+
+        assert_eq!(response.stop_reason, "end_turn");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["id"], 70);
+        assert_eq!(messages[1]["error"]["code"], -32602);
+        assert_eq!(messages[1]["error"]["message"], "missing command");
+        assert_eq!(messages[1]["error"]["data"]["field"], "command");
+    }
+
+    #[test]
+    fn an_unknown_agent_request_is_still_answered_method_not_found() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 71,
+                "method": "session/elicitation",
+                "params": {}
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        let mut handler = NoopHandler;
+
+        client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut handler)
+            .expect("session/prompt");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["error"]["code"], -32601);
+        assert!(
+            messages[1]["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("session/elicitation")
+        );
+    }
+
+    #[test]
+    fn a_default_handler_answers_every_client_method_with_method_not_found() {
+        let methods = [
+            "session/request_permission",
+            "fs/read_text_file",
+            "fs/write_text_file",
+            "terminal/create",
+            "terminal/output",
+            "terminal/wait_for_exit",
+            "terminal/kill",
+            "terminal/release",
+        ];
+        let mut lines = Vec::new();
+        for (index, method) in methods.iter().enumerate() {
+            lines.push(json!({
+                "jsonrpc": "2.0",
+                "id": 100 + index,
+                "method": method,
+                "params": {}
+            }));
+        }
+        lines.push(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "stopReason": "end_turn" }
+        }));
+        let mut client = scripted(&lines);
+
+        client
+            .session_prompt("session-1", &[], &mut |_| {})
+            .expect("session/prompt");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), methods.len() + 1);
+        for (index, method) in methods.iter().enumerate() {
+            assert_eq!(messages[index + 1]["id"], 100 + index as u64);
+            assert_eq!(messages[index + 1]["error"]["code"], -32601);
+            assert!(
+                messages[index + 1]["error"]["message"]
+                    .as_str()
+                    .expect("message")
+                    .contains(method)
+            );
+        }
     }
 
     #[test]

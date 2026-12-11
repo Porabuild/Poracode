@@ -24,9 +24,9 @@ pub mod subagents;
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
 pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
-    AcpClient, AcpClientError, AcpProcess, AgentCapabilities, AgentInfo, ClientInfo, ContentBlock,
-    InitializeResponse, McpCapabilities, McpServer, PromptCapabilities, PromptResponse,
-    SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientError, AcpClientHandler, AcpProcess, AgentCapabilities, AgentInfo,
+    ClientInfo, ContentBlock, InitializeResponse, McpCapabilities, McpServer, NoopHandler,
+    PromptCapabilities, PromptResponse, RpcError, SessionUpdate, SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{

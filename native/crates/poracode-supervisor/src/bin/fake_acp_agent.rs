@@ -3,14 +3,25 @@
 //!
 //! This is a test double, not a provider runtime. It answers the four calls
 //! the client implements and streams one update of each required kind before
-//! completing the prompt turn. Every inbound line is logged when `--log
-//! <path>` is passed so the test can assert what the client sent.
+//! completing the prompt turn. When the prompt contains
+//! [`CLIENT_REQUEST_MARKER`] it also sends a `session/request_permission` and
+//! an `fs/read_text_file` request mid-turn, folds the client's answers into
+//! the streamed updates, and only then completes the turn. Every inbound line
+//! is logged when `--log <path>` is passed so the test can assert what the
+//! client sent.
 
 use std::fs::File;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+
+/// Prompt text that makes the fake agent request client-side capabilities.
+const CLIENT_REQUEST_MARKER: &str = "[client-requests]";
+
+/// JSON-RPC ids the fake agent uses for its own mid-turn requests.
+const PERMISSION_REQUEST_ID: u64 = 1001;
+const READ_FILE_REQUEST_ID: u64 = 1002;
 
 fn main() -> ExitCode {
     match run() {
@@ -28,30 +39,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut reader = stdin.lock();
     let stdout = io::stdout();
     let mut writer = stdout.lock();
-    let mut line = String::new();
 
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+    while let Some(trimmed) = read_non_empty_line(&mut reader)? {
         if let Some(file) = log.as_mut() {
             writeln!(file, "{trimmed}")?;
             file.flush()?;
         }
-        let message: Value = match serde_json::from_str(trimmed) {
+        let message: Value = match serde_json::from_str(&trimmed) {
             Ok(message) => message,
             Err(_) => {
                 send_error(&mut writer, Value::Null, -32700, "parse error")?;
                 continue;
             }
         };
-        handle_message(&message, &mut writer)?;
+        handle_message(&message, &mut reader, &mut writer, log.as_mut())?;
     }
+    Ok(())
 }
 
 fn parse_log_argument() -> Option<File> {
@@ -65,9 +68,24 @@ fn parse_log_argument() -> Option<File> {
     None
 }
 
+fn read_non_empty_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_owned()));
+        }
+    }
+}
+
 fn handle_message(
     message: &Value,
+    reader: &mut impl BufRead,
     writer: &mut impl Write,
+    log: Option<&mut File>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let id = message.get("id").cloned();
@@ -95,6 +113,9 @@ fn handle_message(
                     json!({ "sessionId": session_id, "update": update }),
                 )?;
             }
+            if prompt_requests_client(message) {
+                serve_client_requests(reader, writer, log, session_id)?;
+            }
             if let Some(id) = id {
                 send_result(writer, id, json!({ "stopReason": "end_turn" }))?;
             }
@@ -107,6 +128,111 @@ fn handle_message(
         }
     }
     Ok(())
+}
+
+fn prompt_requests_client(message: &Value) -> bool {
+    message
+        .get("params")
+        .and_then(|params| params.get("prompt"))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains(CLIENT_REQUEST_MARKER))
+            })
+        })
+}
+
+fn serve_client_requests(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    mut log: Option<&mut File>,
+    session_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    send_request(
+        writer,
+        PERMISSION_REQUEST_ID,
+        "session/request_permission",
+        json!({
+            "sessionId": session_id,
+            "toolCall": {
+                "toolCallId": "tool-1",
+                "title": "Write the workspace notes",
+                "kind": "edit",
+                "status": "pending"
+            },
+            "options": [
+                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "reject-once", "name": "Reject once", "kind": "reject_once" }
+            ]
+        }),
+    )?;
+    let permission = read_response(reader, log.as_deref_mut(), PERMISSION_REQUEST_ID)?;
+    let approved = permission
+        .get("result")
+        .and_then(|result| result.get("outcome"))
+        .and_then(|outcome| outcome.get("optionId"))
+        .and_then(Value::as_str)
+        == Some("allow-once");
+    if !approved {
+        send_notification(
+            writer,
+            "session/update",
+            json!({
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Permission was not granted" }
+                }
+            }),
+        )?;
+        return Ok(());
+    }
+
+    send_request(
+        writer,
+        READ_FILE_REQUEST_ID,
+        "fs/read_text_file",
+        json!({ "sessionId": session_id, "path": "/work/project/notes.txt" }),
+    )?;
+    let file = read_response(reader, log, READ_FILE_REQUEST_ID)?;
+    let content = file
+        .get("result")
+        .and_then(|result| result.get("content"))
+        .and_then(Value::as_str)
+        .ok_or("fs/read_text_file response has no content")?;
+    send_notification(
+        writer,
+        "session/update",
+        json!({
+            "sessionId": session_id,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": format!("Read file: {content}") }
+            }
+        }),
+    )?;
+    Ok(())
+}
+
+fn read_response(
+    reader: &mut impl BufRead,
+    log: Option<&mut File>,
+    expected_id: u64,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let trimmed = read_non_empty_line(reader)?
+        .ok_or("agent stdin closed before the client answered a request")?;
+    if let Some(file) = log {
+        writeln!(file, "{trimmed}")?;
+        file.flush()?;
+    }
+    let response: Value = serde_json::from_str(&trimmed)?;
+    if response.get("id").and_then(Value::as_u64) != Some(expected_id) {
+        return Err(format!("expected response id {expected_id}, got {response}").into());
+    }
+    Ok(response)
 }
 
 fn initialize_result() -> Value {
@@ -165,6 +291,23 @@ fn send_result(
     send(
         writer,
         &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+    )
+}
+
+fn send_request(
+    writer: &mut impl Write,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    send(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }),
     )
 }
 

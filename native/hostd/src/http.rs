@@ -21,8 +21,11 @@
 //!   op, and publish the live event under the writer lock.
 //! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
 //!   the bearer hook secret, caps the body at 64 KiB, validates the universal
-//!   agent-event envelope, and publishes accepted events onto the bus. It is
-//!   disabled (404) unless `--hook-ingress`/a hook secret configures it.
+//!   agent-event envelope through `HookCoordinator` (426 for an older
+//!   protocol, 200 `downgraded` for a newer one, 400 for a shape violation),
+//!   and publishes accepted events with their normalized status/attention
+//!   transition onto the bus. It is disabled (404) unless
+//!   `--hook-ingress`/a hook secret configures it.
 //! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`,
 //!   with `afterSeq`/`epoch` replay against the in-memory event log.
 //! - With `--web-root`, allowlisted static assets and the SPA fallback are
@@ -42,6 +45,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use poracode_supervisor::hook_coordinator::{
+    AgentEventDisposition, HookCoordinator, HookEventRejection,
+};
+
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{
     EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
@@ -60,17 +67,6 @@ pub(crate) const MAX_WS_HANDLERS: u64 = 8;
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered (auth/profile JSON payloads are small).
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-/// Loopback hook-ingress body cap (64 KiB), mirroring `hookIngress.ts`.
-const HOOK_MAX_BODY_BYTES: usize = 64 * 1024;
-/// The closed hook-event intent vocabulary from `agentEvent.ts`.
-const AGENT_EVENT_INTENTS: [&str; 6] = [
-    "session.started",
-    "session.turn_started",
-    "session.needs_approval",
-    "session.needs_reply",
-    "session.turn_finished",
-    "session.turn_errored",
-];
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
@@ -1121,13 +1117,18 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
 
 /// `POST /v1/agent-event`: the loopback hook ingress.
 ///
-/// Mirrors `src/supervisor/runtime/hookIngress.ts`: loopback peers only, a
-/// bearer hook secret, a 64 KiB body cap, JSON plus envelope validation, a
-/// 426 for a protocol version outside the supported window, and 202 for every
-/// accepted envelope. Accepted envelopes are published onto the event bus as
-/// `agent-event` for connected WebSocket clients. Error bodies use the
-/// ingress's flat `{ "error": "<code>" }` shape rather than the nested hostd
-/// API error object, matching the TypeScript receiver.
+/// Rust counterpart of `src/supervisor/runtime/hookIngress.ts`: loopback
+/// peers only, a bearer hook secret, a 64 KiB body cap, JSON plus envelope
+/// validation through `poracode_supervisor::hook_coordinator::HookCoordinator`
+/// (a 426 for an envelope older than the supported window, a 200
+/// `downgraded` for a newer protocol, a 400 for malformed JSON or an invalid
+/// envelope, and a 202 for every accepted in-window envelope). Accepted
+/// envelopes are published onto the event bus as `agent-event` for connected
+/// WebSocket clients, carrying the coordinator's normalized `status` and
+/// `attention` transition; bookkeeping intents (`session.started`) publish
+/// without those fields because they apply no transition. Error bodies use
+/// the ingress's flat `{ "error": "<code>" }` shape rather than the nested
+/// hostd API error object, matching the TypeScript receiver.
 fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
     let Some(secret) = &state.hook_secret else {
         return Response::error(404, "not_found");
@@ -1144,42 +1145,50 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
     if !authorized {
         return Response::json(401, json!({ "error": "unauthorized" }));
     }
-    if request.body.len() > HOOK_MAX_BODY_BYTES {
-        return Response::json(413, json!({ "error": "payload_too_large" }));
-    }
-    let Ok(json) = serde_json::from_slice::<Value>(&request.body) else {
-        return Response::json(400, json!({ "error": "invalid_json" }));
+    let acceptance = match HookCoordinator::new().accept(&request.body) {
+        Ok(acceptance) => acceptance,
+        Err(rejection) => return hook_rejection_response(&rejection),
     };
-    // Protocol versions outside the supported window (older payload shapes
-    // and unknown future shapes) are refused with a machine-readable window.
-    if let Some(version) = json.get("protocolVersion").and_then(Value::as_u64)
-        && !(crate::MIN_AGENT_EVENT_PROTOCOL_VERSION..=crate::AGENT_EVENT_PROTOCOL_VERSION)
-            .contains(&version)
-    {
-        return Response::json(
-            426,
+    let mut frame = serde_json::Map::new();
+    frame.insert("type".to_owned(), json!("agent-event"));
+    frame.insert("kind".to_owned(), json!("agent-event"));
+    frame.insert("event".to_owned(), json!(acceptance.envelope));
+    if let Some(transition) = acceptance.transition {
+        frame.insert("status".to_owned(), json!(transition.status.as_str()));
+        frame.insert("attention".to_owned(), json!(transition.attention.as_str()));
+    }
+    state.events.publish(Value::Object(frame));
+    match acceptance.disposition {
+        AgentEventDisposition::Accepted => Response::json(202, json!({ "ok": true })),
+        AgentEventDisposition::AcceptedDowngraded { supported_protocol } => Response::json(
+            200,
             json!({
-                "error": "upgrade_required",
-                "supportedProtocol": crate::AGENT_EVENT_PROTOCOL_VERSION,
-                "minProtocol": crate::MIN_AGENT_EVENT_PROTOCOL_VERSION,
+                "ok": true,
+                "downgraded": true,
+                "supportedProtocol": supported_protocol,
             }),
-        );
+        ),
     }
-    let envelope = match validate_agent_event(&json) {
-        Ok(envelope) => envelope,
-        Err(issues) => {
-            return Response::json(
-                400,
-                json!({ "error": "invalid_envelope", "issues": issues }),
-            );
+}
+
+/// The flat ingress error body for one coordinator rejection: the error code,
+/// plus the protocol window for 426 and the concrete issues for 400.
+fn hook_rejection_response(rejection: &HookEventRejection) -> Response {
+    let mut body = json!({ "error": rejection.error_code() });
+    if let Some(object) = body.as_object_mut() {
+        if let HookEventRejection::UpgradeRequired {
+            supported_protocol,
+            min_protocol,
+        } = rejection
+        {
+            object.insert("supportedProtocol".to_owned(), json!(supported_protocol));
+            object.insert("minProtocol".to_owned(), json!(min_protocol));
         }
-    };
-    state.events.publish(json!({
-        "type": "agent-event",
-        "kind": "agent-event",
-        "event": envelope,
-    }));
-    Response::json(202, json!({ "ok": true }))
+        if let HookEventRejection::InvalidEnvelope { issues } = rejection {
+            object.insert("issues".to_owned(), json!(issues));
+        }
+    }
+    Response::json(rejection.http_status(), body)
 }
 
 /// Compare fixed-size SHA-256 digests so the bearer comparison does not leak
@@ -1188,62 +1197,6 @@ fn secret_matches(candidate: &str, expected: &str) -> bool {
     let candidate = Sha256::digest(candidate.as_bytes());
     let expected = Sha256::digest(expected.as_bytes());
     candidate.as_slice() == expected.as_slice()
-}
-
-/// Validate one hook envelope against `agentEventEnvelopeSchema`
-/// (`src/shared/contracts/agentEvent.ts`) without a schema dependency.
-fn validate_agent_event(value: &Value) -> Result<Value, Vec<String>> {
-    let Some(map) = value.as_object() else {
-        return Err(vec![
-            "agent-event envelope must be a JSON object".to_owned(),
-        ]);
-    };
-    let mut issues: Vec<String> = Vec::new();
-    if !matches!(
-        map.get("protocolVersion").and_then(Value::as_u64),
-        Some(version) if version >= crate::MIN_AGENT_EVENT_PROTOCOL_VERSION
-    ) {
-        issues.push("protocolVersion must be a positive integer".to_owned());
-    }
-    let non_empty = |key: &str| {
-        map.get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.is_empty())
-    };
-    if !non_empty("agentKind") {
-        issues.push("agentKind must be a non-empty string".to_owned());
-    }
-    if !non_empty("pluginVersion") {
-        issues.push("pluginVersion must be a non-empty string".to_owned());
-    }
-    for key in ["threadId", "sessionId"] {
-        if map
-            .get(key)
-            .is_some_and(|text| text.as_str().is_none_or(str::is_empty))
-        {
-            issues.push(format!("{key} must be a non-empty string when present"));
-        }
-    }
-    if !map.contains_key("threadId") && !map.contains_key("sessionId") {
-        issues.push("agent-event requires threadId or sessionId for routing".to_owned());
-    }
-    if map.get("ts").and_then(Value::as_u64).is_none() {
-        issues.push("ts must be a non-negative integer".to_owned());
-    }
-    match map.get("intent").and_then(Value::as_str) {
-        Some(intent) if AGENT_EVENT_INTENTS.contains(&intent) => {}
-        _ => issues.push("intent must be a known agent-event intent".to_owned()),
-    }
-    if let Some(extra) = map.get("extra")
-        && !extra.is_object()
-    {
-        issues.push("extra must be an object when present".to_owned());
-    }
-    if issues.is_empty() {
-        return Ok(value.clone());
-    }
-    issues.truncate(5);
-    Err(issues)
 }
 
 /// Bearer gate for `/api/*`: reads need `session:read`, writes
@@ -2282,8 +2235,8 @@ mod tests {
             assert_eq!(body["error"], json!("unauthorized"));
         }
 
-        // Malformed JSON, schema failures, unsupported protocol versions, and
-        // oversized bodies never reach the bus.
+        // Malformed JSON, schema failures, an older protocol, and oversized
+        // bodies never reach the bus.
         let response = agent_event_ingress(
             &ingress_request(Some("hook-secret"), "POST", b"{oops".to_vec()),
             peer,
@@ -2323,10 +2276,10 @@ mod tests {
             "{body}"
         );
 
-        let mut future = valid.clone();
-        future["protocolVersion"] = json!(2);
+        let mut legacy = valid.clone();
+        legacy["protocolVersion"] = json!(0);
         let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", future.to_string().into_bytes()),
+            &ingress_request(Some("hook-secret"), "POST", legacy.to_string().into_bytes()),
             peer,
             &state,
         );
@@ -2336,7 +2289,7 @@ mod tests {
         assert_eq!(body["supportedProtocol"], json!(1));
         assert_eq!(body["minProtocol"], json!(1));
 
-        let oversized = vec![b'x'; HOOK_MAX_BODY_BYTES + 1];
+        let oversized = vec![b'x'; poracode_supervisor::hook_coordinator::MAX_BODY_BYTES + 1];
         let response = agent_event_ingress(
             &ingress_request(Some("hook-secret"), "POST", oversized),
             peer,
@@ -2347,7 +2300,8 @@ mod tests {
         assert_eq!(body["error"], json!("payload_too_large"));
         assert_eq!(state.events().current_seq(), 0);
 
-        // A valid envelope is accepted and published exactly once.
+        // A valid in-window envelope is accepted and published exactly once,
+        // carrying the coordinator's normalized transition.
         let response = agent_event_ingress(
             &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
             peer,
@@ -2365,8 +2319,11 @@ mod tests {
             json!("session.turn_started"),
             "{frame}"
         );
+        assert_eq!(frame["event"]["status"], json!("working"), "{frame}");
+        assert_eq!(frame["event"]["attention"], json!("working"), "{frame}");
 
-        // `sessionId` alone satisfies routing.
+        // `sessionId` alone satisfies routing, and the normalized transition
+        // follows the intent table (`turn_finished` -> idle/none).
         let session_only = json!({
             "protocolVersion": 1,
             "agentKind": "codex",
@@ -2386,6 +2343,57 @@ mod tests {
         );
         assert_eq!(response.status, 202);
         assert_eq!(state.events().current_seq(), 2);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["status"], json!("idle"), "{frame}");
+        assert_eq!(frame["event"]["attention"], json!("none"), "{frame}");
+
+        // A newer protocol is accepted with a downgraded 200 acknowledgement
+        // and still applies its transition.
+        let mut future = session_only.clone();
+        future["protocolVersion"] = json!(2);
+        future["intent"] = json!("session.needs_approval");
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", future.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("downgraded body");
+        assert_eq!(body["ok"], json!(true));
+        assert_eq!(body["downgraded"], json!(true));
+        assert_eq!(body["supportedProtocol"], json!(1));
+        assert_eq!(state.events().current_seq(), 3);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["status"], json!("needs_approval"), "{frame}");
+        assert_eq!(
+            frame["event"]["attention"],
+            json!("needs_approval"),
+            "{frame}"
+        );
+
+        // `session.started` is bookkeeping: it is acknowledged and published
+        // without a status/attention transition.
+        let mut started = valid.clone();
+        started["intent"] = json!("session.started");
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                started.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        assert_eq!(state.events().current_seq(), 4);
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["event"]["intent"],
+            json!("session.started"),
+            "{frame}"
+        );
+        assert!(frame["event"].get("status").is_none(), "{frame}");
+        assert!(frame["event"].get("attention").is_none(), "{frame}");
     }
 
     fn ws_request(ticket: &str, omit: &[&str]) -> Request {

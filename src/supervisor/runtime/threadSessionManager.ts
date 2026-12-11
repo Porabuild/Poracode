@@ -116,7 +116,11 @@ import {
   snapshotWorkspaceStart,
   snapshotWorkspaceScope,
 } from "./workspaceScope";
-import { ThreadOutputPipeline, resolveThreadStatusSource } from "./threadOutputPipeline";
+import {
+  EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS,
+  ThreadOutputPipeline,
+  resolveThreadStatusSource,
+} from "./threadOutputPipeline";
 import { rewriteSegmentsForWorkspace, rewriteSegmentsForWsl } from "./threadAttachments";
 
 import {
@@ -169,7 +173,6 @@ import {
   buildRetainedShellSnapshot,
   isRetainedShellExpired,
   putRetainedShellSnapshot,
-  snapshotFromLiveSession,
   snapshotFromLiveShell,
   type RetainedShellSnapshot,
 } from "./retainedShellSnapshots";
@@ -251,7 +254,10 @@ export class ThreadSessionManager {
     });
     try {
       this.executionControl.adopt(execution, custody);
-      const transcript = new TranscriptBuffer(200_000);
+      // Executor-owned custody already retains the full stream durably in Rust,
+      // so a recovered/adopted session keeps the same short Node tail budget as
+      // a fresh executor spawn instead of a second 200 KB copy.
+      const transcript = new TranscriptBuffer(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS);
       transcript.append(input.scrollback);
       const session: SessionRuntime = {
         instanceId: streamGenerationId,
@@ -2947,12 +2953,17 @@ export class ThreadSessionManager {
    * GUI/structured SessionRuntime entries often have `pty`/`ptyExited` unset;
    * returning an empty "running" snapshot for those would shadow the SQLite
    * fallback. A helper `structuredSession` on a terminal PTY does **not**
-   * disqualify the live path. `processState` follows `ptyExited`.
+   * disqualify the live path. `processState` follows `ptyExited`. A naturally
+   * exited session has already released its in-memory transcript, so the
+   * pipeline reports `null` and the persisted scrollback wins.
    */
   readTerminalSnapshot(threadId: string): TerminalSnapshot | null {
     const session = this.sessions.get(threadId);
     if (session && isTerminalPtySession(session)) {
-      return snapshotFromLiveSession(session, session.ptyExited ? "exited" : "running");
+      return this.outputPipeline.readTerminalSnapshot(
+        session,
+        session.ptyExited ? "exited" : "running",
+      );
     }
     const shell = this.shellSessions.get(threadId);
     if (shell) {

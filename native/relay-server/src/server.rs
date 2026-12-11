@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::forward::{self, ForwardContext, ForwardOriginPolicy};
 use crate::http::{self, BodyReader, ReadError, RequestHead};
 use crate::ids;
 use crate::limits::{
@@ -46,6 +47,8 @@ pub struct RelayConfig {
     pub host: String,
     pub port: u16,
     pub public_base_url: Option<String>,
+    /// External HTTPS origin whose child hostnames serve forwards.
+    pub forward_base_url: Option<String>,
     pub request_timeout: Duration,
     pub websocket_heartbeat_interval: Duration,
     pub host_registration_timeout: Duration,
@@ -66,6 +69,7 @@ impl Default for RelayConfig {
             host: "0.0.0.0".to_owned(),
             port: 38990,
             public_base_url: None,
+            forward_base_url: None,
             request_timeout: timeouts.request,
             websocket_heartbeat_interval: timeouts.heartbeat,
             host_registration_timeout: timeouts.host_registration,
@@ -96,7 +100,26 @@ impl Relay {
             })?,
             None => format!("http://127.0.0.1:{}", local_addr.port()),
         };
-        let shared = Arc::new(Shared::new(&config, public_base));
+        let forward_policy = match config.forward_base_url.as_deref() {
+            Some(raw) => Some(ForwardOriginPolicy::parse(raw).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Forward base URL must be an HTTPS DNS origin without a path or credentials.",
+                )
+            })?),
+            None => None,
+        };
+        if let Some(policy) = &forward_policy
+            && let Some(authority) = url_authority(&public_base)
+            && (forward::is_forward_origin_authority(&authority)
+                || policy.contains_hostname(&authority))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Relay API origin must be outside the forward hostname namespace.",
+            ));
+        }
+        let shared = Arc::new(Shared::new(&config, public_base, forward_policy));
         let accept_shared = Arc::clone(&shared);
         let accept_thread = thread::Builder::new()
             .name("relay-accept".to_owned())
@@ -193,6 +216,7 @@ struct ResolvedConfig {
 struct Shared {
     config: ResolvedConfig,
     public_base: String,
+    forward_policy: Option<ForwardOriginPolicy>,
     state: Mutex<State>,
     shutdown: AtomicBool,
     connections: Mutex<HashMap<u64, TcpStream>>,
@@ -202,6 +226,7 @@ struct Shared {
 
 struct State {
     hosts: HashMap<String, Arc<HostLink>>,
+    forward_owners: HashMap<String, String>,
     secret_bindings: HashMap<String, SecretBinding>,
     pending: HashMap<String, Arc<PendingRequest>>,
     visitors: HashMap<String, Arc<VisitorLink>>,
@@ -213,7 +238,11 @@ struct SecretBinding {
 }
 
 impl Shared {
-    fn new(config: &RelayConfig, public_base: String) -> Self {
+    fn new(
+        config: &RelayConfig,
+        public_base: String,
+        forward_policy: Option<ForwardOriginPolicy>,
+    ) -> Self {
         Self {
             config: ResolvedConfig {
                 limits: Limits::new(
@@ -232,8 +261,10 @@ impl Shared {
                 max_channels_per_client: config.max_channels_per_client,
             },
             public_base,
+            forward_policy,
             state: Mutex::new(State {
                 hosts: HashMap::new(),
+                forward_owners: HashMap::new(),
                 secret_bindings: HashMap::new(),
                 pending: HashMap::new(),
                 visitors: HashMap::new(),
@@ -313,7 +344,7 @@ impl Shared {
             match state.hosts.get(server_id) {
                 Some(host) if !host.outbound.is_closed() => (Some(Arc::clone(host)), false),
                 Some(_) => {
-                    state.hosts.remove(server_id);
+                    remove_host_locked(&mut state, server_id);
                     (None, true)
                 }
                 None => (None, false),
@@ -339,9 +370,17 @@ impl Shared {
             .get(server_id)
             .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound));
         if current {
-            state.hosts.remove(server_id);
+            remove_host_locked(&mut state, server_id);
         }
         current
+    }
+
+    fn is_forward_hostname(&self, authority: &str) -> bool {
+        forward::is_forward_origin_authority(authority)
+            || self
+                .forward_policy
+                .as_ref()
+                .is_some_and(|policy| policy.contains_hostname(authority))
     }
 
     /// Validate `secret` against the durable binding and (re)claim the id.
@@ -382,40 +421,72 @@ impl Shared {
         outbound: &Arc<Outbound>,
         register: &RegisterFrame,
     ) -> Result<String, CloseReason> {
-        // `label` and `originSecret` are accepted for wire compatibility.
-        // Forward-origin routing is not implemented by this relay.
-        let _ = (&register.label, &register.origin_secret);
+        // `label` is accepted for wire compatibility.
+        let _ = &register.label;
+        let forward_owner = match (&self.forward_policy, &register.origin_secret) {
+            (Some(_), Some(secret)) => Some(
+                forward::derive_forward_owner(secret, &register.server_id)
+                    .ok_or_else(|| CloseReason::new(1008, "invalid origin secret"))?,
+            ),
+            _ => None,
+        };
         if !self.claim_secret_binding(&register.server_id, &register.secret) {
             return Err(CloseReason::new(1008, "serverId already registered"));
         }
         let server_id = register.server_id.clone();
-        let replaced = {
+        let (replaced, replaced_control) = {
             let mut state = lock(&self.state);
-            let replaced = state
-                .hosts
-                .get(&server_id)
-                .filter(|host| !Arc::ptr_eq(&host.outbound, outbound))
-                .cloned();
+            if let Some(owner) = &forward_owner
+                && let Some(owner_server) = state.forward_owners.get(owner)
+                && owner_server != &server_id
+            {
+                return Err(CloseReason::new(1008, "forward origin already registered"));
+            }
+            let existing = state.hosts.get(&server_id).cloned();
+            let different_control = existing
+                .as_ref()
+                .is_some_and(|host| !Arc::ptr_eq(&host.outbound, outbound));
+            let drop_traffic = existing
+                .as_ref()
+                .is_some_and(|host| different_control || host.forward_owner_id != forward_owner);
+            remove_host_locked(&mut state, &server_id);
             state.hosts.insert(
                 server_id.clone(),
                 Arc::new(HostLink {
                     server_id: server_id.clone(),
                     outbound: Arc::clone(outbound),
+                    forward_owner_id: forward_owner.clone(),
                     channel_bytes: Mutex::new(HashMap::new()),
                 }),
             );
-            replaced
+            if let Some(owner) = &forward_owner {
+                state
+                    .forward_owners
+                    .insert(owner.clone(), server_id.clone());
+            }
+            (
+                drop_traffic,
+                if different_control { existing } else { None },
+            )
         };
-        if let Some(existing) = replaced {
+        if replaced {
             self.drop_host_traffic(&server_id, "Host reconnected.");
+        }
+        if let Some(existing) = replaced_control {
             existing.outbound.close(Some(1001), "Host reconnected.");
         }
-        let frame = protocol::registered_frame(&server_id, &self.public_url(&server_id));
+        let forward_origin = match (&forward_owner, self.forward_policy.as_ref()) {
+            (Some(owner), Some(policy)) => Some((policy.base_url(), owner.as_str())),
+            _ => None,
+        };
+        let frame =
+            protocol::registered_frame(&server_id, &self.public_url(&server_id), forward_origin);
         match outbound.send_value(&frame, &self.config.limits, true) {
             FrameSend::Ok => Ok(server_id),
             _ => {
-                self.remove_host_if_current(&server_id, outbound);
-                self.drop_host_traffic(&server_id, "Host disconnected.");
+                if self.remove_host_if_current(&server_id, outbound) {
+                    self.drop_host_traffic(&server_id, "Host disconnected.");
+                }
                 Err(CloseReason::new(1013, "relay link congestion"))
             }
         }
@@ -537,6 +608,12 @@ impl Drop for ConnectionGuard {
     }
 }
 
+fn url_authority(value: &str) -> Option<String> {
+    let rest = value.split_once("://")?.1;
+    let authority = rest.split('/').next()?;
+    (!authority.is_empty()).then(|| authority.to_owned())
+}
+
 fn normalize_public_base_url(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
@@ -580,7 +657,23 @@ impl CloseReason {
 struct HostLink {
     server_id: String,
     outbound: Arc<Outbound>,
+    forward_owner_id: Option<String>,
     channel_bytes: Mutex<HashMap<String, usize>>,
+}
+
+/// Remove a host and its forward-owner claim atomically.
+fn remove_host_locked(state: &mut State, server_id: &str) -> Option<Arc<HostLink>> {
+    let host = state.hosts.remove(server_id);
+    if let Some(host) = &host
+        && let Some(owner) = &host.forward_owner_id
+        && state
+            .forward_owners
+            .get(owner)
+            .is_some_and(|owner_server| owner_server == server_id)
+    {
+        state.forward_owners.remove(owner);
+    }
+    host
 }
 
 struct VisitorLink {
@@ -830,35 +923,51 @@ fn handle_connection(shared: Arc<Shared>, stream: TcpStream) {
             return;
         }
         let path = request.target.split('?').next().unwrap_or("/").to_owned();
-        if path == "/host" {
+        let forward_hostname = request
+            .headers
+            .get("host")
+            .is_some_and(|authority| shared.is_forward_hostname(authority));
+        if path == "/host" && !forward_hostname {
             handle_host_control(shared, stream, leftover, &key);
             return;
         }
-        let Some((server_id, dispatch_path)) = http::parse_visitor_path(&request.target) else {
+        let Some(dispatch) = resolve_dispatch(&shared, &request) else {
             let _ = http::write_simple(&mut stream, 404, "not found");
             return;
         };
-        let Some(host) = shared.live_host(&server_id) else {
+        let Some(host) = shared.live_host(&dispatch.server_id) else {
             let _ = http::write_simple(&mut stream, 502, "server offline");
             return;
         };
-        let target = visitor_target(&request.target, &dispatch_path);
+        let target = visitor_target(&request.target, &dispatch.path);
         handle_visitor_ws(
-            shared, stream, leftover, &key, &request, host, server_id, target,
+            shared,
+            stream,
+            leftover,
+            &key,
+            &request,
+            host,
+            dispatch.server_id,
+            target,
+            dispatch.forward,
         );
         return;
     }
 
     let path = request.target.split('?').next().unwrap_or("/");
-    if path == "/healthz" {
+    let forward_hostname = request
+        .headers
+        .get("host")
+        .is_some_and(|authority| shared.is_forward_hostname(authority));
+    if path == "/healthz" && !forward_hostname {
         let _ = http::write_simple(&mut stream, 200, "ok");
         return;
     }
-    let Some((server_id, dispatch_path)) = http::parse_visitor_path(&request.target) else {
+    let Some(dispatch) = resolve_dispatch(&shared, &request) else {
         let _ = http::write_simple(&mut stream, 404, "not found");
         return;
     };
-    let Some(host) = shared.live_host(&server_id) else {
+    let Some(host) = shared.live_host(&dispatch.server_id) else {
         let _ = http::write_simple(&mut stream, 502, "server offline");
         return;
     };
@@ -868,9 +977,50 @@ fn handle_connection(shared: Arc<Shared>, stream: TcpStream) {
         request,
         leftover,
         host,
-        server_id,
-        dispatch_path,
+        dispatch.server_id,
+        dispatch.path,
+        dispatch.forward,
     );
+}
+
+struct Dispatch {
+    server_id: String,
+    path: String,
+    forward: Option<ForwardContext>,
+}
+
+/// Child hostnames select an authenticated owner and forward. All other
+/// requests require the explicit API prefix; cookies never select a host.
+fn resolve_dispatch(shared: &Shared, request: &RequestHead) -> Option<Dispatch> {
+    let authority = request
+        .headers
+        .get("host")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if shared.is_forward_hostname(authority) {
+        let policy = shared.forward_policy.as_ref()?;
+        let identity = policy.resolve_authority(authority)?;
+        let server_id = lock(&shared.state)
+            .forward_owners
+            .get(&identity.owner_id)
+            .cloned()?;
+        shared.live_host(&server_id)?;
+        let origin = policy.origin_for(&identity.owner_id, &identity.forward_id)?;
+        return Some(Dispatch {
+            server_id,
+            path: request.target.split('?').next().unwrap_or("/").to_owned(),
+            forward: Some(ForwardContext {
+                forward_id: identity.forward_id,
+                origin,
+            }),
+        });
+    }
+    let (server_id, dispatch_path) = http::parse_visitor_path(&request.target)?;
+    Some(Dispatch {
+        server_id,
+        path: dispatch_path,
+        forward: None,
+    })
 }
 
 fn deadline_after(timeout: Duration) -> Instant {
@@ -1134,6 +1284,7 @@ fn forward_host_ws_data(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_visitor_http(
     shared: Arc<Shared>,
     mut stream: TcpStream,
@@ -1142,6 +1293,7 @@ fn handle_visitor_http(
     host: Arc<HostLink>,
     server_id: String,
     dispatch_path: String,
+    forward: Option<ForwardContext>,
 ) {
     let limits = shared.config.limits;
     let max_body = limits.max_body_bytes;
@@ -1181,7 +1333,15 @@ fn handle_visitor_http(
     }
     let path = visitor_target(&request.target, &dispatch_path);
     let id = ids::uuid_v4();
-    let frame = protocol::request_frame(&id, &request.method, &path, &headers, &client_id, &body);
+    let frame = protocol::request_frame(
+        &id,
+        &request.method,
+        &path,
+        &headers,
+        &client_id,
+        &body,
+        forward.as_ref(),
+    );
     if serde_json::to_string(&frame)
         .map(|text| text.len() > limits.control_frame_limit)
         .unwrap_or(true)
@@ -1245,6 +1405,15 @@ fn pump_pending_response(
             }
             return;
         }
+        // A vanished visitor must cancel the host's local work immediately
+        // instead of leaving it running until the request deadline.
+        if visitor_disconnected(stream) {
+            if shared.remove_pending(id).is_some() {
+                let _ =
+                    shared.send_forced(server_id, &host.outbound, protocol::req_cancel_frame(id));
+            }
+            return;
+        }
         let now = Instant::now();
         if now >= deadline {
             shared.remove_pending(id);
@@ -1256,7 +1425,7 @@ fn pump_pending_response(
             }
             return;
         }
-        let wait = (deadline - now).min(Duration::from_millis(250));
+        let wait = (deadline - now).min(Duration::from_millis(100));
         match receiver.recv_timeout(wait) {
             Ok(PendingEvent::Buffered { head, body }) => {
                 let ResponseHead {
@@ -1333,6 +1502,26 @@ fn pump_pending_response(
     }
 }
 
+/// True once the visitor's TCP connection is gone. A non-blocking `peek`
+/// observes EOF/reset without consuming pipelined bytes; blocking mode is
+/// restored before any response write or timed wait.
+fn visitor_disconnected(stream: &mut TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let result = stream.peek(&mut byte);
+    let _ = stream.set_nonblocking(false);
+    match result {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+        ),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_visitor_ws(
     shared: Arc<Shared>,
@@ -1343,6 +1532,7 @@ fn handle_visitor_ws(
     host: Arc<HostLink>,
     server_id: String,
     target: String,
+    forward: Option<ForwardContext>,
 ) {
     if stream
         .write_all(ws::handshake_response(key).as_bytes())
@@ -1381,7 +1571,13 @@ fn handle_visitor_ws(
     lock(&shared.state)
         .visitors
         .insert(id.clone(), Arc::clone(&visitor));
-    let open = protocol::ws_open_frame(&id, &target, &visitor.client_id, cookie.as_deref());
+    let open = protocol::ws_open_frame(
+        &id,
+        &target,
+        &visitor.client_id,
+        forward.as_ref(),
+        cookie.as_deref(),
+    );
     if !matches!(
         host.outbound.send_value(&open, &limits, false),
         FrameSend::Ok
@@ -1609,7 +1805,7 @@ mod tests {
 
     #[test]
     fn host_registration_rejects_a_different_secret() {
-        let shared = Shared::new(&RelayConfig::default(), "http://127.0.0.1".to_owned());
+        let shared = Shared::new(&RelayConfig::default(), "http://127.0.0.1".to_owned(), None);
         assert!(shared.claim_secret_binding("srv", "first"));
         assert!(!shared.claim_secret_binding("srv", "second"));
         assert!(shared.claim_secret_binding("srv", "first"));
@@ -1622,7 +1818,7 @@ mod tests {
             secret_binding_ttl: Duration::from_millis(1),
             ..RelayConfig::default()
         };
-        let shared = Shared::new(&config, "http://127.0.0.1".to_owned());
+        let shared = Shared::new(&config, "http://127.0.0.1".to_owned(), None);
         assert!(shared.claim_secret_binding("srv", "first"));
         thread::sleep(Duration::from_millis(5));
         assert!(shared.claim_secret_binding("srv", "second"));
@@ -1631,14 +1827,18 @@ mod tests {
             secret_binding_ttl: Duration::ZERO,
             ..RelayConfig::default()
         };
-        let shared = Shared::new(&config, "http://127.0.0.1".to_owned());
+        let shared = Shared::new(&config, "http://127.0.0.1".to_owned(), None);
         assert!(shared.claim_secret_binding("srv", "first"));
         assert!(!shared.claim_secret_binding("srv", "second"));
     }
 
     #[test]
     fn public_url_percent_encodes_the_server_id() {
-        let shared = Shared::new(&RelayConfig::default(), "https://relay.example".to_owned());
+        let shared = Shared::new(
+            &RelayConfig::default(),
+            "https://relay.example".to_owned(),
+            None,
+        );
         assert_eq!(shared.public_url("srv"), "https://relay.example/s/srv/");
         assert_eq!(
             shared.public_url("space id"),

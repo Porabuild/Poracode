@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::forward::{self, ForwardContext};
 use crate::limits::{BINARY_FRAME_HEADER_BYTES, BINARY_FRAME_MAX_CHANNEL_ID_BYTES};
 
 pub const PROTOCOL_VERSION: u32 = 3;
@@ -125,11 +126,17 @@ pub(crate) fn parse_register(value: &Value) -> Option<RegisterFrame> {
     if object.get("protocolVersion").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
         return None;
     }
+    let origin_secret = optional_string(object.get("originSecret"))?;
+    if let Some(secret) = &origin_secret
+        && !forward::is_origin_secret(secret)
+    {
+        return None;
+    }
     Some(RegisterFrame {
         server_id: non_empty_string(object.get("serverId"))?,
         secret: non_empty_string(object.get("secret"))?,
         label: optional_string(object.get("label"))?,
-        origin_secret: optional_string(object.get("originSecret"))?,
+        origin_secret,
     })
 }
 
@@ -206,14 +213,22 @@ pub(crate) fn encode_binary_envelope(id: &str, payload: &[u8]) -> Option<Vec<u8>
     Some(frame)
 }
 
-pub(crate) fn registered_frame(server_id: &str, public_url: &str) -> Value {
-    json!({
+pub(crate) fn registered_frame(
+    server_id: &str,
+    public_url: &str,
+    forward_origin: Option<(&str, &str)>,
+) -> Value {
+    let mut frame = json!({
         "t": "registered",
         "serverId": server_id,
         "publicUrl": public_url,
         // Additive v3 capability: res-open/res-chunk/res-end are accepted.
         "httpStreaming": true,
-    })
+    });
+    if let Some((base_url, owner_id)) = forward_origin {
+        frame["forwardOrigin"] = json!({"baseUrl": base_url, "ownerId": owner_id});
+    }
+    frame
 }
 
 pub(crate) fn request_frame(
@@ -223,6 +238,7 @@ pub(crate) fn request_frame(
     headers: &HeaderMap,
     client_id: &str,
     body: &[u8],
+    forward: Option<&ForwardContext>,
 ) -> Value {
     let mut object = Map::new();
     object.insert("t".to_owned(), json!("req"));
@@ -231,18 +247,34 @@ pub(crate) fn request_frame(
     object.insert("path".to_owned(), json!(path));
     object.insert("headers".to_owned(), json!(headers));
     object.insert("clientId".to_owned(), json!(client_id));
+    if let Some(forward) = forward {
+        object.insert("forward".to_owned(), forward_value(forward));
+    }
     if !body.is_empty() {
         object.insert("body".to_owned(), json!(crate::base64::encode(body)));
     }
     Value::Object(object)
 }
 
-pub(crate) fn ws_open_frame(id: &str, path: &str, client_id: &str, cookie: Option<&str>) -> Value {
+fn forward_value(forward: &ForwardContext) -> Value {
+    json!({"forwardId": forward.forward_id, "origin": forward.origin})
+}
+
+pub(crate) fn ws_open_frame(
+    id: &str,
+    path: &str,
+    client_id: &str,
+    forward: Option<&ForwardContext>,
+    cookie: Option<&str>,
+) -> Value {
     let mut object = Map::new();
     object.insert("t".to_owned(), json!("ws-open"));
     object.insert("id".to_owned(), json!(id));
     object.insert("path".to_owned(), json!(path));
     object.insert("clientId".to_owned(), json!(client_id));
+    if let Some(forward) = forward {
+        object.insert("forward".to_owned(), forward_value(forward));
+    }
     if let Some(cookie) = cookie {
         object.insert("cookie".to_owned(), json!(cookie));
     }
@@ -365,15 +397,38 @@ mod tests {
     fn builds_frames_with_the_documented_fields() {
         let mut headers = HeaderMap::new();
         headers.insert("accept".to_owned(), "*/*".to_owned());
-        let frame = request_frame("id-1", "GET", "/api?x=1", &headers, "client-1", b"body");
+        let frame = request_frame(
+            "id-1", "GET", "/api?x=1", &headers, "client-1", b"body", None,
+        );
         assert_eq!(frame["t"], "req");
         assert_eq!(frame["id"], "id-1");
         assert_eq!(frame["clientId"], "client-1");
         assert_eq!(frame["body"], crate::base64::encode(b"body"));
-        let empty = request_frame("id-2", "GET", "/", &headers, "client-1", b"");
+        let empty = request_frame("id-2", "GET", "/", &headers, "client-1", b"", None);
         assert!(empty.get("body").is_none());
+        let forward = ForwardContext {
+            forward_id: "01234567-89ab-4cde-8f01-23456789abcd".to_owned(),
+            origin: "https://f-0123456789abcdef01234567-0123456789ab4cde8f0123456789abcd.apps.test"
+                .to_owned(),
+        };
+        let forwarded = request_frame(
+            "id-3",
+            "GET",
+            "/api",
+            &headers,
+            "client-1",
+            b"",
+            Some(&forward),
+        );
         assert_eq!(
-            registered_frame("srv", "http://127.0.0.1:1/s/srv/"),
+            forwarded["forward"],
+            json!({
+                "forwardId": "01234567-89ab-4cde-8f01-23456789abcd",
+                "origin": "https://f-0123456789abcdef01234567-0123456789ab4cde8f0123456789abcd.apps.test",
+            })
+        );
+        assert_eq!(
+            registered_frame("srv", "http://127.0.0.1:1/s/srv/", None),
             json!({
                 "t": "registered",
                 "serverId": "srv",
@@ -382,8 +437,41 @@ mod tests {
             })
         );
         assert_eq!(
-            ws_open_frame("c1", "/ws?ticket=1", "client", Some("a=1")),
+            registered_frame(
+                "srv",
+                "http://127.0.0.1:1/s/srv/",
+                Some(("https://apps.test", "0123456789abcdef01234567"))
+            )["forwardOrigin"],
+            json!({"baseUrl": "https://apps.test", "ownerId": "0123456789abcdef01234567"})
+        );
+        assert_eq!(
+            ws_open_frame("c1", "/ws?ticket=1", "client", None, Some("a=1")),
             json!({"t":"ws-open","id":"c1","path":"/ws?ticket=1","clientId":"client","cookie":"a=1"})
         );
+        assert_eq!(
+            ws_open_frame("c2", "/ws", "client", Some(&forward), None)["forward"],
+            json!({
+                "forwardId": "01234567-89ab-4cde-8f01-23456789abcd",
+                "origin": "https://f-0123456789abcdef01234567-0123456789ab4cde8f0123456789abcd.apps.test",
+            })
+        );
+    }
+
+    #[test]
+    fn register_origin_secret_must_be_canonical() {
+        let base = json!({
+            "t": "register",
+            "protocolVersion": 3,
+            "serverId": "srv",
+            "secret": "top-secret",
+            "originSecret": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        });
+        assert_eq!(
+            parse_register(&base).unwrap().origin_secret.as_deref(),
+            Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE")
+        );
+        let mut malformed = base;
+        malformed["originSecret"] = json!("not-a-secret");
+        assert!(parse_register(&malformed).is_none());
     }
 }

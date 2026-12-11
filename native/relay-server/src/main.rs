@@ -6,14 +6,16 @@
 //!   JSON line with the bound address and port.
 //!
 //! Defaults mirror the Node relay CLI: `PORACODE_RELAY_HOST` (0.0.0.0),
-//! `PORACODE_RELAY_PORT` (38990), and `PORACODE_RELAY_PUBLIC_BASE_URL`.
+//! `PORACODE_RELAY_PORT` (38990), `PORACODE_RELAY_PUBLIC_BASE_URL`, and
+//! `PORACODE_RELAY_FORWARD_BASE_URL`.
 
 use std::process::ExitCode;
 use std::thread;
 
 use poracode_relay::{Relay, RelayConfig, hello_json};
 
-const USAGE: &str = "usage: poracode-relay --hello | --serve --host <ip> --port <port>";
+const USAGE: &str =
+    "usage: poracode-relay --hello | --serve --host <ip> --port <port> [--forward-base-url <url>]";
 
 fn env_value(name: &str) -> Option<String> {
     std::env::var(name)
@@ -33,6 +35,7 @@ fn serve(args: &[String]) -> Result<(), String> {
         .and_then(parse_port)
         .unwrap_or(38990);
     let mut index = 0;
+    let mut forward_base_url = env_value("PORACODE_RELAY_FORWARD_BASE_URL");
     while index < args.len() {
         match args[index].as_str() {
             "--host" => {
@@ -50,6 +53,14 @@ fn serve(args: &[String]) -> Result<(), String> {
                 port = parse_port(value).ok_or_else(|| format!("invalid port: {value}"))?;
                 index += 2;
             }
+            "--forward-base-url" => {
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or_else(|| "--forward-base-url requires a value".to_owned())?;
+                forward_base_url = Some(value.clone());
+                index += 2;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -57,6 +68,7 @@ fn serve(args: &[String]) -> Result<(), String> {
         host: host.clone(),
         port,
         public_base_url: env_value("PORACODE_RELAY_PUBLIC_BASE_URL"),
+        forward_base_url,
         ..RelayConfig::default()
     };
     let handle =

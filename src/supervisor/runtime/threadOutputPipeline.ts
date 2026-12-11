@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
-import type { ThreadAttention, ThreadStatus, ThreadStatusSource } from "@/shared/contracts";
+import type {
+  TerminalSnapshot,
+  ThreadAttention,
+  ThreadStatus,
+  ThreadStatusSource,
+} from "@/shared/contracts";
 import type {
   ExecdTerminalAutoResponseFrame,
   ExecdTerminalOscFrame,
@@ -25,6 +30,7 @@ import type {
   ShellSessionRuntime,
   ThreadOutputPipelineCallbacks,
 } from "./sessionTypes";
+import { snapshotFromLiveSession } from "./retainedShellSnapshots";
 import { writeSubmittedPrompt } from "./threadSessionManager";
 import { grantCrossHostPrompt, trackPromptAdmission } from "./threadSession/crossHostPromptGrant";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
@@ -321,11 +327,32 @@ export class ThreadOutputPipeline {
   }
 
   /**
+   * Remote cursor-sync snapshot for an agent terminal. `releaseSessionBuffers`
+   * drops the transcript at the close/dispose boundary, so an exited session
+   * that already settled `inactive` has no in-memory copy left. Report `null`
+   * there: the remote server then falls back to durable SQLite scrollback
+   * instead of an empty snapshot that would shadow it on reconnect. A running
+   * session without output yet keeps its empty generation so persisted history
+   * from a predecessor generation is not replayed over the live stream.
+   */
+  readTerminalSnapshot(
+    session: SessionRuntime,
+    processState: "running" | "exited",
+  ): TerminalSnapshot | null {
+    if (processState === "exited" && session.outputTranscript === undefined) {
+      return null;
+    }
+    return snapshotFromLiveSession(session, processState);
+  }
+
+  /**
    * Release the per-session output copy and parse carries at the close/dispose
    * boundary. An executor-backed terminal's durable transcript already lives in
    * Rust, and a closed session can never append or be inspected again, so
    * holding its tail (or a legacy 200 KB copy) only leaks heap until the
-   * session object itself is dropped.
+   * session object itself is dropped. Once released, an exited session reports
+   * no cursor-sync snapshot (see `readTerminalSnapshot`) so callers fall back to
+   * durable SQLite scrollback.
    */
   releaseSessionBuffers(session: SessionRuntime): void {
     session.outputTranscript = undefined;

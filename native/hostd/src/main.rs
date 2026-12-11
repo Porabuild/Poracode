@@ -69,6 +69,90 @@ fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
 
+/// `<root>/logs/host.log`, the line-oriented owner diagnostics file
+/// `poracode-cli logs` tails.
+const HOST_LOG_RELATIVE_PATH: &str = "logs/host.log";
+/// Cap on `host.log`; an oversized file is truncated before the next append
+/// so a long-lived owner cannot grow it without bound.
+const HOST_LOG_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Best-effort append-only writer for `<root>/logs/host.log`.
+///
+/// Logging is diagnostic, never load-bearing: a root that cannot be written
+/// (read-only fixtures, a permission-restricted profile) leaves the owner
+/// serving with logging disabled instead of failing startup.
+struct HostLog {
+    file: Option<std::fs::File>,
+}
+
+impl HostLog {
+    /// Create `<root>/logs/` and open `host.log` for append.
+    fn open(root: &std::path::Path) -> Self {
+        HostLog {
+            file: Self::open_file(&root.join(HOST_LOG_RELATIVE_PATH)).ok(),
+        }
+    }
+
+    fn open_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::metadata(path).is_ok_and(|meta| meta.len() > HOST_LOG_MAX_BYTES) {
+            std::fs::write(path, b"")?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    }
+
+    /// Append one timestamped line and flush it. A failed write disables
+    /// logging for the rest of the process.
+    fn write(&mut self, message: &str) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        let line = format!("{} [poracode-hostd] {message}\n", utc_timestamp_now());
+        if file.write_all(line.as_bytes()).is_err() || file.flush().is_err() {
+            self.file = None;
+        }
+    }
+}
+
+/// ISO-8601 UTC log timestamp with millisecond precision.
+fn utc_timestamp_now() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let seconds = millis / 1000;
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
+    let seconds_of_day = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        seconds_of_day / 3600,
+        (seconds_of_day % 3600) / 60,
+        seconds_of_day % 60,
+        millis % 1000
+    )
+}
+
+/// Civil `(year, month, day)` for a day count since 1970-01-01 (Howard
+/// Hinnant's `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
 struct ServeOptions {
     root: Option<PathBuf>,
     host: String,
@@ -548,6 +632,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
+    // Diagnostics go to `<root>/logs/host.log` for `poracode-cli logs`. The
+    // owner lease is already held, so only the active owner writes here.
+    let mut host_log = HostLog::open(&root);
+    host_log.write(&format!(
+        "starting root={} host={} port={}",
+        root.display(),
+        options.host,
+        options.port
+    ));
     let mut fence = match DataFence::acquire(&root) {
         Ok(fence) => fence,
         Err(error) => {
@@ -754,6 +847,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     println!("{ready}");
     let _ = std::io::stdout().flush();
+    host_log.write(&format!(
+        "ready http://{}:{} ownerGeneration={} schemaVersion={}",
+        addr.ip(),
+        addr.port(),
+        lease.generation(),
+        db.schema_version()
+    ));
 
     server.serve(&SHUTDOWN_REQUESTED);
 
@@ -777,6 +877,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.
     lease.release();
+    host_log.write("shutdown");
     Ok(())
 }
 
