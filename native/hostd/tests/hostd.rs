@@ -1092,7 +1092,6 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
                                 | "refreshTokenHash"
                                 | "accessToken"
                                 | "refreshToken"
-                                | "client"
                                 | "pairingCredentials"
                         ),
                         "session list leaked {key}: {value}"
@@ -1204,22 +1203,42 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
     let sessions = body["sessions"].as_array().expect("sessions");
     assert_eq!(sessions.len(), 3, "{body}");
     for row in sessions {
-        for field in [
-            "sessionId",
-            "clientName",
-            "scopes",
-            "createdAt",
-            "lastConnectedAt",
-        ] {
+        // Exact `remoteAccessSessionSchema` wire shape: token hashes never
+        // appear, and the old hostd field names are gone.
+        let object = row.as_object().expect("session row object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let mut expected = vec!["connected", "expiresAt", "id", "issuedAt", "scopes"];
+        if row.get("client").is_some() {
+            expected.push("client");
+        }
+        if row.get("lastConnectedAt").is_some() {
+            expected.push("lastConnectedAt");
+        }
+        expected.sort_unstable();
+        assert_eq!(keys, expected, "{row}");
+        for field in ["id", "scopes", "issuedAt", "expiresAt", "connected"] {
             assert!(row.get(field).is_some(), "{field} missing: {row}");
         }
-        assert!(row["createdAt"].as_str().is_some_and(|v| v.ends_with('Z')));
+        assert!(row["connected"].as_bool().is_some(), "{row}");
+        assert!(
+            row["issuedAt"].as_str().is_some_and(|v| v.ends_with('Z')),
+            "{row}"
+        );
+        assert!(
+            row["expiresAt"].as_str().is_some_and(|v| v.ends_with('Z')),
+            "{row}"
+        );
     }
     let operator_row = sessions
         .iter()
-        .find(|row| row["sessionId"] == json!(operator_id))
+        .find(|row| row["id"] == json!(operator_id))
         .expect("operator session listed");
-    assert_eq!(operator_row["clientName"], json!("Studio Mac"), "{body}");
+    assert_eq!(
+        operator_row["client"],
+        json!({"label": "Studio Mac", "os": "macOS", "deviceType": "desktop"}),
+        "{body}"
+    );
     assert_eq!(
         operator_row["scopes"].as_array().expect("scopes").len(),
         7,
@@ -1227,21 +1246,71 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
     );
     let observer_row = sessions
         .iter()
-        .find(|row| row["sessionId"] == json!(observer_id))
+        .find(|row| row["id"] == json!(observer_id))
         .expect("observer session listed");
-    assert_eq!(observer_row["clientName"], json!("Phone"), "{body}");
+    assert_eq!(
+        observer_row["client"],
+        json!({"label": "Phone", "deviceType": "mobile"}),
+        "{body}"
+    );
     assert_eq!(observer_row["scopes"], json!(["session:read"]), "{body}");
     let target_row = sessions
         .iter()
-        .find(|row| row["sessionId"] == json!(target_id))
+        .find(|row| row["id"] == json!(target_id))
         .expect("target session listed");
-    assert_eq!(target_row["clientName"], json!("Old Laptop"), "{body}");
+    assert_eq!(
+        target_row["client"],
+        json!({"label": "Old Laptop", "deviceType": "desktop"}),
+        "{body}"
+    );
+    // No WebSocket is open yet, so every row is disconnected. The listing
+    // request itself is the observer's authenticated API activity, which
+    // records its `lastConnectedAt`; the other sessions have made none.
+    for row in [operator_row, target_row] {
+        assert_eq!(row["connected"], json!(false), "{body}");
+        assert!(row.get("lastConnectedAt").is_none(), "{row}");
+    }
+    assert_eq!(observer_row["connected"], json!(false), "{body}");
+    assert!(
+        observer_row["lastConnectedAt"]
+            .as_str()
+            .is_some_and(|v| v.ends_with('Z')),
+        "{observer_row}"
+    );
 
     // Revoke the target session while its own WS and the observer's WS are
     // both live. The observer sees the broadcast; the revoked socket closes
     // with 1008 before any broadcast reaches it.
     let (mut revoked_ws, _ready) = ws_connect(&addr, &target_access, "");
     let (mut observer_ws, _ready) = ws_connect(&addr, &observer_access, "");
+    // Live upgraded connections are reflected as `connected: true`, and the
+    // upgrade records `lastConnectedAt` for that session.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/auth/sessions",
+        Some(&operator_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let sessions = body["sessions"].as_array().expect("sessions");
+    let live_row = |id: &str| {
+        sessions
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .expect("session listed")
+    };
+    for id in [&target_id, &observer_id] {
+        let row = live_row(id);
+        assert_eq!(row["connected"], json!(true), "{body}");
+        assert!(
+            row["lastConnectedAt"]
+                .as_str()
+                .is_some_and(|v| v.ends_with('Z')),
+            "{row}"
+        );
+    }
+    assert_eq!(live_row(&operator_id)["connected"], json!(false), "{body}");
     let (status, body) = http_json(
         &addr,
         "DELETE",
@@ -1286,11 +1355,19 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
     let sessions = body["sessions"].as_array().expect("sessions");
     assert_eq!(sessions.len(), 2, "{body}");
     assert!(
-        sessions
-            .iter()
-            .all(|row| row["sessionId"] != json!(target_id)),
+        sessions.iter().all(|row| row["id"] != json!(target_id)),
         "{body}"
     );
+    let observer_row = sessions
+        .iter()
+        .find(|row| row["id"] == json!(observer_id))
+        .expect("observer session listed");
+    assert_eq!(observer_row["connected"], json!(true), "{body}");
+    let operator_row = sessions
+        .iter()
+        .find(|row| row["id"] == json!(operator_id))
+        .expect("operator session listed");
+    assert_eq!(operator_row["connected"], json!(false), "{body}");
     let (status, body) = http_json(
         &addr,
         "DELETE",
@@ -1338,6 +1415,38 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
 
     observer_ws.send_frame(8, b"");
     let _ = observer_ws.read_frame();
+    // Once the socket closes its latch deregisters: the session list reports
+    // `connected: false`, while `lastConnectedAt` stays recorded.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = http_json(
+            &addr,
+            "GET",
+            "/api/v1/auth/sessions",
+            Some(&operator_access),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let sessions = body["sessions"].as_array().expect("sessions");
+        let observer_row = sessions
+            .iter()
+            .find(|row| row["id"] == json!(observer_id))
+            .expect("observer session listed");
+        if observer_row["connected"] == json!(false) {
+            assert!(
+                observer_row["lastConnectedAt"]
+                    .as_str()
+                    .is_some_and(|v| v.ends_with('Z')),
+                "{observer_row}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "observer stayed connected: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     stop_on_stdin_eof(running);
 }
 

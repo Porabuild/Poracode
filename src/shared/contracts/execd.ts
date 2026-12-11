@@ -303,6 +303,8 @@ const startRules = {
   statusRules: z.array(statusRuleSpec).max(MAX_START_RULES).optional(),
   autoResponseRules: z.array(autoResponseRuleSpec).max(MAX_START_RULES).optional(),
 };
+/** Omitted `mode` keeps the historical PTY launch. */
+const startMode = z.enum(["pty", "pipe"]);
 /** One terminal-status rule carried by a `start` request. */
 export type ExecdStatusRuleSpec = z.infer<typeof statusRuleSpec>;
 /** One terminal auto-response rule carried by a `start` request. */
@@ -455,6 +457,7 @@ export const execdServiceRequestSchema = z
       env: z.record(envKey, text),
       cols: dimension,
       rows: dimension,
+      mode: startMode.optional(),
     }),
     z.strictObject({
       ...serviceCommon,

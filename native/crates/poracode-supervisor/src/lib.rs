@@ -8,8 +8,9 @@
 //! provider manifest schema, the ACP JSON-RPC client, the Antigravity and Grok
 //! ACP wrappers, the codex `app-server` JSON-RPC client, the Pi JSONL client,
 //! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
-//! ACP JSONL client, the Claude CLI stream-json control-protocol spike, and
-//! provider-neutral CLI hook envelope validation (Phases 6.2, 6.4, and 6.5).
+//! ACP JSONL client, the Claude CLI stream-json control-protocol spike, the
+//! unified provider runtime dispatcher, and provider-neutral CLI hook envelope
+//! validation (Phases 6.2, 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -24,6 +25,7 @@ pub mod antigravity_client;
 pub mod claude_stream_client;
 pub mod codex_client;
 pub mod devin_client;
+pub mod dispatcher;
 pub mod event_buffer;
 pub mod grok_client;
 pub mod hook_coordinator;
@@ -66,6 +68,9 @@ pub use devin_client::{
     DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,
     DevinRpcError, DevinSession, DevinStartSession, DevinStreamError, DevinToolCallPhase,
     DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
+};
+pub use dispatcher::{
+    DispatcherError, ProviderClass, ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan,
 };
 pub use event_buffer::{
     BackpressureScope, DEFAULT_MAX_PENDING_BYTES_GLOBAL, DEFAULT_MAX_PENDING_BYTES_PER_THREAD,

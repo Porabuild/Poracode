@@ -1039,6 +1039,12 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
         Ok(session_id) => session_id,
         Err(error) => return Dispatch::Respond(Response::from_auth(error)),
     };
+    // The upgrade is authorized: record the connection for the session list.
+    // A persistence failure keeps the in-memory timestamp and never refuses
+    // the socket (the TS host logs the same caught error).
+    if let Err(error) = auth.mark_session_connected(&session_id) {
+        eprintln!("poracode-hostd: failed to persist remote connection time: {error}");
+    }
     // Optional replay cursor: `afterSeq` (aliases `lastSeenSeq`/`lastSeq`/
     // `seq`) plus the `epoch` the client last saw (alias `lastSeenEpoch`).
     // Parsed leniently: a malformed cursor is treated as absent rather than
@@ -2064,13 +2070,18 @@ fn delete_v1_thread(state: &ServerState, db: &EmbeddedDb, thread_id: &str) -> Re
     }
 }
 
-/// `GET /api/v1/auth/sessions`: sanitized paired-session summaries (never
-/// token hashes or raw client metadata).
+/// `GET /api/v1/auth/sessions`: paired-session summaries in the
+/// `remoteAccessSessionSchema` wire shape (never token hashes), with live
+/// `connected` state from the WebSocket latch registry.
 fn list_v1_auth_sessions(state: &ServerState) -> Response {
     let Some(auth) = &state.auth else {
         return Response::error(503, "auth_not_configured");
     };
-    Response::json(200, json!({ "sessions": auth.list_sessions() }))
+    let connected = crate::ws::connected_session_ids(&state.ws_revocations);
+    Response::json(
+        200,
+        json!({ "sessions": auth.list_sessions(|id| connected.contains(id)) }),
+    )
 }
 
 /// `DELETE /api/v1/auth/sessions/{id}`: revoke one paired session, close its

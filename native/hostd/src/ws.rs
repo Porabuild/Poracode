@@ -13,7 +13,7 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -148,6 +148,20 @@ pub(crate) fn revoke_ws_session(registry: &WsRevocationRegistry, session_id: &st
         flag.store(true, Ordering::SeqCst);
     }
     flags.len()
+}
+
+/// Session ids with at least one live upgraded connection. The session-list
+/// route snapshots this to report `connected` without holding the auth lock
+/// while reading the latch registry.
+pub(crate) fn connected_session_ids(registry: &WsRevocationRegistry) -> HashSet<String> {
+    let sessions = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    sessions
+        .iter()
+        .filter(|(_, flags)| !flags.is_empty())
+        .map(|(session_id, _)| session_id.clone())
+        .collect()
 }
 
 fn now_ms() -> u64 {

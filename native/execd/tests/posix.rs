@@ -567,6 +567,27 @@ fn read_output_until(
     (received, high_water)
 }
 
+fn read_raw_output_until(
+    frames: &mpsc::Receiver<String>,
+    expected_len: usize,
+    deadline: Instant,
+) -> (Vec<u8>, u64) {
+    let mut received = Vec::new();
+    let mut high_water: u64 = 0;
+    while received.len() < expected_len {
+        assert!(Instant::now() < deadline, "raw output so far: {received:?}");
+        let frame = next_frame(frames);
+        if frame["type"] == "output" {
+            let bytes = STANDARD
+                .decode(frame["data"].as_str().expect("output data"))
+                .expect("decode output");
+            received.extend_from_slice(&bytes);
+            high_water = frame["toByte"].as_u64().expect("toByte");
+        }
+    }
+    (received, high_water)
+}
+
 fn with_identity(identity: &Value, fields: Value) -> Value {
     let mut frame = identity.clone();
     frame
@@ -751,6 +772,139 @@ fn serve_survives_client_disconnect_and_readopts_on_reconnect() {
         json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
     );
     assert_eq!(next_frame(&frames2)["type"], "shutdown-complete");
+    let status = child.wait().expect("wait serve");
+    assert!(status.success(), "serve exited {status}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&endpoint);
+}
+
+// Pipe-mode custody: a `start` that asks for "pipe" must run the child on raw
+// stdio, so stdin reaches the process unmodified and stdout returns
+// byte-exact without PTY echo or CR/LF translation, then retires cleanly.
+#[test]
+fn serve_pipe_start_round_trips_raw_stdio_and_retires_cleanly() {
+    let dir = unique_dir();
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let endpoint = format!(
+        "/tmp/pxd-{}-{}.sock",
+        std::process::id(),
+        uuid_like(0x61).replace('-', "")
+    );
+    let _ = std::fs::remove_file(&endpoint);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .args(["--serve", dir.to_string_lossy().as_ref()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let mut stdin = child.stdin.take().expect("serve stdin");
+    writeln!(
+        stdin,
+        "{}",
+        json!({"rootId":ROOT,"executorInstanceId":INSTANCE,"pipeEndpoint":endpoint,
+            "controlKey":"ab".repeat(32),"protocolVersion":5,"storeMode":"create"})
+    )
+    .expect("provision");
+    drop(stdin);
+    let stdout = child.stdout.take().expect("serve stdout");
+    let ready = next_frame(&line_reader(stdout));
+    assert_eq!(ready["type"], "service-ready");
+    assert!(
+        ready["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "pipe-custody-v1")),
+        "{ready}"
+    );
+
+    let (mut socket, frames, barrier) = connect_serve_client(&endpoint, 1, 1, &"9a".repeat(24));
+    assert_eq!(barrier["items"], json!([]));
+    send_frame(
+        &mut socket,
+        json!({"v":5,"rootId":ROOT,"type":"open","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    assert_eq!(next_frame(&frames)["type"], "opened");
+
+    let generation = uuid_like(0x62);
+    let identity = exec_fields(&generation, 1);
+    send_frame(
+        &mut socket,
+        with_identity(
+            &identity,
+            json!({"v":5,"rootId":ROOT,"rootEpoch":1,"authorityInstanceId":AUTHORITY,
+                "type":"start","scopeKey":"posix-pipe","command":"/bin/sh",
+                "args":["-c","cat"],"cwd":"/","env":{},"cols":80,"rows":24,
+                "mode":"pipe"}),
+        ),
+    );
+    let started = next_frame(&frames);
+    assert_eq!(started["type"], "started", "{started}");
+    let pid = started["pid"].as_u64().expect("pid");
+    assert!(pid > 0);
+
+    send_frame(
+        &mut socket,
+        with_identity(&identity, json!({"v":5,"rootId":ROOT,"type":"renew"})),
+    );
+    assert_eq!(next_frame(&frames)["type"], "renewed");
+
+    // Deliberately include CRLF and a trailing partial line: exact equality
+    // proves the pipe never rewrites the child's bytes.
+    let payload = b"pipe-out\npipe-out-2\r\npartial";
+    send_frame(
+        &mut socket,
+        with_identity(
+            &identity,
+            json!({"v":5,"rootId":ROOT,"type":"input","inputSeq":1,
+                "data":STANDARD.encode(payload)}),
+        ),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (received, high_water) = read_raw_output_until(&frames, payload.len(), deadline);
+    assert_eq!(
+        received, payload,
+        "pipe stdio must round-trip bytes without PTY echo or CR/LF translation"
+    );
+
+    send_frame(
+        &mut socket,
+        with_identity(
+            &identity,
+            json!({"v":5,"rootId":ROOT,"type":"output-ack",
+                "committedHighWaterByte":high_water}),
+        ),
+    );
+    send_frame(
+        &mut socket,
+        with_identity(&identity, json!({"v":5,"rootId":ROOT,"type":"close"})),
+    );
+    let mut retired = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if next_frame(&frames)["type"] == "retired" {
+            retired = true;
+            break;
+        }
+    }
+    assert!(retired, "pipe execution never retired after close");
+
+    send_frame(
+        &mut socket,
+        json!({"v":5,"rootId":ROOT,"type":"inventory","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    let inventory = next_frame(&frames);
+    assert_eq!(inventory["type"], "inventory");
+    let items = inventory["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["state"], "retired");
+    assert_eq!(items[0]["jobName"], format!("pgid:{pid}"));
+    assert_eq!(items[0]["pid"], pid);
+
+    send_frame(
+        &mut socket,
+        json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+    );
+    assert_eq!(next_frame(&frames)["type"], "shutdown-complete");
     let status = child.wait().expect("wait serve");
     assert!(status.success(), "serve exited {status}");
     let _ = std::fs::remove_dir_all(&dir);

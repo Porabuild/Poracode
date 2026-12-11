@@ -409,6 +409,25 @@ describe("executor service v4 contracts", () => {
       expect(execdServiceReplySchema.safeParse(invalid).success).toBe(false);
   });
 
+  it("carries an optional start mode without changing the default launch", () => {
+    expect(
+      execdServiceRequestSchema.parse(JSON.parse(JSON.stringify({ ...start, mode: "pipe" }))),
+    ).toEqual({ ...start, mode: "pipe" });
+    expect(execdServiceRequestSchema.parse({ ...start, mode: "pty" })).toEqual({
+      ...start,
+      mode: "pty",
+    });
+    expect(execdServiceRequestSchema.parse(JSON.parse(JSON.stringify(start)))).toEqual(start);
+    for (const invalid of [
+      { ...start, mode: "socket" },
+      { ...start, mode: "PTY" },
+      { ...start, mode: "" },
+      { ...start, mode: null },
+      { ...start, mode: 1 },
+    ])
+      expect(execdServiceRequestSchema.safeParse(invalid).success).toBe(false);
+  });
+
   it("requires challenge evidence and bounded orphan inventory", () => {
     for (const invalid of [
       { ...challenge, serverNonce: "B".repeat(48) },
