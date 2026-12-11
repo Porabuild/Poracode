@@ -12,18 +12,39 @@ use crate::hello::{HELPER_NAME, HELPER_VERSION};
 pub enum Command {
     /// Print the `--hello` handshake.
     Hello,
-    /// Print the binary version.
-    Version,
+    /// Print the binary version, optionally as JSON.
+    Version(VersionOptions),
     /// Print usage.
     Help,
     /// Inspect the host-root owner lease.
     Status(StatusOptions),
     /// Probe installed Rust helpers.
     Doctor(DoctorOptions),
+    /// Tail the host log under the owned root.
+    Logs(LogsOptions),
     /// Delegate to `poracode-hostd --serve`.
     Serve(ServeOptions),
     /// Delegate to `poracode-relay --serve`.
     Relay(RelayOptions),
+}
+
+/// Options for `version`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VersionOptions {
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Default trailing-line count for `logs`.
+pub const DEFAULT_LOG_LINES: usize = 100;
+
+/// Options for `logs`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LogsOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Number of trailing lines to print.
+    pub lines: usize,
 }
 
 /// Options for `status`.
@@ -83,6 +104,8 @@ Usage:
   {HELPER_NAME} --hello
   {HELPER_NAME} --version
   {HELPER_NAME} --help
+  {HELPER_NAME} version [--json]
+  {HELPER_NAME} logs [--root <dir>] [--lines <n>]
   {HELPER_NAME} status [--root <dir>] [--json]
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
   {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
@@ -154,13 +177,54 @@ pub fn parse(args: Vec<String>) -> Result<Command, String> {
     };
     match first.as_str() {
         "--hello" => Ok(Command::Hello),
-        "--version" => Ok(Command::Version),
+        "--version" => Ok(Command::Version(VersionOptions { json: false })),
         "--help" => Ok(Command::Help),
+        "version" => parse_version(parser),
+        "logs" => parse_logs(parser),
         "status" => parse_status(parser),
         "doctor" => parse_doctor(parser),
         "serve" => parse_serve(parser),
         "relay" => parse_relay(parser),
         other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn parse_version(mut parser: Parser) -> Result<Command, String> {
+    let mut options = VersionOptions { json: false };
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--json" if inline.is_none() => options.json = true,
+            _ => return Err(format!("unknown version argument: {argument}")),
+        }
+    }
+    Ok(Command::Version(options))
+}
+
+fn parse_logs(mut parser: Parser) -> Result<Command, String> {
+    let mut options = LogsOptions {
+        root: None,
+        lines: DEFAULT_LOG_LINES,
+    };
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => {
+                options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
+            }
+            "--lines" => options.lines = parse_line_count(parser.value(inline, "--lines")?)?,
+            _ => return Err(format!("unknown logs argument: {argument}")),
+        }
+    }
+    Ok(Command::Logs(options))
+}
+
+fn parse_line_count(value: String) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(lines) if lines > 0 => Ok(lines),
+        _ => Err(format!(
+            "--lines must be a positive line count, got {value}"
+        )),
     }
 }
 
@@ -272,10 +336,71 @@ mod tests {
     #[test]
     fn top_level_flags_parse_exactly() {
         assert_eq!(parse_ok(&["--hello"]), Command::Hello);
-        assert_eq!(parse_ok(&["--version"]), Command::Version);
+        assert_eq!(
+            parse_ok(&["--version"]),
+            Command::Version(VersionOptions { json: false })
+        );
         assert_eq!(parse_ok(&["--help"]), Command::Help);
         assert_eq!(parse_err(&[]), "missing command");
         assert_eq!(parse_err(&["--unknown"]), "unknown command: --unknown");
+    }
+
+    #[test]
+    fn version_supports_json_output() {
+        assert_eq!(
+            parse_ok(&["version"]),
+            Command::Version(VersionOptions { json: false })
+        );
+        assert_eq!(
+            parse_ok(&["version", "--json"]),
+            Command::Version(VersionOptions { json: true })
+        );
+        assert_eq!(
+            parse_err(&["version", "--json=1"]),
+            "unknown version argument: --json=1"
+        );
+        assert_eq!(
+            parse_err(&["version", "--bogus"]),
+            "unknown version argument: --bogus"
+        );
+    }
+
+    #[test]
+    fn logs_defaults_and_parses_root_and_lines() {
+        assert_eq!(
+            parse_ok(&["logs"]),
+            Command::Logs(LogsOptions {
+                root: None,
+                lines: DEFAULT_LOG_LINES,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["logs", "--root", "/tmp/root", "--lines", "25"]),
+            Command::Logs(LogsOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                lines: 25,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["logs", "--lines=7"]),
+            Command::Logs(LogsOptions {
+                root: None,
+                lines: 7,
+            })
+        );
+        assert_eq!(
+            parse_err(&["logs", "--lines", "0"]),
+            "--lines must be a positive line count, got 0"
+        );
+        assert_eq!(
+            parse_err(&["logs", "--lines", "many"]),
+            "--lines must be a positive line count, got many"
+        );
+        assert_eq!(parse_err(&["logs", "--lines"]), "--lines requires a value");
+        assert_eq!(
+            parse_err(&["logs", "--bogus"]),
+            "unknown logs argument: --bogus"
+        );
     }
 
     #[test]

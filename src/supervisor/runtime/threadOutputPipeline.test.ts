@@ -6,7 +6,11 @@ import type {
 } from "@/shared/contracts/execd";
 import type { OscProgramStatus, OscShellEvent, OscTitle } from "@/shared/osc";
 import { applyTerminalHintToConfig, programStatusOscHint } from "../agents/base";
-import { ThreadOutputPipeline, resolveThreadStatusSource } from "./threadOutputPipeline";
+import {
+  EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS,
+  ThreadOutputPipeline,
+  resolveThreadStatusSource,
+} from "./threadOutputPipeline";
 import type { SessionRuntime } from "./sessionTypes";
 
 function pipeline(emit = vi.fn<() => void>()) {
@@ -1480,5 +1484,112 @@ describe("ThreadOutputPipeline / executor-evaluated terminal rules", () => {
 
     p.handleExecutorAutoResponse(session, autoResponseFrame());
     expect(write).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ThreadOutputPipeline / executor-owned transcript retention", () => {
+  function executorPty() {
+    return {
+      cols: 80,
+      write: vi.fn<(data: string) => void>(),
+      streamCommit: () => ({
+        executionGenerationId: "execution-1",
+        streamGenerationId: "stream-1",
+        scopeKey: "scope-1",
+        rootId: "root-1",
+        highWaterByte: 0,
+      }),
+    };
+  }
+
+  function legacyPty() {
+    return { cols: 80, write: vi.fn<(data: string) => void>() };
+  }
+
+  function transcriptSession(pty: object): SessionRuntime {
+    return {
+      threadId: "t1",
+      instanceId: "generation-1",
+      status: "idle",
+      attention: "none",
+      config: {},
+      hasCliHookPluginActivity: false,
+      prevChunk: "",
+      lastStrippedPtyChunk: "",
+      ptyOscCarry: "",
+      outputLength: 0,
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+      },
+      pty,
+    } as unknown as SessionRuntime;
+  }
+
+  /** `TranscriptBuffer` keeps its cap in a runtime-private field. */
+  function transcriptCapacity(session: SessionRuntime): number {
+    return (session.outputTranscript as unknown as { maxLength: number }).maxLength;
+  }
+
+  it("caps an executor-backed terminal transcript to the short tail budget", () => {
+    const p = pipeline();
+    const session = transcriptSession(executorPty());
+
+    p.handlePtyData(session, "x".repeat(20_000));
+
+    expect(transcriptCapacity(session)).toBe(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS);
+    expect(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS).toBe(16_384);
+    // 200 KB legacy tail minus the executor tail: the per-live-terminal saving.
+    expect(200_000 - EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS).toBe(183_616);
+    expect(session.outputTranscript?.readTail(100_000)).toBe(
+      "x".repeat(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS),
+    );
+  });
+
+  it("keeps the full 200 KB transcript for a legacy PTY", () => {
+    const p = pipeline();
+    const session = transcriptSession(legacyPty());
+
+    p.handlePtyData(session, "x".repeat(20_000));
+
+    expect(transcriptCapacity(session)).toBe(200_000);
+    expect(session.outputTranscript?.readTail(100_000)).toBe("x".repeat(20_000));
+  });
+
+  it("releases transcript and parse carries when the session closes", () => {
+    const p = pipeline();
+    const session = transcriptSession(executorPty());
+    p.handlePtyData(session, "tail");
+    session.prevChunk = "previous";
+    session.lastStrippedPtyChunk = "stripped";
+    session.ptyOscCarry = "\x1b]777";
+    expect(session.outputTranscript).toBeDefined();
+
+    p.updateState(session, "inactive", "none");
+
+    expect(session.status).toBe("inactive");
+    expect(session.outputTranscript).toBeUndefined();
+    expect(session.prevChunk).toBe("");
+    expect(session.lastStrippedPtyChunk).toBe("");
+    expect(session.ptyOscCarry).toBe("");
+    expect(p.readTerminalScrollback(session)).toBe("");
+  });
+
+  it("releases the same state when a session is disposed directly", () => {
+    const p = pipeline();
+    const session = transcriptSession(legacyPty());
+    p.handlePtyData(session, "tail");
+    session.prevChunk = "previous";
+    session.lastStrippedPtyChunk = "stripped";
+    session.ptyOscCarry = "\x1b]777";
+
+    p.releaseSessionBuffers(session);
+    // A repeated release stays clean.
+    p.releaseSessionBuffers(session);
+
+    expect(session.outputTranscript).toBeUndefined();
+    expect(session.prevChunk).toBe("");
+    expect(session.lastStrippedPtyChunk).toBe("");
+    expect(session.ptyOscCarry).toBe("");
   });
 });

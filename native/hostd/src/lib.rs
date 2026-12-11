@@ -44,6 +44,14 @@ pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Wire protocol version reported on the wire.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Wire protocol version for the loopback `/v1/agent-event` hook ingress;
+/// mirrors `PROTOCOL_VERSION` in `src/shared/contracts/agentEvent.ts`.
+pub const AGENT_EVENT_PROTOCOL_VERSION: u64 = 1;
+
+/// Oldest hook-envelope protocol version the ingress still accepts; mirrors
+/// `MIN_PROTOCOL_VERSION` in `src/shared/contracts/agentEvent.ts`.
+pub const MIN_AGENT_EVENT_PROTOCOL_VERSION: u64 = 1;
+
 /// Remote-v3 environment descriptor protocol version
 /// (`/.well-known/poracode/environment`); mirrors
 /// `PORACODE_REMOTE_PROTOCOL_VERSION` in `src/shared/remote/protocol/core.ts`.

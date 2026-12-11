@@ -9,6 +9,7 @@ pub mod args;
 pub mod delegate;
 pub mod doctor;
 pub mod hello;
+pub mod logs;
 pub mod resolve;
 pub mod status;
 
@@ -21,8 +22,18 @@ pub fn run(args: Vec<String>) -> i32 {
             println!("{}", hello::hello_line());
             0
         }
-        Ok(Command::Version) => {
-            println!("{} {}", hello::HELPER_NAME, hello::HELPER_VERSION);
+        Ok(Command::Version(options)) => {
+            if options.json {
+                match serde_json::to_string_pretty(&hello::version_json()) {
+                    Ok(text) => println!("{text}"),
+                    Err(error) => {
+                        eprintln!("poracode-cli: could not serialize version: {error}");
+                        return 1;
+                    }
+                }
+            } else {
+                println!("{} {}", hello::HELPER_NAME, hello::HELPER_VERSION);
+            }
             0
         }
         Ok(Command::Help) => {
@@ -31,6 +42,7 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Ok(Command::Status(options)) => status::run(&options),
         Ok(Command::Doctor(options)) => doctor::run(&options),
+        Ok(Command::Logs(options)) => logs::run(&options),
         Ok(Command::Serve(options)) => delegate::run_serve(&options),
         Ok(Command::Relay(options)) => delegate::run_relay(&options),
         Err(error) => {

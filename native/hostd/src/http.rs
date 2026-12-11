@@ -16,9 +16,13 @@
 //!   require `session:operate` and publish to the WS event bus. Reads and
 //!   writes go through the embedded `state.sqlite`.
 //! - `/api/v1/*` stateful mutations (`PUT projects/{id}/notes`,
-//!   `POST`/`DELETE` schedules and PR watches) require `session:operate`,
-//!   dispatch the matching writer op, and publish the live event under the
-//!   writer lock.
+//!   `POST`/`PATCH`/`DELETE` projects and threads, `POST`/`DELETE` schedules
+//!   and PR watches) require `session:operate`, dispatch the matching writer
+//!   op, and publish the live event under the writer lock.
+//! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
+//!   the bearer hook secret, caps the body at 64 KiB, validates the universal
+//!   agent-event envelope, and publishes accepted events onto the bus. It is
+//!   disabled (404) unless `--hook-ingress`/a hook secret configures it.
 //! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`,
 //!   with `afterSeq`/`epoch` replay against the in-memory event log.
 //! - With `--web-root`, allowlisted static assets and the SPA fallback are
@@ -36,6 +40,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{
@@ -55,6 +60,17 @@ pub(crate) const MAX_WS_HANDLERS: u64 = 8;
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered (auth/profile JSON payloads are small).
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Loopback hook-ingress body cap (64 KiB), mirroring `hookIngress.ts`.
+const HOOK_MAX_BODY_BYTES: usize = 64 * 1024;
+/// The closed hook-event intent vocabulary from `agentEvent.ts`.
+const AGENT_EVENT_INTENTS: [&str; 6] = [
+    "session.started",
+    "session.turn_started",
+    "session.needs_approval",
+    "session.needs_reply",
+    "session.turn_finished",
+    "session.turn_errored",
+];
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
@@ -134,6 +150,7 @@ pub struct ServerState {
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
@@ -155,6 +172,7 @@ impl ServerState {
             auth: None,
             web: None,
             supervisor_bridge: None,
+            hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             events: Arc::new(EventBus::new()),
             listen: None,
@@ -270,6 +288,13 @@ impl ServerState {
     /// (`--supervisor-framed-addr`); without one the RPC route is 503.
     pub fn with_supervisor_bridge(mut self, bridge: Arc<SupervisorBridgeClient>) -> Self {
         self.supervisor_bridge = Some(bridge);
+        self
+    }
+
+    /// Attach the loopback hook-ingress bearer secret; without one
+    /// `POST /v1/agent-event` is disabled and answers 404.
+    pub fn with_hook_secret(mut self, secret: String) -> Self {
+        self.hook_secret = Some(secret);
         self
     }
 
@@ -561,6 +586,8 @@ fn default_error_message(code: &str) -> &'static str {
         "project_notes_conflict" => "Project notes changed since they were read.",
         "invalid_schedule" => "The request body is not a valid schedule write.",
         "invalid_pr_watch" => "The request body is not a valid PR watch write.",
+        "invalid_project" => "The request body is not a valid project write.",
+        "invalid_thread" => "The request body is not a valid thread write.",
         "invalid_request" => "The request body is not a recognized notes write.",
         "unsupported_grant_type" => "Unsupported grant type.",
         "invalid_search_query" => "Conversation search requires a non-empty q.",
@@ -667,6 +694,7 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
 fn reason_for(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -675,6 +703,7 @@ fn reason_for(status: u16) -> &'static str {
         409 => "Conflict",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
@@ -935,6 +964,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
     if route_path == "/api/auth/websocket-ticket" && method == "POST" {
         return Dispatch::Respond(websocket_ticket(request, state));
     }
+    if route_path == "/v1/agent-event" {
+        return Dispatch::Respond(agent_event_ingress(request, peer, state));
+    }
     if route_path == "/api" || route_path.starts_with("/api/") {
         return Dispatch::Respond(api_dispatch(request, state));
     }
@@ -1087,6 +1119,133 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
     }
 }
 
+/// `POST /v1/agent-event`: the loopback hook ingress.
+///
+/// Mirrors `src/supervisor/runtime/hookIngress.ts`: loopback peers only, a
+/// bearer hook secret, a 64 KiB body cap, JSON plus envelope validation, a
+/// 426 for a protocol version outside the supported window, and 202 for every
+/// accepted envelope. Accepted envelopes are published onto the event bus as
+/// `agent-event` for connected WebSocket clients. Error bodies use the
+/// ingress's flat `{ "error": "<code>" }` shape rather than the nested hostd
+/// API error object, matching the TypeScript receiver.
+fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
+    let Some(secret) = &state.hook_secret else {
+        return Response::error(404, "not_found");
+    };
+    if !peer.ip().is_loopback() {
+        return Response::error(403, "forbidden");
+    }
+    if request.method != "POST" {
+        return Response::json(405, json!({ "error": "method_not_allowed" }));
+    }
+    let authorized = request
+        .bearer_token()
+        .is_some_and(|token| secret_matches(&token, secret));
+    if !authorized {
+        return Response::json(401, json!({ "error": "unauthorized" }));
+    }
+    if request.body.len() > HOOK_MAX_BODY_BYTES {
+        return Response::json(413, json!({ "error": "payload_too_large" }));
+    }
+    let Ok(json) = serde_json::from_slice::<Value>(&request.body) else {
+        return Response::json(400, json!({ "error": "invalid_json" }));
+    };
+    // Protocol versions outside the supported window (older payload shapes
+    // and unknown future shapes) are refused with a machine-readable window.
+    if let Some(version) = json.get("protocolVersion").and_then(Value::as_u64)
+        && !(crate::MIN_AGENT_EVENT_PROTOCOL_VERSION..=crate::AGENT_EVENT_PROTOCOL_VERSION)
+            .contains(&version)
+    {
+        return Response::json(
+            426,
+            json!({
+                "error": "upgrade_required",
+                "supportedProtocol": crate::AGENT_EVENT_PROTOCOL_VERSION,
+                "minProtocol": crate::MIN_AGENT_EVENT_PROTOCOL_VERSION,
+            }),
+        );
+    }
+    let envelope = match validate_agent_event(&json) {
+        Ok(envelope) => envelope,
+        Err(issues) => {
+            return Response::json(
+                400,
+                json!({ "error": "invalid_envelope", "issues": issues }),
+            );
+        }
+    };
+    state.events.publish(json!({
+        "type": "agent-event",
+        "kind": "agent-event",
+        "event": envelope,
+    }));
+    Response::json(202, json!({ "ok": true }))
+}
+
+/// Compare fixed-size SHA-256 digests so the bearer comparison does not leak
+/// the secret through length or prefix timing.
+fn secret_matches(candidate: &str, expected: &str) -> bool {
+    let candidate = Sha256::digest(candidate.as_bytes());
+    let expected = Sha256::digest(expected.as_bytes());
+    candidate.as_slice() == expected.as_slice()
+}
+
+/// Validate one hook envelope against `agentEventEnvelopeSchema`
+/// (`src/shared/contracts/agentEvent.ts`) without a schema dependency.
+fn validate_agent_event(value: &Value) -> Result<Value, Vec<String>> {
+    let Some(map) = value.as_object() else {
+        return Err(vec![
+            "agent-event envelope must be a JSON object".to_owned(),
+        ]);
+    };
+    let mut issues: Vec<String> = Vec::new();
+    if !matches!(
+        map.get("protocolVersion").and_then(Value::as_u64),
+        Some(version) if version >= crate::MIN_AGENT_EVENT_PROTOCOL_VERSION
+    ) {
+        issues.push("protocolVersion must be a positive integer".to_owned());
+    }
+    let non_empty = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+    };
+    if !non_empty("agentKind") {
+        issues.push("agentKind must be a non-empty string".to_owned());
+    }
+    if !non_empty("pluginVersion") {
+        issues.push("pluginVersion must be a non-empty string".to_owned());
+    }
+    for key in ["threadId", "sessionId"] {
+        if map
+            .get(key)
+            .is_some_and(|text| text.as_str().is_none_or(str::is_empty))
+        {
+            issues.push(format!("{key} must be a non-empty string when present"));
+        }
+    }
+    if !map.contains_key("threadId") && !map.contains_key("sessionId") {
+        issues.push("agent-event requires threadId or sessionId for routing".to_owned());
+    }
+    if map.get("ts").and_then(Value::as_u64).is_none() {
+        issues.push("ts must be a non-negative integer".to_owned());
+    }
+    match map.get("intent").and_then(Value::as_str) {
+        Some(intent) if AGENT_EVENT_INTENTS.contains(&intent) => {}
+        _ => issues.push("intent must be a known agent-event intent".to_owned()),
+    }
+    if let Some(extra) = map.get("extra")
+        && !extra.is_object()
+    {
+        issues.push("extra must be an object when present".to_owned());
+    }
+    if issues.is_empty() {
+        return Ok(value.clone());
+    }
+    issues.truncate(5);
+    Err(issues)
+}
+
 /// Bearer gate for `/api/*`: reads need `session:read`, writes
 /// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
 /// `session:operate`. The v1 POST/DELETE mutation routes gate themselves
@@ -1143,6 +1302,36 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("PUT", ["api", "v1", "projects", project_id, "notes"]) => {
             return match require_api_scopes(request, state, &["session:operate"]) {
                 Ok(()) => put_v1_project_notes(request, state, db, project_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "projects"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_project(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "projects", project_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_project(state, db, project_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "threads"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_thread(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("PATCH", ["api", "v1", "threads", thread_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => patch_v1_thread(request, state, db, thread_id),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "threads", thread_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_thread(state, db, thread_id),
                 Err(response) => response,
             };
         }
@@ -1639,6 +1828,129 @@ fn delete_v1_pr_watch(state: &ServerState, db: &EmbeddedDb, watch_id: &str) -> R
     }
 }
 
+/// The project (or nested `project`) object from a v1 project write body.
+fn project_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("project") {
+        Some(project) if project.is_object() => Some(project.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// The thread (or nested `thread`) object from a v1 thread write body.
+fn thread_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("thread") {
+        Some(thread) if thread.is_object() => Some(thread.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/projects`: upsert one project (`{ project }` or flat).
+fn post_v1_project(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(project) = project_from_body(&body) else {
+        return Response::error(400, "invalid_project");
+    };
+    let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+    match db.upsert_project(&project, sort_order, &state.events) {
+        Ok(project) => Response::json(200, json!({ "ok": true, "project": project })),
+        Err(message) => Response::error_with_message(400, "invalid_project", &message),
+    }
+}
+
+/// `DELETE /api/v1/projects/{id}`: idempotent project delete.
+fn delete_v1_project(state: &ServerState, db: &EmbeddedDb, project_id: &str) -> Response {
+    if project_id.trim().is_empty() {
+        return Response::error(400, "invalid_project");
+    }
+    match db.delete_project(project_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "projectId": project_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/threads`: upsert one thread (`{ thread }` or flat).
+fn post_v1_thread(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(thread) = thread_from_body(&body) else {
+        return Response::error(400, "invalid_thread");
+    };
+    let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+    match db.upsert_thread(&thread, sort_order, &state.events) {
+        Ok(thread) => Response::json(200, json!({ "ok": true, "thread": thread })),
+        Err(message) => Response::error_with_message(400, "invalid_thread", &message),
+    }
+}
+
+/// `PATCH /api/v1/threads/{id}`: update one thread's metadata
+/// (`{ update: { ... } }` or the flat metadata fields).
+fn patch_v1_thread(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    thread_id: &str,
+) -> Response {
+    const THREAD_METADATA_FIELDS: [&str; 7] = [
+        "title",
+        "done",
+        "doneAt",
+        "starred",
+        "archived",
+        "archivedAt",
+        "updatedAt",
+    ];
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_thread");
+    };
+    let update = match body_map.get("update") {
+        Some(update) if update.is_object() => update.clone(),
+        Some(_) => return Response::error(400, "invalid_thread"),
+        None => body.clone(),
+    };
+    let Some(update_map) = update.as_object() else {
+        return Response::error(400, "invalid_thread");
+    };
+    if !THREAD_METADATA_FIELDS
+        .iter()
+        .any(|field| update_map.contains_key(*field))
+    {
+        return Response::error_with_message(
+            400,
+            "invalid_thread",
+            "update must contain at least one thread metadata field.",
+        );
+    }
+    match db.update_thread_metadata(thread_id, &update, &state.events) {
+        Ok(Some(thread)) => Response::json(
+            200,
+            json!({ "ok": true, "threadId": thread_id, "thread": thread }),
+        ),
+        Ok(None) => Response::error(404, "thread_not_found"),
+        Err(message) => Response::error_with_message(400, "invalid_thread", &message),
+    }
+}
+
+/// `DELETE /api/v1/threads/{id}`: idempotent thread delete.
+fn delete_v1_thread(state: &ServerState, db: &EmbeddedDb, thread_id: &str) -> Response {
+    if thread_id.trim().is_empty() {
+        return Response::error(400, "invalid_thread");
+    }
+    match db.delete_thread(thread_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "threadId": thread_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
 fn now_iso() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1698,6 +2010,38 @@ mod tests {
         }
     }
 
+    fn request_with_body(method: &str, path: &str, access: &str, body: Value) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: "/v1/agent-event".to_owned(),
+            query: Vec::new(),
+            headers: secret
+                .map(|secret| ("authorization".to_owned(), format!("Bearer {secret}")))
+                .into_iter()
+                .collect(),
+            body,
+        }
+    }
+
+    fn loopback_peer() -> SocketAddr {
+        "127.0.0.1:50123".parse().expect("loopback peer")
+    }
+
+    fn next_event(receiver: &std::sync::mpsc::Receiver<(u64, String)>) -> Value {
+        let frame = receiver.recv().expect("event frame");
+        serde_json::from_str(&frame.1).expect("event frame JSON")
+    }
+
     #[test]
     fn v1_mutations_require_operate_scope_even_for_post_and_delete() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1713,6 +2057,11 @@ mod tests {
             .with_auth(auth);
         for (method, path) in [
             ("PUT", "/api/v1/projects/p1/notes"),
+            ("POST", "/api/v1/projects"),
+            ("DELETE", "/api/v1/projects/p1"),
+            ("POST", "/api/v1/threads"),
+            ("PATCH", "/api/v1/threads/t1"),
+            ("DELETE", "/api/v1/threads/t1"),
             ("POST", "/api/v1/schedules"),
             ("DELETE", "/api/v1/schedules/s1"),
             ("POST", "/api/v1/pr-watches"),
@@ -1723,6 +2072,320 @@ mod tests {
             let body: Value = serde_json::from_slice(&response.body).expect("error body");
             assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
         }
+    }
+
+    #[test]
+    fn v1_project_and_thread_mutations_round_trip_and_publish_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange");
+        let access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        let (_id, events) = state.events().subscribe();
+
+        let project = json!({
+            "id": "p1",
+            "name": "Project One",
+            "location": {"kind": "posix", "path": "/tmp/p1"},
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/projects",
+                &access,
+                json!({ "project": project }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("project body");
+        assert_eq!(body["project"]["id"], json!("p1"), "{body}");
+        assert_eq!(body["project"]["name"], json!("Project One"), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("project-upserted"), "{frame}");
+        assert_eq!(frame["event"]["kind"], json!("project-upserted"), "{frame}");
+        assert_eq!(frame["event"]["project"]["id"], json!("p1"), "{frame}");
+
+        let thread = json!({
+            "id": "t1",
+            "projectId": "p1",
+            "title": "Thread One",
+            "agentKind": "claude",
+            "config": {"model": "m"},
+            "status": "inactive",
+            "attention": "none",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/threads",
+                &access,
+                json!({ "thread": thread }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("thread-upserted"), "{frame}");
+        assert_eq!(
+            frame["event"]["thread"]["title"],
+            json!("Thread One"),
+            "{frame}"
+        );
+
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({
+                    "title": "Renamed",
+                    "done": false,
+                    "starred": true,
+                    "updatedAt": "2026-01-02T00:00:00.000Z"
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread body");
+        assert_eq!(body["thread"]["title"], json!("Renamed"), "{body}");
+        assert_eq!(body["thread"]["starred"], json!(1), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("thread-metadata-updated"),
+            "{frame}"
+        );
+        assert_eq!(
+            frame["event"]["thread"]["title"],
+            json!("Renamed"),
+            "{frame}"
+        );
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("thread-deleted"), "{frame}");
+        assert_eq!(frame["event"]["threadId"], json!("t1"), "{frame}");
+
+        // A second delete is a no-op: no row, no event, still 200.
+        let seq = state.events().current_seq();
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
+        assert_eq!(body["deleted"], json!(false), "{body}");
+        assert_eq!(state.events().current_seq(), seq);
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/projects/p1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("project delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("project-deleted"), "{frame}");
+        assert_eq!(frame["event"]["projectId"], json!("p1"), "{frame}");
+
+        // Missing ids are refused before any writer dispatch.
+        let response = api_dispatch(
+            &request_with_body("POST", "/api/v1/projects", &access, json!({"project": {}})),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"update": {}}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/missing",
+                &access,
+                json!({"title": "x", "updatedAt": "2026-01-02T00:00:00.000Z"}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 404);
+    }
+
+    #[test]
+    fn agent_event_ingress_validates_auth_size_schema_and_protocol_then_publishes() {
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_hook_secret("hook-secret".to_owned());
+        let (_id, events) = state.events().subscribe();
+        let peer = loopback_peer();
+        let valid = json!({
+            "protocolVersion": 1,
+            "agentKind": "claude",
+            "pluginVersion": "1.0.0",
+            "threadId": "t1",
+            "ts": 1_700_000_000_000u64,
+            "intent": "session.turn_started"
+        });
+
+        // Disabled ingress answers like an unknown route.
+        let disabled = ServerState::new("owner-gen".to_owned(), json!({}));
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            peer,
+            &disabled,
+        );
+        assert_eq!(response.status, 404);
+
+        // Loopback only, POST only, and a valid bearer secret.
+        let remote_peer: SocketAddr = "192.0.2.10:50123".parse().expect("remote peer");
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            remote_peer,
+            &state,
+        );
+        assert_eq!(response.status, 403);
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "GET", Vec::new()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 405);
+        for secret in [None, Some("wrong-secret")] {
+            let response = agent_event_ingress(
+                &ingress_request(secret, "POST", valid.to_string().into_bytes()),
+                peer,
+                &state,
+            );
+            assert_eq!(response.status, 401, "secret {secret:?}");
+            let body: Value = serde_json::from_slice(&response.body).expect("auth body");
+            assert_eq!(body["error"], json!("unauthorized"));
+        }
+
+        // Malformed JSON, schema failures, unsupported protocol versions, and
+        // oversized bodies never reach the bus.
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", b"{oops".to_vec()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("json body");
+        assert_eq!(body["error"], json!("invalid_json"));
+
+        let unroutable = json!({
+            "protocolVersion": 1,
+            "agentKind": "claude",
+            "pluginVersion": "1.0.0",
+            "ts": 1,
+            "intent": "session.turn_started"
+        });
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                unroutable.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("schema body");
+        assert_eq!(body["error"], json!("invalid_envelope"));
+        assert!(
+            body["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|issue| issue
+                    .as_str()
+                    .is_some_and(|text| text.contains("threadId or sessionId"))),
+            "{body}"
+        );
+
+        let mut future = valid.clone();
+        future["protocolVersion"] = json!(2);
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", future.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 426);
+        let body: Value = serde_json::from_slice(&response.body).expect("protocol body");
+        assert_eq!(body["error"], json!("upgrade_required"));
+        assert_eq!(body["supportedProtocol"], json!(1));
+        assert_eq!(body["minProtocol"], json!(1));
+
+        let oversized = vec![b'x'; HOOK_MAX_BODY_BYTES + 1];
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", oversized),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 413);
+        let body: Value = serde_json::from_slice(&response.body).expect("size body");
+        assert_eq!(body["error"], json!("payload_too_large"));
+        assert_eq!(state.events().current_seq(), 0);
+
+        // A valid envelope is accepted and published exactly once.
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        let body: Value = serde_json::from_slice(&response.body).expect("accept body");
+        assert_eq!(body["ok"], json!(true));
+        assert_eq!(state.events().current_seq(), 1);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("agent-event"), "{frame}");
+        assert_eq!(frame["event"]["event"]["threadId"], json!("t1"), "{frame}");
+        assert_eq!(
+            frame["event"]["event"]["intent"],
+            json!("session.turn_started"),
+            "{frame}"
+        );
+
+        // `sessionId` alone satisfies routing.
+        let session_only = json!({
+            "protocolVersion": 1,
+            "agentKind": "codex",
+            "pluginVersion": "1.0.0",
+            "sessionId": "s1",
+            "ts": 2,
+            "intent": "session.turn_finished"
+        });
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                session_only.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        assert_eq!(state.events().current_seq(), 2);
     }
 
     fn ws_request(ticket: &str, omit: &[&str]) -> Request {

@@ -35,6 +35,8 @@ const FRAMED_IPC_TOKEN_ENV: &str = "PORACODE_HOSTD_FRAMED_IPC_TOKEN";
 const SUPERVISOR_FRAMED_ADDR_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR";
 /// Environment fallback for the supervisor's framed IPC session token.
 const SUPERVISOR_FRAMED_TOKEN_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN";
+/// Environment fallback for the loopback hook-ingress bearer secret.
+const HOOK_SECRET_ENV: &str = "PORACODE_HOSTD_HOOK_SECRET";
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -84,6 +86,8 @@ struct ServeOptions {
     framed_ipc_token: Option<String>,
     supervisor_framed_addr: Option<String>,
     supervisor_framed_token: Option<String>,
+    hook_ingress: bool,
+    hook_secret: Option<String>,
 }
 
 fn flag_value(
@@ -123,6 +127,8 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         framed_ipc_token: None,
         supervisor_framed_addr: None,
         supervisor_framed_token: None,
+        hook_ingress: false,
+        hook_secret: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -234,6 +240,15 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     "--supervisor-framed-token",
                 )?);
             }
+            "--hook-ingress" => {
+                if inline.is_some() {
+                    return Err("--hook-ingress does not take a value".to_owned());
+                }
+                options.hook_ingress = true;
+            }
+            "--hook-secret" => {
+                options.hook_secret = Some(flag_value(args, &mut index, inline, "--hook-secret")?);
+            }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
@@ -263,6 +278,28 @@ fn resolve_framed_ipc_token(explicit: Option<&str>) -> (String, bool) {
         && !token.is_empty()
     {
         return (token, false);
+    }
+    let random = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    (random, true)
+}
+
+/// The loopback hook-ingress bearer secret and whether it was auto-generated.
+///
+/// `--hook-secret` wins, then `PORACODE_HOSTD_HOOK_SECRET`; with neither (but
+/// ingress enabled) a 256-bit random secret is generated and echoed in the
+/// ready line so the hook installer can authenticate.
+fn resolve_hook_secret(explicit: Option<&str>) -> (String, bool) {
+    if let Some(secret) = explicit {
+        return (secret.to_owned(), false);
+    }
+    if let Ok(secret) = std::env::var(HOOK_SECRET_ENV)
+        && !secret.is_empty()
+    {
+        return (secret, false);
     }
     let random = format!(
         "{}{}",
@@ -498,6 +535,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .clone()
         .ok_or_else(|| "--serve requires --root <host_root_dir>".to_owned())?;
     let supervisor_options = resolve_supervisor_bridge(&options)?;
+    let configured_hook_secret = options
+        .hook_secret
+        .clone()
+        .or_else(|| non_empty_env(HOOK_SECRET_ENV));
+    let hook_ingress_enabled = options.hook_ingress || configured_hook_secret.is_some();
+    let hook_secret = if hook_ingress_enabled {
+        Some(resolve_hook_secret(configured_hook_secret.as_deref()))
+    } else {
+        None
+    };
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
@@ -581,6 +628,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // and every WebSocket subscriber share one event log.
     let events = Arc::new(EventBus::new());
     state = state.with_events(Arc::clone(&events));
+    if let Some((secret, _)) = &hook_secret {
+        state = state.with_hook_secret(secret.clone());
+    }
     let mut supervisor_attachment = match &supervisor_options {
         Some(options) => match SupervisorAttachment::connect(options, Arc::clone(&events)) {
             Ok(attachment) => Some(attachment),
@@ -671,6 +721,21 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     {
         object.insert("supervisorBridge".to_owned(), json!(true));
     }
+    if let Some((secret, generated)) = &hook_secret
+        && let Some(object) = ready.as_object_mut()
+    {
+        let mut ingress = json!({
+            "url": format!("http://127.0.0.1:{}/v1/agent-event", addr.port()),
+            "protocolVersion": poracode_hostd::AGENT_EVENT_PROTOCOL_VERSION,
+        });
+        // Only an auto-generated secret is echoed; an explicitly configured
+        // secret is already known to the supervisor and never reprinted.
+        if *generated && let Some(ingress_object) = ingress.as_object_mut() {
+            ingress_object.insert("secret".to_owned(), json!(secret));
+            ingress_object.insert("secretGenerated".to_owned(), json!(true));
+        }
+        object.insert("hookIngress".to_owned(), ingress);
+    }
     if options.mint_pairing_token {
         match auth.mint_pairing() {
             Ok((pairing_token, pairing_expires_at, _id)) => {
@@ -723,7 +788,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]]"
                 .to_owned(),
         );
     }

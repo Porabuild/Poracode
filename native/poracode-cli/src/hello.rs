@@ -56,6 +56,17 @@ pub fn hello_line() -> String {
     hello_json().to_string()
 }
 
+/// The `version --json` payload for the binary itself.
+pub fn version_json() -> Value {
+    json!({
+        "binary": HELPER_NAME,
+        "version": HELPER_VERSION,
+        "protocolVersion": PROTOCOL_VERSION,
+        "platform": platform_name(),
+        "arch": arch_name(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +94,18 @@ mod tests {
         assert!(!line.contains('\n'));
         let parsed: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
         assert_eq!(parsed["helper"], "poracode-cli");
+    }
+
+    #[test]
+    fn version_json_reports_the_binary_identity() {
+        let payload = version_json();
+        assert_eq!(payload["binary"].as_str(), Some(HELPER_NAME));
+        assert_eq!(payload["version"].as_str(), Some(HELPER_VERSION));
+        assert_eq!(
+            payload["protocolVersion"].as_u64(),
+            Some(u64::from(PROTOCOL_VERSION))
+        );
+        assert_eq!(payload["platform"].as_str(), Some(platform_name()));
+        assert_eq!(payload["arch"].as_str(), Some(arch_name()));
     }
 }

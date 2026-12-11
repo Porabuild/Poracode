@@ -41,6 +41,19 @@ const UNCORROBORATED_EXTRA_DELAY: Partial<Record<ThreadStatus, number>> = {
 const DEFAULT_WORKING_SILENCE_TIMEOUT = 2000;
 const CLI_HOOK_FIRST_EVENT_GRACE_MS = 600;
 
+/** Retained tail for legacy PTYs whose output no other process owns durably. */
+const TERMINAL_TRANSCRIPT_MAX_CHARS = 200_000;
+
+/**
+ * In-memory tail kept when executor-owned custody already retains the full PTY
+ * stream durably in Rust (`execd` and `wslexec` v2). Status and prompt
+ * inspection only read a short tail, so duplicating the whole 200 KB transcript
+ * in the Node heap for every live terminal is pure waste. 16 KiB trails the
+ * largest status/prompt probe and leaves the full stream replayable from the
+ * executor's ledger.
+ */
+export const EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS = 16_384;
+
 /**
  * Drop the completion of a split OSC sequence held from the previous chunk.
  * Executor-extracted streams never buffer a local carry themselves, but a
@@ -307,6 +320,21 @@ export class ThreadOutputPipeline {
     return session.outputTranscript.readTail(100_000);
   }
 
+  /**
+   * Release the per-session output copy and parse carries at the close/dispose
+   * boundary. An executor-backed terminal's durable transcript already lives in
+   * Rust, and a closed session can never append or be inspected again, so
+   * holding its tail (or a legacy 200 KB copy) only leaks heap until the
+   * session object itself is dropped.
+   */
+  releaseSessionBuffers(session: SessionRuntime): void {
+    session.outputTranscript = undefined;
+    session.prevChunk = "";
+    session.lastStrippedPtyChunk = "";
+    session.ptyOscCarry = "";
+    this.executorStatusMatches.delete(session);
+  }
+
   emitState(
     session: SessionRuntime,
     errorMessage?: string,
@@ -383,6 +411,12 @@ export class ThreadOutputPipeline {
     errorMessage?: string,
     options: { forceCloseActiveTurn?: boolean } = {},
   ): void {
+    // `inactive` is the close/dispose boundary. Release the duplicated
+    // transcript and parse carries here, and even on a repeated close, so a
+    // retired terminal never keeps its output tail alive in the Node heap.
+    if (status === "inactive") {
+      this.releaseSessionBuffers(session);
+    }
     if (
       session.status === status &&
       session.attention === attention &&
@@ -567,19 +601,22 @@ export class ThreadOutputPipeline {
   handlePtyData(session: SessionRuntime, data: string): void {
     const fromCursor = session.outputLength;
     const columns = knownTerminalColumns(session.pty?.cols);
+    // Executor-backed streams carry their durable commit position with the
+    // chunk. Synchronous emission order makes the read exact: the scan runs
+    // before decode in the same frame processing, so this position is the
+    // byte boundary through which the chunk's text is durably decodable. Its
+    // presence also proves an executor owns this stream durably, so the Node
+    // transcript only needs a tail for status and prompt inspection.
+    const streamCommit = session.pty ? execdStreamCommitOf(session.pty) : undefined;
     session.outputLength += data.length;
-    session.outputTranscript ??= new TranscriptBuffer(200_000);
+    session.outputTranscript ??= new TranscriptBuffer(
+      streamCommit ? EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS : TERMINAL_TRANSCRIPT_MAX_CHARS,
+    );
     session.outputTranscript.append(data, { fromCursor, columns });
 
     if (this.options.isDev) {
       this.options.logWriter.append(this.options.resolveLogPath(session.threadId), data);
     }
-
-    // Executor-backed streams carry their durable commit position with the
-    // chunk. Synchronous emission order makes the read exact: the scan runs
-    // before decode in the same frame processing, so this position is the
-    // byte boundary through which the chunk's text is durably decodable.
-    const streamCommit = session.pty ? execdStreamCommitOf(session.pty) : undefined;
 
     this.options.emit({
       type: "thread-output",

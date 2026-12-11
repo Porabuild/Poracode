@@ -2268,6 +2268,447 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
 }
 
 #[test]
+fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--mint-pairing-token",
+            "--hook-ingress",
+            "--hook-secret",
+            "e2e-hook-secret",
+        ],
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+    let ingress = &running.ready["hookIngress"];
+    assert_eq!(
+        ingress["url"],
+        json!(format!("http://127.0.0.1:{}/v1/agent-event", running.port)),
+        "{ingress}"
+    );
+    assert_eq!(ingress["protocolVersion"], json!(1), "{ingress}");
+    assert!(
+        ingress.get("secret").is_none(),
+        "an explicit secret is never echoed: {ingress}"
+    );
+    let access = mint_access(&addr, &running);
+
+    // Every project/thread mutation route requires a bearer.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/projects",
+        None,
+        Some(json!({"project": {"id": "unauthorized"}})),
+    );
+    assert_eq!(status, 401, "{body}");
+
+    let (mut ws, ready) = ws_connect(&addr, &access, "");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+
+    let project = json!({
+        "id": "p-crud",
+        "name": "CRUD Project",
+        "location": {"kind": "posix", "path": "/tmp/crud"},
+        "createdAt": "2026-02-01T00:00:00.000Z"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/projects",
+        Some(&access),
+        Some(json!({"project": project, "sortOrder": 0})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["id"], json!("p-crud"), "{body}");
+    assert_eq!(body["project"]["name"], json!("CRUD Project"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("project-upserted"), "{event}");
+    assert_eq!(event["event"]["project"]["id"], json!("p-crud"), "{event}");
+    let (status, body) = http_json(&addr, "GET", "/api/projects", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["projects"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .any(|row| row["id"] == "p-crud"),
+        "{body}"
+    );
+
+    let thread = json!({
+        "id": "t-crud",
+        "projectId": "p-crud",
+        "title": "CRUD Thread",
+        "agentKind": "claude",
+        "config": {"model": "m"},
+        "status": "inactive",
+        "attention": "none",
+        "createdAt": "2026-02-01T00:00:00.000Z",
+        "updatedAt": "2026-02-01T00:00:00.000Z"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/threads",
+        Some(&access),
+        Some(json!({"thread": thread})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["thread"]["id"], json!("t-crud"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("thread-upserted"), "{event}");
+    assert_eq!(
+        event["event"]["thread"]["title"],
+        json!("CRUD Thread"),
+        "{event}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads?projectId=p-crud",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["threads"]
+            .as_array()
+            .expect("threads")
+            .iter()
+            .any(|row| row["id"] == "t-crud"),
+        "{body}"
+    );
+
+    let (status, body) = http_json(
+        &addr,
+        "PATCH",
+        "/api/v1/threads/t-crud",
+        Some(&access),
+        Some(json!({
+            "title": "CRUD Thread Renamed",
+            "done": false,
+            "starred": true,
+            "updatedAt": "2026-02-02T00:00:00.000Z"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["thread"]["title"],
+        json!("CRUD Thread Renamed"),
+        "{body}"
+    );
+    assert_eq!(body["thread"]["starred"], json!(1), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("thread-metadata-updated"),
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["thread"]["title"],
+        json!("CRUD Thread Renamed"),
+        "{event}"
+    );
+
+    // A missing thread is a 404; a malformed update is a 400.
+    let (status, body) = http_json(
+        &addr,
+        "PATCH",
+        "/api/v1/threads/missing",
+        Some(&access),
+        Some(json!({"title": "x", "updatedAt": "2026-02-02T00:00:00.000Z"})),
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], json!("thread_not_found"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "PATCH",
+        "/api/v1/threads/t-crud",
+        Some(&access),
+        Some(json!({"update": {}})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_thread"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/threads",
+        Some(&access),
+        Some(json!({"thread": {"title": "missing id"}})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_thread"), "{body}");
+
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/threads/t-crud",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("thread-deleted"), "{event}");
+    assert_eq!(event["event"]["threadId"], json!("t-crud"), "{event}");
+    // Idempotent: no row, no event.
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/threads/t-crud",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(false), "{body}");
+
+    // The next broadcast must be the project delete (no spurious thread event).
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/projects/p-crud",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("project-deleted"), "{event}");
+    assert_eq!(event["event"]["projectId"], json!("p-crud"), "{event}");
+    let (status, body) = http_json(&addr, "GET", "/api/projects", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["projects"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .all(|row| row["id"] != "p-crud"),
+        "{body}"
+    );
+
+    // ── Loopback hook ingress ────────────────────────────────────────
+    let hook_event = json!({
+        "protocolVersion": 1,
+        "agentKind": "claude",
+        "pluginVersion": "1.0.0",
+        "threadId": "t-hook",
+        "ts": 1_700_000_000_000u64,
+        "intent": "session.needs_approval"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        None,
+        Some(hook_event.clone()),
+    );
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("wrong-secret"),
+        Some(hook_event.clone()),
+    );
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"), "{body}");
+
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("e2e-hook-secret"),
+        Some(hook_event),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("agent-event"), "{event}");
+    assert_eq!(
+        event["event"]["event"]["threadId"],
+        json!("t-hook"),
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["event"]["intent"],
+        json!("session.needs_approval"),
+        "{event}"
+    );
+
+    let hook_auth = "Bearer e2e-hook-secret";
+    let (status, _head, body) = http_raw(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        &[("Authorization", hook_auth)],
+        Some("{not json"),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("invalid JSON body")["error"],
+        json!("invalid_json"),
+        "{body}"
+    );
+
+    let unroutable = json!({
+        "protocolVersion": 1,
+        "agentKind": "claude",
+        "pluginVersion": "1.0.0",
+        "ts": 1,
+        "intent": "session.turn_started"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("e2e-hook-secret"),
+        Some(unroutable),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], json!("invalid_envelope"), "{body}");
+
+    let mut future = json!({
+        "protocolVersion": 2,
+        "agentKind": "claude",
+        "pluginVersion": "1.0.0",
+        "threadId": "t-hook",
+        "ts": 2,
+        "intent": "session.turn_finished"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("e2e-hook-secret"),
+        Some(future.clone()),
+    );
+    assert_eq!(status, 426, "{body}");
+    assert_eq!(body["supportedProtocol"], json!(1), "{body}");
+    future["protocolVersion"] = json!(0);
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("e2e-hook-secret"),
+        Some(future),
+    );
+    assert_eq!(status, 426, "{body}");
+
+    // The 64 KiB cap is enforced before JSON parsing.
+    let oversized = json!("x".repeat(64 * 1024));
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("e2e-hook-secret"),
+        Some(oversized),
+    );
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(body["error"], json!("payload_too_large"), "{body}");
+
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn hook_ingress_auto_generates_a_secret_when_enabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--hook-ingress"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let ingress = &running.ready["hookIngress"];
+    assert_eq!(ingress["secretGenerated"], json!(true), "{ingress}");
+    let secret = ingress["secret"]
+        .as_str()
+        .expect("auto-generated hook secret")
+        .to_owned();
+    assert_eq!(secret.len(), 64, "{secret}");
+    assert_eq!(
+        ingress["url"],
+        json!(format!("http://127.0.0.1:{}/v1/agent-event", running.port)),
+        "{ingress}"
+    );
+    let hook_event = json!({
+        "protocolVersion": 1,
+        "agentKind": "codex",
+        "pluginVersion": "1.0.0",
+        "sessionId": "s-auto",
+        "ts": 1,
+        "intent": "session.turn_finished"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("not-the-secret"),
+        Some(hook_event.clone()),
+    );
+    assert_eq!(status, 401, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some(&secret),
+        Some(hook_event),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn hook_ingress_env_secret_enables_the_route_without_echoing_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd_with_env(
+        &root,
+        &["--exit-on-stdin-eof"],
+        &[("PORACODE_HOSTD_HOOK_SECRET", "env-hook-secret")],
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+    let ingress = &running.ready["hookIngress"];
+    assert_eq!(
+        ingress["url"],
+        json!(format!("http://127.0.0.1:{}/v1/agent-event", running.port)),
+        "{ingress}"
+    );
+    assert!(
+        ingress.get("secret").is_none(),
+        "the env secret is not echoed: {ingress}"
+    );
+    let hook_event = json!({
+        "protocolVersion": 1,
+        "agentKind": "claude",
+        "pluginVersion": "1.0.0",
+        "threadId": "t-env",
+        "ts": 1,
+        "intent": "session.turn_started"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("env-hook-secret"),
+        Some(hook_event.clone()),
+    );
+    assert_eq!(status, 202, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/v1/agent-event",
+        Some("wrong-secret"),
+        Some(hook_event),
+    );
+    assert_eq!(status, 401, "{body}");
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

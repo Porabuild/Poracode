@@ -2,6 +2,7 @@
 
 //! Black-box tests for the `poracode-cli` binary.
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -42,6 +43,23 @@ fn stdout(output: &Output) -> String {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[cfg(unix)]
+fn wait_for_file(path: &Path) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {}", path.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[cfg(unix)]
@@ -103,8 +121,76 @@ fn version_and_help_are_concise_and_successful() {
     assert!(text.contains("Usage:"));
     assert!(text.contains("status"));
     assert!(text.contains("doctor"));
+    assert!(text.contains("logs"));
     assert!(text.contains("serve"));
     assert!(text.contains("relay"));
+}
+
+#[test]
+fn version_json_reports_the_binary_identity() {
+    let output = run(&["version", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let payload = json(&output);
+    assert_eq!(payload["binary"], "poracode-cli");
+    assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(payload["protocolVersion"].as_u64(), Some(1));
+    assert_eq!(
+        payload["platform"].as_str(),
+        Some(poracode_cli::hello::platform_name())
+    );
+    assert_eq!(
+        payload["arch"].as_str(),
+        Some(poracode_cli::hello::arch_name())
+    );
+
+    let plain = run(&["version"]);
+    assert!(plain.status.success());
+    assert_eq!(
+        stdout(&plain).trim(),
+        format!("poracode-cli {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn logs_tails_the_host_log_with_the_requested_line_count() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log_dir = dir.path().join("logs");
+    std::fs::create_dir_all(&log_dir).expect("create log dir");
+    let lines: Vec<String> = (0..150).map(|index| format!("line-{index}")).collect();
+    std::fs::write(log_dir.join("host.log"), format!("{}\n", lines.join("\n")))
+        .expect("write log fixture");
+    let root = dir.path().to_string_lossy().into_owned();
+
+    let default = run(&["logs", "--root", &root]);
+    assert!(default.status.success(), "{}", stderr(&default));
+    let default_text = stdout(&default);
+    let default_lines: Vec<&str> = default_text.lines().collect();
+    assert_eq!(default_lines.len(), 100);
+    assert_eq!(default_lines.first(), Some(&"line-50"));
+    assert_eq!(default_lines.last(), Some(&"line-149"));
+
+    let tail = run(&["logs", "--root", &root, "--lines", "3"]);
+    assert!(tail.status.success(), "{}", stderr(&tail));
+    assert_eq!(stdout(&tail), "line-147\nline-148\nline-149\n");
+}
+
+#[test]
+fn logs_reports_a_missing_log_without_starting_an_owner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = run(&["logs", "--root", &dir.path().to_string_lossy()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("no host log at"));
+    assert!(!dir.path().join("logs").exists());
+}
+
+#[test]
+fn logs_rejects_invalid_line_counts() {
+    for value in ["0", "many"] {
+        let output = run(&["logs", "--lines", value]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(stderr(&output).contains("must be a positive line count"));
+    }
 }
 
 #[test]
@@ -331,4 +417,83 @@ fn missing_helper_override_fails_without_falling_back() {
         .expect("run serve");
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("poracode-hostd"));
+}
+
+#[cfg(unix)]
+fn assert_signal_forwarded(arguments: &[&str], helper_env: &str, signal_name: &str, signal: i32) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fake-helper");
+    let pid_file = dir.path().join("helper.pid");
+    let signal_file = dir.path().join("helper.signal");
+    write_executable(
+        &script,
+        &format!(
+            "#!/bin/sh\n\
+             trap 'printf \"%s\" \"{signal_name}\" > \"$PORACODE_TEST_SIGNAL_FILE\"; exit 0' {signal_name}\n\
+             printf '%s' \"$$\" > \"$PORACODE_TEST_PID_FILE\"\n\
+             while :; do sleep 0.05; done\n"
+        ),
+    );
+    let mut child = cli()
+        .args(arguments)
+        .env(helper_env, &script)
+        .env("PORACODE_TEST_PID_FILE", &pid_file)
+        .env("PORACODE_TEST_SIGNAL_FILE", &signal_file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn poracode-cli");
+    let helper_pid = wait_for_file(&pid_file);
+    let helper_pid: i32 = helper_pid.parse().expect("helper pid");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = 'wait: loop {
+        // SAFETY: the test signals only its own CLI child. The CLI forwards the
+        // signal to the fake helper, which records it and exits cleanly.
+        unsafe {
+            libc::kill(i32::try_from(child.id()).expect("cli pid"), signal);
+        }
+        for _ in 0..25 {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break 'wait status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: cleaning up the two test processes after a timeout.
+            unsafe {
+                libc::kill(i32::try_from(child.id()).expect("cli pid"), libc::SIGKILL);
+                libc::kill(helper_pid, libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("poracode-cli did not exit after {signal_name}");
+        }
+    };
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the helper's clean exit status should be forwarded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&signal_file).unwrap_or_default(),
+        signal_name
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_forwards_sigterm_to_the_hostd_helper() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let root_text = root.path().to_string_lossy().into_owned();
+    assert_signal_forwarded(
+        &["serve", "--root", root_text.as_str()],
+        "PORACODE_HOSTD_BIN",
+        "TERM",
+        libc::SIGTERM,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn relay_forwards_sigint_to_the_relay_helper() {
+    assert_signal_forwarded(&["relay"], "PORACODE_RELAY_BIN", "INT", libc::SIGINT);
 }

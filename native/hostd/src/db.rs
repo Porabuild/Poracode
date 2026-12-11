@@ -478,6 +478,139 @@ impl EmbeddedDb {
         Ok(existed)
     }
 
+    /// Upsert one project through the writer's `upsert_project` op, then
+    /// publish `project-upserted` with the stored row under the same lock
+    /// (commit order = event order).
+    pub fn upsert_project(
+        &self,
+        project: &Value,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, String> {
+        let project_id = project
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "project id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(
+            &conn,
+            "upsert_project",
+            &json!({ "project": project, "sortOrder": sort_order }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = project_row_locked(&conn, project_id);
+        events.publish(json!({
+            "type": "project-upserted",
+            "kind": "project-upserted",
+            "project": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one project and publish `project-deleted` when a row was
+    /// actually removed. Returns whether the project existed.
+    pub fn delete_project(&self, project_id: &str, events: &EventBus) -> Result<bool, String> {
+        if project_id.trim().is_empty() {
+            return Err("project id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = project_row_exists_locked(&conn, project_id)?;
+        execute_op(&conn, "delete_project", &json!({ "projectId": project_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "project-deleted",
+                "kind": "project-deleted",
+                "projectId": project_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Upsert one thread through the writer's `upsert_thread` op, then publish
+    /// `thread-upserted` with the stored row.
+    pub fn upsert_thread(
+        &self,
+        thread: &Value,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, String> {
+        let thread_id = thread
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "thread id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(
+            &conn,
+            "upsert_thread",
+            &json!({ "thread": thread, "sortOrder": sort_order }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = thread_row_locked(&conn, thread_id)?.unwrap_or(Value::Null);
+        events.publish(json!({
+            "type": "thread-upserted",
+            "kind": "thread-upserted",
+            "thread": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Update one thread's metadata through the writer's
+    /// `update_thread_metadata` op, then publish `thread-metadata-updated`
+    /// with the stored row. `None` when the thread row is absent.
+    pub fn update_thread_metadata(
+        &self,
+        thread_id: &str,
+        update: &Value,
+        events: &EventBus,
+    ) -> Result<Option<Value>, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        execute_op(
+            &conn,
+            "update_thread_metadata",
+            &json!({ "threadId": thread_id, "update": update }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = thread_row_locked(&conn, thread_id)?;
+        if let Some(row) = &stored {
+            events.publish(json!({
+                "type": "thread-metadata-updated",
+                "kind": "thread-metadata-updated",
+                "threadId": thread_id,
+                "thread": row,
+            }));
+        }
+        Ok(stored)
+    }
+
+    /// Delete one thread and publish `thread-deleted` when a row was actually
+    /// removed. Returns whether the thread existed.
+    pub fn delete_thread(&self, thread_id: &str, events: &EventBus) -> Result<bool, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = thread_row_locked(&conn, thread_id)?.is_some();
+        execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "thread-deleted",
+                "kind": "thread-deleted",
+                "threadId": thread_id,
+            }));
+        }
+        Ok(existed)
+    }
+
     /// Whether a project row exists.
     pub fn project_exists(&self, project_id: &str) -> bool {
         let conn = self.lock();
@@ -880,6 +1013,16 @@ fn thread_row_locked(conn: &Connection, thread_id: &str) -> Result<Option<Value>
             .next()
             .map(with_camel_aliases),
     )
+}
+
+/// The project row (camelCase aliases) on the caller's locked connection, or
+/// `Null` when absent.
+fn project_row_locked(conn: &Connection, project_id: &str) -> Value {
+    query_rows(conn, "SELECT * FROM projects WHERE id = ?", &[project_id])
+        .ok()
+        .and_then(|rows| rows.into_iter().next())
+        .map(with_camel_aliases)
+        .unwrap_or(Value::Null)
 }
 
 /// Runtime items for one thread on the caller's locked connection.
