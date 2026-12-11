@@ -34,6 +34,7 @@ import {
   uninstallCopilotPlugin,
 } from "./plugin/install";
 import {
+  COPILOT_TERMINAL_STATUS_RULES,
   detectCopilotInvalidSessionRef,
   detectCopilotTerminalStatus,
   READY_RE,
@@ -203,6 +204,7 @@ export function createCopilotAdapter(): AgentAdapter {
       }
       return hint;
     },
+    terminalStatusRules: COPILOT_TERMINAL_STATUS_RULES,
     // Copilot CLI emits OSC 9;4 progress (iTerm2 protocol) — `4;3` while a
     // turn is in flight, `4;0` when it returns to idle. Same protocol Claude
     // uses; reuse helper.

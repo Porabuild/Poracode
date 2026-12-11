@@ -5,6 +5,7 @@ use std::net::{TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn platform_name() -> &'static str {
@@ -2079,4 +2080,171 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let _ = ws.read_frame();
 
     stop_on_stdin_eof(running);
+}
+
+/// A loopback mock supervisor for one hostd bridge connection: it verifies
+/// the host hello, answers one correlated request, pushes one event, then
+/// holds the connection until hostd closes it on shutdown.
+struct MockSupervisor {
+    address: std::net::SocketAddr,
+    handle: Option<std::thread::JoinHandle<()>>,
+    hellos: Arc<Mutex<Vec<Value>>>,
+}
+
+impl MockSupervisor {
+    fn start(token: &str) -> Self {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind mock supervisor");
+        let address = listener.local_addr().expect("mock supervisor address");
+        let hellos: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&hellos);
+        let token = token.to_owned();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept hostd bridge");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .expect("mock supervisor read timeout");
+            let mut decoder = poracode_framing::FrameDecoder::new(FRAMED_IPC_LIMIT);
+
+            let hello = read_framed_json(&mut stream, &mut decoder);
+            captured.lock().expect("mock hellos").push(hello.clone());
+            assert_eq!(hello["kind"], json!("hello"), "{hello}");
+            assert_eq!(hello["role"], json!("host"), "{hello}");
+            assert_eq!(hello["protocolVersion"], json!(1), "{hello}");
+            assert_eq!(hello["token"], json!(token), "{hello}");
+            write_framed_json(
+                &mut stream,
+                &json!({
+                    "kind": "hello",
+                    "protocolVersion": 1,
+                    "role": "supervisor",
+                }),
+            );
+
+            let request = read_framed_json(&mut stream, &mut decoder);
+            assert_eq!(
+                request["type"],
+                json!("getResourceAdmissionStatus"),
+                "{request}"
+            );
+            assert_eq!(request["payload"], json!({"threadId": "t1"}), "{request}");
+            let reply_to = request["id"].clone();
+            assert!(
+                reply_to.as_str().is_some_and(|id| id.starts_with("hostd-")),
+                "{request}"
+            );
+            write_framed_json(
+                &mut stream,
+                &json!({
+                    "replyTo": reply_to,
+                    "ok": true,
+                    "data": {"admission": "open", "threadId": "t1"},
+                }),
+            );
+            write_framed_json(
+                &mut stream,
+                &json!({
+                    "type": "thread-runtime-event",
+                    "threadId": "t1",
+                    "seq": 7,
+                }),
+            );
+
+            // Hold the connection until hostd closes the bridge at shutdown.
+            let mut closed = [0u8; 1];
+            let _ = stream.read(&mut closed);
+        });
+        Self {
+            address,
+            handle: Some(handle),
+            hellos,
+        }
+    }
+
+    fn join(&mut self) -> Vec<Value> {
+        if let Some(handle) = self.handle.take() {
+            handle.join().expect("mock supervisor thread");
+        }
+        self.hellos.lock().expect("mock hellos").clone()
+    }
+}
+
+#[test]
+fn supervisor_bridge_proxies_authenticated_rpc_and_broadcasts_push_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let token = "hostd-supervisor-test-token";
+    let mut supervisor = MockSupervisor::start(token);
+    let supervisor_addr = supervisor.address.to_string();
+    let running = spawn_hostd_with_env(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--mint-pairing-token",
+            "--supervisor-framed-addr",
+            &supervisor_addr,
+        ],
+        &[("PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN", token)],
+    );
+    assert_eq!(
+        running.ready["supervisorBridge"],
+        json!(true),
+        "{}",
+        running.ready
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+
+    // The RPC route carries the same bearer gate as the rest of /api/*.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/supervisor/rpc",
+        None,
+        Some(json!({"method": "getResourceAdmissionStatus"})),
+    );
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("invalid_access_token"),
+        "{body}"
+    );
+
+    let access = mint_access(&addr, &running);
+    let (mut ws, ready) = ws_connect(&addr, &access, "");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/supervisor/rpc",
+        Some(&access),
+        Some(json!({
+            "method": "getResourceAdmissionStatus",
+            "payload": {"threadId": "t1"},
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["result"]["admission"], json!("open"), "{body}");
+    assert_eq!(body["result"]["threadId"], json!("t1"), "{body}");
+
+    // The supervisor push frame arrives on the live WebSocket subscriber.
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["type"], json!("event"), "{event}");
+    assert_eq!(event["seq"], json!(1), "{event}");
+    assert_eq!(
+        event["event"]["type"],
+        json!("thread-runtime-event"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["seq"], json!(7), "{event}");
+    assert_eq!(event["event"]["threadId"], json!("t1"), "{event}");
+
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+    stop_on_stdin_eof(running);
+
+    let hellos = supervisor.join();
+    assert_eq!(hellos.len(), 1, "{hellos:?}");
+    assert_eq!(hellos[0]["token"], json!(token), "{}", hellos[0]);
 }

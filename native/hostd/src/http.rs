@@ -40,6 +40,7 @@ use crate::db::{
 };
 use crate::events::EventBus;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
+use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
 const MAX_HANDLERS: usize = 64;
@@ -128,6 +129,7 @@ pub struct ServerState {
     db: Option<Arc<EmbeddedDb>>,
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
+    supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     ws_active: Arc<AtomicU64>,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
@@ -148,6 +150,7 @@ impl ServerState {
             db: None,
             auth: None,
             web: None,
+            supervisor_bridge: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             events: Arc::new(EventBus::new()),
             listen: None,
@@ -256,6 +259,13 @@ impl ServerState {
     /// Attach the static web root (`--web-root`).
     pub fn with_web(mut self, web: Arc<StaticWeb>) -> Self {
         self.web = Some(web);
+        self
+    }
+
+    /// Attach the supervisor framed IPC bridge
+    /// (`--supervisor-framed-addr`); without one the RPC route is 503.
+    pub fn with_supervisor_bridge(mut self, bridge: Arc<SupervisorBridgeClient>) -> Self {
+        self.supervisor_bridge = Some(bridge);
         self
     }
 
@@ -552,6 +562,8 @@ fn default_error_message(code: &str) -> &'static str {
         "request_body_too_large" => "Request body is too large.",
         "request_timeout" => "The request was not received in time.",
         "malformed_request" => "The HTTP request is malformed.",
+        "supervisor_bridge_not_configured" => "The supervisor bridge is not configured.",
+        "supervisor_bridge_error" => "The supervisor request failed.",
         _ => "Request failed.",
     }
 }
@@ -659,6 +671,7 @@ fn reason_for(status: u16) -> &'static str {
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
     }
@@ -1072,16 +1085,25 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
 /// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
 /// `session:operate`.
 fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
+    let required: &[&str] = if request.method == "PUT" {
+        &["session:operate"]
+    } else {
+        &["session:read"]
+    };
+    require_api_scopes(request, state, required)
+}
+
+/// Bearer gate for one `/api/*` route with an explicit scope requirement.
+fn require_api_scopes(
+    request: &Request,
+    state: &ServerState,
+    required: &[&str],
+) -> Result<(), Response> {
     let Some(auth) = &state.auth else {
         return Err(Response::error(503, "auth_not_configured"));
     };
     let Some(token) = request.bearer_token() else {
         return Err(Response::error(401, "invalid_access_token"));
-    };
-    let required: &[&str] = if request.method == "PUT" {
-        &["session:operate"]
-    } else {
-        &["session:read"]
     };
     auth.authenticate(&token, required)
         .map(|_| ())
@@ -1089,14 +1111,23 @@ fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Respon
 }
 
 fn api_dispatch(request: &Request, state: &ServerState) -> Response {
+    let method = request.method.as_str();
+    let path = request.path.as_str();
+    // Authenticated supervisor RPC: a POST command, so it needs
+    // `session:operate` like the other command routes. It is served without
+    // an embedded database (the host may route everything to a supervisor).
+    if method == "POST" && normalized_path(path) == "/api/v1/supervisor/rpc" {
+        if let Err(response) = require_api_scopes(request, state, &["session:operate"]) {
+            return response;
+        }
+        return supervisor_rpc(request, state);
+    }
     if let Err(response) = require_api_auth(request, state) {
         return response;
     }
     let Some(db) = &state.db else {
         return Response::error(500, "database_not_configured");
     };
-    let method = request.method.as_str();
-    let path = request.path.as_str();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     // Write routes return their own responses (they publish bus events).
     match (method, segments.as_slice()) {
@@ -1196,6 +1227,40 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     match result {
         Ok(value) => Response::json(200, value),
         Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/supervisor/rpc`: forward one authenticated supervisor RPC.
+///
+/// The body is `{ "method": string, "payload"?: unknown }`; the correlated
+/// supervisor reply becomes `200 {"ok":true,"result":...}`. Without a
+/// configured bridge the route is `503 supervisor_bridge_not_configured`;
+/// transport, handshake, or supervisor refusal errors are `502
+/// supervisor_bridge_error`.
+fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
+    let body = request.json_body();
+    let Some(method) = body
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|method| !method.is_empty())
+    else {
+        return Response::error_with_message(
+            400,
+            "invalid_request",
+            "method must be a non-empty string.",
+        );
+    };
+    let Some(bridge) = &state.supervisor_bridge else {
+        return Response::error(503, "supervisor_bridge_not_configured");
+    };
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match bridge.request(method, payload) {
+        Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),
+        Err(error) => Response::error_with_message(
+            502,
+            "supervisor_bridge_error",
+            &format!("Supervisor request failed: {error}"),
+        ),
     }
 }
 
@@ -1513,6 +1578,39 @@ mod tests {
         let loopback = SocketAddr::from(([127, 0, 0, 1], 4242));
         let response = dispatch_line("GET /api/projects HTTP/1.1", loopback);
         assert_eq!(response.status, 503);
+    }
+
+    #[test]
+    fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
+        let (state, _auth, access) = state_with_auth();
+        let authorized = |body: &str| {
+            let head = format!(
+                "POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            parse_request(head.as_bytes(), body.as_bytes().to_vec())
+        };
+
+        // Without a configured bridge the authenticated route is 503.
+        let request = authorized(r#"{"method":"getResourceAdmissionStatus"}"#);
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 503);
+        assert_eq!(error_code(&response), "supervisor_bridge_not_configured");
+
+        // A malformed method is refused before the bridge lookup.
+        let request = authorized(r#"{"method":""}"#);
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 400);
+        assert_eq!(error_code(&response), "invalid_request");
+
+        // No bearer: the same 401 as every other /api/* route.
+        let request = parse_request(
+            b"POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+            b"{}".to_vec(),
+        );
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 401);
+        assert_eq!(error_code(&response), "invalid_access_token");
     }
 
     #[test]

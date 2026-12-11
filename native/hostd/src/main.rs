@@ -9,22 +9,32 @@
 //! is released last.
 
 use std::io::{Read, Write};
+use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use poracode_hostd::auth::AuthStore;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{FramedIpcHandler, FramedIpcListener};
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
 use poracode_hostd::static_web::StaticWeb;
+use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use serde_json::{Value, json};
 
 /// Environment fallback for the framed IPC shared session token.
 const FRAMED_IPC_TOKEN_ENV: &str = "PORACODE_HOSTD_FRAMED_IPC_TOKEN";
+/// Environment fallback for the supervisor's framed IPC address.
+const SUPERVISOR_FRAMED_ADDR_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR";
+/// Environment fallback for the supervisor's framed IPC session token.
+const SUPERVISOR_FRAMED_TOKEN_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN";
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -72,6 +82,8 @@ struct ServeOptions {
     mint_pairing_token: bool,
     framed_ipc: bool,
     framed_ipc_token: Option<String>,
+    supervisor_framed_addr: Option<String>,
+    supervisor_framed_token: Option<String>,
 }
 
 fn flag_value(
@@ -109,6 +121,8 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         mint_pairing_token: false,
         framed_ipc: false,
         framed_ipc_token: None,
+        supervisor_framed_addr: None,
+        supervisor_framed_token: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -203,6 +217,22 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
             "--framed-ipc-token" => {
                 options.framed_ipc_token =
                     Some(flag_value(args, &mut index, inline, "--framed-ipc-token")?);
+            }
+            "--supervisor-framed-addr" => {
+                options.supervisor_framed_addr = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-framed-addr",
+                )?);
+            }
+            "--supervisor-framed-token" => {
+                options.supervisor_framed_token = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-framed-token",
+                )?);
             }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
@@ -322,11 +352,152 @@ fn framed_ipc_handler(db: Arc<EmbeddedDb>, custody: CustodyGuard) -> Arc<FramedI
     Arc::new(move |request: Value| Ok(dispatch_framed_ipc_request(&db, custody, &request)))
 }
 
+/// One configured supervisor framed IPC endpoint.
+struct SupervisorBridgeOptions {
+    address: SupervisorBridgeAddress,
+    token: String,
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Parse `--supervisor-framed-addr` as `<host:port>` or `unix:<path>`.
+fn parse_supervisor_address(raw: &str) -> Result<SupervisorBridgeAddress, String> {
+    if let Some(path) = raw.strip_prefix("unix:") {
+        #[cfg(unix)]
+        {
+            if path.is_empty() {
+                return Err("--supervisor-framed-addr unix: requires a socket path".to_owned());
+            }
+            return Ok(SupervisorBridgeAddress::Unix(PathBuf::from(path)));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            return Err(
+                "--supervisor-framed-addr unix: paths are not supported on this platform"
+                    .to_owned(),
+            );
+        }
+    }
+    let mut resolved = raw.to_socket_addrs().map_err(|error| {
+        format!("--supervisor-framed-addr must be <host:port> or unix:<path>: {error}")
+    })?;
+    resolved
+        .next()
+        .map(SupervisorBridgeAddress::Tcp)
+        .ok_or_else(|| format!("--supervisor-framed-addr {raw} did not resolve to an address"))
+}
+
+/// Resolve the optional supervisor bridge endpoint from flags, then env.
+fn resolve_supervisor_bridge(
+    options: &ServeOptions,
+) -> Result<Option<SupervisorBridgeOptions>, String> {
+    let address = options
+        .supervisor_framed_addr
+        .clone()
+        .or_else(|| non_empty_env(SUPERVISOR_FRAMED_ADDR_ENV));
+    let token = options
+        .supervisor_framed_token
+        .clone()
+        .or_else(|| non_empty_env(SUPERVISOR_FRAMED_TOKEN_ENV));
+    let Some(address) = address else {
+        if token.is_some() {
+            return Err(format!(
+                "--supervisor-framed-token requires --supervisor-framed-addr ({SUPERVISOR_FRAMED_ADDR_ENV})"
+            ));
+        }
+        return Ok(None);
+    };
+    let token = token.ok_or_else(|| {
+        format!(
+            "--supervisor-framed-addr requires --supervisor-framed-token ({SUPERVISOR_FRAMED_TOKEN_ENV})"
+        )
+    })?;
+    Ok(Some(SupervisorBridgeOptions {
+        address: parse_supervisor_address(&address)?,
+        token,
+    }))
+}
+
+/// The background bridge event pump. Stopping sets the flag and joins the
+/// thread, which wakes within one 100 ms receive poll.
+struct SupervisorEventPump {
+    stop_flag: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SupervisorEventPump {
+    fn stop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SupervisorEventPump {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A connected supervisor bridge plus its push-event pump. Every supervisor
+/// frame without `replyTo` is published verbatim onto the hostd event bus, so
+/// connected WebSocket clients receive it as a normal `event` frame.
+struct SupervisorAttachment {
+    client: Arc<SupervisorBridgeClient>,
+    pump: SupervisorEventPump,
+}
+
+impl SupervisorAttachment {
+    fn connect(options: &SupervisorBridgeOptions, events: Arc<EventBus>) -> Result<Self, String> {
+        let client =
+            SupervisorBridgeClient::connect(options.address.clone(), options.token.clone())
+                .map_err(|error| format!("supervisor bridge refused: {error}"))?;
+        let client = Arc::new(client);
+        let receiver = client
+            .take_event_receiver()
+            .ok_or_else(|| "supervisor bridge event receiver unavailable".to_owned())?;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let handle = std::thread::Builder::new()
+            .name("hostd-supervisor-events".to_owned())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match receiver.recv_timeout(Duration::from_millis(100)) {
+                        Ok(event) => {
+                            events.publish(event);
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })
+            .map_err(|error| format!("supervisor event pump failed to start: {error}"))?;
+        Ok(Self {
+            client,
+            pump: SupervisorEventPump {
+                stop_flag,
+                handle: Some(handle),
+            },
+        })
+    }
+
+    /// Close the bridge, then stop and join the event pump.
+    fn shutdown(&mut self) {
+        let _ = self.client.close();
+        self.pump.stop();
+    }
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
         .clone()
         .ok_or_else(|| "--serve requires --root <host_root_dir>".to_owned())?;
+    let supervisor_options = resolve_supervisor_bridge(&options)?;
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
@@ -406,6 +577,25 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(web) = web {
         state = state.with_web(web);
     }
+    // The bus must exist before the bridge connects so the push-event pump
+    // and every WebSocket subscriber share one event log.
+    let events = Arc::new(EventBus::new());
+    state = state.with_events(Arc::clone(&events));
+    let mut supervisor_attachment = match &supervisor_options {
+        Some(options) => match SupervisorAttachment::connect(options, Arc::clone(&events)) {
+            Ok(attachment) => Some(attachment),
+            Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(error);
+            }
+        },
+        None => None,
+    };
+    if let Some(attachment) = &supervisor_attachment {
+        state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
+    }
     let server = match HttpServer::bind(&options.host, options.port, state) {
         Ok(server) => server,
         Err(error) => {
@@ -476,6 +666,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         object.insert("framedIpc".to_owned(), framed);
     }
+    if supervisor_attachment.is_some()
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("supervisorBridge".to_owned(), json!(true));
+    }
     if options.mint_pairing_token {
         match auth.mint_pairing() {
             Ok((pairing_token, pairing_expires_at, _id)) => {
@@ -507,6 +702,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(listener) = framed_ipc.as_mut() {
         listener.shutdown();
     }
+    if let Some(attachment) = supervisor_attachment.as_mut() {
+        attachment.shutdown();
+    }
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
     db.clean_shutdown();
@@ -525,7 +723,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>]"
                 .to_owned(),
         );
     }

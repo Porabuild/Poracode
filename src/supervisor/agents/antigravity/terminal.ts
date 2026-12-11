@@ -1,5 +1,6 @@
 import { stripAnsi } from "@/shared/ansi";
 import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
+import type { ExecdStatusRuleSpec } from "@/shared/contracts/execd";
 import {
   detectTerminalStatusFromHints,
   type SyncConfigFromTerminalStateInput,
@@ -129,6 +130,103 @@ export function detectAntigravityTerminalStatus(
   }
   return hint;
 }
+
+/**
+ * Declarative mirror of `detectAntigravityTerminalStatus`'s hint table for
+ * executor-backed terminals. The rule engine matches single stripped lines, so
+ * the spinner and prompt anchors need no multiline flag. Idle fallback rows
+ * stay uncorroborated like the Node helper.
+ */
+export const ANTIGRAVITY_TERMINAL_STATUS_RULES: readonly ExecdStatusRuleSpec[] = [
+  {
+    id: "antigravity-action-required",
+    status: "needs_reply",
+    attention: "needs_reply",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)✋\\s+Action Required",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-needs-reply-select",
+    status: "needs_reply",
+    attention: "needs_reply",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Enter to select",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-needs-approval",
+    status: "needs_approval",
+    attention: "needs_approval",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\[y/n\\]|\\(y/N\\)|Allow\\s+.*\\?|Do you want to proceed|Continue\\?",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-working-spinner",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "^[^\\S\\r\\n]*[⣷⣯⣟⡿⢿⣻⣽⣾](?:\\s|$)",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-working-label",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)✦\\s+Working|⚙\\s+Working",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-working-cancel",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\(esc to cancel",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-idle-ready",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)◇\\s+Ready",
+    hints: { corroborated: true },
+  },
+  {
+    id: "antigravity-idle-prompt",
+    status: "idle",
+    attention: "none",
+    priority: 5,
+    condition: "always",
+    kind: "regex",
+    pattern: "^\\s*>\\s*$",
+  },
+  {
+    id: "antigravity-idle-shortcuts",
+    status: "idle",
+    attention: "none",
+    priority: 5,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\?\\s+for shortcuts",
+  },
+];
 
 export function syncAntigravityConfigFromTerminalState(
   input: SyncConfigFromTerminalStateInput,
