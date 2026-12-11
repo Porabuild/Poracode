@@ -62,6 +62,8 @@
     "prepare:computer-use-helper": "node scripts/prepare-computer-use-helper.mjs --host-only",
     "prepare:mcp-relay": "node scripts/prepare-mcp-relay.mjs --host-only",
     "prepare:chrome-native-host": "node scripts/prepare-chrome-native-host.mjs --host-only",
+    "prepare:relay": "node scripts/prepare-relay.mjs --host-only",
+    "prepare:cli": "node scripts/prepare-cli.mjs --host-only",
     "prepare:hostdb-writer": "node scripts/prepare-hostdb-writer.mjs --host-only",
     "prepare:credstore": "node scripts/prepare-credstore.mjs --host-only",
     "prepare:hostd": "node scripts/prepare-hostd.mjs --host-only",

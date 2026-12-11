@@ -1782,6 +1782,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poracode-cli"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "poracode-custody",
+ "poracode-hello",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "poracode-computer-use"
 version = "0.5.1"
 dependencies = [

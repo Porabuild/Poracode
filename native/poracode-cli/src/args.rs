@@ -1,0 +1,391 @@
+//! Command-line parsing for `poracode-cli`.
+//!
+//! A hand-written parser keeps the crate dependency-free and gives tests one
+//! stable contract for every subcommand.
+
+use std::path::PathBuf;
+
+use crate::hello::{HELPER_NAME, HELPER_VERSION};
+
+/// Parsed top-level command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Command {
+    /// Print the `--hello` handshake.
+    Hello,
+    /// Print the binary version.
+    Version,
+    /// Print usage.
+    Help,
+    /// Inspect the host-root owner lease.
+    Status(StatusOptions),
+    /// Probe installed Rust helpers.
+    Doctor(DoctorOptions),
+    /// Delegate to `poracode-hostd --serve`.
+    Serve(ServeOptions),
+    /// Delegate to `poracode-relay --serve`.
+    Relay(RelayOptions),
+}
+
+/// Options for `status`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Options for `doctor`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DoctorOptions {
+    /// Host root reported in the diagnostics.
+    pub root: Option<PathBuf>,
+    /// Explicit resources directory instead of the discovered layouts.
+    pub resources: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Options for `serve`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServeOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Bind address forwarded to `poracode-hostd`.
+    pub host: Option<String>,
+    /// Bind port forwarded to `poracode-hostd`.
+    pub port: Option<u16>,
+    /// Enable the framed IPC listener.
+    pub framed_ipc: bool,
+    /// Arguments after `--`, forwarded unchanged.
+    pub passthrough: Vec<String>,
+}
+
+/// Options for `relay`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RelayOptions {
+    /// Bind address forwarded to `poracode-relay`.
+    pub host: Option<String>,
+    /// Bind port forwarded to `poracode-relay`.
+    pub port: Option<u16>,
+    /// Arguments after `--`, forwarded unchanged.
+    pub passthrough: Vec<String>,
+}
+
+/// Usage text shared by `--help` and usage errors.
+pub fn usage() -> String {
+    format!(
+        "\
+{HELPER_NAME} {HELPER_VERSION}
+Portable Poracode host CLI.
+
+Usage:
+  {HELPER_NAME} --hello
+  {HELPER_NAME} --version
+  {HELPER_NAME} --help
+  {HELPER_NAME} status [--root <dir>] [--json]
+  {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
+  {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
+  {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
+
+Environment:
+  PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
+  PORACODE_HOSTD_BIN       Explicit poracode-hostd binary.
+  PORACODE_RELAY_BIN       Explicit poracode-relay binary.
+  PORACODE_<HELPER>_BIN    Explicit binary for each helper doctor probes.
+"
+    )
+}
+
+struct Parser {
+    items: std::vec::IntoIter<String>,
+}
+
+impl Parser {
+    fn new(items: Vec<String>) -> Self {
+        Self {
+            items: items.into_iter(),
+        }
+    }
+
+    fn next(&mut self) -> Option<String> {
+        self.items.next()
+    }
+
+    fn remaining(&mut self) -> Vec<String> {
+        self.items.by_ref().collect()
+    }
+
+    fn value(&mut self, inline: Option<&str>, flag: &str) -> Result<String, String> {
+        if let Some(value) = inline {
+            if value.is_empty() {
+                return Err(format!("{flag} requires a value"));
+            }
+            return Ok(value.to_owned());
+        }
+        let value = self
+            .next()
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        if value.is_empty() || value.starts_with("--") {
+            return Err(format!("{flag} requires a value"));
+        }
+        Ok(value)
+    }
+}
+
+fn split_flag(argument: &str) -> (&str, Option<&str>) {
+    match argument.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (argument, None),
+    }
+}
+
+fn parse_port(value: String) -> Result<u16, String> {
+    value
+        .parse()
+        .map_err(|_| format!("--port must be a port number, got {value}"))
+}
+
+/// Parse one command line (without the program name).
+pub fn parse(args: Vec<String>) -> Result<Command, String> {
+    let mut parser = Parser::new(args);
+    let Some(first) = parser.next() else {
+        return Err("missing command".to_owned());
+    };
+    match first.as_str() {
+        "--hello" => Ok(Command::Hello),
+        "--version" => Ok(Command::Version),
+        "--help" => Ok(Command::Help),
+        "status" => parse_status(parser),
+        "doctor" => parse_doctor(parser),
+        "serve" => parse_serve(parser),
+        "relay" => parse_relay(parser),
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn parse_status(mut parser: Parser) -> Result<Command, String> {
+    let mut options = StatusOptions {
+        root: None,
+        json: false,
+    };
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => {
+                options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
+            }
+            "--json" if inline.is_none() => options.json = true,
+            _ => return Err(format!("unknown status argument: {argument}")),
+        }
+    }
+    Ok(Command::Status(options))
+}
+
+fn parse_doctor(mut parser: Parser) -> Result<Command, String> {
+    let mut options = DoctorOptions {
+        root: None,
+        resources: None,
+        json: false,
+    };
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => {
+                options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
+            }
+            "--resources" => {
+                options.resources = Some(PathBuf::from(parser.value(inline, "--resources")?));
+            }
+            "--json" if inline.is_none() => options.json = true,
+            _ => return Err(format!("unknown doctor argument: {argument}")),
+        }
+    }
+    Ok(Command::Doctor(options))
+}
+
+fn parse_serve(mut parser: Parser) -> Result<Command, String> {
+    let mut options = ServeOptions {
+        root: None,
+        host: None,
+        port: None,
+        framed_ipc: false,
+        passthrough: Vec::new(),
+    };
+    while let Some(argument) = parser.next() {
+        if argument == "--" {
+            options.passthrough = parser.remaining();
+            break;
+        }
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => {
+                options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
+            }
+            "--host" => options.host = Some(parser.value(inline, "--host")?),
+            "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
+            "--framed-ipc" if inline.is_none() => options.framed_ipc = true,
+            _ => return Err(format!("unknown serve argument: {argument}")),
+        }
+    }
+    Ok(Command::Serve(options))
+}
+
+fn parse_relay(mut parser: Parser) -> Result<Command, String> {
+    let mut options = RelayOptions {
+        host: None,
+        port: None,
+        passthrough: Vec::new(),
+    };
+    while let Some(argument) = parser.next() {
+        if argument == "--" {
+            options.passthrough = parser.remaining();
+            break;
+        }
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--host" => options.host = Some(parser.value(inline, "--host")?),
+            "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
+            _ => return Err(format!("unknown relay argument: {argument}")),
+        }
+    }
+    Ok(Command::Relay(options))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::panic)]
+
+    use super::*;
+
+    fn parse_ok(args: &[&str]) -> Command {
+        parse(args.iter().map(|value| (*value).to_owned()).collect())
+            .unwrap_or_else(|error| panic!("expected a parsed command, got {error}"))
+    }
+
+    fn parse_err(args: &[&str]) -> String {
+        parse(args.iter().map(|value| (*value).to_owned()).collect())
+            .err()
+            .unwrap_or_else(|| panic!("expected a parse error"))
+    }
+
+    #[test]
+    fn top_level_flags_parse_exactly() {
+        assert_eq!(parse_ok(&["--hello"]), Command::Hello);
+        assert_eq!(parse_ok(&["--version"]), Command::Version);
+        assert_eq!(parse_ok(&["--help"]), Command::Help);
+        assert_eq!(parse_err(&[]), "missing command");
+        assert_eq!(parse_err(&["--unknown"]), "unknown command: --unknown");
+    }
+
+    #[test]
+    fn status_defaults_to_no_explicit_root() {
+        assert_eq!(
+            parse_ok(&["status"]),
+            Command::Status(StatusOptions {
+                root: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["status", "--root", "/tmp/root", "--json"]),
+            Command::Status(StatusOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["status", "--root=/tmp/root"]),
+            Command::Status(StatusOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                json: false,
+            })
+        );
+        assert_eq!(parse_err(&["status", "--root"]), "--root requires a value");
+        assert_eq!(
+            parse_err(&["status", "--bogus"]),
+            "unknown status argument: --bogus"
+        );
+    }
+
+    #[test]
+    fn doctor_parses_resources_and_root() {
+        assert_eq!(
+            parse_ok(&[
+                "doctor",
+                "--root",
+                "/tmp/root",
+                "--resources",
+                "/tmp/resources",
+                "--json",
+            ]),
+            Command::Doctor(DoctorOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                resources: Some(PathBuf::from("/tmp/resources")),
+                json: true,
+            })
+        );
+    }
+
+    #[test]
+    fn serve_forwards_arguments_after_the_separator() {
+        assert_eq!(
+            parse_ok(&[
+                "serve",
+                "--root",
+                "/tmp/root",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8080",
+                "--framed-ipc",
+                "--",
+                "--shutdown-drain-ms",
+                "5",
+            ]),
+            Command::Serve(ServeOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                host: Some("0.0.0.0".to_owned()),
+                port: Some(8080),
+                framed_ipc: true,
+                passthrough: vec!["--shutdown-drain-ms".to_owned(), "5".to_owned()],
+            })
+        );
+    }
+
+    #[test]
+    fn relay_forwards_arguments_after_the_separator() {
+        assert_eq!(
+            parse_ok(&[
+                "relay",
+                "--host=127.0.0.1",
+                "--port",
+                "4567",
+                "--",
+                "--public-base-url",
+                "http://example.test",
+            ]),
+            Command::Relay(RelayOptions {
+                host: Some("127.0.0.1".to_owned()),
+                port: Some(4567),
+                passthrough: vec![
+                    "--public-base-url".to_owned(),
+                    "http://example.test".to_owned(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_ports_and_flags_fail_closed() {
+        assert_eq!(
+            parse_err(&["serve", "--port", "not-a-port"]),
+            "--port must be a port number, got not-a-port"
+        );
+        assert_eq!(parse_err(&["relay", "--port"]), "--port requires a value");
+        assert_eq!(
+            parse_err(&["serve", "--framed-ipc=1"]),
+            "unknown serve argument: --framed-ipc=1"
+        );
+    }
+}

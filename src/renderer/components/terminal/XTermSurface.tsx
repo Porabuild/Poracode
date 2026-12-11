@@ -10,7 +10,6 @@ import {
   createTerminalFileLinkSource,
   type TerminalProjectFileScope,
 } from "./terminalProjectFileLinks";
-import { resolveTerminalColor } from "./terminalColors";
 import { TerminalReplayGate } from "./terminalReplayGate";
 import { TerminalWriteQueue } from "./terminalWriteQueue";
 import { TerminalInputQueue, registerTerminalInputQueue } from "./terminalInputQueue";
@@ -36,13 +35,12 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, type TerminalSize } from "@/shared/contracts";
+import { type TerminalSize } from "@/shared/contracts";
 import type { TerminalFeedListener } from "@/shared/remote/terminalFeed";
 import type {
   RemoteTerminalWatchResultError,
   RemoteTerminalWatchResultReady,
 } from "@/shared/remote/protocol";
-import { segmentTerminalTranscript } from "@/shared/terminalTranscriptSegments";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadOutputStore } from "@/renderer/state/threadOutputStore";
 import { retainRendererEventInterest } from "@/renderer/state/rendererEventInterests";
@@ -64,17 +62,27 @@ import {
   stashXtermInstance,
   takeXtermInstance,
 } from "./xtermInstanceCache";
-
-/** Decoration colors for in-terminal find matches (kept in sync with the CSS
- * highlight colors used elsewhere: amber for matches, orange for the active). */
-const TERMINAL_FIND_DECORATIONS = {
-  matchBackground: "#facc1566",
-  matchBorder: "#facc15",
-  matchOverviewRuler: "#facc15",
-  activeMatchBackground: "#f97316",
-  activeMatchBorder: "#f97316",
-  activeMatchColorOverviewRuler: "#f97316",
-} as const;
+import {
+  appendHydrationOutput,
+  bufferHiddenOutput,
+  clampBackingTerminalSize,
+  clearHiddenOutputBuffer,
+  desiredTerminalFontSize,
+  getTerminalTheme,
+  INITIAL_TERMINAL_SCROLLBAR,
+  isTerminalScrolledUp,
+  MAX_HYDRATION_OVERFLOW_RESYNCS,
+  planTerminalSnapshotReplay,
+  PTY_RESIZE_DEBOUNCE_MS,
+  RESIZE_DEBOUNCE_BUFFER_THRESHOLD,
+  takeHiddenOutputBuffer,
+  terminalFindOptions,
+  terminalLineFromScrollbarPointer,
+  terminalRowHeight,
+  TERMINAL_INTERNAL_SCROLLBAR_WIDTH,
+  TERMINAL_SCROLLBAR_WIDTH,
+  terminalScrollbarGeometry,
+} from "./xtermSurfaceHelpers";
 
 export interface XTermSurfaceHandle {
   focus(): void;
@@ -82,65 +90,6 @@ export interface XTermSurfaceHandle {
   findNext(query: string): boolean;
   findPrevious(query: string): boolean;
   clearSearch(): void;
-}
-
-const TERMINAL_SCROLLBAR_WIDTH = 9;
-const TERMINAL_INTERNAL_SCROLLBAR_WIDTH = 0.01;
-/** Keep parser-side live output bounded while a large historical replay drains. */
-const MAX_HYDRATION_BUFFER_CHARS = 1_000_000;
-/** Avoid an unbounded resnapshot loop when output permanently outruns parsing. */
-const MAX_HYDRATION_OVERFLOW_RESYNCS = 3;
-/**
- * A hidden keep-alive surface queues its stream instead of parsing it. Retain
- * only the newest tail: when it becomes visible again the recent screen is
- * what matters, and a stale prefix is far cheaper than a hot hidden parser.
- */
-const MAX_HIDDEN_OUTPUT_UNITS = 256 * 1024;
-
-interface HiddenOutputBuffer {
-  /** The xterm instance the bytes belong to; guards against id reuse. */
-  terminal: Terminal;
-  chunks: string[];
-  units: number;
-}
-
-/**
- * Keyed by terminal id so output buffered by a hidden keep-alive surface
- * survives the hidden-host → visible-pane remount handoff.
- */
-const hiddenOutputBuffers = new Map<string, HiddenOutputBuffer>();
-
-// Terminal colors track the active theme by reading the same CSS custom
-// properties the rest of the app uses, so presets (Dracula, Nord, ...) apply to
-// the terminal too. The raw custom-property values use modern color syntax
-// (`oklch(...)`, `color-mix(...)`) that xterm's renderer cannot parse, so each is
-// normalized to an xterm-safe `#hex`/`rgba()` string; we fall back to fixed
-// light/dark values when a property is unset or unparseable.
-function getTerminalTheme(
-  appearance: "light" | "dark",
-  backgroundVar = "--content-background",
-  element?: Element | null,
-) {
-  const rootStyles =
-    typeof window !== "undefined" ? window.getComputedStyle(document.documentElement) : null;
-  const source = element?.isConnected ? window.getComputedStyle(element) : rootStyles;
-  const readVar = (name: string) =>
-    resolveTerminalColor(
-      source?.getPropertyValue(name).trim() || rootStyles?.getPropertyValue(name).trim() || "",
-    );
-
-  const fallback =
-    appearance === "dark"
-      ? { background: "#2b2a2f", foreground: "#e7edf6", cursor: "#94bfff" }
-      : { background: "#f1f1ef", foreground: "#132034", cursor: "#1d4c89" };
-
-  return {
-    background: readVar(backgroundVar) || fallback.background,
-    foreground: readVar("--foreground") || fallback.foreground,
-    cursor: readVar("--accent") || fallback.cursor,
-    selectionBackground:
-      appearance === "dark" ? "rgba(148, 191, 255, 0.24)" : "rgba(29, 76, 137, 0.16)",
-  };
 }
 
 export const XTermSurface = forwardRef<
@@ -283,11 +232,7 @@ export const XTermSurface = forwardRef<
   const [watchError, setWatchError] = useState<RemoteTerminalWatchResultError | null>(null);
   const [inputFailed, setInputFailed] = useState(false);
   const [waitingForStart, setWaitingForStart] = useState(awaitingStart);
-  const [scrollbar, setScrollbar] = useState({
-    isVisible: false,
-    thumbTopPercent: 0,
-    thumbHeightPercent: 100,
-  });
+  const [scrollbar, setScrollbar] = useState(INITIAL_TERMINAL_SCROLLBAR);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findCaseSensitive, setFindCaseSensitive] = useState(false);
@@ -366,18 +311,6 @@ export const XTermSurface = forwardRef<
     const eventInterest = outputSource ? null : retainRendererEventInterest("terminal", terminalId);
     // First live output proves the PTY exists after a launch-race drop.
     let refitOnFirstOutput = true;
-    // Fit the canvas every frame for live visual feedback, but DEBOUNCE the PTY
-    // resize RPC, mirroring VS Code's TerminalResizeDebouncer. A full-height
-    // repaint-in-place TUI (Claude no-flicker, codex) re-emits its whole frame
-    // on every SIGWINCH, and a continuous drag firing ~40 resizes/sec piled
-    // those repaints up as duplicate frames in scrollback ("artifacts on top" +
-    // a growing scrollbar). While the normal buffer is still small there is
-    // nothing to orphan, so resize immediately (snappy, and cheap for alt-screen
-    // apps whose normal buffer stays small); past the threshold, debounce so a
-    // drag coalesces to one resize/repaint. Constants from microsoft/vscode
-    // terminalResizeDebouncer.ts (DebounceResizeXDelay, StartDebouncingThreshold).
-    const PTY_RESIZE_DEBOUNCE_MS = 100;
-    const RESIZE_DEBOUNCE_BUFFER_THRESHOLD = 200;
 
     // Resolve the PTY backend: a caller-provided override (a terminal hosted on
     // a remote Poracode server) or the local supervisor bridge. Pin input to
@@ -416,10 +349,8 @@ export const XTermSurface = forwardRef<
       resizeBackingTerminalRef.current
         ? resizeBackingTerminalRef.current(size)
         : readBridge().resizeTerminal({ threadId: terminalId, cols: size.cols, rows: size.rows });
-    const backingTerminalSize = (): TerminalSize => ({
-      cols: Math.min(terminal.cols, MAX_TERMINAL_COLS),
-      rows: Math.min(terminal.rows, MAX_TERMINAL_ROWS),
-    });
+    const backingTerminalSize = (): TerminalSize =>
+      clampBackingTerminalSize(terminal.cols, terminal.rows);
 
     // Force the live agent to repaint a clean full frame. On reopen the PTY kept
     // running at the same winsize, so a fresh same-size fit issues a no-op
@@ -591,33 +522,6 @@ export const XTermSurface = forwardRef<
           finishHydration(token, false);
         });
     };
-    const clearHiddenOutput = () => {
-      hiddenOutputBuffers.delete(terminalId);
-    };
-    const bufferHiddenOutput = (data: string) => {
-      if (data.length === 0) return;
-      if (data.length >= MAX_HIDDEN_OUTPUT_UNITS) {
-        hiddenOutputBuffers.set(terminalId, {
-          terminal,
-          chunks: [data.slice(data.length - MAX_HIDDEN_OUTPUT_UNITS)],
-          units: MAX_HIDDEN_OUTPUT_UNITS,
-        });
-        return;
-      }
-      const existing = hiddenOutputBuffers.get(terminalId);
-      const buffer =
-        existing?.terminal === terminal ? existing : { terminal, chunks: [], units: 0 };
-      buffer.chunks.push(data);
-      buffer.units += data.length;
-      let dropped = 0;
-      // Evict whole older chunks so the retained tail stays bounded.
-      while (buffer.units > MAX_HIDDEN_OUTPUT_UNITS && dropped < buffer.chunks.length - 1) {
-        buffer.units -= buffer.chunks[dropped]!.length;
-        dropped += 1;
-      }
-      if (dropped > 0) buffer.chunks.splice(0, dropped);
-      hiddenOutputBuffers.set(terminalId, buffer);
-    };
     const resetForNewPty = () => {
       ptyEpoch += 1;
       inputBridge = readBridge();
@@ -638,7 +542,7 @@ export const XTermSurface = forwardRef<
       hydrationBlocked = false;
       hydrated = true;
       writeQueue.clear();
-      clearHiddenOutput();
+      clearHiddenOutputBuffer(terminalId);
       resetTerminal();
       if (!writeQueue.idle) {
         terminal.write("", () => {
@@ -763,9 +667,7 @@ export const XTermSurface = forwardRef<
 
       // Shrink font in narrow/short panes (split panes, side panel, etc.) so
       // more columns fit before the agent's TUI starts hard-wrapping.
-      const base = baseFontSizeRef.current;
-      const desiredFontSize =
-        width < 360 || height < 240 ? base - 2 : width < 540 || height < 360 ? base - 1 : base;
+      const desiredFontSize = desiredTerminalFontSize(width, height, baseFontSizeRef.current);
       if (terminal.options.fontSize !== desiredFontSize) {
         terminal.options.fontSize = desiredFontSize;
       }
@@ -934,7 +836,7 @@ export const XTermSurface = forwardRef<
       if (deltaY === 0) return;
       if (dispatchWheelFromTouch(touch, deltaY)) return;
 
-      const rowHeight = terminal.rows > 0 ? mount.clientHeight / terminal.rows : 0;
+      const rowHeight = terminalRowHeight(terminal.rows, mount.clientHeight);
       if (rowHeight <= 0) return;
       const rawLines = deltaY / rowHeight + touchScrollRemainder;
       const lines = rawLines > 0 ? Math.floor(rawLines) : Math.ceil(rawLines);
@@ -1007,33 +909,23 @@ export const XTermSurface = forwardRef<
     // Both activity reporting and scroll-position tracking key off
     // parsed-write events; coalesce into one rAF-gated callback so we
     // do at most one setState per frame regardless of chunk frequency.
-    const SCROLL_THRESHOLD = 15;
     let wasScrolledUp = false;
     let scrollCheckPending = false;
     const checkScrollPosition = () => {
-      const scrolledUp =
-        terminal.buffer.active.baseY - terminal.buffer.active.viewportY > SCROLL_THRESHOLD;
+      const { baseY, viewportY } = terminal.buffer.active;
+      const scrolledUp = isTerminalScrolledUp(baseY, viewportY);
       if (scrolledUp !== wasScrolledUp) {
         wasScrolledUp = scrolledUp;
         setShowScrollDown(scrolledUp);
       }
 
-      const maxScroll = terminal.buffer.active.baseY;
-      if (maxScroll <= 0) {
-        setScrollbar((previous) =>
-          previous.isVisible
-            ? { isVisible: false, thumbTopPercent: 0, thumbHeightPercent: 100 }
-            : previous,
-        );
+      const geometry = terminalScrollbarGeometry(baseY, viewportY, terminal.rows);
+      if (!geometry) {
+        setScrollbar((previous) => (previous.isVisible ? INITIAL_TERMINAL_SCROLLBAR : previous));
         return;
       }
 
-      const totalRows = terminal.buffer.active.baseY + terminal.rows;
-      const thumbHeightPercent = Math.max(8, Math.min(100, (terminal.rows / totalRows) * 100));
-      const thumbTopPercent = Math.min(
-        100 - thumbHeightPercent,
-        (terminal.buffer.active.viewportY / maxScroll) * (100 - thumbHeightPercent),
-      );
+      const { thumbTopPercent, thumbHeightPercent } = geometry;
       setScrollbar((previous) =>
         previous.isVisible &&
         Math.abs(previous.thumbTopPercent - thumbTopPercent) < 0.1 &&
@@ -1141,19 +1033,16 @@ export const XTermSurface = forwardRef<
       resetForNewPty();
     };
     const flushHiddenOutput = () => {
-      const buffer = hiddenOutputBuffers.get(terminalId);
-      if (!buffer) return;
-      hiddenOutputBuffers.delete(terminalId);
-      if (buffer.terminal !== terminal || buffer.chunks.length === 0) return;
-      writeQueue.write(buffer.chunks.join(""));
+      const buffered = takeHiddenOutputBuffer(terminalId, terminal);
+      if (buffered !== null) writeQueue.write(buffered);
     };
     flushHiddenOutputRef.current = flushHiddenOutput;
     const writeLiveOutput = (data: string) => {
       if (!visibleRef.current) {
-        bufferHiddenOutput(data);
+        bufferHiddenOutput(terminalId, terminal, data);
         return;
       }
-      if (hiddenOutputBuffers.has(terminalId)) flushHiddenOutput();
+      flushHiddenOutput();
       const wasIdle = writeQueue.idle;
       if (writeQueue.write(data)) {
         if (wasIdle) liveOverflowResyncs = 0;
@@ -1181,7 +1070,8 @@ export const XTermSurface = forwardRef<
       }
       if (hydrationBlocked) return;
       if (hydratingScrollback) {
-        if (bufferedOutputDuringHydration.length + data.length > MAX_HYDRATION_BUFFER_CHARS) {
+        const nextBuffered = appendHydrationOutput(bufferedOutputDuringHydration, data);
+        if (nextBuffered === null) {
           // Once one chunk crosses the cap, discard the whole pending suffix;
           // flushing a partial stream would create a cursor gap and render a
           // plausible-looking but incorrect terminal.
@@ -1189,7 +1079,7 @@ export const XTermSurface = forwardRef<
           bufferedOutputDuringHydration = "";
           return;
         }
-        bufferedOutputDuringHydration += data;
+        bufferedOutputDuringHydration = nextBuffered;
         return;
       }
       writeLiveOutput(data);
@@ -1230,7 +1120,7 @@ export const XTermSurface = forwardRef<
       hydrated = false;
       bufferedOutputDuringHydration = "";
       hydrationBufferOverflowed = false;
-      clearHiddenOutput();
+      clearHiddenOutputBuffer(terminalId);
       const pending =
         pendingGeneration?.generation === snapshot.generation ? pendingGeneration : null;
       pendingGeneration = null;
@@ -1242,65 +1132,12 @@ export const XTermSurface = forwardRef<
       // A snapshot carrying recorded PTY widths replays each width-homogeneous
       // span at its own columns; unknown spans fall back to the viewport width
       // inside the gate. Fieldless snapshots keep the legacy single write.
-      const replayFrom = pending
-        ? Math.max(
-            snapshot.fromCursor,
-            Math.min(pending.previousCursor ?? pending.fromCursor, pending.fromCursor),
-          )
-        : snapshot.fromCursor;
-      const replayData = snapshot.data.slice(replayFrom - snapshot.fromCursor);
-      const boundaries = (snapshot.generationBoundaries ?? [])
-        .filter(
-          (boundary) =>
-            boundary.fromCursor >= replayFrom && boundary.fromCursor <= snapshot.toCursor,
-        )
-        .map((boundary) =>
-          pending && boundary.generation === pending.generation
-            ? { ...boundary, count: 1 }
-            : boundary,
-        );
-      if (pending && !boundaries.some((boundary) => boundary.generation === pending.generation)) {
-        boundaries.push({
-          fromCursor: Math.max(replayFrom, pending.fromCursor),
-          generation: pending.generation,
-        });
-        boundaries.sort((a, b) => a.fromCursor - b.fromCursor);
-      }
-      const resetSequence = () =>
-        `\x1b[?1049l\x1b[!p\x1b[${terminal.rows};1H${"\r\n".repeat(terminal.rows)}\x1b[H${generationBannerRef.current}${"\r\n".repeat(terminal.rows)}\x1b[H`;
-      const segments = segmentTerminalTranscript(
-        replayData,
-        replayFrom,
-        snapshot.columnChanges,
-      ).flatMap((segment) => {
-        const end = segment.fromCursor + segment.data.length;
-        const matching = boundaries.filter(
-          (boundary) => boundary.fromCursor >= segment.fromCursor && boundary.fromCursor < end,
-        );
-        const parts: Array<{ data: string; columns?: number }> = [];
-        let cursor = segment.fromCursor;
-        for (const boundary of matching) {
-          if (boundary.fromCursor > cursor)
-            parts.push({
-              data: segment.data.slice(
-                cursor - segment.fromCursor,
-                boundary.fromCursor - segment.fromCursor,
-              ),
-              ...(segment.columns === null ? {} : { columns: segment.columns }),
-            });
-          parts.push({ data: resetSequence().repeat(boundary.count ?? 1) });
-          cursor = boundary.fromCursor;
-        }
-        if (cursor < end)
-          parts.push({
-            data: segment.data.slice(cursor - segment.fromCursor),
-            ...(segment.columns === null ? {} : { columns: segment.columns }),
-          });
-        return parts;
-      });
-      for (const boundary of boundaries.filter((item) => item.fromCursor === snapshot.toCursor)) {
-        segments.push({ data: resetSequence().repeat(boundary.count ?? 1) });
-      }
+      const { replayData, replayFrom, segments, boundaries } = planTerminalSnapshotReplay(
+        snapshot,
+        pending,
+        terminal.rows,
+        generationBannerRef.current,
+      );
       const repliesOption =
         snapshot.repliesFromCursor === undefined
           ? {}
@@ -1379,7 +1216,7 @@ export const XTermSurface = forwardRef<
       if (resetBeforeInitialHydration || receivedFeedSnapshot) return;
       if (!hydrated || (eventInterest && !eventInterest.continuous)) {
         // The authoritative replay covers anything buffered while hidden.
-        clearHiddenOutput();
+        clearHiddenOutputBuffer(terminalId);
         hydrateScrollback();
       } else if (visibleRef.current) {
         // Bytes held by a hidden surface were never parsed; render them once
@@ -1445,7 +1282,7 @@ export const XTermSurface = forwardRef<
         writeQueue.dispose();
         terminal.dispose();
         // No cached instance will consume this buffer.
-        hiddenOutputBuffers.delete(terminalId);
+        clearHiddenOutputBuffer(terminalId);
       }
       terminalRef.current = null;
       fitRef.current = null;
@@ -1499,11 +1336,7 @@ export const XTermSurface = forwardRef<
     const search = searchRef.current;
     if (!search) return;
     if (findOpen && findQuery) {
-      search.findNext(findQuery, {
-        caseSensitive: findCaseSensitive,
-        incremental: true,
-        decorations: TERMINAL_FIND_DECORATIONS,
-      });
+      search.findNext(findQuery, terminalFindOptions(findCaseSensitive, true));
     } else {
       search.clearDecorations();
       setFindResult({ count: 0, index: -1 });
@@ -1519,7 +1352,7 @@ export const XTermSurface = forwardRef<
   function stepTerminalFind(direction: "next" | "prev") {
     const search = searchRef.current;
     if (!search || !findQuery) return;
-    const options = { caseSensitive: findCaseSensitive, decorations: TERMINAL_FIND_DECORATIONS };
+    const options = terminalFindOptions(findCaseSensitive);
     if (direction === "next") search.findNext(findQuery, options);
     else search.findPrevious(findQuery, options);
   }
@@ -1585,12 +1418,15 @@ export const XTermSurface = forwardRef<
     if (maxScroll <= 0) return;
 
     const rect = track.getBoundingClientRect();
-    const thumbHeight = (scrollbar.thumbHeightPercent / 100) * rect.height;
-    const travel = rect.height - thumbHeight;
-    if (travel <= 0) return;
-
-    const top = Math.max(0, Math.min(travel, clientY - rect.top - thumbHeight / 2));
-    terminal.scrollToLine(Math.round((top / travel) * maxScroll));
+    const line = terminalLineFromScrollbarPointer({
+      clientY,
+      trackTop: rect.top,
+      trackHeight: rect.height,
+      thumbHeightPercent: scrollbar.thumbHeightPercent,
+      maxScroll,
+    });
+    if (line === null) return;
+    terminal.scrollToLine(line);
   }
 
   function handleScrollbarPointerDown(event: ReactPointerEvent<HTMLDivElement>) {

@@ -55,6 +55,8 @@ resources/execd/
 resources/hostdb-writer/
 resources/credstore/
 resources/hostd/
+resources/relay/
+resources/cli/
 resources/device-hub/*-*/
 resources/mobile-ssh-runtime/
 resources/web-ssh-runtime/
