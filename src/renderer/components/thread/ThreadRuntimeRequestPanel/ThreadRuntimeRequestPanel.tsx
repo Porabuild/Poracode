@@ -16,7 +16,6 @@ import {
 } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { isRemoteCommandOutcomeUncertainError } from "@/renderer/actions/threadCommandOutcomeActions";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { applyOptimisticRequestResolution } from "@/renderer/state/runtimeRequestActions";
 import type { OpenRuntimeRequest } from "@/renderer/state/slices/runtimeEventSlice";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
@@ -338,7 +337,8 @@ export function ThreadRuntimeRequestPanel(props: ThreadRuntimeRequestPanelProps)
                   // Sticky positioning keeps the footer's height in the scroll
                   // content, including when the buttons wrap on narrow panes.
                   <div
-                    className={`${floatingGlassSurfaceClass} poracode-floating-chrome--clear sticky bottom-0 z-10 mt-2 ml-auto max-h-[min(9rem,25vh)] w-fit max-w-full overflow-y-auto rounded-4xl p-1 empty:hidden`}
+                    data-approval-actions-bar
+                    className="sticky bottom-0 z-10 mt-2 ml-auto max-h-[min(9rem,25vh)] w-fit max-w-full overflow-y-auto rounded-4xl border border-[var(--hairline)] bg-[var(--composer-surface)] p-1 empty:hidden"
                   >
                     {approvalActions}
                   </div>

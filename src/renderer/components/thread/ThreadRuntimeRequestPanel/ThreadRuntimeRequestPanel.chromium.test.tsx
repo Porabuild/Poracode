@@ -115,7 +115,7 @@ it("keeps the end of the details and long lists of permission choices reachable"
   const details = view.getByRole("region", { name: "Request details" });
   const text = within(details).getByText(/echo line 60/);
   const lastAction = within(details).getByRole("button", { name: "Allow permission for scope 9" });
-  const toolbar = lastAction.closest<HTMLElement>(".poracode-floating-chrome--clear")!;
+  const toolbar = lastAction.closest<HTMLElement>("[data-approval-actions-bar]")!;
   await waitFor(() => {
     expect(toolbar.scrollHeight).toBeGreaterThan(toolbar.clientHeight);
     details.scrollTop = details.scrollHeight;
@@ -130,6 +130,84 @@ it("keeps the end of the details and long lists of permission choices reachable"
     toolbar.getBoundingClientRect().bottom,
   );
 });
+
+it.each(["dark", "light"] as const)(
+  "renders the sticky approval actions bar as an opaque flat hairline tray in %s mode",
+  (mode) => {
+    const html = document.documentElement;
+    const originalTheme = html.getAttribute("data-theme");
+    const hadLight = html.classList.contains("light");
+    const hadDark = html.classList.contains("dark");
+    html.setAttribute("data-theme", mode);
+    html.classList.toggle("light", mode === "light");
+    html.classList.toggle("dark", mode === "dark");
+
+    try {
+      const request: OpenRuntimeRequest = {
+        requestId: `opaque-bar-${mode}`,
+        threadId: "thread",
+        requestType: "command_execution_approval",
+        payload: {
+          summary: Array.from({ length: 20 }, (_, i) => `echo line ${i + 1}`).join("\n"),
+          options: [
+            { optionId: "allow", label: "Allow" },
+            { optionId: "deny", label: "Deny" },
+          ],
+        },
+        receivedAt: new Date().toISOString(),
+      };
+
+      const view = render(
+        <I18nProvider i18n={i18n}>
+          <div
+            data-testid="composer-shell"
+            className="poracode-composer-shell content-surface"
+            style={{ width: 640 }}
+          >
+            <ThreadRuntimeRequestPanel
+              threadId={request.threadId}
+              request={request}
+              onResolve={async () => undefined}
+            />
+          </div>
+        </I18nProvider>,
+      );
+
+      const shell = view.getByTestId("composer-shell");
+      const allowBtn = view.getByRole("button", { name: "Allow" });
+      const bar = allowBtn.closest<HTMLElement>("[data-approval-actions-bar]")!;
+
+      for (const { id } of APP_THEME_PRESETS) {
+        applyAppTheme(html, mode, id);
+        const composerBgCss = getComputedStyle(shell).backgroundColor;
+        const barStyle = getComputedStyle(bar);
+        expect(readCssRgba(barStyle.backgroundColor)[3], `${id}/${mode} opaque bar`).toBe(255);
+        expect(barStyle.backgroundColor, `${id}/${mode} bar matches composer`).toBe(composerBgCss);
+        expect(barStyle.backdropFilter).toBe("none");
+        expect(barStyle.boxShadow).toBe("none");
+        expect(barStyle.borderRadius).toBe("8px");
+        expect(barStyle.borderTopWidth).toBe("1px");
+
+        const allowStyle = getComputedStyle(allowBtn);
+        const allowBgHex = compositedHex(allowStyle.backgroundColor, barStyle.backgroundColor);
+        expect(
+          contrastRatio(allowBgHex, hexOf(barStyle.backgroundColor)),
+          `${id}/${mode} Allow vs bar`,
+        ).toBeGreaterThanOrEqual(1.25);
+        expect(
+          contrastRatio(hexOf(allowStyle.color), allowBgHex),
+          `${id}/${mode} Allow label contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    } finally {
+      applyAppTheme(html, mode, "default");
+      html.classList.toggle("light", hadLight);
+      html.classList.toggle("dark", hadDark);
+      if (originalTheme === null) html.removeAttribute("data-theme");
+      else html.setAttribute("data-theme", originalTheme);
+    }
+  },
+);
 
 it.each(["dark", "light"] as const)(
   "keeps question action backgrounds and Decline hover visible on the composer surface in %s mode",
