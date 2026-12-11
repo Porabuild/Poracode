@@ -288,6 +288,9 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
     let pid = started["pid"].as_u64().expect("pid");
     assert!(pid > 0);
 
+    let mut received = String::new();
+    let mut high_water: u64 = 0;
+
     let mut renew = identity.clone();
     renew.as_object_mut().expect("renew object").extend(
         json!({"v":5,"rootId":ROOT,"type":"renew"})
@@ -296,7 +299,24 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             .clone(),
     );
     fixture.send(renew);
-    assert_eq!(fixture.next()["type"], "renewed");
+    let renew_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            Instant::now() < renew_deadline,
+            "timed out waiting for renewed; output so far: {received}"
+        );
+        let frame = fixture.next();
+        if frame["type"] == "output" {
+            let bytes = STANDARD
+                .decode(frame["data"].as_str().expect("output data"))
+                .expect("decode output");
+            received.push_str(&String::from_utf8_lossy(&bytes));
+            high_water = frame["toByte"].as_u64().expect("toByte");
+            continue;
+        }
+        assert_eq!(frame["type"], "renewed", "{frame}");
+        break;
+    }
 
     let mut input = identity.clone();
     input.as_object_mut().expect("input object").extend(
@@ -315,8 +335,6 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
     );
     fixture.send(resize);
 
-    let mut received = String::new();
-    let mut high_water: u64 = 0;
     let deadline = Instant::now() + Duration::from_secs(15);
     while !received.contains("got:hello") {
         assert!(Instant::now() < deadline, "output so far: {received}");

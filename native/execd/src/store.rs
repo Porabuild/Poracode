@@ -33,6 +33,17 @@ impl From<()> for StoreOpenError {
     }
 }
 
+fn sql_i64(value: u64) -> Result<i64, ()> {
+    i64::try_from(value).map_err(|_| ())
+}
+
+fn sql_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let raw: i64 = row.get(index)?;
+    u64::try_from(raw).map_err(|error| {
+        Error::FromSqlConversionFailure(index, rusqlite::types::Type::Integer, Box::new(error))
+    })
+}
+
 fn immutable_uri(path: &Path) -> Result<String, ()> {
     let absolute = std::path::absolute(path).map_err(|_| ())?;
     let path = absolute.to_str().ok_or(())?;
@@ -475,7 +486,11 @@ impl Store {
         self.db
             .execute(
                 "UPDATE state SET highest_epoch=?1,authority=?2,highest_incarnation=?3 WHERE id=1",
-                params![authority.epoch, authority.instance, incarnation],
+                params![
+                    sql_i64(authority.epoch)?,
+                    authority.instance,
+                    sql_i64(incarnation)?
+                ],
             )
             .map_err(|_| ())?;
         self.highest_epoch = authority.epoch;
@@ -499,12 +514,12 @@ impl Store {
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
+                    sql_u64(r, 1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, u64>(6)?,
+                    sql_u64(r, 6)?,
                 ))
             })
             .map_err(|_| ())?;
@@ -586,11 +601,12 @@ impl Store {
         if changed != 1 {
             return Err(());
         }
+        let sequence_sql = sql_i64(sequence)?;
         tx.execute("INSERT INTO readoptions(operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![operation, sequence, generation, old_lease, new_lease, stream, authority.epoch]).map_err(|_| ())?;
+            params![operation, sequence_sql, generation, old_lease, new_lease, stream, sql_i64(authority.epoch)?]).map_err(|_| ())?;
         tx.execute(
             "UPDATE state SET highest_seq=?1,readoption_count=readoption_count+1 WHERE id=1",
-            params![sequence],
+            params![sequence_sql],
         )
         .map_err(|_| ())?;
         if !validate_commit() {
@@ -609,7 +625,7 @@ impl Store {
         self.db
             .execute(
                 "UPDATE state SET highest_epoch=?1,authority=?2 WHERE id=1",
-                params![authority.epoch, authority.instance],
+                params![sql_i64(authority.epoch)?, authority.instance],
             )
             .map_err(|_| ())?;
         self.highest_epoch = authority.epoch;
@@ -716,13 +732,14 @@ impl Store {
         if !self.has_capacity(execution, scope, job)? {
             return Ok(false);
         }
+        let operation_seq_sql = sql_i64(execution.operation_seq)?;
         let tx = self.db.transaction().map_err(|_| ())?;
         tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,unixepoch(),unixepoch())",
-            params![execution.generation_id,execution.operation_id,execution.operation_seq,execution.lease_id,scope,authority.epoch,state,job,self.session,dimensions.0,dimensions.1]).map_err(|_| ())?;
+            params![execution.generation_id,execution.operation_id,operation_seq_sql,execution.lease_id,scope,sql_i64(authority.epoch)?,state,job,self.session,dimensions.0,dimensions.1]).map_err(|_| ())?;
         tx.execute(
             "UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1",
-            params![execution.operation_seq],
+            params![operation_seq_sql],
         )
         .map_err(|_| ())?;
         tx.commit().map_err(|_| ())?;
@@ -763,7 +780,7 @@ impl Store {
                 Ok(Record {
                     execution: Execution {
                         operation_id: r.get(0)?,
-                        operation_seq: r.get(1)?,
+                        operation_seq: sql_u64(r, 1)?,
                         generation_id: r.get(2)?,
                         lease_id: r.get(3)?,
                         stream_id: String::new(),
@@ -1197,7 +1214,7 @@ mod tests {
         let tx = store.db.transaction().unwrap();
         for seq in 1..=MAX_RECORDS as u64 {
             let e = execution(seq);
-            tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,'scope',1,'not-admitted',?4,'test-session',80,24,0,unixepoch(),unixepoch())", params![e.generation_id,seq,e.lease_id,job(&e)]).unwrap();
+            tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,'scope',1,'not-admitted',?4,'test-session',80,24,0,unixepoch(),unixepoch())", params![e.generation_id,seq as i64,e.lease_id,job(&e)]).unwrap();
         }
         tx.execute(
             "UPDATE state SET highest_seq=?1,admitted_count=?1 WHERE id=1",

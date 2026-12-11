@@ -12,16 +12,22 @@
 //! follow-contained policy cannot be made safe without `RESOLVE_BENEATH` and
 //! is refused there, per the contract's honest-refusal rule.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{Mode, OFlags, ResolveFlags};
 
 use crate::{ContainedEntry, ContainmentError, EntryKind, LinkPolicy, Refusal};
+
+/// Maximum symlink expansions per contained resolution, matching the Linux
+/// kernel `MAXSYMLINKS` / Windows backend bound.
+const MAX_LINK_DEPTH: usize = 40;
 
 fn refused(refusal: Refusal) -> ContainmentError {
     ContainmentError::Refused(refusal)
@@ -72,12 +78,19 @@ fn errno_refusal(error: rustix::io::Errno) -> ContainmentError {
     ContainmentError::Io(io::Error::from_raw_os_error(error.raw_os_error()))
 }
 
+struct RootInner {
+    fd: rustix::fd::OwnedFd,
+    prefixes: Vec<PathBuf>,
+}
+
 pub(crate) struct RootHandle {
-    fd: Arc<rustix::fd::OwnedFd>,
+    inner: Arc<RootInner>,
 }
 
 pub(crate) struct DirHandle {
     fd: rustix::fd::OwnedFd,
+    root: Arc<RootInner>,
+    lexical: Vec<String>,
 }
 
 fn openat2_rooted(
@@ -132,6 +145,163 @@ fn manual_walk(
     Ok(current)
 }
 
+fn collect_relative_components(path: &Path) -> Result<Vec<String>, ContainmentError> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => parts.push("..".to_owned()),
+            Component::Normal(text) => {
+                let text = text
+                    .to_str()
+                    .ok_or_else(|| refused(Refusal::InvalidComponent))?;
+                crate::validate_component(text)?;
+                parts.push(text.to_owned());
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(refused(Refusal::EscapesRoot));
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// Resolve a path under `LinkPolicy::FollowContained` relative to `root.fd`.
+///
+/// Fast path: let the kernel walk it atomically with `openat2(RESOLVE_BENEATH)`.
+/// When the kernel answers `EXDEV`, a link target may be an absolute path that
+/// still lies inside `root` (or a relative link under a nested `DirHandle`
+/// whose `..` stays inside `root`). Walk component-wise through pinned parent
+/// handles, opening each entry with `O_PATH | O_NOFOLLOW`, reading symlinks
+/// through that pinned handle (zero TOCTOU), stripping verified root prefixes
+/// component-wise for absolute targets, and re-opening non-link entries with
+/// `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`.
+fn resolve_follow_contained(
+    root: &RootInner,
+    start_lexical: &[String],
+    components: &[&str],
+    final_is_dir: bool,
+) -> Result<(rustix::fd::OwnedFd, Vec<String>), ContainmentError> {
+    if !openat2_available() {
+        return Err(refused(Refusal::UnsupportedPlatform));
+    }
+
+    let mut full: Vec<&str> = Vec::with_capacity(start_lexical.len() + components.len());
+    for part in start_lexical {
+        full.push(part.as_str());
+    }
+    full.extend_from_slice(components);
+
+    if full.is_empty() {
+        if !final_is_dir {
+            return Err(refused(Refusal::WrongKind));
+        }
+        let fd = rustix::io::dup(&root.fd).map_err(errno_io)?;
+        return Ok((fd, Vec::new()));
+    }
+
+    let final_flags = if final_is_dir {
+        OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY
+    } else {
+        OFlags::RDONLY | OFlags::CLOEXEC
+    };
+
+    match openat2_rooted(&root.fd, &full, final_flags, LinkPolicy::FollowContained) {
+        Ok(fd) => {
+            if !final_is_dir && file_type_of(&fd)?.is_dir() {
+                return Err(refused(Refusal::WrongKind));
+            }
+            let lexical = full.into_iter().map(str::to_owned).collect();
+            return Ok((fd, lexical));
+        }
+        Err(ContainmentError::Refused(Refusal::EscapesRoot)) => {}
+        Err(other) => return Err(other),
+    }
+
+    let mut stack: Vec<(rustix::fd::OwnedFd, String)> = Vec::new();
+    let mut queue: VecDeque<String> = full.into_iter().map(str::to_owned).collect();
+    let mut depth: usize = 0;
+
+    while let Some(component) = queue.pop_front() {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        if component == ".." {
+            if stack.pop().is_none() {
+                return Err(refused(Refusal::EscapesRoot));
+            }
+            continue;
+        }
+        crate::validate_component(&component)?;
+        let is_last = queue.is_empty();
+        let parent = stack.last().map_or(&root.fd, |(fd, _)| fd);
+        let cname = cstring(&component)?;
+        let path_fd = rustix::fs::openat(
+            parent,
+            cname.as_c_str(),
+            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(errno_refusal)?;
+        if file_type_of(&path_fd)?.is_symlink() {
+            depth += 1;
+            if depth > MAX_LINK_DEPTH {
+                return Err(refused(Refusal::ReparsePoint));
+            }
+            let target_cstr = rustix::fs::readlinkat(&path_fd, "", Vec::new()).map_err(errno_io)?;
+            let target = Path::new(std::ffi::OsStr::from_bytes(target_cstr.as_bytes()));
+            let next_parts = if target.is_absolute() {
+                let rel = root
+                    .prefixes
+                    .iter()
+                    .find_map(|prefix| target.strip_prefix(prefix).ok())
+                    .ok_or_else(|| refused(Refusal::EscapesRoot))?;
+                stack.clear();
+                collect_relative_components(rel)?
+            } else {
+                collect_relative_components(target)?
+            };
+            for part in next_parts.into_iter().rev() {
+                queue.push_front(part);
+            }
+            continue;
+        }
+
+        if !is_last || final_is_dir {
+            let dir_fd = openat2_rooted(
+                parent,
+                &[component.as_str()],
+                OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY,
+                LinkPolicy::Reject,
+            )?;
+            stack.push((dir_fd, component));
+        } else {
+            let fd = openat2_rooted(
+                parent,
+                &[component.as_str()],
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                LinkPolicy::Reject,
+            )?;
+            if file_type_of(&fd)?.is_dir() {
+                return Err(refused(Refusal::WrongKind));
+            }
+            let mut lexical: Vec<String> = stack.into_iter().map(|(_, name)| name).collect();
+            lexical.push(component);
+            return Ok((fd, lexical));
+        }
+    }
+
+    if !final_is_dir {
+        return Err(refused(Refusal::WrongKind));
+    }
+    let lexical: Vec<String> = stack.iter().map(|(_, name)| name.clone()).collect();
+    let fd = match stack.pop() {
+        Some((fd, _)) => fd,
+        None => rustix::io::dup(&root.fd).map_err(errno_io)?,
+    };
+    Ok((fd, lexical))
+}
+
 impl RootHandle {
     pub(crate) fn open(path: &Path) -> io::Result<RootHandle> {
         let fd = rustix::fs::open(
@@ -140,13 +310,29 @@ impl RootHandle {
             Mode::empty(),
         )
         .map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))?;
-        Ok(RootHandle { fd: Arc::new(fd) })
+        let mut prefixes = Vec::new();
+        let proc_link = format!("/proc/self/fd/{}", fd.as_raw_fd());
+        if let Ok(canonical) =
+            std::fs::read_link(&proc_link).or_else(|_| std::fs::canonicalize(path))
+            && canonical.is_absolute()
+        {
+            prefixes.push(canonical);
+        }
+        if path.is_absolute() {
+            let given = path.to_path_buf();
+            if !prefixes.contains(&given) {
+                prefixes.push(given);
+            }
+        }
+        Ok(RootHandle {
+            inner: Arc::new(RootInner { fd, prefixes }),
+        })
     }
 
     pub(crate) fn open_file(&self, components: &[&str]) -> Result<std::fs::File, ContainmentError> {
         let fd = if openat2_available() {
             match openat2_rooted(
-                &self.fd,
+                &self.inner.fd,
                 components,
                 OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 LinkPolicy::Reject,
@@ -155,12 +341,12 @@ impl RootHandle {
                 Err(ContainmentError::Io(error))
                     if error.raw_os_error() == Some(rustix::io::Errno::NOSYS.raw_os_error()) =>
                 {
-                    manual_walk(&self.fd, components, false)?
+                    manual_walk(&self.inner.fd, components, false)?
                 }
                 Err(other) => return Err(other),
             }
         } else {
-            manual_walk(&self.fd, components, false)?
+            manual_walk(&self.inner.fd, components, false)?
         };
         Ok(std::fs::File::from(fd))
     }
@@ -170,28 +356,40 @@ impl RootHandle {
         components: &[&str],
         policy: LinkPolicy,
     ) -> Result<DirHandle, ContainmentError> {
-        if !openat2_available() {
-            if policy == LinkPolicy::FollowContained {
-                // The manual walk cannot make link-following safe.
-                return Err(refused(Refusal::UnsupportedPlatform));
-            }
-            let fd = manual_walk(&self.fd, components, true)?;
-            return Ok(DirHandle { fd });
+        if policy == LinkPolicy::FollowContained {
+            let (fd, lexical) = resolve_follow_contained(&self.inner, &[], components, true)?;
+            return Ok(DirHandle {
+                fd,
+                root: Arc::clone(&self.inner),
+                lexical,
+            });
         }
-        let fd = openat2_rooted(
-            &self.fd,
-            components,
-            OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY,
-            policy,
-        )?;
-        Ok(DirHandle { fd })
+        let fd = if openat2_available() {
+            openat2_rooted(
+                &self.inner.fd,
+                components,
+                OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY,
+                policy,
+            )?
+        } else {
+            manual_walk(&self.inner.fd, components, true)?
+        };
+        Ok(DirHandle {
+            fd,
+            root: Arc::clone(&self.inner),
+            lexical: components.iter().map(|part| (*part).to_owned()).collect(),
+        })
     }
 
     pub(crate) fn open_root_dir(&self) -> Result<DirHandle, ContainmentError> {
-        let fd = rustix::io::dup(&*self.fd).map_err(|error| {
+        let fd = rustix::io::dup(&self.inner.fd).map_err(|error| {
             ContainmentError::Io(io::Error::from_raw_os_error(error.raw_os_error()))
         })?;
-        Ok(DirHandle { fd })
+        Ok(DirHandle {
+            fd,
+            root: Arc::clone(&self.inner),
+            lexical: Vec::new(),
+        })
     }
 }
 
@@ -235,20 +433,31 @@ impl DirHandle {
         name: &str,
         policy: LinkPolicy,
     ) -> Result<DirHandle, ContainmentError> {
-        if !openat2_available() {
-            if policy == LinkPolicy::FollowContained {
-                return Err(refused(Refusal::UnsupportedPlatform));
-            }
-            let fd = manual_walk(&self.fd, &[name], true)?;
-            return Ok(DirHandle { fd });
+        if policy == LinkPolicy::FollowContained {
+            let (fd, lexical) = resolve_follow_contained(&self.root, &self.lexical, &[name], true)?;
+            return Ok(DirHandle {
+                fd,
+                root: Arc::clone(&self.root),
+                lexical,
+            });
         }
-        let fd = openat2_rooted(
-            &self.fd,
-            &[name],
-            OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY,
-            policy,
-        )?;
-        Ok(DirHandle { fd })
+        let fd = if openat2_available() {
+            openat2_rooted(
+                &self.fd,
+                &[name],
+                OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY,
+                policy,
+            )?
+        } else {
+            manual_walk(&self.fd, &[name], true)?
+        };
+        let mut lexical = self.lexical.clone();
+        lexical.push(name.to_owned());
+        Ok(DirHandle {
+            fd,
+            root: Arc::clone(&self.root),
+            lexical,
+        })
     }
 
     pub(crate) fn open_child_file(&self, name: &str) -> Result<std::fs::File, ContainmentError> {
@@ -414,14 +623,14 @@ impl RootHandle {
         // before truncating, so a failed fence never destroys contents.
         let fd = if openat2_available() {
             openat2_rooted(
-                &self.fd,
+                &self.inner.fd,
                 components,
                 OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 LinkPolicy::Reject,
             )?
         } else {
             let (parents, last) = split_final(components)?;
-            let parent = walk_dir(&self.fd, parents)?;
+            let parent = walk_dir(&self.inner.fd, parents)?;
             rustix::fs::openat(
                 &parent,
                 cstring(last)?.as_c_str(),
@@ -438,7 +647,7 @@ impl RootHandle {
         components: &[&str],
     ) -> Result<std::fs::File, ContainmentError> {
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         // O_EXCL with the pinned parent: the create fails when anything,
         // including a link, exists at the final component — and a racing
         // creation cannot redirect it outside the pinned parent.
@@ -458,10 +667,10 @@ impl RootHandle {
         recursive: bool,
     ) -> Result<(), ContainmentError> {
         if recursive {
-            return create_dir_recursive(&self.fd, components);
+            return create_dir_recursive(&self.inner.fd, components);
         }
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         rustix::fs::mkdirat(
             &parent,
             cstring(last)?.as_c_str(),
@@ -472,7 +681,7 @@ impl RootHandle {
 
     pub(crate) fn remove_file(&self, components: &[&str]) -> Result<(), ContainmentError> {
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         rustix::fs::unlinkat(
             &parent,
             cstring(last)?.as_c_str(),
@@ -483,7 +692,7 @@ impl RootHandle {
 
     pub(crate) fn remove_dir(&self, components: &[&str]) -> Result<(), ContainmentError> {
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         rustix::fs::unlinkat(
             &parent,
             cstring(last)?.as_c_str(),
@@ -495,14 +704,14 @@ impl RootHandle {
     pub(crate) fn remove_dir_all(&self, components: &[&str]) -> Result<(), ContainmentError> {
         // Resolve the target itself through the reject walk: a link at the
         // target is refused rather than treated as a directory.
-        let target = walk_dir(&self.fd, components)?;
+        let target = walk_dir(&self.inner.fd, components)?;
         let stat = file_type_of(&target)?;
         if !stat.is_dir() {
             return Err(refused(Refusal::WrongKind));
         }
         remove_tree(&target)?;
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         rustix::fs::unlinkat(
             &parent,
             cstring(last)?.as_c_str(),
@@ -518,8 +727,8 @@ impl RootHandle {
     ) -> Result<(), ContainmentError> {
         let (from_parents, from_last) = split_final(from_components)?;
         let (to_parents, to_last) = split_final(to_components)?;
-        let from_parent = walk_dir(&self.fd, from_parents)?;
-        let to_parent = walk_dir(&self.fd, to_parents)?;
+        let from_parent = walk_dir(&self.inner.fd, from_parents)?;
+        let to_parent = walk_dir(&self.inner.fd, to_parents)?;
         // Refuse to rename a link itself: the check is advisory because the
         // final component can be swapped before the syscall, but renameat
         // never follows links either way, so containment holds regardless.
@@ -549,23 +758,7 @@ impl RootHandle {
         &self,
         components: &[&str],
     ) -> Result<std::fs::File, ContainmentError> {
-        // RESOLVE_BENEATH without NO_SYMLINKS: links resolve but the kernel
-        // confines resolution to the root hierarchy — escaping links fail
-        // inside the resolution itself.
-        let fd = if openat2_available() {
-            openat2_rooted(
-                &self.fd,
-                components,
-                OFlags::RDONLY | OFlags::CLOEXEC,
-                LinkPolicy::FollowContained,
-            )?
-        } else {
-            return Err(refused(Refusal::UnsupportedPlatform));
-        };
-        let kind = file_type_of(&fd)?;
-        if kind.is_dir() {
-            return Err(refused(Refusal::WrongKind));
-        }
+        let (fd, _) = resolve_follow_contained(&self.inner, &[], components, false)?;
         Ok(std::fs::File::from(fd))
     }
 
@@ -574,7 +767,7 @@ impl RootHandle {
         components: &[&str],
     ) -> Result<std::fs::Metadata, ContainmentError> {
         let (parents, last) = split_final(components)?;
-        let parent = walk_dir(&self.fd, parents)?;
+        let parent = walk_dir(&self.inner.fd, parents)?;
         // O_PATH|O_NOFOLLOW opens the final component as itself — including
         // a link — and fstat through the handle is the race-free lstat.
         let fd = rustix::fs::openat(

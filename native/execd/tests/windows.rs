@@ -73,10 +73,10 @@ fn record_starting(dir: &Dir, e: &Value, job: &str) {
     let mut db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at) VALUES(?1,?2,?3,?4,'scope',1,'starting',?5,(SELECT session_id FROM instances LIMIT 1),80,24,unixepoch(),unixepoch())",
-        rusqlite::params![e["executionGenerationId"].as_str().unwrap(),e["operationId"].as_str().unwrap(),e["operationSeq"].as_u64().unwrap(),e["leaseId"].as_str().unwrap(),job]).unwrap();
+        rusqlite::params![e["executionGenerationId"].as_str().unwrap(),e["operationId"].as_str().unwrap(),e["operationSeq"].as_i64().unwrap(),e["leaseId"].as_str().unwrap(),job]).unwrap();
     tx.execute(
         "UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1",
-        rusqlite::params![e["operationSeq"].as_u64().unwrap()],
+        rusqlite::params![e["operationSeq"].as_i64().unwrap()],
     )
     .unwrap();
     tx.commit().unwrap();
@@ -796,7 +796,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
             "Local\\poracode-execd-{ROOT}-{}",
             e["executionGenerationId"].as_str().unwrap()
         );
-        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
+        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq as i64,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
     }
     tx.execute(
         "UPDATE state SET highest_seq=1000,admitted_count=1000 WHERE id=1",
