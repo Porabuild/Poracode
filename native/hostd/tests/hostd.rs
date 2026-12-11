@@ -1451,6 +1451,71 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
 }
 
 #[test]
+fn concurrent_websockets_keep_a_session_connected_until_the_last_closes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let (status, body) = http_json(&addr, "GET", "/api/v1/auth/sessions", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    let session_id = body["sessions"]
+        .as_array()
+        .expect("sessions")
+        .first()
+        .expect("paired session listed")["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+
+    fn connected(addr: &str, access: &str, session_id: &str) -> bool {
+        let (status, body) = http_json(addr, "GET", "/api/v1/auth/sessions", Some(access), None);
+        assert_eq!(status, 200, "{body}");
+        let row = body["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .find(|row| row["id"] == json!(session_id))
+            .expect("session listed");
+        row["connected"].as_bool().expect("connected flag")
+    }
+
+    // Two upgraded connections for the same paired session.
+    let (mut first, _ready) = ws_connect(&addr, &access, "");
+    let (mut second, _ready) = ws_connect(&addr, &access, "");
+    assert!(connected(&addr, &access, &session_id));
+
+    // Closing one connection leaves the session connected: the surviving
+    // socket's latch still reports it as open.
+    first.send_frame(8, b"");
+    let (opcode, _payload) = first.read_frame();
+    assert_eq!(opcode, 8, "close must be echoed");
+    first.expect_eof();
+    assert!(
+        connected(&addr, &access, &session_id),
+        "the session must stay connected while its second socket is live"
+    );
+
+    // Closing the last connection flips the session to disconnected.
+    second.send_frame(8, b"");
+    let (opcode, _payload) = second.read_frame();
+    assert_eq!(opcode, 8, "close must be echoed");
+    second.expect_eof();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !connected(&addr, &access, &session_id) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "session stayed connected after every socket closed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn unauthenticated_projects_returns_401() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

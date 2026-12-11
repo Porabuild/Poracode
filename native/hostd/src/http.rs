@@ -1100,13 +1100,13 @@ fn oauth_token(request: &Request, state: &ServerState) -> Response {
                         .map(str::to_owned)
                         .collect()
                 });
-            // Pairing-exchange client metadata rides on the session; any
-            // schema-valid fields (including ones this host does not model)
-            // are preserved verbatim in the auth file.
-            let client = body
-                .get("client")
-                .filter(|metadata| metadata.is_object())
-                .cloned();
+            // Pairing-exchange client metadata is validated at this boundary
+            // and persisted on the session, so `GET /api/v1/auth/sessions`
+            // can never echo a row `remoteAccessSessionSchema` rejects.
+            let client = match validated_client_metadata(&body) {
+                Ok(client) => client,
+                Err(response) => return response,
+            };
             match auth.exchange_pairing(&credential, scopes.as_deref(), client) {
                 Ok(result) => Response::json(200, result),
                 Err(error) => Response::from_auth(error),
@@ -1123,6 +1123,50 @@ fn oauth_token(request: &Request, state: &ServerState) -> Response {
         }
         _ => Response::error(400, "unsupported_grant_type"),
     }
+}
+
+/// Validate the optional pairing-exchange `client` field against the
+/// TypeScript `remoteClientMetadataSchema` (`src/shared/remote/protocol/core.ts`):
+/// an object whose present `label` and `os` are non-empty strings and whose
+/// present `deviceType` is one of the five known values. Unknown keys are
+/// stripped, like the schema's object parse. A present but non-conforming
+/// value is the same typed 400 the TS host answers for a Zod failure.
+fn validated_client_metadata(body: &Value) -> Result<Option<Value>, Response> {
+    let Some(raw) = body.get("client") else {
+        return Ok(None);
+    };
+    let Some(object) = raw.as_object() else {
+        return Err(invalid_client_metadata());
+    };
+    let mut client = serde_json::Map::new();
+    if let Some(label) = object.get("label") {
+        let Some(label) = label.as_str().filter(|label| !label.is_empty()) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("label".to_owned(), json!(label));
+    }
+    if let Some(device_type) = object.get("deviceType") {
+        let Some(device_type) = device_type.as_str().filter(|value| {
+            matches!(
+                *value,
+                "desktop" | "mobile" | "tablet" | "browser" | "unknown"
+            )
+        }) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("deviceType".to_owned(), json!(device_type));
+    }
+    if let Some(os) = object.get("os") {
+        let Some(os) = os.as_str().filter(|os| !os.is_empty()) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("os".to_owned(), json!(os));
+    }
+    Ok(Some(Value::Object(client)))
+}
+
+fn invalid_client_metadata() -> Response {
+    Response::error_with_message(400, "invalid_request", "Request payload is invalid.")
 }
 
 fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
@@ -3273,5 +3317,84 @@ mod tests {
         ] {
             assert_eq!(wrap(malformed), Err(()));
         }
+    }
+
+    #[test]
+    fn oauth_token_validates_pairing_client_metadata_before_burning_the_credential() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let state = ServerState::new("owner-gen".to_owned(), json!({})).with_auth(auth);
+        let exchange = |client: Value| {
+            let request = request_with_body(
+                "POST",
+                "/oauth/token",
+                "",
+                json!({
+                    "grantType": "pairing-token",
+                    "credential": pairing,
+                    "client": client,
+                }),
+            );
+            match dispatch(&request, loopback_peer(), &state) {
+                Dispatch::Respond(response) => response,
+                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            }
+        };
+
+        // Every non-conforming shape is refused before the single-use
+        // credential is consumed.
+        for client in [
+            json!("Mac"),
+            Value::Null,
+            json!([1]),
+            json!({"label": ""}),
+            json!({"label": 7}),
+            json!({"deviceType": "toaster"}),
+            json!({"deviceType": null}),
+            json!({"os": ""}),
+            json!({"os": true}),
+        ] {
+            let response = exchange(client.clone());
+            assert_eq!(response.status, 400, "{client}");
+            assert_eq!(error_code(&response), "invalid_request", "{client}");
+        }
+
+        // The credential survived those refusals; a conforming value is
+        // accepted and unknown keys are stripped like the schema's parse.
+        let response = exchange(json!({
+            "label": "Studio Mac",
+            "deviceType": "desktop",
+            "os": "macOS",
+            "trackpad": true,
+        }));
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let grant: Value = serde_json::from_slice(&response.body).expect("grant JSON");
+        assert!(grant["sessionId"].is_string(), "{grant}");
+
+        let response = list_v1_auth_sessions(&state);
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
+        assert_eq!(
+            body["sessions"][0]["client"],
+            json!({"label": "Studio Mac", "deviceType": "desktop", "os": "macOS"}),
+            "{body}"
+        );
+        // An absent `client` stays optional.
+        let (second_pairing, _, _) = {
+            let auth = state.auth.clone().expect("auth attached");
+            auth.mint_pairing().expect("mint second pairing")
+        };
+        let request = request_with_body(
+            "POST",
+            "/oauth/token",
+            "",
+            json!({ "grantType": "pairing-token", "credential": second_pairing }),
+        );
+        let response = match dispatch(&request, loopback_peer(), &state) {
+            Dispatch::Respond(response) => response,
+            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+        };
+        assert_eq!(response.status, 200, "{}", body_text(&response));
     }
 }

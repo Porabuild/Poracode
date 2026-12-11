@@ -59,8 +59,10 @@ pub enum RuntimeLane {
 /// A resolved launch decision for one provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeLaunchPlan {
-    /// Provider id the plan was resolved for.
+    /// Base provider id the plan was resolved for (`claude` for `claude:work`).
     pub provider_id: String,
+    /// Provider instance from a `provider:instance` id, when one was given.
+    pub instance_id: Option<String>,
     /// Provider class that owns the provider.
     pub class: ProviderClass,
     /// Runtime lane that serves the launch.
@@ -108,13 +110,24 @@ impl ProviderRuntimeDispatcher {
     /// Build a dispatcher from parsed Class 1 manifests.
     ///
     /// Manifests are validated again so a caller that constructs them
-    /// programmatically cannot bypass the schema rules. Duplicate ids and ids
-    /// already owned by a Class 2 or Class 3 runtime are refused, keeping
-    /// resolution unambiguous.
+    /// programmatically cannot bypass the schema rules. Ids must be exact: an
+    /// id with leading or trailing whitespace is refused so a padded reserved
+    /// id such as `" codex "` cannot slip past the reserved check and install
+    /// a key that resolution (which trims its input) would never match. An id
+    /// containing `:` is refused too: resolution splits that separator into a
+    /// provider and instance id, so such a manifest could never be reached.
+    /// Duplicate ids and ids already owned by a Class 2 or Class 3 runtime are
+    /// refused, keeping resolution unambiguous.
     pub fn from_manifests(manifests: Vec<AcpProviderManifest>) -> Result<Self, DispatcherError> {
         let mut class1 = BTreeMap::new();
         for manifest in manifests {
             manifest.validate()?;
+            if manifest.id.trim() != manifest.id {
+                return Err(DispatcherError::PaddedProviderId(manifest.id));
+            }
+            if manifest.id.contains(':') {
+                return Err(DispatcherError::SeparatorInProviderId(manifest.id));
+            }
             if is_class2_or_class3(&manifest.id) {
                 return Err(DispatcherError::ReservedProviderId(manifest.id));
             }
@@ -143,32 +156,45 @@ impl ProviderRuntimeDispatcher {
     }
 
     /// Resolve one provider id to its typed launch plan.
+    ///
+    /// `<provider>:<instanceId>` resolves against the base provider and keeps
+    /// the instance id on the plan. Only the first separator splits, matching
+    /// the TypeScript agent-instance contract, so `claude:team:eu` carries
+    /// `team:eu` as its instance id. A missing base or empty instance is
+    /// rejected instead of resolving a half-specified launch.
     pub fn resolve(&self, provider_id: &str) -> Result<RuntimeLaunchPlan, DispatcherError> {
         let provider_id = provider_id.trim();
-        if let Some(manifest) = self.class1.get(provider_id) {
+        let Some((base_id, instance_id)) = split_provider_instance(provider_id) else {
+            return Err(DispatcherError::UnknownProvider(provider_id.to_owned()));
+        };
+        let instance_id = instance_id.map(str::to_owned);
+        if let Some(manifest) = self.class1.get(base_id) {
             return Ok(RuntimeLaunchPlan {
-                provider_id: provider_id.to_owned(),
+                provider_id: base_id.to_owned(),
+                instance_id,
                 class: ProviderClass::Class1Acp,
                 lane: RuntimeLane::Acp,
                 manifest: Some(manifest.clone()),
             });
         }
-        if let Some((_, lane)) = CLASS2_PROVIDERS.iter().find(|(id, _)| id == &provider_id) {
+        if let Some((_, lane)) = CLASS2_PROVIDERS.iter().find(|(id, _)| id == &base_id) {
             return Ok(RuntimeLaunchPlan {
-                provider_id: provider_id.to_owned(),
+                provider_id: base_id.to_owned(),
+                instance_id,
                 class: ProviderClass::Class2Native,
                 lane: *lane,
                 manifest: None,
             });
         }
-        if let Some((_, lane)) = CLASS3_PROVIDERS.iter().find(|(id, _)| id == &provider_id) {
-            let lane = if provider_id == CLAUDE_PROVIDER_ID && self.enable_claude_rust_spike {
+        if let Some((_, lane)) = CLASS3_PROVIDERS.iter().find(|(id, _)| id == &base_id) {
+            let lane = if base_id == CLAUDE_PROVIDER_ID && self.enable_claude_rust_spike {
                 RuntimeLane::ClaudeStreamJson
             } else {
                 *lane
             };
             return Ok(RuntimeLaunchPlan {
-                provider_id: provider_id.to_owned(),
+                provider_id: base_id.to_owned(),
+                instance_id,
                 class: ProviderClass::Class3NodeSidecar,
                 lane,
                 manifest: None,
@@ -176,6 +202,26 @@ impl ProviderRuntimeDispatcher {
         }
         Err(DispatcherError::UnknownProvider(provider_id.to_owned()))
     }
+}
+
+/// Split a `<provider>:<instanceId>` id on its first separator.
+///
+/// `agentInstanceIdSchema` allows `:`, so only the first separator splits and
+/// `claude:team:eu` keeps `team:eu` as the instance. Returns `None` for an
+/// empty or padded base, or an empty or padded instance, so the caller reports
+/// an unknown provider instead of resolving a half-specified launch.
+fn split_provider_instance(provider_id: &str) -> Option<(&str, Option<&str>)> {
+    let Some((base_id, instance_id)) = provider_id.split_once(':') else {
+        return (!provider_id.is_empty()).then_some((provider_id, None));
+    };
+    if base_id.is_empty()
+        || base_id.trim() != base_id
+        || instance_id.is_empty()
+        || instance_id.trim() != instance_id
+    {
+        return None;
+    }
+    Some((base_id, Some(instance_id)))
 }
 
 fn is_class2_or_class3(provider_id: &str) -> bool {
@@ -190,6 +236,10 @@ fn is_class2_or_class3(provider_id: &str) -> bool {
 pub enum DispatcherError {
     /// The Class 1 manifest document is invalid.
     Manifest(ManifestError),
+    /// A Class 1 manifest id carries leading or trailing whitespace.
+    PaddedProviderId(String),
+    /// A Class 1 manifest id contains the `:` instance separator.
+    SeparatorInProviderId(String),
     /// A Class 1 manifest claims an id owned by a Class 2 or Class 3 runtime.
     ReservedProviderId(String),
     /// No runtime is registered for the provider id.
@@ -200,6 +250,18 @@ impl fmt::Display for DispatcherError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Manifest(error) => write!(f, "{error}"),
+            Self::PaddedProviderId(id) => {
+                write!(
+                    f,
+                    "provider id {id:?} must not have leading or trailing whitespace"
+                )
+            }
+            Self::SeparatorInProviderId(id) => {
+                write!(
+                    f,
+                    "provider id {id:?} must not contain the ':' instance separator"
+                )
+            }
             Self::ReservedProviderId(id) => {
                 write!(
                     f,
@@ -215,7 +277,10 @@ impl std::error::Error for DispatcherError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Manifest(error) => Some(error),
-            Self::ReservedProviderId(_) | Self::UnknownProvider(_) => None,
+            Self::PaddedProviderId(_)
+            | Self::SeparatorInProviderId(_)
+            | Self::ReservedProviderId(_)
+            | Self::UnknownProvider(_) => None,
         }
     }
 }
@@ -454,9 +519,25 @@ mod tests {
 
     #[test]
     fn class1_manifests_cannot_shadow_native_or_sidecar_ids() {
+        let reserved = [
+            "codex",
+            "opencode",
+            "muse",
+            "pi",
+            "devin",
+            "antigravity",
+            "grok",
+            "cursor",
+            "claude",
+        ];
+        assert_eq!(
+            reserved.len(),
+            CLASS2_PROVIDERS.len() + CLASS3_PROVIDERS.len(),
+            "every class 2 and class 3 provider must be covered"
+        );
         let values: Vec<serde_json::Value> =
             serde_json::from_str(&class1_manifests_json()).expect("manifest array");
-        for reserved in ["codex", "cursor", "claude"] {
+        for reserved in reserved {
             let mut shadow = values[0].clone();
             shadow["id"] = json!(reserved);
             let mut with_shadow = values.clone();
@@ -470,6 +551,142 @@ mod tests {
                     Err(DispatcherError::ReservedProviderId(id)) if id == reserved
                 ),
                 "{reserved} must stay reserved"
+            );
+        }
+    }
+
+    #[test]
+    fn padded_class1_ids_are_refused_instead_of_slipping_past_reservation() {
+        let manifests =
+            AcpProviderManifest::parse_all(&class1_manifests_json()).expect("manifest array");
+        for padded in [" codex", "codex ", " codex ", " qwen"] {
+            let mut candidate = manifests.clone();
+            candidate[0].id = padded.to_owned();
+            let error = ProviderRuntimeDispatcher::from_manifests(candidate)
+                .expect_err("padded id must be refused");
+            assert_eq!(error, DispatcherError::PaddedProviderId(padded.to_owned()));
+        }
+        assert_eq!(
+            DispatcherError::PaddedProviderId(" codex ".to_owned()).to_string(),
+            "provider id \" codex \" must not have leading or trailing whitespace"
+        );
+    }
+
+    #[test]
+    fn class1_ids_with_the_instance_separator_are_refused() {
+        let manifests =
+            AcpProviderManifest::parse_all(&class1_manifests_json()).expect("manifest array");
+        for ambiguous in ["qwen:work", "team:qwen", "qwen:"] {
+            let mut candidate = manifests.clone();
+            candidate[0].id = ambiguous.to_owned();
+            let error = ProviderRuntimeDispatcher::from_manifests(candidate)
+                .expect_err("colon id must be refused");
+            assert_eq!(
+                error,
+                DispatcherError::SeparatorInProviderId(ambiguous.to_owned())
+            );
+        }
+        assert_eq!(
+            DispatcherError::SeparatorInProviderId("qwen:work".to_owned()).to_string(),
+            "provider id \"qwen:work\" must not contain the ':' instance separator"
+        );
+
+        let mut values: Vec<serde_json::Value> =
+            serde_json::from_str(&class1_manifests_json()).expect("manifest array");
+        values[0]["id"] = json!("qwen:work");
+        let result = ProviderRuntimeDispatcher::from_manifests_json(
+            &serde_json::Value::Array(values).to_string(),
+        );
+        assert!(matches!(
+            result,
+            Err(DispatcherError::SeparatorInProviderId(id)) if id == "qwen:work"
+        ));
+    }
+
+    #[test]
+    fn padded_instance_ids_are_refused() {
+        for padded in ["codex: work", "codex:work ", "codex: work ", "codex:\twork"] {
+            assert_eq!(
+                split_provider_instance(padded),
+                None,
+                "{padded:?} must not split into an instance"
+            );
+        }
+        assert_eq!(
+            split_provider_instance("codex:work"),
+            Some(("codex", Some("work")))
+        );
+        assert_eq!(
+            split_provider_instance("codex:team:eu"),
+            Some(("codex", Some("team:eu")))
+        );
+        assert_eq!(
+            split_provider_instance("codex:work :next"),
+            Some(("codex", Some("work :next"))),
+            "inner whitespace stays part of the instance"
+        );
+        assert_eq!(split_provider_instance("codex"), Some(("codex", None)));
+
+        let dispatcher = dispatcher();
+        for id in ["codex: work", "codex:\twork"] {
+            assert_eq!(
+                dispatcher.resolve(id),
+                Err(DispatcherError::UnknownProvider(id.trim().to_owned())),
+                "{id:?} must not resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn instance_scoped_ids_resolve_against_their_base_provider() {
+        let dispatcher = dispatcher();
+
+        let codex = dispatcher.resolve("codex:work").expect("codex instance");
+        assert_eq!(codex.provider_id, "codex");
+        assert_eq!(codex.instance_id.as_deref(), Some("work"));
+        assert_eq!(codex.class, ProviderClass::Class2Native);
+        assert_eq!(codex.lane, RuntimeLane::CodexJsonRpc);
+        assert!(codex.manifest.is_none());
+
+        let claude = dispatcher
+            .resolve("claude:team:eu")
+            .expect("claude instance");
+        assert_eq!(claude.provider_id, "claude");
+        assert_eq!(claude.instance_id.as_deref(), Some("team:eu"));
+        assert_eq!(claude.class, ProviderClass::Class3NodeSidecar);
+        assert_eq!(claude.lane, RuntimeLane::NodeSidecar);
+
+        let qwen = dispatcher.resolve("qwen:second").expect("qwen instance");
+        assert_eq!(qwen.provider_id, "qwen");
+        assert_eq!(qwen.instance_id.as_deref(), Some("second"));
+        assert_eq!(qwen.class, ProviderClass::Class1Acp);
+        assert_eq!(qwen.lane, RuntimeLane::Acp);
+        assert_eq!(
+            qwen.manifest
+                .expect("class 1 plan keeps its base manifest")
+                .id,
+            "qwen"
+        );
+
+        let plain = dispatcher.resolve("codex").expect("codex");
+        assert_eq!(plain.provider_id, "codex");
+        assert_eq!(plain.instance_id, None);
+
+        let spike = dispatcher.with_claude_rust_spike(true);
+        assert_eq!(
+            spike.resolve("claude:work").expect("spike instance").lane,
+            RuntimeLane::ClaudeStreamJson
+        );
+    }
+
+    #[test]
+    fn half_specified_instance_ids_are_rejected() {
+        let dispatcher = dispatcher();
+        for id in ["codex:", "codex:   ", ":work", "mystery:work", "qwen:"] {
+            assert_eq!(
+                dispatcher.resolve(id),
+                Err(DispatcherError::UnknownProvider(id.trim().to_owned())),
+                "{id:?} must not resolve"
             );
         }
     }

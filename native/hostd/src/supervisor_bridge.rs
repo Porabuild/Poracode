@@ -170,10 +170,18 @@ impl Stream {
     }
 
     fn shutdown(&self) -> io::Result<()> {
-        match self {
+        let result = match self {
             Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
             #[cfg(unix)]
             Self::Unix(stream) => stream.shutdown(Shutdown::Both),
+        };
+        // On macOS a Unix-domain peer that already closed the socket makes
+        // `shutdown` fail with ENOTCONN. The connection is already torn down,
+        // so the caller's postcondition holds; surfacing it would turn a
+        // benign teardown race into a spurious `close` failure.
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
+            other => other,
         }
     }
 }

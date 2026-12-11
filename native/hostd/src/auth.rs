@@ -139,8 +139,9 @@ struct AccessSession {
     client: Option<Value>,
     issued_at_ms: u64,
     expires_at_ms: u64,
-    /// Last successful session connection, tracked by the TS host's
-    /// `markSessionConnected`; authenticate calls never update it here.
+    /// Last successful session connection, tracked like the TS host's
+    /// `markSessionConnected`: every authenticated API call refreshes it in
+    /// memory, and a WebSocket upgrade (`mark_session_connected`) persists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_connected_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -744,9 +745,10 @@ impl AuthStore {
     /// Paired-session summaries, newest first, in the wire shape of the
     /// TypeScript `remoteAccessSessionSchema`. `is_connected` reports whether a
     /// session has a live upgraded WebSocket (the caller snapshots
-    /// `WsRevocationRegistry`); the list is otherwise read-only (pruning
-    /// expired rows in memory only, like `authenticate`) and never exposes
-    /// token hashes.
+    /// `WsRevocationRegistry`); an expired access token is never connected even
+    /// while its row is retained for the refresh window. The list is otherwise
+    /// read-only (pruning expired rows in memory only, like `authenticate`)
+    /// and never exposes token hashes.
     pub fn list_sessions(&self, is_connected: impl Fn(&str) -> bool) -> Vec<SessionSummary> {
         let now = now_ms();
         let mut state = self.lock();
@@ -761,7 +763,7 @@ impl AuthStore {
                 client: session.client.clone(),
                 issued_at: iso(session.issued_at_ms),
                 expires_at: iso(session.expires_at_ms),
-                connected: is_connected(&session.id),
+                connected: session.expires_at_ms > now && is_connected(&session.id),
                 last_connected_at: session.last_connected_at_ms.map(iso),
             })
             .collect()
@@ -1439,6 +1441,38 @@ mod tests {
         assert!(!text.contains(&sha256_hex(
             first["refreshToken"].as_str().expect("refresh")
         )));
+    }
+
+    #[test]
+    fn expired_access_sessions_are_never_reported_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = store(dir.path());
+        let grant = grant(&auth);
+        let session_id = token(&grant, "sessionId");
+        // Expire the access token but keep the row inside its refresh window,
+        // with a live WebSocket latch still reporting the session as open.
+        {
+            let mut state = auth.lock();
+            let session = state
+                .file
+                .access_sessions
+                .iter_mut()
+                .find(|session| session.id == session_id)
+                .expect("session row");
+            session.expires_at_ms = now_ms().saturating_sub(1_000);
+            assert!(
+                session
+                    .refresh_expires_at_ms
+                    .is_some_and(|deadline| deadline > now_ms()),
+                "the row must stay retained for its refresh token"
+            );
+        }
+        let summaries = auth.list_sessions(|id| id == session_id);
+        assert_eq!(summaries.len(), 1, "expired session is retained");
+        assert!(
+            !summaries[0].connected,
+            "an expired access token is never connected: {summaries:?}"
+        );
     }
 
     #[test]

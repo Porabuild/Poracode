@@ -57,11 +57,12 @@ function fixture(name) {
   return { sourceRoot, outDir, hostPlatform: "win32", hostArch: "x64" };
 }
 function compilerArtifact(args) {
+  const triple = args[args.indexOf("--target") + 1];
   return join(
     args[args.indexOf("--target-dir") + 1],
-    args[args.indexOf("--target") + 1],
+    triple,
     "launcher",
-    "poracode-execd.exe",
+    triple.endsWith("windows-msvc") ? "poracode-execd.exe" : "poracode-execd",
   );
 }
 function guiBytes(triple) {
@@ -103,7 +104,13 @@ function fakeCompiler(command, args, options) {
   assert.equal(args[args.indexOf("--package") + 1], "poracode-execd");
   assert.equal(args[args.indexOf("--profile") + 1], "launcher");
   assert(args.includes("--locked"));
-  assert.equal(options.env.CARGO_ENCODED_RUSTFLAGS, "-C\x1ftarget-feature=+crt-static");
+  const target = args[args.indexOf("--target") + 1];
+  assert.equal(
+    options.env.CARGO_ENCODED_RUSTFLAGS,
+    target.endsWith("windows-msvc")
+      ? "-C\x1ftarget-feature=+crt-static"
+      : process.env.CARGO_ENCODED_RUSTFLAGS,
+  );
   const file = compilerArtifact(args);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, guiBytes(args[args.indexOf("--target") + 1]));
@@ -143,8 +150,11 @@ function stagedFiles(f) {
 void test("refuses unsupported hosts without writing or invoking cargo", () => {
   const f = fixture("unsupported");
   let calls = 0;
-  assert.throws(() => build(f, { hostPlatform: "linux", run: () => calls++ }), /native Windows/);
-  assert.equal(build(f, { hostPlatform: "linux", ifSupported: true, run: () => calls++ }), null);
+  assert.throws(
+    () => build(f, { hostPlatform: "freebsd", run: () => calls++ }),
+    /native Windows, macOS, or Linux/,
+  );
+  assert.equal(build(f, { hostPlatform: "freebsd", ifSupported: true, run: () => calls++ }), null);
   assert.equal(calls, 0);
   assert.equal(existsSync(f.outDir), false);
 });
@@ -163,13 +173,27 @@ void test("handshakes the host, structurally checks the cross target, and remove
       return fakeCompiler(command, args, options);
     },
   });
-  assert.deepEqual(triples, ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]);
+  assert.deepEqual(triples, [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+  ]);
   assert.equal(helloPaths.length, 1);
   assert(helloPaths[0].includes("x86_64-pc-windows-msvc"));
   assert.equal(manifest.formatVersion, 1);
   assert.equal(manifest.protocolVersion, 5);
   assert.equal(manifest.helperVersion, "0.5.0");
-  assert.deepEqual(Object.keys(manifest.targets), ["win32-x64", "win32-arm64"]);
+  assert.deepEqual(Object.keys(manifest.targets), [
+    "win32-x64",
+    "win32-arm64",
+    "darwin-x64",
+    "darwin-arm64",
+    "linux-x64",
+    "linux-arm64",
+  ]);
   for (const target of Object.keys(manifest.targets))
     assert.equal(
       readExecdArtifact(f.outDir, target).artifact.sha256,
@@ -177,7 +201,15 @@ void test("handshakes the host, structurally checks the cross target, and remove
     );
   assert.deepEqual(
     execdResource(f.outDir).files.map((file) => file.path),
-    ["manifest.json", "win32-arm64/execd-v1.exe", "win32-x64/execd-v1.exe"],
+    [
+      "darwin-arm64/execd-v1",
+      "darwin-x64/execd-v1",
+      "linux-arm64/execd-v1",
+      "linux-x64/execd-v1",
+      "manifest.json",
+      "win32-arm64/execd-v1.exe",
+      "win32-x64/execd-v1.exe",
+    ],
   );
   assert(tempDirs.every((dir) => !existsSync(dir)));
 });
@@ -256,7 +288,14 @@ void test("reuses same-source targets, retries a missing cross target and never 
       return fakeCompiler(command, args, options);
     },
   });
-  assert.deepEqual(commands, ["hello", "aarch64-pc-windows-msvc"]);
+  assert.deepEqual(commands, [
+    "hello",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+  ]);
   assert.deepEqual(full.targets["win32-x64"], first.targets["win32-x64"]);
   const before = stagedFiles(f);
   assert.deepEqual(
@@ -308,9 +347,17 @@ for (const [protocolVersion, hostOnly] of [
       commands,
       hostOnly
         ? ["x86_64-pc-windows-msvc", "hello"]
-        : ["x86_64-pc-windows-msvc", "hello", "aarch64-pc-windows-msvc"],
+        : [
+            "x86_64-pc-windows-msvc",
+            "hello",
+            "aarch64-pc-windows-msvc",
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+          ],
     );
-    assert.equal(renames, hostOnly ? 2 : 3);
+    assert.equal(renames, hostOnly ? 2 : 7);
     assert.equal(manifest.sourceSha256, old.sourceSha256);
     assert.equal(manifest.protocolVersion, 5);
     assert.equal(manifest.helperVersion, "0.5.0");

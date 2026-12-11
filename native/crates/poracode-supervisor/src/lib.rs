@@ -9,8 +9,8 @@
 //! ACP wrappers, the codex `app-server` JSON-RPC client, the Pi JSONL client,
 //! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
 //! ACP JSONL client, the Claude CLI stream-json control-protocol spike, the
-//! unified provider runtime dispatcher, and provider-neutral CLI hook envelope
-//! validation (Phases 6.2, 6.4, and 6.5).
+//! unified provider runtime dispatcher, the active-session registry, and
+//! provider-neutral CLI hook envelope validation (Phases 6.2, 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -32,6 +32,7 @@ pub mod hook_coordinator;
 pub mod muse_client;
 pub mod opencode_client;
 pub mod pi_client;
+pub mod session_registry;
 pub mod subagents;
 
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
@@ -104,6 +105,10 @@ pub use opencode_client::{
 pub use pi_client::{
     PiAgentEnd, PiAssistantMessageEvent, PiClient, PiClientError, PiEvent, PiMessageUpdate,
     PiToolExecutionEnd, PiToolExecutionStart,
+};
+pub use session_registry::{
+    SessionRegistryError, SupervisorSession, SupervisorSessionRegistration,
+    SupervisorSessionRegistry,
 };
 pub use subagents::{
     MAX_ACTIVE_CHILDREN_PER_PARENT, MAX_RETAINED_SETTLED_RUNS_PER_PARENT,
