@@ -71,52 +71,34 @@ name = "poracode-lib"
   return root;
 }
 
-const EXPECTED_GAP_IDS = Object.freeze(["binary:poracode-hostd"]);
-
-void test("default audit passes on this repository with the documented gaps allowlisted", () => {
+void test("default audit passes on this repository with no findings", () => {
   const report = runClosureAudit({ repoRoot });
   assert.equal(
     report.ok,
     true,
     `unexpected blocking findings: ${report.blocking.map((f) => f.id).join(", ")}`,
   );
-  assert.deepEqual(
-    report.findings.map((finding) => finding.id),
-    EXPECTED_GAP_IDS,
-  );
-  for (const finding of report.findings) {
-    assert.equal(finding.allowlisted, true, finding.id);
-    assert.equal(finding.closingPhase, PHASE_ALLOWLIST[finding.id]);
-  }
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(PHASE_ALLOWLIST, {});
 });
 
-void test("strict audit fails while the allowlisted gaps remain", () => {
+void test("strict audit passes on this repository with no findings", () => {
   const report = runClosureAudit({ repoRoot, strict: true });
-  assert.equal(report.ok, false);
-  assert.deepEqual(
-    report.blocking.map((finding) => finding.id),
-    EXPECTED_GAP_IDS,
-  );
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(report.blocking, []);
 });
 
-void test("phase gating passes before the hostd gap and fails phase 5 on it", () => {
-  const phase0 = runClosureAudit({ repoRoot, phase: 0 });
-  assert.equal(phase0.ok, true);
-  assert.deepEqual(phase0.blocking, []);
-
-  const phase2 = runClosureAudit({ repoRoot, phase: 2 });
-  assert.equal(phase2.ok, true);
-
-  const phase4 = runClosureAudit({ repoRoot, phase: 4 });
-  assert.equal(phase4.ok, true);
-  assert.deepEqual(phase4.blocking, []);
-
-  const phase5 = runClosureAudit({ repoRoot, phase: 5 });
-  assert.equal(phase5.ok, false);
-  assert.deepEqual(
-    phase5.blocking.map((finding) => finding.id),
-    ["binary:poracode-hostd"],
-  );
+void test("phase gating passes every phase, including phase 5", () => {
+  for (const phase of [0, 2, 4, 5]) {
+    const report = runClosureAudit({ repoRoot, phase });
+    assert.equal(
+      report.ok,
+      true,
+      `phase ${phase} blocking findings: ${report.blocking.map((f) => f.id).join(", ")}`,
+    );
+    assert.deepEqual(report.blocking, []);
+  }
 });
 
 void test("a retired rollout flag cannot be reintroduced", () => {
@@ -217,7 +199,7 @@ Rust \`hostdb-writer\` has live \`--serve\` writes for every write.
   );
 });
 
-void test("a packaged binary with no production reference is allowlisted by default", () => {
+void test("a packaged binary with no production reference fails the default audit", () => {
   const root = cleanFixture();
   writeFixtureFile(
     root,
@@ -226,12 +208,31 @@ void test("a packaged binary with no production reference is allowlisted by defa
   );
 
   const report = runClosureAudit({ repoRoot: root });
-  assert.equal(report.ok, true);
+  assert.equal(report.ok, false);
   assert.deepEqual(
-    report.findings.map((finding) => finding.id),
+    report.blocking.map((finding) => finding.id),
     ["binary:poracode-hostd"],
   );
-  assert.equal(report.findings[0].closingPhase, 5);
+  assert.equal(report.findings[0].allowlisted, false);
+  assert.equal(report.findings[0].closingPhase, null);
+});
+
+void test("a production launcher reference closes the packaged binary gap", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "scripts/build-desktop-artifact.mjs",
+    'const hostdResources = "resources/hostd";\n',
+  );
+  writeFixtureFile(
+    root,
+    "src/host/hostd/HostdClient.ts",
+    'export const HOSTD_BINARY = "poracode-hostd";\n',
+  );
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.findings, []);
 });
 
 void test("CLI emits JSON and exits nonzero for an unlisted gap", () => {

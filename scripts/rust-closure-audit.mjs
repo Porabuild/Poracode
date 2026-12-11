@@ -28,11 +28,10 @@ const TEST_FILE_RE =
 /**
  * Pre-migration gaps that are expected on the current master and the phase
  * that closes each one. Keep this list honest: an entry disappears when the
- * phase lands, not when the audit becomes inconvenient.
+ * phase lands, not when the audit becomes inconvenient. Phase 5 closed the
+ * last entry: `src/host/hostd/HostdClient.ts` launches `poracode-hostd`.
  */
-export const PHASE_ALLOWLIST = Object.freeze({
-  "binary:poracode-hostd": 5,
-});
+export const PHASE_ALLOWLIST = Object.freeze({});
 
 /**
  * Rust binaries the desktop packaging script stages into resources/. The

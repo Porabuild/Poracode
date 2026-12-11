@@ -117,6 +117,63 @@ describe("FramedIpcTransport", () => {
     expect(supervisor.isConnected).toBe(true);
   });
 
+  it("accepts a matching session token in the peer hello", async () => {
+    const { host, supervisor } = await createPair({
+      host: { expectedToken: "session-token" },
+      supervisor: { token: "session-token" },
+    });
+    const [hostHello, supervisorHello] = await Promise.all([host.ready, supervisor.ready]);
+
+    expect(hostHello).toEqual({
+      kind: "hello",
+      protocolVersion: FRAMED_IPC_PROTOCOL_VERSION,
+      role: "supervisor",
+      token: "session-token",
+    });
+    expect(supervisorHello).toEqual({
+      kind: "hello",
+      protocolVersion: FRAMED_IPC_PROTOCOL_VERSION,
+      role: "host",
+    });
+    expect(host.isConnected).toBe(true);
+    expect(supervisor.isConnected).toBe(true);
+  });
+
+  it("fails closed when the peer presents the wrong session token", async () => {
+    const { host, supervisor } = await createPair({
+      host: { expectedToken: "session-token" },
+      supervisor: { token: "not-the-session-token" },
+    });
+    const hostClosed = new Promise<Error | undefined>((resolve) => host.onClose(resolve));
+    const supervisorClosed = new Promise<Error | undefined>((resolve) =>
+      supervisor.onClose(resolve),
+    );
+
+    const [hostReady] = await Promise.allSettled([host.ready, supervisor.ready]);
+    expect(hostReady.status).toBe("rejected");
+    expect((await hostClosed)?.message).toMatch(/session token mismatch/);
+    await supervisorClosed;
+    expect(host.isConnected).toBe(false);
+    expect(supervisor.isConnected).toBe(false);
+  });
+
+  it("fails closed when the required session token is missing", async () => {
+    const { host, supervisor } = await createPair({
+      host: { expectedToken: "session-token" },
+    });
+    const hostClosed = new Promise<Error | undefined>((resolve) => host.onClose(resolve));
+    const supervisorClosed = new Promise<Error | undefined>((resolve) =>
+      supervisor.onClose(resolve),
+    );
+
+    const [hostReady] = await Promise.allSettled([host.ready, supervisor.ready]);
+    expect(hostReady.status).toBe("rejected");
+    expect((await hostClosed)?.message).toMatch(/missing the session token/);
+    await supervisorClosed;
+    expect(host.isConnected).toBe(false);
+    expect(supervisor.isConnected).toBe(false);
+  });
+
   it("round-trips small JSON frames in both directions", async () => {
     const { host, supervisor } = await createPair();
     await Promise.all([host.ready, supervisor.ready]);

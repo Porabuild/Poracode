@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ExecdTerminalOscFrame } from "@/shared/contracts/execd";
+import type {
+  ExecdTerminalAutoResponseFrame,
+  ExecdTerminalOscFrame,
+  ExecdTerminalStatusFrame,
+} from "@/shared/contracts/execd";
 import type { OscProgramStatus, OscShellEvent, OscTitle } from "@/shared/osc";
-import { programStatusOscHint } from "../agents/base";
+import { applyTerminalHintToConfig, programStatusOscHint } from "../agents/base";
 import { ThreadOutputPipeline, resolveThreadStatusSource } from "./threadOutputPipeline";
 import type { SessionRuntime } from "./sessionTypes";
 
@@ -1281,5 +1285,200 @@ describe("ThreadOutputPipeline / cut-off turn marker", () => {
     p.noteTurnFailed(session);
     expect(states(emit)).toHaveLength(1);
     expect(states(emit)[0]).toMatchObject({ status: "idle", interruptedTurn: "error" });
+  });
+});
+
+describe("ThreadOutputPipeline / executor-evaluated terminal rules", () => {
+  function executorSession(overrides: Record<string, unknown> = {}) {
+    return {
+      threadId: "t1",
+      status: "idle",
+      attention: "none",
+      config: { model: "gpt-4.1", effort: "low", mode: "agent", approvalPolicy: "default" },
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write: vi.fn<(data: string) => void>() },
+      ...overrides,
+    } as unknown as SessionRuntime;
+  }
+
+  function statusFrame(overrides: Record<string, unknown> = {}) {
+    return {
+      type: "terminal-status",
+      ruleId: "working",
+      status: "working",
+      attention: "working",
+      line: "• Working (esc to interrupt)",
+      ...overrides,
+    } as unknown as ExecdTerminalStatusFrame;
+  }
+
+  function autoResponseFrame(overrides: Record<string, unknown> = {}) {
+    return {
+      type: "terminal-auto-response",
+      ruleId: "continue",
+      response: "\r",
+      line: "Press Enter to continue",
+      ...overrides,
+    } as unknown as ExecdTerminalAutoResponseFrame;
+  }
+
+  it("applies an executor terminal-status match with config sync and skips Node detection for its chunk", async () => {
+    vi.useFakeTimers();
+    try {
+      const detectTerminalStatus = vi.fn<(text: string) => null>(() => null);
+      const syncConfigFromTerminalState =
+        vi.fn<typeof applyTerminalHintToConfig>(applyTerminalHintToConfig);
+      const p = pipeline();
+      const session = executorSession({
+        adapter: {
+          capabilities: { presentationMode: "terminal" },
+          detectTerminalStatus,
+          syncConfigFromTerminalState,
+        },
+      });
+
+      p.handleExecutorTerminalStatus(
+        session,
+        statusFrame({
+          planMode: true,
+          approvalPolicy: "on-request",
+          model: "gpt-5.2",
+          effort: "high",
+          corroborated: true,
+        }),
+      );
+
+      // The match belongs to the output chunk that follows it on the wire.
+      expect(session.status).toBe("idle");
+      p.handlePtyData(session, "• Working (esc to interrupt)\n");
+      await vi.advanceTimersByTimeAsync(150);
+
+      expect(syncConfigFromTerminalState).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hint: {
+            status: "working",
+            attention: "working",
+            planMode: true,
+            approvalPolicy: "on-request",
+            model: "gpt-5.2",
+            effort: "high",
+            corroborated: true,
+          },
+        }),
+      );
+      expect(session.config).toMatchObject({
+        model: "gpt-5.2",
+        effort: "high",
+        mode: "plan",
+        approvalPolicy: "on-request",
+      });
+      expect(session.status).toBe("working");
+      expect(session.attention).toBe("working");
+      expect(detectTerminalStatus).not.toHaveBeenCalled();
+
+      // The next chunk carries no executor match, so Node detection resumes.
+      p.handlePtyData(session, "plain output\n");
+      expect(detectTerminalStatus).toHaveBeenCalledExactlyOnceWith("plain output\n");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies an executor match after the launching→idle flip so its transition survives", async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pipeline();
+      const session = executorSession({ status: "launching" });
+
+      p.handleExecutorTerminalStatus(session, statusFrame({ corroborated: true }));
+      p.handlePtyData(session, "banner\n");
+      // The flip settled idle first; the buffered working hint is now pending.
+      expect(session.status).toBe("idle");
+
+      // The freshly-idle guard stretches the working delay to 800ms.
+      await vi.advanceTimersByTimeAsync(800);
+      expect(session.status).toBe("working");
+      expect(session.attention).toBe("working");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies executor matches while hooks own status only when the adapter opts the hint in", () => {
+    const p = pipeline();
+    const session = executorSession({
+      status: "working",
+      attention: "working",
+      hasCliHookPluginActivity: true,
+      cliHookEnvInjected: true,
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+        shouldApplyTerminalStatusWhileHookActive: (hint: { status: string }) =>
+          hint.status === "needs_reply",
+      },
+    });
+
+    p.handleExecutorTerminalStatus(session, statusFrame({ status: "idle", attention: "none" }));
+    p.handlePtyData(session, "chunk\n");
+    expect(session.status).toBe("working");
+
+    p.handleExecutorTerminalStatus(
+      session,
+      statusFrame({ status: "needs_reply", attention: "needs_reply" }),
+    );
+    p.handlePtyData(session, "next chunk\n");
+    expect(session.status).toBe("needs_reply");
+    expect(session.attention).toBe("needs_reply");
+  });
+
+  it("writes an executor auto-response once and latches the shared generation guard", () => {
+    const p = pipeline();
+    const write = vi.fn<(data: string) => void>();
+    const detectAutoResponse = vi.fn<(text: string) => string | null>(() => "\r");
+    const session = executorSession({
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectAutoResponse,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write },
+    });
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame());
+    expect(write).toHaveBeenCalledExactlyOnceWith("\r");
+    expect(session.autoResponseEmitted).toBe(true);
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame({ ruleId: "continue-again" }));
+    expect(write).toHaveBeenCalledTimes(1);
+
+    p.handlePtyData(session, "Press Enter to continue\n");
+    expect(detectAutoResponse).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Node-detected auto-response latch authoritative over executor frames", () => {
+    const p = pipeline();
+    const write = vi.fn<(data: string) => void>();
+    const session = executorSession({
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectAutoResponse: () => "\r",
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write },
+    });
+
+    p.handlePtyData(session, "Press Enter to continue\n");
+    expect(write).toHaveBeenCalledExactlyOnceWith("\r");
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame());
+    expect(write).toHaveBeenCalledTimes(1);
   });
 });

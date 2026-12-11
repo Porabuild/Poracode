@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
 
@@ -27,6 +28,11 @@ export interface FramedIpcHello {
   readonly kind: "hello";
   readonly protocolVersion: number;
   readonly role: FramedIpcRole;
+  /**
+   * Shared session token presented by the supervisor. The host listener
+   * verifies it against `expectedToken`; host hellos omit it.
+   */
+  readonly token?: string;
 }
 
 export type FramedIpcSendCallback = (error: Error | null) => void;
@@ -55,6 +61,14 @@ export interface FramedIpcTransportOptions {
   readonly protocolVersion?: number;
   /** Maximum JSON payload bytes accepted or produced. Defaults to 16 MiB. */
   readonly maxFrameBytes?: number;
+  /** Session token presented in this side's hello frame. */
+  readonly token?: string;
+  /**
+   * Session token the peer must present in its hello frame. When set, a
+   * missing or mismatched peer token fails the channel closed before any
+   * message is accepted.
+   */
+  readonly expectedToken?: string;
 }
 
 function asError(error: unknown): Error {
@@ -68,8 +82,20 @@ function isFramedIpcHello(value: unknown): value is FramedIpcHello {
     record.kind === "hello" &&
     typeof record.protocolVersion === "number" &&
     Number.isInteger(record.protocolVersion) &&
-    (record.role === "host" || record.role === "supervisor")
+    (record.role === "host" || record.role === "supervisor") &&
+    (record.token === undefined || typeof record.token === "string")
   );
+}
+
+/**
+ * Constant-time session-token comparison. Both sides are hashed to a fixed
+ * length first so `timingSafeEqual` never sees mismatched buffer lengths and
+ * the digest comparison cannot be short-circuited by an early exit.
+ */
+function sessionTokensMatch(expected: string, presented: string): boolean {
+  const expectedDigest = createHash("sha256").update(expected, "utf8").digest();
+  const presentedDigest = createHash("sha256").update(presented, "utf8").digest();
+  return timingSafeEqual(expectedDigest, presentedDigest);
 }
 
 function peerRoleOf(role: FramedIpcRole): FramedIpcRole {
@@ -94,19 +120,21 @@ function encodeJsonFrame(message: unknown, maxFrameBytes: number): Buffer {
 /**
  * Bidirectional framed JSON transport over any Node byte stream. Construction
  * sends this side's hello immediately; inbound frames are rejected until the
- * peer's matching hello arrives. Malformed, oversized, or version-mismatched
- * frames fail the channel closed: the socket is destroyed and every close
- * listener observes the error.
+ * peer's matching hello arrives. Malformed, oversized, version-mismatched, or
+ * token-refused frames fail the channel closed: the socket is destroyed and
+ * every close listener observes the error.
  */
 export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel<unknown, unknown> {
   readonly role: FramedIpcRole;
   readonly protocolVersion: number;
   readonly maxFrameBytes: number;
+  readonly token: string | undefined;
   /** Resolves after the peer's hello is accepted; rejects when the channel fails. */
   readonly ready: Promise<FramedIpcHello>;
 
   private readonly socket: Duplex;
   private readonly expectedPeerRole: FramedIpcRole;
+  private readonly expectedToken: string | undefined;
   private readonly readyDeferred = Promise.withResolvers<FramedIpcHello>();
   private readonly messageListeners = new Set<(message: unknown) => void>();
   private readonly closeListeners = new Set<(error?: Error) => void>();
@@ -124,10 +152,16 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
       throw new Error(`Invalid framed IPC protocol version: ${protocolVersion}`);
     if (!Number.isInteger(maxFrameBytes) || maxFrameBytes < 1 || maxFrameBytes > MAX_U32)
       throw new Error(`Invalid framed IPC frame limit: ${maxFrameBytes}`);
+    if (options.token !== undefined && options.token.length === 0)
+      throw new Error("Framed IPC session token must not be empty.");
+    if (options.expectedToken !== undefined && options.expectedToken.length === 0)
+      throw new Error("Framed IPC expected session token must not be empty.");
 
     this.role = options.role;
     this.protocolVersion = protocolVersion;
     this.maxFrameBytes = maxFrameBytes;
+    this.token = options.token;
+    this.expectedToken = options.expectedToken;
     this.expectedPeerRole = peerRoleOf(options.role);
     this.socket = socket;
     this.ready = this.readyDeferred.promise;
@@ -143,6 +177,7 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
       kind: "hello",
       protocolVersion: this.protocolVersion,
       role: this.role,
+      ...(this.token !== undefined ? { token: this.token } : {}),
     };
     try {
       socket.write(encodeJsonFrame(hello, this.maxFrameBytes), (error?: Error | null) => {
@@ -323,6 +358,16 @@ export class FramedIpcTransport extends EventEmitter implements FramedIpcChannel
           ),
         );
         return;
+      }
+      if (this.expectedToken !== undefined) {
+        if (message.token === undefined) {
+          this.fail(new Error("Framed IPC handshake is missing the session token."));
+          return;
+        }
+        if (!sessionTokensMatch(this.expectedToken, message.token)) {
+          this.fail(new Error("Framed IPC handshake session token mismatch."));
+          return;
+        }
       }
       this.handshakeComplete = true;
       this.readyDeferred.resolve(message);

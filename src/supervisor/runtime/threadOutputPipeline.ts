@@ -1,7 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
 import type { ThreadAttention, ThreadStatus, ThreadStatusSource } from "@/shared/contracts";
-import type { ExecdTerminalOscFrame } from "@/shared/contracts/execd";
+import type {
+  ExecdTerminalAutoResponseFrame,
+  ExecdTerminalOscFrame,
+  ExecdTerminalStatusFrame,
+} from "@/shared/contracts/execd";
 import {
   extractOscEventsFromPtyStream,
   type OscExtractionResult,
@@ -145,6 +149,23 @@ function execdOscEventGroups(frames: readonly ExecdTerminalOscFrame[]): OscEvent
   return { notifications, titles, shell, programStatus };
 }
 
+/**
+ * Convert an executor `terminal-status` frame into the shared hint shape. The
+ * executor already evaluated the provider's declarative rules in Rust, so the
+ * match is the provider-normalized result Node detection would have produced.
+ */
+function execdTerminalStatusHint(match: ExecdTerminalStatusFrame): TerminalStatusHint {
+  return {
+    status: match.status,
+    attention: match.attention,
+    ...(match.planMode !== undefined ? { planMode: match.planMode } : {}),
+    ...(match.approvalPolicy !== undefined ? { approvalPolicy: match.approvalPolicy } : {}),
+    ...(match.model !== undefined ? { model: match.model } : {}),
+    ...(match.effort !== undefined ? { effort: match.effort } : {}),
+    ...(match.corroborated !== undefined ? { corroborated: match.corroborated } : {}),
+  };
+}
+
 export interface ThreadOutputPipelineOptions extends ThreadOutputPipelineCallbacks {
   grantCrossHostThreadReads?: NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>;
   activateCrossHostThreadReads?: NonNullable<
@@ -194,6 +215,18 @@ export function resolveThreadStatusSource(
 }
 
 export class ThreadOutputPipeline {
+  /**
+   * Executor `terminal-status` matches buffered for the output chunk they
+   * describe. The executor delivers them synchronously ahead of that chunk, so
+   * `handlePtyData` drains them exactly where Node detection would run — after
+   * the launching flip and invalid-session-ref check. A buffered match is also
+   * the per-chunk marker that status detection was executor-owned.
+   */
+  private readonly executorStatusMatches = new WeakMap<
+    SessionRuntime,
+    ExecdTerminalStatusFrame[]
+  >();
+
   constructor(private readonly options: ThreadOutputPipelineOptions) {}
 
   private cliHookOwnsStatus(session: SessionRuntime, disableCliHookPlugin?: boolean): boolean {
@@ -594,6 +627,11 @@ export class ThreadOutputPipeline {
       }
     }
 
+    // Executor `terminal-status` frames arrive immediately before the output
+    // chunk they describe. Drain them for this chunk so status already
+    // evaluated in Rust is applied where Node detection would have run.
+    const executorStatusMatches = this.takeExecutorStatusMatches(session);
+
     // Invalid-session-ref detection must run BEFORE the launching→idle flip
     // below: both are gated on `launching`, and `updateState` mutates status
     // synchronously, so a check placed after the flip can never match.
@@ -656,7 +694,9 @@ export class ThreadOutputPipeline {
         }
         const shouldApplyHookFallback = session.adapter.shouldApplyTerminalStatusWhileHookActive;
         const rawHint =
-          shouldApplyHookFallback && session.adapter.detectTerminalStatus
+          executorStatusMatches.length === 0 &&
+          shouldApplyHookFallback &&
+          session.adapter.detectTerminalStatus
             ? session.adapter.detectTerminalStatus(strippedData)
             : null;
         const hookFallbackHint =
@@ -667,26 +707,13 @@ export class ThreadOutputPipeline {
             ? rawHint
             : null;
         if (hookFallbackHint) {
-          const nextConfig = session.adapter.syncConfigFromTerminalState?.({
-            config: session.config,
-            previousStatus: session.status,
-            previousAttention: session.attention,
-            hint: hookFallbackHint,
-          });
-          const configChanged =
-            nextConfig !== undefined && !isThreadConfigEqual(nextConfig, session.config);
-          if (configChanged) {
-            session.config = nextConfig!;
-          }
-          if (
-            session.status !== hookFallbackHint.status ||
-            session.attention !== hookFallbackHint.attention
-          ) {
-            this.updateState(session, hookFallbackHint.status, hookFallbackHint.attention);
-          } else if (configChanged) {
-            this.emitState(session);
-          }
-          this.writeHintLog(session, strippedData, hookFallbackHint);
+          this.applyImmediateTerminalHint(session, hookFallbackHint, strippedData);
+        }
+        for (const match of executorStatusMatches) {
+          const hint = execdTerminalStatusHint(match);
+          if (!shouldApplyHookFallback?.(hint)) continue;
+          if (this.shouldSuppressLaunchWorkingHint(session, hint)) continue;
+          this.applyImmediateTerminalHint(session, hint, match.line);
         }
         return;
       }
@@ -699,103 +726,27 @@ export class ThreadOutputPipeline {
         lastHome >= 0 ? dataAfterOsc.slice(lastHome) : session.prevChunk + dataAfterOsc;
       session.prevChunk = combined.length > 8192 ? combined.slice(-8192) : combined;
 
-      // L2 `detectTerminalStatus` must see only this `data` chunk — not
-      // `stripped` from merged `prevChunk` + chunk, or old "Working" rows in
-      // scrollback re-flip `working` after idle.
-      const rawHint = session.adapter.detectTerminalStatus?.(strippedData) ?? null;
-      const hint =
-        rawHint && this.shouldSuppressLaunchWorkingHint(session, rawHint) ? null : rawHint;
-
-      if (hint) {
-        this.armCliHookTerminalFallback(session);
-
-        const nextConfig = session.adapter.syncConfigFromTerminalState?.({
-          config: session.config,
-          previousStatus: session.status,
-          previousAttention: session.attention,
-          hint,
-        });
-        const configChanged =
-          nextConfig !== undefined && !isThreadConfigEqual(nextConfig, session.config);
-
-        if (configChanged) {
-          session.config = nextConfig!;
+      let terminalHint: TerminalStatusHint | null = null;
+      if (executorStatusMatches.length > 0) {
+        // The executor evaluated the provider's declarative rules for this
+        // chunk in Rust; Node detection must not run again for it.
+        for (const match of executorStatusMatches) {
+          const hint = execdTerminalStatusHint(match);
+          if (this.shouldSuppressLaunchWorkingHint(session, hint)) continue;
+          terminalHint = hint;
+          this.applyTerminalStatusHint(session, hint, match.line);
         }
-
-        const suppressHint = session.pendingTerminalPrompt && hint.status !== "idle";
-        if (
-          !suppressHint &&
-          (session.status !== hint.status || session.attention !== hint.attention)
-        ) {
-          const baseDelay = STATUS_STABILIZATION_DELAY[hint.status] ?? 0;
-          const extraDelay =
-            !hint.corroborated && baseDelay > 0
-              ? (UNCORROBORATED_EXTRA_DELAY[hint.status] ?? 0)
-              : 0;
-
-          const recentlyBecameIdle =
-            session.status === "idle" &&
-            hint.status === "working" &&
-            session.lastStatusChangeAt !== undefined &&
-            Date.now() - session.lastStatusChangeAt < 2000;
-          const delay = recentlyBecameIdle
-            ? Math.max(baseDelay + extraDelay, 800)
-            : baseDelay + extraDelay;
-
-          if (delay === 0) {
-            if (session.pendingStatusHint) {
-              clearTimeout(session.pendingStatusHint.timer);
-              session.pendingStatusHint = undefined;
-            }
-            this.updateState(session, hint.status, hint.attention);
-          } else if (
-            session.pendingStatusHint &&
-            session.pendingStatusHint.status === hint.status &&
-            session.pendingStatusHint.attention === hint.attention
-          ) {
-            // keep timer
-          } else if (
-            session.pendingStatusHint &&
-            session.pendingStatusHint.status !== session.status &&
-            hint.status === session.status
-          ) {
-            // keep pending transition
-          } else {
-            if (session.pendingStatusHint) {
-              clearTimeout(session.pendingStatusHint.timer);
-            }
-            session.pendingStatusHint = {
-              status: hint.status,
-              attention: hint.attention,
-              timer: setTimeout(() => {
-                session.pendingStatusHint = undefined;
-                if (session.status !== hint.status || session.attention !== hint.attention) {
-                  this.updateState(session, hint.status, hint.attention);
-                }
-              }, delay),
-            };
-          }
-
-          if (
-            session.adapter.discoverSessionRef &&
-            !session.sessionRef &&
-            !session.sessionRefDiscoveryStarted &&
-            !session.pendingTerminalPrompt
-          ) {
-            session.sessionRefDiscoveryStarted = true;
-            this.options.onStartSessionRefDiscovery(session);
-          }
-        } else {
-          if (session.pendingStatusHint && session.pendingStatusHint.status !== hint.status) {
-            clearTimeout(session.pendingStatusHint.timer);
-            session.pendingStatusHint = undefined;
-          }
-          if (configChanged) {
-            this.emitState(session);
-          }
+      } else {
+        // L2 `detectTerminalStatus` must see only this `data` chunk — not
+        // `stripped` from merged `prevChunk` + chunk, or old "Working" rows in
+        // scrollback re-flip `working` after idle.
+        const rawHint = session.adapter.detectTerminalStatus?.(strippedData) ?? null;
+        const hint =
+          rawHint && this.shouldSuppressLaunchWorkingHint(session, rawHint) ? null : rawHint;
+        terminalHint = hint;
+        if (hint) {
+          this.applyTerminalStatusHint(session, hint, strippedData);
         }
-
-        this.writeHintLog(session, strippedData, hint);
       }
 
       if (session.workingSilenceTimer) {
@@ -837,10 +788,167 @@ export class ThreadOutputPipeline {
         this.flushPendingTerminalWritesIfIdle(session);
       }
 
-      if (hint?.status === "idle") {
+      if (terminalHint?.status === "idle") {
         this.flushPendingTerminalWritesIfIdle(session);
       }
     }
+  }
+
+  /**
+   * Record a `terminal-status` frame the executor evaluated in Rust. The
+   * executor delivers it synchronously before the output chunk it describes,
+   * so the match is buffered and applied in `handlePtyData` at the position
+   * where Node detection would run. Buffering also keeps the `launching`→
+   * `idle` flip and invalid-session-ref recovery ahead of the hint, exactly as
+   * the local detection path does.
+   */
+  handleExecutorTerminalStatus(session: SessionRuntime, match: ExecdTerminalStatusFrame): void {
+    const pending = this.executorStatusMatches.get(session);
+    if (pending) pending.push(match);
+    else this.executorStatusMatches.set(session, [match]);
+  }
+
+  /**
+   * Apply an executor `terminal-auto-response` match through the same
+   * once-per-generation latch as Node-detected auto responses. The executor
+   * never writes the response itself; the host owns the PTY write-back.
+   */
+  handleExecutorAutoResponse(session: SessionRuntime, match: ExecdTerminalAutoResponseFrame): void {
+    if (
+      (session.presentationMode ?? session.adapter.capabilities.presentationMode) !== "terminal"
+    ) {
+      return;
+    }
+    if (session.autoResponseEmitted) return;
+    session.autoResponseEmitted = true;
+    session.pty?.write(match.response);
+  }
+
+  private takeExecutorStatusMatches(session: SessionRuntime): ExecdTerminalStatusFrame[] {
+    const matches = this.executorStatusMatches.get(session);
+    if (matches === undefined) return [];
+    this.executorStatusMatches.delete(session);
+    return matches;
+  }
+
+  private syncConfigFromTerminalStateHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+  ): boolean {
+    const nextConfig = session.adapter.syncConfigFromTerminalState?.({
+      config: session.config,
+      previousStatus: session.status,
+      previousAttention: session.attention,
+      hint,
+    });
+    if (nextConfig === undefined || isThreadConfigEqual(nextConfig, session.config)) {
+      return false;
+    }
+    session.config = nextConfig;
+    return true;
+  }
+
+  /**
+   * Apply a hint synchronously, as hook-era fallbacks do: no stabilization
+   * delay because the hook path owns status timing.
+   */
+  private applyImmediateTerminalHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+    sourceText: string,
+  ): void {
+    const configChanged = this.syncConfigFromTerminalStateHint(session, hint);
+    if (session.status !== hint.status || session.attention !== hint.attention) {
+      this.updateState(session, hint.status, hint.attention);
+    } else if (configChanged) {
+      this.emitState(session);
+    }
+    this.writeHintLog(session, sourceText, hint);
+  }
+
+  /**
+   * Apply one detected terminal status hint through the shared stabilization,
+   * config sync, and session-ref discovery flow. Used by both Node detection
+   * and executor-evaluated matches.
+   */
+  private applyTerminalStatusHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+    sourceText: string,
+  ): void {
+    this.armCliHookTerminalFallback(session);
+
+    const configChanged = this.syncConfigFromTerminalStateHint(session, hint);
+
+    const suppressHint = session.pendingTerminalPrompt && hint.status !== "idle";
+    if (!suppressHint && (session.status !== hint.status || session.attention !== hint.attention)) {
+      const baseDelay = STATUS_STABILIZATION_DELAY[hint.status] ?? 0;
+      const extraDelay =
+        !hint.corroborated && baseDelay > 0 ? (UNCORROBORATED_EXTRA_DELAY[hint.status] ?? 0) : 0;
+
+      const recentlyBecameIdle =
+        session.status === "idle" &&
+        hint.status === "working" &&
+        session.lastStatusChangeAt !== undefined &&
+        Date.now() - session.lastStatusChangeAt < 2000;
+      const delay = recentlyBecameIdle
+        ? Math.max(baseDelay + extraDelay, 800)
+        : baseDelay + extraDelay;
+
+      if (delay === 0) {
+        if (session.pendingStatusHint) {
+          clearTimeout(session.pendingStatusHint.timer);
+          session.pendingStatusHint = undefined;
+        }
+        this.updateState(session, hint.status, hint.attention);
+      } else if (
+        session.pendingStatusHint &&
+        session.pendingStatusHint.status === hint.status &&
+        session.pendingStatusHint.attention === hint.attention
+      ) {
+        // keep timer
+      } else if (
+        session.pendingStatusHint &&
+        session.pendingStatusHint.status !== session.status &&
+        hint.status === session.status
+      ) {
+        // keep pending transition
+      } else {
+        if (session.pendingStatusHint) {
+          clearTimeout(session.pendingStatusHint.timer);
+        }
+        session.pendingStatusHint = {
+          status: hint.status,
+          attention: hint.attention,
+          timer: setTimeout(() => {
+            session.pendingStatusHint = undefined;
+            if (session.status !== hint.status || session.attention !== hint.attention) {
+              this.updateState(session, hint.status, hint.attention);
+            }
+          }, delay),
+        };
+      }
+
+      if (
+        session.adapter.discoverSessionRef &&
+        !session.sessionRef &&
+        !session.sessionRefDiscoveryStarted &&
+        !session.pendingTerminalPrompt
+      ) {
+        session.sessionRefDiscoveryStarted = true;
+        this.options.onStartSessionRefDiscovery(session);
+      }
+    } else {
+      if (session.pendingStatusHint && session.pendingStatusHint.status !== hint.status) {
+        clearTimeout(session.pendingStatusHint.timer);
+        session.pendingStatusHint = undefined;
+      }
+      if (configChanged) {
+        this.emitState(session);
+      }
+    }
+
+    this.writeHintLog(session, sourceText, hint);
   }
 
   /**

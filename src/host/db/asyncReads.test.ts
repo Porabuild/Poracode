@@ -24,11 +24,13 @@ import {
 } from "@/build/runtimePayloadProjectionSource.mjs";
 import {
   AsyncDatabaseReads,
+  RUST_READ_ROUTES,
   closeAsyncDatabaseReads,
   enableAsyncDatabaseReads,
   readDatabaseAsync,
   type RustReadWriter,
 } from "./asyncReads";
+import { databaseReadOperations } from "./databaseReadOperations";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbAppendUsageEvents } from "./usageEvents";
@@ -1425,20 +1427,115 @@ describe("Rust-writer-backed reads", () => {
     expect(executeOp).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps the read-worker path for operations the Rust reader does not serve", async () => {
+  it("routes every database read operation to the Rust writer", () => {
+    expect(Object.keys(RUST_READ_ROUTES).sort()).toEqual(
+      Object.keys(databaseReadOperations).sort(),
+    );
+    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(30);
+  });
+
+  it("routes legacy shell and bounded history reads and falls back on refusal", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
-      async () => {
-        throw new Error("unsupported reads must not route to the Rust writer");
+      async () => ({ $poracodeRustReadFallback: "test-refusal" }),
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    const caps = resolveCatalogEffectiveCaps({});
+
+    expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).toEqual(
+      readLegacyShellCatalog({ threadListLimit: 2 }),
+    );
+    const snapshot = await reads.read("boundedSnapshot", [
+      "fast",
+      {
+        compactDetails: false,
+        includeTerminalScrollback: false,
+        completedTurnsLimit: 10,
+        targetTimelineEntryCount: 40,
+        caps,
+      },
+    ]);
+    expect(snapshot.keptMeta).toEqual([]);
+    expect(
+      typeof (await reads.read("boundedItems", [
+        { threadId: "fast", limit: 20 },
+        caps,
+        undefined,
+        false,
+      ])),
+    ).toBe("string");
+    expect(
+      typeof (await reads.read("completedTurnPage", [{ threadId: "fast", limit: 20, caps }])),
+    ).toBe("string");
+
+    expect(executeOp).toHaveBeenCalledWith("read_legacy_shell_catalog", {
+      query: { threadListLimit: 2 },
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_bounded_snapshot", {
+      threadId: "fast",
+      input: expect.objectContaining({ completedTurnsLimit: 10 }),
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_bounded_history_items", {
+      input: { threadId: "fast", limit: 20 },
+      caps,
+      compactDetails: false,
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_completed_turn_page", {
+      input: { threadId: "fast", limit: 20, caps },
+    });
+  });
+
+  it("serves bounded catalog pages from the Rust writer", async () => {
+    const threadBody = '{"reads":"bounded-v1","nextCursor":null,"threads":[]}\n';
+    const projectBody = '{"projects":[],"projectsNextCursor":null,"reads":"bounded-v1"}\n';
+    const shellBody = { jsonPrefix: '{"snapshotSeq":0', contentHash: "hash" };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_catalog_thread_page":
+            return threadBody;
+          case "read_catalog_project_page":
+            return projectBody;
+          case "read_catalog_shell":
+            return shellBody;
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
       },
     );
     const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
       rustWriter(executeOp),
     );
     pools.push(reads);
-    expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).toEqual(
-      readLegacyShellCatalog({ threadListLimit: 2 }),
+    const negotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/threads?reads=bounded-v1&cursor=tp1.abc"),
+      "thread-list",
     );
-    expect(executeOp).not.toHaveBeenCalled();
+    const projectNegotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/projects?reads=bounded-v1"),
+      "project-list",
+    );
+    const shellNegotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/snapshot?reads=bounded-v1"),
+      "shell-snapshot",
+    );
+    const projection = { seq: 0, gitSummaries: {} };
+
+    expect(await reads.read("catalogThreadPage", [projection, negotiation, "tp1.abc"])).toBe(
+      threadBody,
+    );
+    expect(await reads.read("catalogProjectPage", [projectNegotiation, undefined])).toBe(
+      projectBody,
+    );
+    expect(await reads.read("catalogShell", [projection, shellNegotiation])).toEqual(shellBody);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_catalog_thread_page", { projection, negotiation, cursor: "tp1.abc" }],
+      ["read_catalog_project_page", { negotiation: projectNegotiation }],
+      ["read_catalog_shell", { projection, negotiation: shellNegotiation }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
   });
 
   it("keeps the worker and direct paths when no Rust writer is ready", async () => {

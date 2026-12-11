@@ -112,13 +112,62 @@ function reviveCoreRollupSnapshot(result: unknown): unknown {
 }
 
 /** Read operations the Rust writer can answer today; others keep the worker. */
-const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = {
+export const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = {
   projects: { op: "read_projects", params: () => ({}) },
   threads: { op: "read_threads", params: () => ({}) },
   threadsPage: { op: "read_threads_page", params: (args) => ({ query: args[0] }) },
   legacyThreadCatalog: {
     op: "read_legacy_thread_catalog",
     params: (args) => ({ query: args[0] }),
+  },
+  legacyShellCatalog: {
+    op: "read_legacy_shell_catalog",
+    params: (args) => ({ query: args[0] }),
+    fallbackToWorker: true,
+  },
+  catalogThreadPage: {
+    op: "read_catalog_thread_page",
+    params: (args) => ({
+      projection: args[0],
+      negotiation: args[1],
+      ...(args[2] !== undefined ? { cursor: args[2] } : {}),
+    }),
+    fallbackToWorker: true,
+  },
+  catalogProjectPage: {
+    op: "read_catalog_project_page",
+    params: (args) => ({
+      negotiation: args[0],
+      ...(args[1] !== undefined ? { cursor: args[1] } : {}),
+    }),
+    fallbackToWorker: true,
+  },
+  catalogShell: {
+    op: "read_catalog_shell",
+    params: (args) => ({ projection: args[0], negotiation: args[1] }),
+    fallbackToWorker: true,
+  },
+  boundedSnapshot: {
+    op: "read_bounded_snapshot",
+    params: (args) => ({ threadId: args[0], input: args[1] }),
+    fallbackToWorker: true,
+  },
+  boundedItems: {
+    op: "read_bounded_history_items",
+    params: (args) => ({
+      input: args[0],
+      caps: args[1],
+      ...(args[2] !== undefined ? { runtimeNotice: args[2] } : {}),
+      compactDetails: args[3],
+      ...(args[4] !== undefined ? { deferFileChangeBodies: args[4] } : {}),
+      ...(args[5] !== undefined ? { threadTurnActive: args[5] } : {}),
+    }),
+    fallbackToWorker: true,
+  },
+  completedTurnPage: {
+    op: "read_completed_turn_page",
+    params: (args) => ({ input: args[0] }),
+    fallbackToWorker: true,
   },
   state: {
     op: "read_state_keys",

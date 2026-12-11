@@ -8,7 +8,11 @@
 //! `read_thread_conversation_page`, `read_legacy_thread_catalog`,
 //! `read_thread_runtime_page`, `read_committed_runtime_snapshot`,
 //! `read_conversation_search`, `read_conversation_search_batch`,
-//! `read_profile_core_rollup`, `read_profile_token_rollup`).
+//! `read_profile_core_rollup`, `read_profile_token_rollup`,
+//! `read_legacy_shell_catalog`, `read_catalog_thread_page`,
+//! `read_catalog_project_page`, `read_catalog_shell`,
+//! `read_bounded_snapshot`, `read_bounded_history_items`,
+//! `read_completed_turn_page`).
 //!
 //! Bounded transcript reads price every item from stored lengths (payload JSON
 //! plus assembled stream head and retained tail), walk the thread newest-first,
@@ -4661,6 +4665,1859 @@ pub fn op_read_profile_token_rollup(conn: &Connection, params: &Value) -> OpResu
     Ok(Value::Object(result))
 }
 
+// ── B4 bounded catalog and history reads ─────────────────────────────
+//
+// These readers mirror the TypeScript page builders in
+// `src/host/remote/server/{catalogPageBuilders,boundedHistoryDatabaseReads,
+// historyReadBudget,catalogShellBody}.ts` and the DB slices in
+// `src/host/db/{catalogReads,completedTurnPages,legacyCatalogReads}.ts`.
+// Host-live row overlays (session-config inventory, pending interrupted turns,
+// pending activities, pending removals) and exact-cap refusals cannot be
+// reproduced here; those reads return the fallback marker and the Node read
+// worker serves the unchanged TypeScript implementation. A returned page is
+// therefore always schema-valid, cap-compliant and overlay-free.
+
+const CATALOG_HOST_WIRE_MAX_BYTES: i64 = 32 * 1024 * 1024;
+const CATALOG_HOST_DECODE_MAX_BYTES: i64 = 64 * 1024 * 1024;
+const CATALOG_ROW_ENVELOPE_BYTES: i64 = 4096;
+const CATALOG_JSON_BOUND_FACTOR: i64 = 6;
+const CATALOG_PAGE_MAX_LIMIT: i64 = 200;
+const CATALOG_READS_CAPABILITY: &str = "bounded-v1";
+const CATALOG_INVENTORY_THREAD_CURSOR_PREFIX: &str = "ti1.";
+const CATALOG_INVENTORY_PROJECT_CURSOR_PREFIX: &str = "pi1.";
+const CATALOG_PAINT_THREAD_CURSOR_PREFIX: &str = "tp1.";
+const CATALOG_PAINT_UPDATED_CURSOR_PREFIX: &str = "tu2.";
+const CATALOG_PAINT_CREATED_CURSOR_PREFIX: &str = "tc2.";
+const CATALOG_PAINT_PROJECT_CURSOR_PREFIX: &str = "pj1.";
+const CATALOG_CURSOR_MAX_LENGTH: usize = 4096;
+const CATALOG_SHELL_TIMESTAMP_PLACEHOLDER: &str = "1970-01-01T00:00:00.000Z";
+const HISTORY_TURNS_SOFT_PACK_WIRE_BYTES: i64 = 256 * 1024;
+const HISTORY_COMPLETED_TURNS_MAX_LIMIT: i64 = 500;
+const HISTORY_ITEMS_MAX_LIMIT: i64 = 500;
+const HISTORY_TURN_ROW_ENVELOPE_BYTES: i64 = 256;
+const HISTORY_TURNS_CURSOR_PREFIX: &str = "ct1.";
+
+#[derive(Clone, Copy)]
+struct CatalogCaps {
+    max_wire: i64,
+    max_decode: i64,
+    soft_pack_wire: i64,
+}
+
+fn catalog_caps(value: Option<&Value>) -> Option<CatalogCaps> {
+    let caps = value?.as_object()?;
+    let max_wire = caps.get("maxWireBytes")?.as_i64()?;
+    let max_decode = caps.get("maxDecodeBytes")?.as_i64()?;
+    let soft_pack_wire = caps.get("softPackWireBytes")?.as_i64()?;
+    if max_wire < 0 || max_decode < 0 || soft_pack_wire < 0 {
+        return None;
+    }
+    Some(CatalogCaps {
+        max_wire,
+        max_decode,
+        soft_pack_wire,
+    })
+}
+
+fn utf16_units(text: &str) -> i64 {
+    i64::try_from(text.encode_utf16().count()).unwrap_or(i64::MAX)
+}
+
+/// `measureCatalogBody`: UTF-8 wire bytes and `2 × UTF-16 code units`.
+fn catalog_measure(body: &str) -> (i64, i64) {
+    (
+        i64::try_from(body.len()).unwrap_or(i64::MAX),
+        utf16_units(body).saturating_mul(2),
+    )
+}
+
+fn catalog_body_fits(body: &str, caps: &CatalogCaps) -> bool {
+    let (wire, decode) = catalog_measure(body);
+    wire <= caps.max_wire && decode <= caps.max_decode
+}
+
+fn encode_catalog_cursor(prefix: &str, payload: &Value) -> String {
+    let json = json_string(payload);
+    format!(
+        "{prefix}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.as_bytes())
+    )
+}
+
+/// Strict prefix, bounded length, base64url payload, JSON object result.
+fn decode_catalog_cursor(cursor: &str, prefix: &str) -> Option<Value> {
+    if cursor.is_empty() || cursor.len() > CATALOG_CURSOR_MAX_LENGTH || !cursor.starts_with(prefix)
+    {
+        return None;
+    }
+    let encoded = &cursor[prefix.len()..];
+    if encoded.is_empty()
+        || !encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn cursor_non_empty_string(record: &Map<String, Value>, key: &str) -> Option<String> {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn cursor_safe_integer(record: &Map<String, Value>, key: &str) -> Option<i64> {
+    record
+        .get(key)
+        .and_then(Value::as_i64)
+        .filter(|value| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value))
+}
+
+struct CatalogInventoryCursor {
+    id: String,
+    frontier: String,
+}
+
+fn decode_catalog_inventory_cursor(cursor: &str, prefix: &str) -> Option<CatalogInventoryCursor> {
+    let payload = decode_catalog_cursor(cursor, prefix)?;
+    let record = payload.as_object()?;
+    Some(CatalogInventoryCursor {
+        id: cursor_non_empty_string(record, "i")?,
+        frontier: cursor_non_empty_string(record, "f")?,
+    })
+}
+
+struct CatalogThreadPaintCursor {
+    sort_order: i64,
+    key: String,
+    id: String,
+}
+
+fn decode_catalog_thread_paint_cursor(
+    cursor: &str,
+    prefix: &str,
+    order: &str,
+) -> Option<CatalogThreadPaintCursor> {
+    let payload = decode_catalog_cursor(cursor, prefix)?;
+    let record = payload.as_object()?;
+    let id = cursor_non_empty_string(record, "i")?;
+    match order {
+        "manual" => Some(CatalogThreadPaintCursor {
+            sort_order: cursor_safe_integer(record, "s")?,
+            key: String::new(),
+            id,
+        }),
+        "updated" => Some(CatalogThreadPaintCursor {
+            sort_order: 0,
+            key: cursor_non_empty_string(record, "u")?,
+            id,
+        }),
+        "created" => Some(CatalogThreadPaintCursor {
+            sort_order: 0,
+            key: cursor_non_empty_string(record, "c")?,
+            id,
+        }),
+        _ => None,
+    }
+}
+
+fn decode_catalog_project_paint_cursor(cursor: &str) -> Option<(i64, String)> {
+    let payload = decode_catalog_cursor(cursor, CATALOG_PAINT_PROJECT_CURSOR_PREFIX)?;
+    let record = payload.as_object()?;
+    Some((
+        cursor_safe_integer(record, "s")?,
+        cursor_non_empty_string(record, "i")?,
+    ))
+}
+
+const CATALOG_THREAD_RAW_COLUMNS: [&str; 22] = [
+    "t.id",
+    "t.project_id",
+    "t.workspace_id",
+    "t.title",
+    "t.agent_kind",
+    "t.agent_instance_id",
+    "t.status",
+    "t.attention",
+    "(CASE WHEN t.status = 'error' THEN t.error_message ELSE NULL END)",
+    "t.thread_status_source",
+    "t.worktree_path",
+    "t.worktree_branch",
+    "t.group_id",
+    "t.group_name",
+    "t.parent_thread_id",
+    "t.archived_at",
+    "t.done_at",
+    "t.created_at",
+    "t.updated_at",
+    "t.active_turn_started_at",
+    "t.last_turn_started_at",
+    "t.last_turn_ended_at",
+];
+
+const CATALOG_THREAD_JSON_COLUMNS: [&str; 4] = [
+    "t.config",
+    "t.session_ref",
+    "t.forked_from",
+    "t.additional_directories",
+];
+
+const CATALOG_PROJECT_RAW_COLUMNS: [&str; 11] = [
+    "p.id",
+    "p.name",
+    "p.icon",
+    "p.location_kind",
+    "p.location_path",
+    "p.location_distro",
+    "p.location_linux_path",
+    "p.location_unc_path",
+    "p.worktree_base_branch",
+    "p.workspace_id",
+    "p.created_at",
+];
+
+const CATALOG_PROJECT_JSON_COLUMNS: [&str; 7] = [
+    "p.last_draft_config",
+    "p.scripts",
+    "p.search_settings",
+    "p.worktree_location",
+    "p.gh_account",
+    "p.pinned_branches",
+    "p.plugin_overrides",
+];
+
+fn guarded_escaped_bytes(column: &str) -> String {
+    format!(
+        "CASE WHEN {column} IS NULL OR {column} = '' THEN 0 \
+         ELSE length(CAST(json_quote({column}) AS BLOB)) END"
+    )
+}
+
+fn guarded_escaped_code_points(column: &str) -> String {
+    format!(
+        "CASE WHEN {column} IS NULL OR {column} = '' THEN 0 \
+         ELSE length(json_quote({column})) END"
+    )
+}
+
+fn sum_expressions(expressions: &[String]) -> String {
+    if expressions.is_empty() {
+        "0".to_string()
+    } else {
+        format!("({})", expressions.join(" + "))
+    }
+}
+
+fn json_quote_byte_sum(columns: &[&str]) -> String {
+    sum_expressions(
+        &columns
+            .iter()
+            .map(|column| format!("length(CAST(json_quote(coalesce({column}, '')) AS BLOB))"))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn stored_byte_sum(columns: &[&str]) -> String {
+    sum_expressions(
+        &columns
+            .iter()
+            .map(|column| format!("length(CAST(coalesce({column}, '') AS BLOB))"))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn catalog_bound_wire_expression(raw: &[&str], json: &[&str]) -> String {
+    format!(
+        "({} + {CATALOG_JSON_BOUND_FACTOR} * ({}))",
+        json_quote_byte_sum(raw),
+        stored_byte_sum(json)
+    )
+}
+
+#[derive(Clone)]
+struct CatalogRowMeta {
+    id: String,
+    sort_order: i64,
+    updated_at: String,
+    created_at: String,
+    bound_wire_bytes: i64,
+    lower_bound_wire_bytes: i64,
+    lower_bound_decode_bytes: i64,
+}
+
+struct CatalogPhase1Page {
+    rows: Vec<CatalogRowMeta>,
+    more_beyond_window: bool,
+    frontier: Option<String>,
+}
+
+fn catalog_row_meta(
+    id: String,
+    sort_order: i64,
+    updated_at: String,
+    created_at: String,
+    bound_wire: Option<i64>,
+    lower_wire: Option<i64>,
+    lower_cps: Option<i64>,
+) -> CatalogRowMeta {
+    let lower_bound_wire_bytes = lower_wire.unwrap_or(0).max(0);
+    let lower_units = lower_cps
+        .unwrap_or(0)
+        .max(0)
+        .max((lower_bound_wire_bytes + 2) / 3);
+    CatalogRowMeta {
+        id,
+        sort_order,
+        updated_at,
+        created_at,
+        bound_wire_bytes: CATALOG_ROW_ENVELOPE_BYTES + bound_wire.unwrap_or(0).max(0),
+        lower_bound_wire_bytes,
+        lower_bound_decode_bytes: lower_units.saturating_mul(2),
+    }
+}
+
+fn read_catalog_phase1_rows(
+    conn: &Connection,
+    sql: &str,
+    bind: &[rusqlite::types::Value],
+    limit: i64,
+) -> OpResult<(Vec<CatalogRowMeta>, bool)> {
+    let mut stmt = conn.prepare(sql).map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params_from_iter(bind.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    let mut window = Vec::new();
+    for row in mapped {
+        let (id, sort_order, updated_at, created_at, bound, lower, lower_cps) =
+            row.map_err(sql_failed)?;
+        window.push(catalog_row_meta(
+            id, sort_order, updated_at, created_at, bound, lower, lower_cps,
+        ));
+    }
+    let more = i64::try_from(window.len()).unwrap_or(i64::MAX) > limit;
+    window.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok((window, more))
+}
+
+fn catalog_thread_phase1(
+    conn: &Connection,
+    mode: &str,
+    order: &str,
+    limit: i64,
+    cursor: Option<&str>,
+) -> OpResult<Option<CatalogPhase1Page>> {
+    if !(1..=CATALOG_PAGE_MAX_LIMIT).contains(&limit) {
+        return Ok(None);
+    }
+    let mut conditions: Vec<String> = Vec::new();
+    let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+    let mut frontier: Option<String> = None;
+    if mode == "inventory" {
+        if let Some(cursor) = cursor {
+            let Some(decoded) =
+                decode_catalog_inventory_cursor(cursor, CATALOG_INVENTORY_THREAD_CURSOR_PREFIX)
+            else {
+                return Ok(None);
+            };
+            conditions.push("t.id > ?".into());
+            conditions.push("t.id <= ?".into());
+            bind.push(bind_text(&decoded.id));
+            bind.push(bind_text(&decoded.frontier));
+            frontier = Some(decoded.frontier);
+        } else {
+            let max_id: Option<String> = conn
+                .query_row("SELECT MAX(id) FROM threads", [], |row| row.get(0))
+                .map_err(sql_failed)?;
+            let Some(max_id) = max_id else {
+                return Ok(Some(CatalogPhase1Page {
+                    rows: Vec::new(),
+                    more_beyond_window: false,
+                    frontier: None,
+                }));
+            };
+            conditions.push("t.id <= ?".into());
+            bind.push(bind_text(&max_id));
+            frontier = Some(max_id);
+        }
+    } else if mode == "page" {
+        if let Some(cursor) = cursor {
+            let prefix = match order {
+                "updated" => CATALOG_PAINT_UPDATED_CURSOR_PREFIX,
+                "created" => CATALOG_PAINT_CREATED_CURSOR_PREFIX,
+                _ => CATALOG_PAINT_THREAD_CURSOR_PREFIX,
+            };
+            let Some(decoded) = decode_catalog_thread_paint_cursor(cursor, prefix, order) else {
+                return Ok(None);
+            };
+            match order {
+                "manual" => {
+                    conditions.push("(t.sort_order, t.id) > (?, ?)".into());
+                    bind.push(bind_int(decoded.sort_order));
+                    bind.push(bind_text(&decoded.id));
+                }
+                "updated" => {
+                    conditions.push("(t.updated_at, t.id) < (?, ?)".into());
+                    bind.push(bind_text(&decoded.key));
+                    bind.push(bind_text(&decoded.id));
+                }
+                "created" => {
+                    conditions.push("(t.created_at, t.id) < (?, ?)".into());
+                    bind.push(bind_text(&decoded.key));
+                    bind.push(bind_text(&decoded.id));
+                }
+                _ => return Ok(None),
+            }
+        }
+    } else {
+        return Ok(None);
+    }
+    let order_by = if mode == "inventory" {
+        "t.id ASC"
+    } else {
+        match order {
+            "updated" => "t.updated_at DESC, t.id DESC",
+            "created" => "t.created_at DESC, t.id DESC",
+            "manual" => "t.sort_order ASC, t.id ASC",
+            _ => return Ok(None),
+        }
+    };
+    let where_sql = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT t.id, t.sort_order, t.updated_at, t.created_at, \
+         {} AS bound_wire, {} AS lower_wire, {} AS lower_cps \
+         FROM threads t {where_sql} ORDER BY {order_by} LIMIT ?",
+        catalog_bound_wire_expression(&CATALOG_THREAD_RAW_COLUMNS, &CATALOG_THREAD_JSON_COLUMNS),
+        sum_expressions(
+            &CATALOG_THREAD_RAW_COLUMNS
+                .iter()
+                .map(|column| guarded_escaped_bytes(column))
+                .collect::<Vec<_>>()
+        ),
+        sum_expressions(
+            &CATALOG_THREAD_RAW_COLUMNS
+                .iter()
+                .map(|column| guarded_escaped_code_points(column))
+                .collect::<Vec<_>>()
+        ),
+    );
+    bind.push(bind_int(limit + 1));
+    let (rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    Ok(Some(CatalogPhase1Page {
+        rows,
+        more_beyond_window,
+        frontier,
+    }))
+}
+
+fn catalog_project_phase1(
+    conn: &Connection,
+    mode: &str,
+    limit: i64,
+    cursor: Option<&str>,
+) -> OpResult<Option<CatalogPhase1Page>> {
+    if !(1..=CATALOG_PAGE_MAX_LIMIT).contains(&limit) {
+        return Ok(None);
+    }
+    let mut conditions: Vec<String> = Vec::new();
+    let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+    let mut frontier: Option<String> = None;
+    if mode == "inventory" {
+        if let Some(cursor) = cursor {
+            let Some(decoded) =
+                decode_catalog_inventory_cursor(cursor, CATALOG_INVENTORY_PROJECT_CURSOR_PREFIX)
+            else {
+                return Ok(None);
+            };
+            conditions.push("p.id > ?".into());
+            conditions.push("p.id <= ?".into());
+            bind.push(bind_text(&decoded.id));
+            bind.push(bind_text(&decoded.frontier));
+            frontier = Some(decoded.frontier);
+        } else {
+            let max_id: Option<String> = conn
+                .query_row("SELECT MAX(id) FROM projects", [], |row| row.get(0))
+                .map_err(sql_failed)?;
+            let Some(max_id) = max_id else {
+                return Ok(Some(CatalogPhase1Page {
+                    rows: Vec::new(),
+                    more_beyond_window: false,
+                    frontier: None,
+                }));
+            };
+            conditions.push("p.id <= ?".into());
+            bind.push(bind_text(&max_id));
+            frontier = Some(max_id);
+        }
+    } else if mode == "page" {
+        if let Some(cursor) = cursor {
+            let Some((sort_order, id)) = decode_catalog_project_paint_cursor(cursor) else {
+                return Ok(None);
+            };
+            conditions.push("(p.sort_order, p.id) > (?, ?)".into());
+            bind.push(bind_int(sort_order));
+            bind.push(bind_text(&id));
+        }
+    } else {
+        return Ok(None);
+    }
+    let order_by = if mode == "inventory" {
+        "p.id ASC"
+    } else {
+        "p.sort_order ASC, p.id ASC"
+    };
+    let project_lower_wire = vec![
+        guarded_escaped_bytes("p.id"),
+        guarded_escaped_bytes("p.name"),
+        guarded_escaped_bytes("p.icon"),
+        guarded_escaped_bytes("p.created_at"),
+        guarded_escaped_bytes("p.workspace_id"),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN 0 ELSE {} END",
+            guarded_escaped_bytes("p.location_path")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_bytes("p.location_distro")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_bytes("p.location_linux_path")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_bytes("p.location_unc_path")
+        ),
+    ];
+    let project_lower_cps = vec![
+        guarded_escaped_code_points("p.id"),
+        guarded_escaped_code_points("p.name"),
+        guarded_escaped_code_points("p.icon"),
+        guarded_escaped_code_points("p.created_at"),
+        guarded_escaped_code_points("p.workspace_id"),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN 0 ELSE {} END",
+            guarded_escaped_code_points("p.location_path")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_code_points("p.location_distro")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_code_points("p.location_linux_path")
+        ),
+        format!(
+            "CASE WHEN p.location_kind = 'wsl' THEN {} ELSE 0 END",
+            guarded_escaped_code_points("p.location_unc_path")
+        ),
+    ];
+    let where_sql = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT p.id, p.sort_order AS sort_order, p.created_at AS created_at, \
+         p.created_at AS updated_at, \
+         {} AS bound_wire, {} AS lower_wire, {} AS lower_cps \
+         FROM projects p {where_sql} ORDER BY {order_by} LIMIT ?",
+        catalog_bound_wire_expression(&CATALOG_PROJECT_RAW_COLUMNS, &CATALOG_PROJECT_JSON_COLUMNS),
+        sum_expressions(&project_lower_wire),
+        sum_expressions(&project_lower_cps),
+    );
+    bind.push(bind_int(limit + 1));
+    let (rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+    Ok(Some(CatalogPhase1Page {
+        rows,
+        more_beyond_window,
+        frontier,
+    }))
+}
+
+fn pack_catalog_rows(
+    rows: &[CatalogRowMeta],
+    limit: i64,
+    soft_pack_wire_bytes: i64,
+) -> (Vec<CatalogRowMeta>, bool) {
+    let mut packed = Vec::new();
+    let mut accumulated = 0i64;
+    for row in rows {
+        if i64::try_from(packed.len()).unwrap_or(i64::MAX) == limit {
+            return (packed, true);
+        }
+        if !packed.is_empty() && accumulated + row.bound_wire_bytes > soft_pack_wire_bytes {
+            return (packed, true);
+        }
+        packed.push(row.clone());
+        accumulated += row.bound_wire_bytes;
+    }
+    let has_more = rows.len() > packed.len();
+    (packed, has_more)
+}
+
+fn catalog_row_lower_proves_oversized(row: &CatalogRowMeta, caps: &CatalogCaps) -> bool {
+    row.lower_bound_wire_bytes > caps.max_wire || row.lower_bound_decode_bytes > caps.max_decode
+}
+
+fn catalog_threads_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(", ");
+    let sql = format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id IN ({placeholders})");
+    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params_from_iter(ids.iter()), read_thread_row)
+        .map_err(sql_failed)?;
+    let mut by_id: HashMap<String, ThreadRow> = HashMap::new();
+    for row in mapped {
+        let row = row.map_err(sql_failed)?;
+        by_id.insert(row.id.clone(), row);
+    }
+    let mut threads = Vec::new();
+    for id in ids {
+        if let Some(row) = by_id.remove(id) {
+            threads.push(thread_value(row)?);
+        }
+    }
+    Ok(threads)
+}
+
+const CATALOG_PROJECT_PHASE2_COLUMNS: &str = "id, name, icon, location_kind, location_path, \
+     location_distro, location_linux_path, location_unc_path, last_draft_config, scripts, \
+     search_settings, worktree_location, NULL AS mcp_servers, gh_account, worktree_base_branch, \
+     pinned_branches, plugin_overrides, workspace_id, disabled, created_at";
+
+fn catalog_projects_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(", ");
+    let sql = format!(
+        "SELECT {CATALOG_PROJECT_PHASE2_COLUMNS} FROM projects WHERE id IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params_from_iter(ids.iter()), read_project_row)
+        .map_err(sql_failed)?;
+    let mut by_id: HashMap<String, ProjectRow> = HashMap::new();
+    for row in mapped {
+        let row = row.map_err(sql_failed)?;
+        by_id.insert(row.id.clone(), row);
+    }
+    let mut projects = Vec::new();
+    for id in ids {
+        if let Some(row) = by_id.remove(id) {
+            projects.push(project_value(row)?);
+        }
+    }
+    Ok(projects)
+}
+
+fn catalog_runtime_summaries_for(conn: &Connection, threads: &[Value]) -> OpResult<Value> {
+    let ids: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread.get("archived").and_then(Value::as_bool) != Some(true))
+        .filter_map(|thread| thread.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    let all = runtime_summaries(conn, &ids)?;
+    let mut summaries = Map::new();
+    for id in &ids {
+        if let Some(summary) = all.get(id) {
+            summaries.insert(id.clone(), summary.clone());
+        }
+    }
+    Ok(Value::Object(summaries))
+}
+
+fn catalog_git_summaries_for(all: Option<&Value>, threads: &[Value]) -> Value {
+    let ids: Vec<&str> = threads
+        .iter()
+        .filter_map(|thread| thread.get("id").and_then(Value::as_str))
+        .collect();
+    let mut sliced = Map::new();
+    if let Some(Value::Object(summaries)) = all {
+        for (thread_id, summary) in summaries {
+            if ids.contains(&thread_id.as_str()) {
+                sliced.insert(thread_id.clone(), summary.clone());
+            }
+        }
+    }
+    Value::Object(sliced)
+}
+
+fn catalog_thread_continuation_cursor(
+    mode: &str,
+    order: &str,
+    last: &CatalogRowMeta,
+    frontier: Option<&str>,
+) -> Option<String> {
+    if mode == "inventory" {
+        let frontier = frontier?;
+        return Some(encode_catalog_cursor(
+            CATALOG_INVENTORY_THREAD_CURSOR_PREFIX,
+            &serde_json::json!({"i": last.id, "f": frontier}),
+        ));
+    }
+    Some(match order {
+        "manual" => encode_catalog_cursor(
+            CATALOG_PAINT_THREAD_CURSOR_PREFIX,
+            &serde_json::json!({"s": last.sort_order, "i": last.id}),
+        ),
+        "updated" => encode_catalog_cursor(
+            CATALOG_PAINT_UPDATED_CURSOR_PREFIX,
+            &serde_json::json!({"u": last.updated_at, "i": last.id}),
+        ),
+        "created" => encode_catalog_cursor(
+            CATALOG_PAINT_CREATED_CURSOR_PREFIX,
+            &serde_json::json!({"c": last.created_at, "i": last.id}),
+        ),
+        _ => return None,
+    })
+}
+
+fn catalog_project_continuation_cursor(
+    mode: &str,
+    last: &CatalogRowMeta,
+    frontier: Option<&str>,
+) -> Option<String> {
+    if mode == "inventory" {
+        let frontier = frontier?;
+        return Some(encode_catalog_cursor(
+            CATALOG_INVENTORY_PROJECT_CURSOR_PREFIX,
+            &serde_json::json!({"i": last.id, "f": frontier}),
+        ));
+    }
+    Some(encode_catalog_cursor(
+        CATALOG_PAINT_PROJECT_CURSOR_PREFIX,
+        &serde_json::json!({"s": last.sort_order, "i": last.id}),
+    ))
+}
+
+/// Host-live row overlays the reader cannot reproduce.
+fn catalog_projection_has_live_overlays(projection: &Value) -> bool {
+    let Some(projection) = projection.as_object() else {
+        return true;
+    };
+    let non_empty_object = |key: &str| match projection.get(key) {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(entries)) => !entries.is_empty(),
+        Some(_) => true,
+    };
+    let pending_removals = match projection.get("pendingRemovalIds") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(ids)) => !ids.is_empty(),
+        Some(_) => true,
+    };
+    non_empty_object("sessionConfigEntries")
+        || non_empty_object("pendingInterruptedTurns")
+        || non_empty_object("pendingThreadActivities")
+        || pending_removals
+}
+
+fn catalog_thread_page(
+    conn: &Connection,
+    negotiation: &Map<String, Value>,
+    cursor: Option<&str>,
+    git_summaries: Option<&Value>,
+) -> OpResult<Option<String>> {
+    let Some(caps) = catalog_caps(negotiation.get("caps")) else {
+        return Ok(None);
+    };
+    let Some(mode) = negotiation.get("mode").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(order) = negotiation.get("order").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(limit) = negotiation.get("limit").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let Some(summaries) = negotiation.get("summaries").and_then(Value::as_bool) else {
+        return Ok(None);
+    };
+    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor)? else {
+        return Ok(None);
+    };
+    let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
+    let has_more = pack_has_more || phase1.more_beyond_window;
+    if packed
+        .first()
+        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
+    {
+        return Ok(None);
+    }
+    let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
+    let threads = catalog_threads_by_ids(conn, &ids)?;
+    let next_cursor = if has_more {
+        match packed.last() {
+            Some(last) => {
+                let Some(cursor) = catalog_thread_continuation_cursor(
+                    mode,
+                    order,
+                    last,
+                    phase1.frontier.as_deref(),
+                ) else {
+                    return Ok(None);
+                };
+                Some(cursor)
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut page = Map::new();
+    page.insert(
+        "reads".into(),
+        Value::String(CATALOG_READS_CAPABILITY.into()),
+    );
+    page.insert(
+        "nextCursor".into(),
+        next_cursor.map_or(Value::Null, Value::String),
+    );
+    let inventory_frontier = if mode == "inventory" && cursor.is_none() {
+        phase1.frontier
+    } else {
+        None
+    };
+    if let Some(frontier) = inventory_frontier {
+        page.insert("inventoryFrontier".into(), Value::String(frontier));
+    }
+    page.insert("threads".into(), Value::Array(threads.clone()));
+    page.insert(
+        "runtimeSummariesByThread".into(),
+        if summaries {
+            catalog_runtime_summaries_for(conn, &threads)?
+        } else {
+            Value::Object(Map::new())
+        },
+    );
+    page.insert(
+        "gitSummariesByThread".into(),
+        catalog_git_summaries_for(git_summaries, &threads),
+    );
+    let body = format!("{}\n", json_string(&Value::Object(page)));
+    if catalog_body_fits(&body, &caps) {
+        Ok(Some(body))
+    } else {
+        Ok(None)
+    }
+}
+
+fn catalog_project_page(
+    conn: &Connection,
+    negotiation: &Map<String, Value>,
+    cursor: Option<&str>,
+) -> OpResult<Option<String>> {
+    let Some(caps) = catalog_caps(negotiation.get("caps")) else {
+        return Ok(None);
+    };
+    let Some(mode) = negotiation.get("mode").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(limit) = negotiation.get("projectLimit").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let Some(phase1) = catalog_project_phase1(conn, mode, limit, cursor)? else {
+        return Ok(None);
+    };
+    let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
+    let has_more = pack_has_more || phase1.more_beyond_window;
+    if packed
+        .first()
+        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
+    {
+        return Ok(None);
+    }
+    let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
+    let projects = catalog_projects_by_ids(conn, &ids)?;
+    let next_cursor = if has_more {
+        match packed.last() {
+            Some(last) => {
+                let Some(cursor) =
+                    catalog_project_continuation_cursor(mode, last, phase1.frontier.as_deref())
+                else {
+                    return Ok(None);
+                };
+                Some(cursor)
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut page = Map::new();
+    page.insert("projects".into(), Value::Array(projects));
+    page.insert(
+        "projectsNextCursor".into(),
+        next_cursor.map_or(Value::Null, Value::String),
+    );
+    page.insert(
+        "reads".into(),
+        Value::String(CATALOG_READS_CAPABILITY.into()),
+    );
+    let inventory_frontier = if mode == "inventory" && cursor.is_none() {
+        phase1.frontier
+    } else {
+        None
+    };
+    if let Some(frontier) = inventory_frontier {
+        page.insert("inventoryFrontier".into(), Value::String(frontier));
+    }
+    let body = format!("{}\n", json_string(&Value::Object(page)));
+    if catalog_body_fits(&body, &caps) {
+        Ok(Some(body))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `createCatalogShellPageBody` + the exact-cap measurement of
+/// `serializeCatalogShellPageBody` with the timestamp placeholder.
+fn catalog_shell_page_body(
+    conn: &Connection,
+    projection: &Value,
+    negotiation: &Value,
+) -> OpResult<Option<Value>> {
+    let Some(projection) = projection.as_object() else {
+        return Ok(None);
+    };
+    let Some(negotiation) = negotiation.as_object() else {
+        return Ok(None);
+    };
+    let Some(caps) = catalog_caps(negotiation.get("caps")) else {
+        return Ok(None);
+    };
+    let Some(order) = negotiation.get("order").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(limit) = negotiation.get("limit").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let Some(project_limit) = negotiation.get("projectLimit").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let Some(summaries) = negotiation.get("summaries").and_then(Value::as_bool) else {
+        return Ok(None);
+    };
+    let Some(seq) = projection.get("seq").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let Some(git_summaries) = projection.get("gitSummaries") else {
+        return Ok(None);
+    };
+    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None)? else {
+        return Ok(None);
+    };
+    let (thread_pack, thread_pack_more) =
+        pack_catalog_rows(&thread_phase1.rows, limit, caps.soft_pack_wire);
+    if thread_pack
+        .first()
+        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
+    {
+        return Ok(None);
+    }
+    let Some(project_phase1) = catalog_project_phase1(conn, "page", project_limit, None)? else {
+        return Ok(None);
+    };
+    let (project_pack, project_pack_more) =
+        pack_catalog_rows(&project_phase1.rows, project_limit, caps.soft_pack_wire);
+    if project_pack
+        .first()
+        .is_some_and(|first| catalog_row_lower_proves_oversized(first, &caps))
+    {
+        return Ok(None);
+    }
+    let thread_ids: Vec<String> = thread_pack.iter().map(|row| row.id.clone()).collect();
+    let project_ids: Vec<String> = project_pack.iter().map(|row| row.id.clone()).collect();
+    let threads = catalog_threads_by_ids(conn, &thread_ids)?;
+    let projects = catalog_projects_by_ids(conn, &project_ids)?;
+    let threads_more = thread_pack_more || thread_phase1.more_beyond_window;
+    let projects_more = project_pack_more || project_phase1.more_beyond_window;
+    let threads_next_cursor = if !threads.is_empty() && threads_more {
+        let Some(last) = thread_pack.get(threads.len() - 1) else {
+            return Ok(None);
+        };
+        let Some(cursor) = catalog_thread_continuation_cursor(
+            "page",
+            order,
+            last,
+            thread_phase1.frontier.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        Some(cursor)
+    } else {
+        None
+    };
+    let projects_next_cursor = if !projects.is_empty() && projects_more {
+        let Some(last) = project_pack.get(projects.len() - 1) else {
+            return Ok(None);
+        };
+        let Some(cursor) =
+            catalog_project_continuation_cursor("page", last, project_phase1.frontier.as_deref())
+        else {
+            return Ok(None);
+        };
+        Some(cursor)
+    } else {
+        None
+    };
+    let mut content = Map::new();
+    content.insert("snapshotSeq".into(), Value::from(seq));
+    if let Some(epoch) = projection.get("snapshotEpoch").and_then(Value::as_str) {
+        content.insert("snapshotEpoch".into(), Value::String(epoch.to_string()));
+    }
+    content.insert("projects".into(), Value::Array(projects));
+    content.insert("threads".into(), Value::Array(threads.clone()));
+    content.insert(
+        "threadsNextCursor".into(),
+        threads_next_cursor.map_or(Value::Null, Value::String),
+    );
+    content.insert(
+        "reads".into(),
+        Value::String(CATALOG_READS_CAPABILITY.into()),
+    );
+    content.insert(
+        "projectsNextCursor".into(),
+        projects_next_cursor.map_or(Value::Null, Value::String),
+    );
+    content.insert(
+        "runtimeSummariesByThread".into(),
+        if summaries {
+            catalog_runtime_summaries_for(conn, &threads)?
+        } else {
+            Value::Object(Map::new())
+        },
+    );
+    content.insert(
+        "gitSummariesByThread".into(),
+        catalog_git_summaries_for(Some(git_summaries), &threads),
+    );
+    if let Some(git_state) = projection.get("gitState") {
+        content.insert("gitState".into(), git_state.clone());
+    }
+    if let Some(workspaces) = projection.get("workspaces") {
+        content.insert("workspaces".into(), workspaces.clone());
+    }
+    let json = json_string(&Value::Object(content));
+    let prefix = if json.ends_with('}') {
+        json[..json.len() - 1].to_string()
+    } else {
+        json.clone()
+    };
+    let serialized =
+        format!("{prefix},\"updatedAt\":\"{CATALOG_SHELL_TIMESTAMP_PLACEHOLDER}\"}}\n");
+    if !catalog_body_fits(&serialized, &caps) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::json!({
+        "jsonPrefix": prefix,
+        "contentHash": sha1_base64url(json.as_bytes()),
+    })))
+}
+
+/// `buildCatalogThreadListPage`; overlay-bearing projections and cap
+/// refusals fall back to the worker.
+pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let Some(negotiation) = params.get("negotiation").and_then(Value::as_object) else {
+        return Err(failed("params.negotiation must be an object"));
+    };
+    let projection = params.get("projection").cloned().unwrap_or(Value::Null);
+    if catalog_projection_has_live_overlays(&projection) {
+        return Ok(rust_read_fallback("catalog-live-overlay"));
+    }
+    let cursor = match params.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.clone()),
+        Some(_) => return Ok(rust_read_fallback("catalog-cursor")),
+    };
+    match catalog_thread_page(
+        conn,
+        negotiation,
+        cursor.as_deref(),
+        projection.get("gitSummaries"),
+    )? {
+        Some(body) => Ok(Value::String(body)),
+        None => Ok(rust_read_fallback("catalog-page")),
+    }
+}
+
+/// `buildCatalogProjectListPage`.
+pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let Some(negotiation) = params.get("negotiation").and_then(Value::as_object) else {
+        return Err(failed("params.negotiation must be an object"));
+    };
+    let cursor = match params.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.clone()),
+        Some(_) => return Ok(rust_read_fallback("catalog-cursor")),
+    };
+    match catalog_project_page(conn, negotiation, cursor.as_deref())? {
+        Some(body) => Ok(Value::String(body)),
+        None => Ok(rust_read_fallback("catalog-page")),
+    }
+}
+
+/// `readCatalogShellSnapshotPage`; the host stamps the final timestamp.
+pub fn op_read_catalog_shell(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let projection = params.get("projection").cloned().unwrap_or(Value::Null);
+    if catalog_projection_has_live_overlays(&projection) {
+        return Ok(rust_read_fallback("catalog-live-overlay"));
+    }
+    let negotiation = params.get("negotiation").cloned().unwrap_or(Value::Null);
+    match catalog_shell_page_body(conn, &projection, &negotiation)? {
+        Some(body) => Ok(body),
+        None => Ok(rust_read_fallback("catalog-shell")),
+    }
+}
+
+/// `assertLegacySnapshotWithinReservation` as an upper-bound pre-check: when
+/// the stored-byte reservation can exceed the contract cap, let the Node worker
+/// own the exact refusal.
+fn legacy_snapshot_reservation_exceeds(
+    conn: &Connection,
+    thread_list_limit: Option<i64>,
+) -> OpResult<bool> {
+    let thread_columns = table_columns(conn, "threads")?;
+    let project_columns = table_columns(conn, "projects")?;
+    let thread_bytes = sum_expressions(
+        &thread_columns
+            .iter()
+            .map(|column| stored_byte_term(&quoted_identifier(column)))
+            .collect::<Vec<_>>(),
+    );
+    let project_bytes = sum_expressions(
+        &project_columns
+            .iter()
+            .map(|column| stored_byte_term(&quoted_identifier(column)))
+            .collect::<Vec<_>>(),
+    );
+    let threads: i64;
+    if let Some(limit) = thread_list_limit {
+        let sql = format!(
+            "SELECT COALESCE(SUM({thread_bytes}), 0) FROM \
+             (SELECT * FROM threads ORDER BY sort_order ASC, id ASC LIMIT ?)"
+        );
+        threads = conn
+            .query_row(&sql, params![limit + 1], |row| row.get(0))
+            .map_err(sql_failed)?;
+    } else {
+        let sql = format!("SELECT COALESCE(SUM({thread_bytes}), 0) FROM threads");
+        threads = conn
+            .query_row(&sql, [], |row| row.get(0))
+            .map_err(sql_failed)?;
+    }
+    let projects: i64 = conn
+        .query_row(
+            &format!("SELECT COALESCE(SUM({project_bytes}), 0) FROM projects"),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    Ok(threads.saturating_add(projects) > LEGACY_READ_RESERVATION_MAX_BYTES)
+}
+
+fn table_columns(conn: &Connection, table: &str) -> OpResult<Vec<String>> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(sql_failed)?;
+    let mut columns = Vec::new();
+    for row in mapped {
+        columns.push(row.map_err(sql_failed)?);
+    }
+    Ok(columns)
+}
+
+fn quoted_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn stored_byte_term(column: &str) -> String {
+    format!(
+        "CASE WHEN typeof({column}) IN ('integer', 'real') THEN 0 \
+         ELSE length(CAST(COALESCE({column}, '') AS BLOB)) END"
+    )
+}
+
+/// `readLegacyShellCatalog`: projects + one thread page (or all threads) plus
+/// the committed runtime summaries for its non-archived rows.
+pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let query = params.get("query").and_then(Value::as_object);
+    let thread_list_limit = match query.and_then(|query| query.get("threadListLimit")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(limit) if (1..=200).contains(&limit) => Some(limit),
+            _ => return Ok(rust_read_fallback("legacy-snapshot-limit")),
+        },
+        Some(_) => return Ok(rust_read_fallback("legacy-snapshot-limit")),
+    };
+    if legacy_snapshot_reservation_exceeds(conn, thread_list_limit)? {
+        return Ok(rust_read_fallback("legacy-read-reservation"));
+    }
+    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let (project_rows, (threads, next_cursor)) = if let Some(limit) = thread_list_limit {
+        let page_query = ThreadPageQuery {
+            limit,
+            cursor: None,
+            project_id: None,
+        };
+        let (rows, next_cursor) = read_thread_page_rows(&tx, &page_query)?;
+        let mut threads = Vec::with_capacity(rows.len());
+        for row in rows {
+            threads.push(thread_value(row.thread)?);
+        }
+        (read_all_projects(&tx)?, (threads, next_cursor))
+    } else {
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT {THREAD_COLUMNS} FROM threads ORDER BY sort_order ASC, rowid ASC"
+            ))
+            .map_err(sql_failed)?;
+        let mapped = stmt.query_map([], read_thread_row).map_err(sql_failed)?;
+        let mut threads = Vec::new();
+        for row in mapped {
+            threads.push(thread_value(row.map_err(sql_failed)?)?);
+        }
+        (read_all_projects(&tx)?, (threads, None))
+    };
+    let summary_ids: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread.get("archived").and_then(Value::as_bool) != Some(true))
+        .filter_map(|thread| thread.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    let summaries = runtime_summaries(&tx, &summary_ids)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(serde_json::json!({
+        "projects": project_rows,
+        "threads": threads,
+        "summaries": summaries,
+        "nextCursor": next_cursor.map_or(Value::Null, Value::String),
+    }))
+}
+
+fn read_all_projects(conn: &Connection) -> OpResult<Vec<Value>> {
+    let mut stmt = conn.prepare(PROJECT_SELECT).map_err(sql_failed)?;
+    let mapped = stmt.query_map([], read_project_row).map_err(sql_failed)?;
+    let mut projects = Vec::new();
+    for row in mapped {
+        projects.push(project_value(row.map_err(sql_failed)?)?);
+    }
+    Ok(projects)
+}
+
+// ── Bounded history reads ────────────────────────────────────────────
+
+#[derive(Clone)]
+struct CompletedTurnMeta {
+    idx: i64,
+    started_at: String,
+    ended_at: String,
+    anchor_item_id: Option<String>,
+    bound_wire_bytes: i64,
+    lower_bound_wire_bytes: i64,
+    lower_bound_decode_bytes: i64,
+}
+
+fn completed_turn_lower_wire_expression() -> String {
+    sum_expressions(&[
+        guarded_escaped_bytes("started_at"),
+        guarded_escaped_bytes("ended_at"),
+        guarded_escaped_bytes("anchor_item_id"),
+    ])
+}
+
+fn completed_turn_lower_cps_expression() -> String {
+    sum_expressions(&[
+        guarded_escaped_code_points("started_at"),
+        guarded_escaped_code_points("ended_at"),
+        guarded_escaped_code_points("anchor_item_id"),
+    ])
+}
+
+fn read_completed_turn_phase1(
+    conn: &Connection,
+    thread_id: &str,
+    limit: i64,
+    before_idx: Option<i64>,
+) -> OpResult<Option<(Vec<CompletedTurnMeta>, bool)>> {
+    if !(1..=HISTORY_COMPLETED_TURNS_MAX_LIMIT).contains(&limit) {
+        return Ok(None);
+    }
+    if before_idx.is_some_and(|value| value < 0) {
+        return Ok(None);
+    }
+    let text_byte_sum = "length(CAST(COALESCE(started_at, '') AS BLOB)) + \
+         length(CAST(COALESCE(ended_at, '') AS BLOB)) + \
+         length(CAST(COALESCE(anchor_item_id, '') AS BLOB))";
+    let sql = format!(
+        "SELECT idx, started_at, ended_at, anchor_item_id, {text_byte_sum} AS text_bytes, \
+         {} AS lower_wire, {} AS lower_cps \
+         FROM thread_completed_turns WHERE thread_id = ?{} \
+         ORDER BY idx DESC LIMIT ?",
+        completed_turn_lower_wire_expression(),
+        completed_turn_lower_cps_expression(),
+        if before_idx.is_some() {
+            " AND idx < ?"
+        } else {
+            ""
+        },
+    );
+    let mut bind: Vec<rusqlite::types::Value> = vec![bind_text(thread_id)];
+    if let Some(before_idx) = before_idx {
+        bind.push(bind_int(before_idx));
+    }
+    bind.push(bind_int(limit + 1));
+    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let mapped = stmt
+        .query_map(params_from_iter(bind.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    let mut window = Vec::new();
+    for row in mapped {
+        let (idx, started_at, ended_at, anchor_item_id, text_bytes, lower_wire, lower_cps) =
+            row.map_err(sql_failed)?;
+        let lower_bound_wire_bytes = lower_wire.unwrap_or(0).max(0);
+        let lower_units = lower_cps
+            .unwrap_or(0)
+            .max(0)
+            .max((lower_bound_wire_bytes + 2) / 3);
+        window.push(CompletedTurnMeta {
+            idx,
+            started_at: started_at.unwrap_or_default(),
+            ended_at: ended_at.unwrap_or_default(),
+            anchor_item_id,
+            bound_wire_bytes: HISTORY_TURN_ROW_ENVELOPE_BYTES
+                + CATALOG_JSON_BOUND_FACTOR * text_bytes.max(0),
+            lower_bound_wire_bytes,
+            lower_bound_decode_bytes: lower_units.saturating_mul(2),
+        });
+    }
+    let more = i64::try_from(window.len()).unwrap_or(i64::MAX) > limit;
+    window.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok(Some((window, more)))
+}
+
+fn pack_completed_turns(
+    rows: &[CompletedTurnMeta],
+    soft_pack_wire_bytes: i64,
+) -> (Vec<CompletedTurnMeta>, bool) {
+    let mut packed = Vec::new();
+    let mut accumulated = 0i64;
+    for row in rows {
+        if !packed.is_empty() && accumulated + row.bound_wire_bytes > soft_pack_wire_bytes {
+            break;
+        }
+        packed.push(row.clone());
+        accumulated += row.bound_wire_bytes;
+    }
+    let has_more = rows.len() > packed.len();
+    (packed, has_more)
+}
+
+fn completed_turn_bound_refused(row: &CompletedTurnMeta) -> bool {
+    let upper = row.bound_wire_bytes;
+    if upper <= CATALOG_HOST_WIRE_MAX_BYTES
+        && upper.saturating_mul(2) <= CATALOG_HOST_DECODE_MAX_BYTES
+    {
+        return false;
+    }
+    row.lower_bound_wire_bytes > CATALOG_HOST_WIRE_MAX_BYTES
+        || row.lower_bound_decode_bytes > CATALOG_HOST_DECODE_MAX_BYTES
+}
+
+/// `dbReadCompletedTurnPhase2`: exact indices in the requested order.
+fn completed_turns_by_indices(
+    conn: &Connection,
+    thread_id: &str,
+    indices: &[i64],
+) -> OpResult<Vec<CompletedTurnMeta>> {
+    if indices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; indices.len()].join(", ");
+    let sql = format!(
+        "SELECT idx, started_at, ended_at, anchor_item_id FROM thread_completed_turns \
+         WHERE thread_id = ? AND idx IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let mut bind: Vec<rusqlite::types::Value> = vec![bind_text(thread_id)];
+    bind.extend(indices.iter().map(|idx| bind_int(*idx)));
+    let mapped = stmt
+        .query_map(params_from_iter(bind.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    let mut by_idx: HashMap<i64, (String, String, Option<String>)> = HashMap::new();
+    for row in mapped {
+        let (idx, started_at, ended_at, anchor_item_id) = row.map_err(sql_failed)?;
+        by_idx.insert(
+            idx,
+            (
+                started_at.unwrap_or_default(),
+                ended_at.unwrap_or_default(),
+                anchor_item_id,
+            ),
+        );
+    }
+    let mut turns = Vec::new();
+    for idx in indices {
+        if let Some((started_at, ended_at, anchor_item_id)) = by_idx.remove(idx) {
+            turns.push(CompletedTurnMeta {
+                idx: *idx,
+                started_at,
+                ended_at,
+                anchor_item_id,
+                bound_wire_bytes: 0,
+                lower_bound_wire_bytes: 0,
+                lower_bound_decode_bytes: 0,
+            });
+        }
+    }
+    Ok(turns)
+}
+
+fn encode_completed_turn_cursor(idx: i64) -> String {
+    let json = json_string(&serde_json::json!({"i": idx}));
+    format!(
+        "{HISTORY_TURNS_CURSOR_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.as_bytes())
+    )
+}
+
+fn completed_turn_value(turn: &CompletedTurnMeta) -> Value {
+    serde_json::json!({
+        "idx": turn.idx,
+        "startedAt": turn.started_at,
+        "endedAt": turn.ended_at,
+        "anchorItemId": turn.anchor_item_id,
+    })
+}
+
+/// `readBoundedCompletedTurnPage` for the fast path; exact-cap refusals and
+/// malformed cursors fall back to the worker, which owns the typed errors.
+fn bounded_completed_turn_body(
+    conn: &Connection,
+    input: &Map<String, Value>,
+) -> OpResult<Option<String>> {
+    let Some(caps) = catalog_caps(input.get("caps")) else {
+        return Ok(None);
+    };
+    let Some(thread_id) = input.get("threadId").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(limit) = input.get("limit").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let cursor_idx = match input.get("cursorIdx") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(value) if value >= 0 => Some(value),
+            _ => return Ok(None),
+        },
+        Some(_) => return Ok(None),
+    };
+    if !thread_exists(conn, thread_id)? {
+        return Ok(None);
+    }
+    let Some((phase1_rows, more_beyond_window)) =
+        read_completed_turn_phase1(conn, thread_id, limit, cursor_idx)?
+    else {
+        return Ok(None);
+    };
+    let soft = HISTORY_TURNS_SOFT_PACK_WIRE_BYTES.min(caps.max_wire);
+    let (packed, _pack_has_more) = pack_completed_turns(&phase1_rows, soft);
+    if packed.first().is_some_and(completed_turn_bound_refused) {
+        return Ok(None);
+    }
+    let packed_indices: Vec<i64> = packed.iter().map(|turn| turn.idx).collect();
+    let materialized = completed_turns_by_indices(conn, thread_id, &packed_indices)?;
+    let materialized_ids: Vec<i64> = materialized.iter().map(|turn| turn.idx).collect();
+    let kept: Vec<CompletedTurnMeta> = packed
+        .iter()
+        .filter(|turn| materialized_ids.contains(&turn.idx))
+        .cloned()
+        .collect();
+    let mut turns_asc = materialized;
+    turns_asc.reverse();
+    let omitted = kept.len() < phase1_rows.len() || more_beyond_window;
+    let newest_idx = phase1_rows.first().map(|turn| turn.idx);
+    let next_cursor = |count: usize| -> Value {
+        if !omitted && count >= turns_asc.len() {
+            return Value::Null;
+        }
+        if count > 0 {
+            return kept
+                .get(count - 1)
+                .map(|turn| Value::String(encode_completed_turn_cursor(turn.idx)))
+                .unwrap_or(Value::Null);
+        }
+        newest_idx.map_or(Value::Null, |idx| {
+            Value::String(encode_completed_turn_cursor(idx + 1))
+        })
+    };
+    let serialize = |count: usize| -> String {
+        let start = turns_asc.len().saturating_sub(count);
+        let turns: Vec<Value> = turns_asc[start..]
+            .iter()
+            .map(|turn| {
+                serde_json::json!({
+                    "startedAt": turn.started_at,
+                    "endedAt": turn.ended_at,
+                    "anchorItemId": turn.anchor_item_id,
+                })
+            })
+            .collect();
+        format!(
+            "{}\n",
+            json_string(&serde_json::json!({
+                "reads": CATALOG_READS_CAPABILITY,
+                "turns": turns,
+                "completedTurnsNextCursor": next_cursor(count),
+            }))
+        )
+    };
+    trim_history_page(&kept, serialize, &caps).map_or(Ok(None), |body| Ok(Some(body)))
+}
+
+/// `trimHistoryPrefixToCaps` without timeline groups: binary-search the newest
+/// prefix that fits, then extend while the next row still fits. `None` is the
+/// typed-refusal path (the worker raises it).
+fn trim_history_page<F>(
+    rows: &[CompletedTurnMeta],
+    serialize: F,
+    caps: &CatalogCaps,
+) -> Option<String>
+where
+    F: Fn(usize) -> String,
+{
+    let n = rows.len();
+    if n == 0 {
+        let body = serialize(0);
+        return catalog_body_fits(&body, caps).then_some(body);
+    }
+    let full = serialize(n);
+    if catalog_body_fits(&full, caps) {
+        return Some(full);
+    }
+    let mut best = 0usize;
+    let mut best_body = String::new();
+    let mut low = 1usize;
+    let mut high = n.saturating_sub(1);
+    while low <= high {
+        let mid = (low + high) / 2;
+        let body = serialize(mid);
+        if catalog_body_fits(&body, caps) {
+            best = mid;
+            best_body = body;
+            low = mid + 1;
+        } else {
+            high = mid.saturating_sub(1);
+        }
+        if mid == 0 {
+            break;
+        }
+    }
+    while best > 0 && best < n.saturating_sub(1) {
+        let body = serialize(best + 1);
+        if !catalog_body_fits(&body, caps) {
+            break;
+        }
+        best += 1;
+        best_body = body;
+    }
+    if best == 0 { None } else { Some(best_body) }
+}
+
+fn thread_exists(conn: &Connection, thread_id: &str) -> OpResult<bool> {
+    Ok(conn
+        .query_row("SELECT 1 FROM threads WHERE id = ?", [thread_id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(sql_failed)?
+        .is_some())
+}
+
+pub fn op_read_completed_turn_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let Some(input) = params.get("input").and_then(Value::as_object) else {
+        return Err(failed("params.input must be an object"));
+    };
+    match bounded_completed_turn_body(conn, input)? {
+        Some(body) => Ok(Value::String(body)),
+        None => Ok(rust_read_fallback("bounded-history-refusal")),
+    }
+}
+
+/// `readBoundedHistorySnapshotData` for a thread with no runtime items. The
+/// projected item window and detail deferral are provider-owned projections, so
+/// a non-empty thread returns the fallback marker.
+pub fn op_read_bounded_snapshot(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let thread_id = req_str(params, "threadId")?;
+    let Some(input) = params.get("input").and_then(Value::as_object) else {
+        return Err(failed("params.input must be an object"));
+    };
+    let Some(caps) = catalog_caps(input.get("caps")) else {
+        return Ok(rust_read_fallback("bounded-history-caps"));
+    };
+    if !thread_exists(conn, &thread_id)? {
+        return Ok(rust_read_fallback("history-thread-missing"));
+    }
+    let item_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM thread_runtime_items WHERE thread_id = ?",
+            [thread_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    if item_count > 0 {
+        return Ok(rust_read_fallback("history-projection"));
+    }
+    let Some(completed_turns_limit) = input.get("completedTurnsLimit").and_then(Value::as_i64)
+    else {
+        return Ok(rust_read_fallback("bounded-history-limit"));
+    };
+    let Some((turn_rows, turns_more)) =
+        read_completed_turn_phase1(conn, &thread_id, completed_turns_limit, None)?
+    else {
+        return Ok(rust_read_fallback("bounded-history-limit"));
+    };
+    let turns_soft = HISTORY_TURNS_SOFT_PACK_WIRE_BYTES.min(caps.max_wire);
+    let (packed_turns, packed_more) = pack_completed_turns(&turn_rows, turns_soft);
+    if packed_turns
+        .first()
+        .is_some_and(completed_turn_bound_refused)
+    {
+        return Ok(rust_read_fallback("bounded-history-refusal"));
+    }
+    let packed_indices: Vec<i64> = packed_turns.iter().map(|turn| turn.idx).collect();
+    let turns_meta = completed_turns_by_indices(conn, &thread_id, &packed_indices)?;
+    let turns_omitted = turns_meta.len() < turn_rows.len() || packed_more || turns_more;
+    let goal = op_read_latest_thread_goal(conn, &serde_json::json!({"threadId": thread_id}))?;
+    if is_rust_read_fallback(&goal) {
+        return Ok(goal);
+    }
+    let context_usage = op_read_context_usage(conn, &serde_json::json!({"threadId": thread_id}))?;
+    let terminal_scrollback = if input
+        .get("includeTerminalScrollback")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        thread_terminal_scrollback(conn, &thread_id)?
+    } else {
+        String::new()
+    };
+    Ok(serde_json::json!({
+        "keptMeta": [],
+        "projectedDesc": [],
+        "itemsOmitted": false,
+        "turnsMeta": turns_meta.iter().map(completed_turn_value).collect::<Vec<_>>(),
+        "turnsOmitted": turns_omitted,
+        "goal": goal,
+        "contextUsage": context_usage,
+        "terminalScrollback": terminal_scrollback,
+    }))
+}
+
+/// `readBoundedHistoryItems` for a thread with no applicable runtime rows. Any
+/// non-empty page needs the projected item window, so it falls back.
+pub fn op_read_bounded_history_items(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let Some(input) = params.get("input").and_then(Value::as_object) else {
+        return Err(failed("params.input must be an object"));
+    };
+    let Some(caps) = catalog_caps(params.get("caps")) else {
+        return Ok(rust_read_fallback("bounded-history-caps"));
+    };
+    let Some(thread_id) = input.get("threadId").and_then(Value::as_str) else {
+        return Ok(rust_read_fallback("bounded-history-input"));
+    };
+    let Some(limit) = input.get("limit").and_then(Value::as_i64) else {
+        return Ok(rust_read_fallback("bounded-history-limit"));
+    };
+    if !(1..=HISTORY_ITEMS_MAX_LIMIT).contains(&limit) {
+        return Ok(rust_read_fallback("bounded-history-limit"));
+    }
+    let before_position = match input.get("beforePosition") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(value) if value >= 0 => Some(value),
+            _ => return Ok(rust_read_fallback("bounded-history-limit")),
+        },
+        Some(_) => return Ok(rust_read_fallback("bounded-history-limit")),
+    };
+    let conversation_only = input
+        .get("conversationOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !thread_exists(conn, thread_id)? {
+        return Ok(rust_read_fallback("history-thread-missing"));
+    }
+    let mut sql = String::from("SELECT 1 FROM thread_runtime_items WHERE thread_id = ?");
+    let mut bind: Vec<rusqlite::types::Value> = vec![bind_text(thread_id)];
+    if conversation_only {
+        sql.push_str(
+            " AND parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')",
+        );
+    }
+    if let Some(before_position) = before_position {
+        sql.push_str(" AND position < ?");
+        bind.push(bind_int(before_position));
+    }
+    sql.push_str(" LIMIT 1");
+    let has_rows = conn
+        .query_row(&sql, params_from_iter(bind.iter()), |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(sql_failed)?
+        .is_some();
+    if has_rows {
+        return Ok(rust_read_fallback("history-projection"));
+    }
+    let compact_details = params
+        .get("compactDetails")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut page = Map::new();
+    page.insert(
+        "reads".into(),
+        Value::String(CATALOG_READS_CAPABILITY.into()),
+    );
+    if compact_details {
+        page.insert(
+            "historyProjection".into(),
+            Value::String("details-v1".into()),
+        );
+    }
+    page.insert("items".into(), Value::Array(Vec::new()));
+    page.insert("nextCursor".into(), Value::Null);
+    if let Some(notice) = params
+        .get("runtimeNotice")
+        .filter(|value| value.is_object())
+    {
+        page.insert("runtimeNotice".into(), notice.clone());
+    }
+    let body = format!("{}\n", json_string(&Value::Object(page)));
+    if catalog_body_fits(&body, &caps) {
+        Ok(Value::String(body))
+    } else {
+        Ok(rust_read_fallback("bounded-history-refusal"))
+    }
+}
+
+// ── SHA-1 for the catalog shell content hash ─────────────────────────
+
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut state: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let mut message = data.to_vec();
+    let bit_length = (data.len() as u64).saturating_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_length.to_be_bytes());
+    for chunk in message.chunks(64) {
+        let mut words = [0u32; 80];
+        for (index, word) in words.iter_mut().take(16).enumerate() {
+            *word = u32::from_be_bytes([
+                chunk[index * 4],
+                chunk[index * 4 + 1],
+                chunk[index * 4 + 2],
+                chunk[index * 4 + 3],
+            ]);
+        }
+        for index in 16..80 {
+            words[index] =
+                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
+                    .rotate_left(1);
+        }
+        let mut a = state[0];
+        let mut b = state[1];
+        let mut c = state[2];
+        let mut d = state[3];
+        let mut e = state[4];
+        for (index, word) in words.iter().enumerate() {
+            let (f, k) = match index {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+    }
+    let mut digest = [0u8; 20];
+    for (index, value) in state.iter().enumerate() {
+        digest[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    digest
+}
+
+fn sha1_base64url(data: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha1_digest(data))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7518,6 +9375,408 @@ mod tests {
         assert!(snapshot.get("firstExactTs").is_none());
         assert_eq!(snapshot["exactTokenProviders"], json!([]));
         assert_eq!(snapshot["activityFirstTs"], json!([["claude", 1000]]));
+        Ok(())
+    }
+
+    fn caps_value() -> Value {
+        json!({
+            "maxWireBytes": 32_i64 * 1024 * 1024,
+            "maxDecodeBytes": 64_i64 * 1024 * 1024,
+            "softPackWireBytes": 512_i64 * 1024,
+        })
+    }
+
+    fn execute(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
+        crate::writer::execute_op(conn, name, &params).map_err(|error| error.message)
+    }
+
+    fn parse_body(value: &Value) -> Result<Value, String> {
+        let body = value.as_str().ok_or("expected a serialized page body")?;
+        serde_json::from_str(body.trim_end()).map_err(|error| error.to_string())
+    }
+
+    fn seed_thread_with_order(conn: &Connection, id: &str, sort_order: i64) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, \
+             sort_order, created_at, updated_at) \
+             VALUES (?, 'p1', ?, 'claude', '{}', 'inactive', 'none', ?, \
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            params![id, id, sort_order],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn insert_completed_turn(
+        conn: &Connection,
+        idx: i64,
+        started_at: &str,
+        ended_at: &str,
+    ) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id) \
+             VALUES ('t1', ?, ?, ?, NULL)",
+            params![idx, started_at, ended_at],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn sha1_matches_reference_digest() {
+        assert_eq!(sha1_base64url(b"abc"), "qZk-NkcGgWq6PiVxeFDCbJzQ2J0");
+    }
+
+    #[test]
+    fn legacy_shell_catalog_pages_threads_with_summaries() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        insert_item(&conn, "u1", 0, "user_message", Some("{}"), "{}")?;
+
+        let page = execute(
+            &conn,
+            "read_legacy_shell_catalog",
+            json!({"query": {"threadListLimit": 2}}),
+        )?;
+        assert_eq!(page["projects"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page["threads"].as_array().map(Vec::len), Some(2));
+        assert!(
+            page["nextCursor"]
+                .as_str()
+                .is_some_and(|cursor| cursor.starts_with("tp1."))
+        );
+        assert_eq!(page["summaries"]["t1"]["itemCount"], json!(1));
+        assert!(page["summaries"].get("t2").is_some());
+
+        let complete = execute(&conn, "read_legacy_shell_catalog", json!({"query": {}}))?;
+        assert_eq!(complete["threads"].as_array().map(Vec::len), Some(3));
+        assert_eq!(complete["nextCursor"], Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_thread_page_pages_paint_and_inventory_walks() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        let negotiation = json!({
+            "declared": true,
+            "mode": "page",
+            "order": "manual",
+            "limit": 2,
+            "projectLimit": 1,
+            "summaries": true,
+            "caps": caps_value(),
+        });
+        let projection = json!({"seq": 3, "gitSummaries": {}});
+        let page_value = execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({"projection": projection, "negotiation": negotiation}),
+        )?;
+        let page = parse_body(&page_value)?;
+        assert_eq!(page["reads"], json!("bounded-v1"));
+        assert_eq!(page["threads"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            page["runtimeSummariesByThread"]["t1"]["itemCount"],
+            json!(0)
+        );
+        assert_eq!(page["gitSummariesByThread"], json!({}));
+        let cursor = page["nextCursor"]
+            .as_str()
+            .ok_or("thread page cursor missing")?
+            .to_string();
+
+        let continuation = parse_body(&execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({
+                "projection": {"seq": 3, "gitSummaries": {}},
+                "negotiation": negotiation,
+                "cursor": cursor,
+            }),
+        )?)?;
+        assert_eq!(continuation["threads"].as_array().map(Vec::len), Some(1));
+        assert_eq!(continuation["nextCursor"], Value::Null);
+
+        let inventory = json!({
+            "declared": true,
+            "mode": "inventory",
+            "order": "manual",
+            "limit": 2,
+            "projectLimit": 1,
+            "summaries": false,
+            "caps": caps_value(),
+        });
+        let inventory_page = parse_body(&execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({"projection": {"seq": 3, "gitSummaries": {}}, "negotiation": inventory}),
+        )?)?;
+        assert_eq!(inventory_page["inventoryFrontier"], json!("t3"));
+        assert!(
+            inventory_page["nextCursor"]
+                .as_str()
+                .is_some_and(|cursor| cursor.starts_with("ti1."))
+        );
+
+        let wrong_cursor = execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({
+                "projection": {"seq": 3, "gitSummaries": {}},
+                "negotiation": inventory,
+                "cursor": "pj1.abcd",
+            }),
+        )?;
+        assert!(wrong_cursor.get("$poracodeRustReadFallback").is_some());
+
+        let overlay = execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({
+                "projection": {"seq": 3, "gitSummaries": {}, "pendingRemovalIds": ["t2"]},
+                "negotiation": inventory,
+            }),
+        )?;
+        assert!(overlay.get("$poracodeRustReadFallback").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_project_page_pages_paint_cursor() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) \
+             VALUES ('p2', 'P2', 'posix', '/tmp/p2', 1, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let negotiation = json!({
+            "declared": true,
+            "mode": "page",
+            "order": "manual",
+            "limit": 1,
+            "projectLimit": 1,
+            "summaries": false,
+            "caps": caps_value(),
+        });
+        let page = parse_body(&execute(
+            &conn,
+            "read_catalog_project_page",
+            json!({"negotiation": negotiation}),
+        )?)?;
+        assert_eq!(page["projects"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page["reads"], json!("bounded-v1"));
+        assert!(
+            page["projectsNextCursor"]
+                .as_str()
+                .is_some_and(|cursor| cursor.starts_with("pj1."))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_shell_page_returns_prefix_hash_and_overlay_fallback() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let negotiation = json!({
+            "declared": true,
+            "mode": "page",
+            "order": "manual",
+            "limit": 10,
+            "projectLimit": 10,
+            "summaries": true,
+            "caps": caps_value(),
+        });
+        let projection = json!({"seq": 9, "snapshotEpoch": "epoch-1", "gitSummaries": {}});
+        let body = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({"projection": projection, "negotiation": negotiation}),
+        )?;
+        let prefix = body["jsonPrefix"].as_str().ok_or("jsonPrefix missing")?;
+        assert!(
+            body["contentHash"]
+                .as_str()
+                .is_some_and(|hash| !hash.is_empty())
+        );
+        let stamped = format!("{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}\n");
+        let snapshot: Value =
+            serde_json::from_str(stamped.trim_end()).map_err(|e| e.to_string())?;
+        assert_eq!(snapshot["snapshotSeq"], json!(9));
+        assert_eq!(snapshot["snapshotEpoch"], json!("epoch-1"));
+        assert_eq!(snapshot["reads"], json!("bounded-v1"));
+        assert_eq!(snapshot["threads"].as_array().map(Vec::len), Some(1));
+        assert_eq!(snapshot["threadsNextCursor"], Value::Null);
+        assert_eq!(snapshot["projectsNextCursor"], Value::Null);
+
+        let overlay = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({
+                "projection": {
+                    "seq": 9,
+                    "gitSummaries": {},
+                    "pendingThreadActivities": {"t1": {"kind": "thinking"}},
+                },
+                "negotiation": negotiation,
+            }),
+        )?;
+        assert!(overlay.get("$poracodeRustReadFallback").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn completed_turn_page_paginates_with_exact_cursor() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        for idx in 0..5 {
+            insert_completed_turn(&conn, idx, &format!("s{idx}"), &format!("e{idx}"))?;
+        }
+        let caps = caps_value();
+        let first = parse_body(&execute(
+            &conn,
+            "read_completed_turn_page",
+            json!({"input": {"threadId": "t1", "limit": 2, "caps": caps}}),
+        )?)?;
+        assert_eq!(first["reads"], json!("bounded-v1"));
+        let turns = first["turns"].as_array().ok_or("turns missing")?;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["startedAt"], json!("s3"));
+        assert_eq!(turns[1]["startedAt"], json!("s4"));
+        let cursor = first["completedTurnsNextCursor"]
+            .as_str()
+            .ok_or("turn cursor missing")?;
+        assert!(cursor.starts_with("ct1."));
+
+        let second = parse_body(&execute(
+            &conn,
+            "read_completed_turn_page",
+            json!({"input": {
+                "threadId": "t1",
+                "cursorIdx": 3,
+                "limit": 2,
+                "caps": caps,
+            }}),
+        )?)?;
+        assert_eq!(second["turns"].as_array().map(Vec::len), Some(2));
+        let third = parse_body(&execute(
+            &conn,
+            "read_completed_turn_page",
+            json!({"input": {
+                "threadId": "t1",
+                "cursorIdx": 1,
+                "limit": 2,
+                "caps": caps,
+            }}),
+        )?)?;
+        assert_eq!(third["turns"].as_array().map(Vec::len), Some(1));
+        assert_eq!(third["completedTurnsNextCursor"], Value::Null);
+
+        let missing = execute(
+            &conn,
+            "read_completed_turn_page",
+            json!({"input": {"threadId": "missing", "limit": 2, "caps": caps}}),
+        )?;
+        assert!(missing.get("$poracodeRustReadFallback").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_snapshot_empty_thread_returns_control_plane() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_completed_turn(&conn, 0, "s0", "e0")?;
+        conn.execute(
+            "INSERT INTO thread_context_usage (thread_id, usage) VALUES ('t1', '{\"usedTokens\":12}')",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        let snapshot = execute(
+            &conn,
+            "read_bounded_snapshot",
+            json!({"threadId": "t1", "input": {
+                "compactDetails": false,
+                "includeTerminalScrollback": true,
+                "completedTurnsLimit": 10,
+                "targetTimelineEntryCount": 40,
+                "caps": caps_value(),
+            }}),
+        )?;
+        assert_eq!(snapshot["keptMeta"], json!([]));
+        assert_eq!(snapshot["projectedDesc"], json!([]));
+        assert_eq!(snapshot["itemsOmitted"], json!(false));
+        assert_eq!(snapshot["turnsMeta"].as_array().map(Vec::len), Some(1));
+        assert_eq!(snapshot["turnsMeta"][0]["idx"], json!(0));
+        assert_eq!(snapshot["turnsOmitted"], json!(false));
+        assert_eq!(snapshot["goal"], Value::Null);
+        assert_eq!(snapshot["contextUsage"]["usedTokens"], json!(12));
+        assert_eq!(snapshot["terminalScrollback"], json!(""));
+
+        insert_item(&conn, "u1", 1, "user_message", Some("{}"), "{}")?;
+        let with_items = execute(
+            &conn,
+            "read_bounded_snapshot",
+            json!({"threadId": "t1", "input": {
+                "compactDetails": false,
+                "includeTerminalScrollback": true,
+                "completedTurnsLimit": 10,
+                "targetTimelineEntryCount": 40,
+                "caps": caps_value(),
+            }}),
+        )?;
+        assert!(with_items.get("$poracodeRustReadFallback").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_history_items_empty_window_builds_page() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let body = execute(
+            &conn,
+            "read_bounded_history_items",
+            json!({
+                "input": {"threadId": "t1", "limit": 20},
+                "caps": caps_value(),
+                "compactDetails": true,
+                "runtimeNotice": {"kind": "compacting"},
+            }),
+        )?;
+        let page = parse_body(&body)?;
+        assert_eq!(page["reads"], json!("bounded-v1"));
+        assert_eq!(page["historyProjection"], json!("details-v1"));
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["nextCursor"], Value::Null);
+        assert_eq!(page["runtimeNotice"]["kind"], json!("compacting"));
+
+        insert_item(&conn, "u1", 0, "user_message", Some("{}"), "{}")?;
+        let with_items = execute(
+            &conn,
+            "read_bounded_history_items",
+            json!({
+                "input": {"threadId": "t1", "limit": 20},
+                "caps": caps_value(),
+                "compactDetails": true,
+            }),
+        )?;
+        assert!(with_items.get("$poracodeRustReadFallback").is_some());
+
+        let missing = execute(
+            &conn,
+            "read_bounded_history_items",
+            json!({
+                "input": {"threadId": "missing", "limit": 20},
+                "caps": caps_value(),
+                "compactDetails": false,
+            }),
+        )?;
+        assert!(missing.get("$poracodeRustReadFallback").is_some());
         Ok(())
     }
 }
