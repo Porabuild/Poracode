@@ -653,7 +653,7 @@ void test("Bun preserves the workspace install policy and bootstraps the pinned 
     "--run",
     "--revision",
   ]);
-  assert.equal(actual.stdout.trim().split(/\r?\n/).at(-1), expected.stdout.trim());
+  assert.equal(actual.stdout.trim(), expected.stdout.trim());
 });
 
 void test("protocol generation resolves the pinned package without package-manager shims", async (t) => {

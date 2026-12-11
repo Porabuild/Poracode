@@ -1592,6 +1592,10 @@ describe("poracode-git-helper parity & fallback", () => {
   });
 
   it("preserves GitProcessAdmissionError refusals on native batch calls", async () => {
+    // Inherited command-line config deliberately selects the CLI fallback.
+    // Exercise admission on the native path even from a configured parent shell.
+    delete process.env.GIT_CONFIG_COUNT;
+    delete process.env.GIT_CONFIG_PARAMETERS;
     const bin = nativeGitHelperBinaryPath();
     if (!bin) {
       process.env.PORACODE_GIT_HELPER_BIN = process.execPath;
