@@ -1079,7 +1079,7 @@ describe("subagent tool registration", () => {
     const second = await dispatchTool("crew_instructions", {}, ctx);
     expect(resultText(second)).toBe(crewSetBriefText(binding));
     expect(resultText(second)).toContain("- reviewer (Reviewer):");
-    expect(resultText(second)).toContain("give reviewer the full diff");
+    expect(resultText(second)).toContain("you may run one independent pass with reviewer");
     expect(resultText(second)).not.toBe(resultText(first));
   });
 

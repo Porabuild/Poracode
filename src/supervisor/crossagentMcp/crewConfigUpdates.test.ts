@@ -112,8 +112,10 @@ it.each(["spawn_agent", "steer_agent"] as const)(
       const turn = handle.startTurns[0]!;
       expect(turn.config.effort).toBe("low");
       expect(turn.config.fast).not.toBe(true);
-      expect(turn.prompt).toContain("Crew role: Reviewer. Review the result.");
-      expect(turn.prompt).toContain("This role is told not to edit project files");
+      expect(turn.prompt).toContain("Delegated role: Reviewer. Review the result.");
+      expect(turn.prompt).toContain(
+        "Read-only: do not edit repository files (running checks is fine; write temp logs/screenshots outside the repo); report facts with file:line evidence.",
+      );
       expect(turn.prompt).not.toContain("Implement changes");
       expect(h.inputs[0]!.config).toMatchObject({ effort: "high", fast: true });
       handle.completeTurn("completed");
@@ -143,7 +145,7 @@ it.each(["spawn_agent", "steer_agent"] as const)(
       expect(reset.config.effort).toBeUndefined();
       expect(reset.config.fast).not.toBe(true);
       expect(reset.prompt).toContain("replaces previous role instructions");
-      expect(reset.prompt).not.toContain("This role is told not to edit project files");
+      expect(reset.prompt).not.toContain("Read-only: do not edit repository files");
       resetHandle.completeTurn("completed");
       await h.manager.waitForSettlement(PARENT, h.manager.listRuns(PARENT)[2]!.run_id);
       expect(resetHandle.startTurns).toHaveLength(1);
@@ -293,7 +295,9 @@ it("refreshes config and role instructions when steering opens another provider 
     expect(h.inputs).toHaveLength(1);
     expect(handle.startTurns[1]!.config).toMatchObject({ effort: "low", fast: false });
     expect(handle.startTurns[1]!.prompt).toContain("Review only");
-    expect(handle.startTurns[1]!.prompt).toContain("This role is told not to edit project files");
+    expect(handle.startTurns[1]!.prompt).toContain(
+      "Read-only: do not edit repository files (running checks is fine; write temp logs/screenshots outside the repo); report facts with file:line evidence.",
+    );
     expect(handle.startTurns[0]!.config).toMatchObject({ effort: "high", fast: true });
     handle.completeTurn("completed");
     await h.manager.waitForSettlement(PARENT, h.runId);

@@ -302,13 +302,13 @@ describe("SessionRuntimeLifecycle", () => {
       config: { model: "model-1", crew },
       crossagentsMcpAttached: true,
     };
-    const edit = (itemId: string, parentItemId?: string) =>
+    const edit = (itemId: string, parentItemId?: string, path = "src/a.ts") =>
       ({
         type: "item.started",
         threadId: "thread-1",
         itemId,
         itemType: "file_change",
-        payload: { path: "src/a.ts", changeKind: "edit" },
+        payload: { path, changeKind: "edit" },
         ...(parentItemId ? { parentItemId } : {}),
       }) as const;
     function monitored() {
@@ -345,7 +345,9 @@ describe("SessionRuntimeLifecycle", () => {
       const turnStarted = { type: "turn.started", threadId: "thread-1", turnId: "turn-1" } as const;
 
       h.structuredListener?.onRuntimeEvent?.(turnStarted);
-      h.structuredListener?.onRuntimeEvent?.(edit("lead"));
+      h.structuredListener?.onRuntimeEvent?.(edit("lead", undefined, "src/a.ts"));
+      h.structuredListener?.onRuntimeEvent?.(edit("lead-2", undefined, "src/b.ts"));
+      h.structuredListener?.onRuntimeEvent?.(edit("lead-3", undefined, "src/c.ts"));
       await vi.waitFor(() => expect(steerContext).toHaveBeenCalledTimes(1));
 
       expect(steerContext).toHaveBeenCalledWith(crewLeadMidTurnNudgeText(crew));
@@ -354,7 +356,9 @@ describe("SessionRuntimeLifecycle", () => {
       // Only the provider's own events reach the transcript and the queue.
       expect(h.mocks.append.mock.calls.map(([, event]) => event)).toEqual([
         turnStarted,
-        edit("lead"),
+        edit("lead", undefined, "src/a.ts"),
+        edit("lead-2", undefined, "src/b.ts"),
+        edit("lead-3", undefined, "src/c.ts"),
       ]);
       expect(h.mocks.emit).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: "thread-pending-steer" }),
