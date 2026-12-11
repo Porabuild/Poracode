@@ -653,6 +653,100 @@ impl EmbeddedDb {
         }))
     }
 
+    /// Memory entries (`memory_entries`, newest `updated_at` first with a
+    /// stable id tie-break).
+    pub fn memory_entries(&self) -> Result<Value, String> {
+        let conn = self.lock();
+        let rows = memory_entries_locked(&conn)?;
+        Ok(json!({ "entries": rows, "count": rows.len() }))
+    }
+
+    /// Upsert one memory entry through the writer's `upsert_memory_entry` op,
+    /// then publish `memory-entry-upserted` with the stored row under the same
+    /// lock (commit order = event order).
+    pub fn upsert_memory_entry(&self, entry: &Value, events: &EventBus) -> Result<Value, String> {
+        let entry_id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "memory entry id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_memory_entry", &json!({ "entry": entry }))
+            .map_err(|error| error.message)?;
+        let stored = memory_entry_row_locked(&conn, entry_id);
+        events.publish(json!({
+            "type": "memory-entry-upserted",
+            "kind": "memory-entry-upserted",
+            "entry": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one memory entry (the writer records a tombstone) and publish
+    /// `memory-entry-deleted` when a row was actually removed. Returns whether
+    /// the entry existed.
+    pub fn delete_memory_entry(&self, entry_id: &str, events: &EventBus) -> Result<bool, String> {
+        if entry_id.trim().is_empty() {
+            return Err("memory entry id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = memory_entry_exists_locked(&conn, entry_id)?;
+        execute_op(&conn, "delete_memory_entry", &json!({ "id": entry_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "memory-entry-deleted",
+                "kind": "memory-entry-deleted",
+                "entryId": entry_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Usage summary: the profile core and token rollups rebuilt from the
+    /// durable usage log under one lock acquisition so both reads see the same
+    /// committed rows.
+    pub fn usage_summary(&self, offset: i64, today_index: i64) -> Result<Value, String> {
+        let conn = self.lock();
+        let core = execute_op(
+            &conn,
+            "read_profile_core_rollup",
+            &json!({ "offset": offset }),
+        )
+        .map_err(|error| error.message)?;
+        let tokens = execute_op(
+            &conn,
+            "read_profile_token_rollup",
+            &json!({ "offset": offset, "todayIndex": today_index }),
+        )
+        .map_err(|error| error.message)?;
+        Ok(json!({
+            "offset": offset,
+            "todayIndex": today_index,
+            "coreRollup": core,
+            "tokenRollup": tokens,
+        }))
+    }
+
+    /// Append durable usage events through the writer's `append_usage_events`
+    /// op, then publish `usage-events-appended` with the accepted count under
+    /// the same lock. Returns the number of events submitted.
+    pub fn append_usage_events(&self, payload: &Value, events: &EventBus) -> Result<usize, String> {
+        let items = payload
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "usage events payload requires an events array".to_owned())?;
+        let count = items.len();
+        let conn = self.lock();
+        execute_op(&conn, "append_usage_events", payload).map_err(|error| error.message)?;
+        events.publish(json!({
+            "type": "usage-events-appended",
+            "kind": "usage-events-appended",
+            "count": count,
+        }));
+        Ok(count)
+    }
+
     /// One page of runtime items ending before `before_position` (newest
     /// page when `None`), in ascending position order. `nextCursor` is the
     /// first item's position when older items remain, else `null`. Each
@@ -1165,6 +1259,42 @@ fn pr_watch_row_locked(conn: &Connection, project_id: &str, pr_number: i64) -> V
         conn,
         "SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?",
         &[project_id, &number],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
+}
+
+/// Memory entry rows (camelCase aliases) on the caller's locked connection,
+/// ordered by `updated_at DESC, id ASC`.
+fn memory_entries_locked(conn: &Connection) -> Result<Vec<Value>, String> {
+    let rows = query_rows(
+        conn,
+        "SELECT * FROM memory_entries ORDER BY updated_at DESC, id ASC",
+        &[],
+    )?;
+    Ok(rows.into_iter().map(with_camel_aliases).collect())
+}
+
+/// Whether one memory entry exists on the caller's locked connection.
+fn memory_entry_exists_locked(conn: &Connection, entry_id: &str) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memory_entries WHERE id = ?",
+            [entry_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored memory entry row (camelCase aliases), or `Null` when absent.
+fn memory_entry_row_locked(conn: &Connection, entry_id: &str) -> Value {
+    query_rows(
+        conn,
+        "SELECT * FROM memory_entries WHERE id = ?",
+        &[entry_id],
     )
     .ok()
     .and_then(|rows| rows.into_iter().next())

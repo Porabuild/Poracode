@@ -11,14 +11,16 @@
 //!   the Remote-v3 environment descriptor (`protocolVersion` 17 plus the
 //!   hostd capabilities).
 //! - `GET /api/*` reads (projects, threads, snapshot, paged history, notes,
-//!   schedules, PR watches, settings, conversation search) require a bearer
-//!   with `session:read`; `PUT /api/settings` and `PUT /api/projects/{id}/notes`
-//!   require `session:operate` and publish to the WS event bus. Reads and
-//!   writes go through the embedded `state.sqlite`.
+//!   schedules, PR watches, settings, conversation search, memory entries,
+//!   usage summary) require a bearer with `session:read`; `PUT /api/settings`
+//!   and `PUT /api/projects/{id}/notes` require `session:operate` and publish
+//!   to the WS event bus. Reads and writes go through the embedded
+//!   `state.sqlite`.
 //! - `/api/v1/*` stateful mutations (`PUT projects/{id}/notes`,
 //!   `POST`/`PATCH`/`DELETE` projects and threads, `POST`/`DELETE` schedules
-//!   and PR watches) require `session:operate`, dispatch the matching writer
-//!   op, and publish the live event under the writer lock.
+//!   and PR watches, `POST`/`DELETE` memory entries, `POST` usage events)
+//!   require `session:operate`, dispatch the matching writer op, and publish
+//!   the live event under the writer lock.
 //! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
 //!   the bearer hook secret, caps the body at 64 KiB, validates the universal
 //!   agent-event envelope through `HookCoordinator` (426 for an older
@@ -1312,6 +1314,24 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
                 Err(response) => response,
             };
         }
+        ("POST", ["api", "v1", "memory", "entries"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_memory_entry(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "memory", "entries", entry_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_memory_entry(state, db, entry_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "usage", "events"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_usage_events(request, state, db),
+                Err(response) => response,
+            };
+        }
         _ => {}
     }
     // Write routes return their own responses (they publish bus events).
@@ -1331,6 +1351,14 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("GET", ["api", "settings"]) => db.settings(),
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
+        ("GET", ["api", "v1", "memory", "entries"]) => db.memory_entries(),
+        ("GET", ["api", "v1", "usage", "summary"]) => {
+            let offset = request.query_i64("offset").unwrap_or(0);
+            let today_index = request
+                .query_i64("todayIndex")
+                .unwrap_or_else(|| current_day_index(offset));
+            db.usage_summary(offset, today_index)
+        }
         ("GET", ["api", "search", "conversations"]) => {
             let query = request.query_param("q").unwrap_or("").trim();
             if query.is_empty() {
@@ -1781,6 +1809,64 @@ fn delete_v1_pr_watch(state: &ServerState, db: &EmbeddedDb, watch_id: &str) -> R
     }
 }
 
+/// The memory entry (or nested `entry`) object from a v1 memory write body.
+fn memory_entry_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("entry") {
+        Some(entry) if entry.is_object() => Some(entry.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/memory/entries`: upsert one entry (`{ entry }` or flat),
+/// dispatch `upsert_memory_entry`, and publish `memory-entry-upserted`.
+fn post_v1_memory_entry(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(entry) = memory_entry_from_body(&body) else {
+        return Response::error(400, "invalid_memory_entry");
+    };
+    match db.upsert_memory_entry(&entry, &state.events) {
+        Ok(stored) => Response::json(200, json!({ "ok": true, "entry": stored })),
+        Err(message) => Response::error_with_message(400, "invalid_memory_entry", &message),
+    }
+}
+
+/// `DELETE /api/v1/memory/entries/{id}`: idempotent entry delete that
+/// publishes `memory-entry-deleted` only when a row was removed.
+fn delete_v1_memory_entry(state: &ServerState, db: &EmbeddedDb, entry_id: &str) -> Response {
+    if entry_id.trim().is_empty() {
+        return Response::error(400, "invalid_memory_entry");
+    }
+    match db.delete_memory_entry(entry_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "entryId": entry_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/usage/events`: append durable usage events
+/// (`{ events: [...] }`) and publish `usage-events-appended` with the count.
+fn post_v1_usage_events(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    match db.append_usage_events(&body, &state.events) {
+        Ok(count) => Response::json(200, json!({ "ok": true, "count": count })),
+        Err(message) => Response::error_with_message(400, "invalid_usage_events", &message),
+    }
+}
+
+/// The current local day index for a usage timezone offset, matching the
+/// writer reader's `local_day_index` (`(ts + offsetMinutes * 60_000) / day`).
+fn current_day_index(offset_minutes: i64) -> i64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    (ms + offset_minutes.saturating_mul(60_000)).div_euclid(86_400_000)
+}
+
 /// The project (or nested `project`) object from a v1 project write body.
 fn project_from_body(body: &Value) -> Option<Value> {
     let map = body.as_object()?;
@@ -1973,6 +2059,24 @@ mod tests {
         }
     }
 
+    fn request_with_query(
+        method: &str,
+        path: &str,
+        access: &str,
+        query: &[(&str, &str)],
+    ) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: b"{}".to_vec(),
+        }
+    }
+
     fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
         Request {
             method: method.to_owned(),
@@ -2019,6 +2123,9 @@ mod tests {
             ("DELETE", "/api/v1/schedules/s1"),
             ("POST", "/api/v1/pr-watches"),
             ("DELETE", "/api/v1/pr-watches/p1:1"),
+            ("POST", "/api/v1/memory/entries"),
+            ("DELETE", "/api/v1/memory/entries/m1"),
+            ("POST", "/api/v1/usage/events"),
         ] {
             let response = api_dispatch(&v1_request(method, path, &read_access), &state);
             assert_eq!(response.status, 403, "{method} {path}");
@@ -2184,6 +2291,222 @@ mod tests {
             &state,
         );
         assert_eq!(response.status, 404);
+    }
+
+    #[test]
+    fn v1_memory_and_usage_routes_round_trip_and_publish_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange");
+        let access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        let (_id, events) = state.events().subscribe();
+
+        let unauthenticated = Request {
+            method: "GET".to_owned(),
+            path: "/api/v1/memory/entries".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
+
+        let entry = json!({
+            "id": "m-old",
+            "scope": "global",
+            "projectId": null,
+            "repoKey": null,
+            "category": "fact",
+            "summary": "Older entry",
+            "body": "old body",
+            "confidence": 0.5,
+            "polarity": "positive",
+            "quote": null,
+            "lockedByUser": false,
+            "pinned": false,
+            "archived": false,
+            "usageCount": 0,
+            "lastUsedAt": null,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+            "source": "manual"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({ "entry": entry }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("entry body");
+        assert_eq!(body["entry"]["id"], json!("m-old"), "{body}");
+        assert_eq!(body["entry"]["summary"], json!("Older entry"), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("memory-entry-upserted"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["entry"]["id"], json!("m-old"), "{frame}");
+
+        // The flat body shape is accepted, and the newer entry sorts first.
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({
+                    "id": "m-new",
+                    "scope": "global",
+                    "category": "fact",
+                    "summary": "Newer entry",
+                    "body": "new body",
+                    "confidence": 0.9,
+                    "polarity": "positive",
+                    "updatedAt": "2026-02-01T00:00:00.000Z",
+                    "createdAt": "2026-02-01T00:00:00.000Z",
+                    "source": "manual"
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let _ = next_event(&events);
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/memory/entries", &access),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("entries body");
+        assert_eq!(body["count"], json!(2), "{body}");
+        assert_eq!(body["entries"][0]["id"], json!("m-new"), "{body}");
+        assert_eq!(body["entries"][1]["id"], json!("m-old"), "{body}");
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("memory-entry-deleted"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["entryId"], json!("m-new"), "{frame}");
+
+        // Idempotent delete: no row, no event, still 200.
+        let seq = state.events().current_seq();
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
+        assert_eq!(body["deleted"], json!(false), "{body}");
+        assert_eq!(state.events().current_seq(), seq);
+
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/usage/events",
+                &access,
+                json!({
+                    "events": [
+                        {"ts": 1_700_000_000_000i64, "kind": "turn", "provider": "claude", "value": 1},
+                        {"ts": 1_700_000_100_000i64, "kind": "tokens_v2", "provider": "claude", "model": "m", "value": 120}
+                    ]
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("usage body");
+        assert_eq!(body["count"], json!(2), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("usage-events-appended"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["count"], json!(2), "{frame}");
+
+        let response = api_dispatch(
+            &request_with_query(
+                "GET",
+                "/api/v1/usage/summary",
+                &access,
+                &[("offset", "0"), ("todayIndex", "20000")],
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
+        assert_eq!(body["offset"], json!(0), "{body}");
+        assert_eq!(body["todayIndex"], json!(20000), "{body}");
+        assert_eq!(body["coreRollup"]["offset"], json!(0), "{body}");
+        assert_eq!(body["coreRollup"]["lastRowId"], json!(2), "{body}");
+        assert_eq!(
+            body["tokenRollup"]["scanTodayIndex"],
+            json!(20000),
+            "{body}"
+        );
+
+        // Without query params the route derives the current local day.
+        let response = api_dispatch(&v1_request("GET", "/api/v1/usage/summary", &access), &state);
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
+        assert!(
+            body["todayIndex"]
+                .as_i64()
+                .is_some_and(|index| index > 20_000),
+            "{body}"
+        );
+
+        // Malformed write bodies are refused before the writer dispatch.
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({"entry": {}}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("error body");
+        assert_eq!(
+            body["error"]["code"],
+            json!("invalid_memory_entry"),
+            "{body}"
+        );
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/usage/events",
+                &access,
+                json!({"events": "nope"}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("error body");
+        assert_eq!(
+            body["error"]["code"],
+            json!("invalid_usage_events"),
+            "{body}"
+        );
     }
 
     #[test]

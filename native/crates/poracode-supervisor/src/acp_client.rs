@@ -13,7 +13,10 @@
 //! (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`,
 //! and the `terminal/*` methods) are dispatched to an [`AcpClientHandler`] and
 //! answered with its JSON-RPC `result` or error; the default [`NoopHandler`]
-//! answers `method not found`.
+//! answers `method not found`. [`AcpClient::initialize`] advertises no
+//! filesystem or terminal capabilities; use
+//! [`AcpClient::initialize_with_capabilities`] when the handler serves them, so
+//! an agent that gates those requests on `clientCapabilities` sends them.
 //!
 //! Vendor payloads are normalized at this boundary: an unknown
 //! `session/update` kind still reaches the callback as
@@ -53,6 +56,35 @@ impl ClientInfo {
             name: name.into(),
             version: version.into(),
             title: None,
+        }
+    }
+}
+
+/// Client filesystem and terminal capabilities advertised during `initialize`.
+///
+/// Advertise only the methods the session's [`AcpClientHandler`] actually
+/// serves: ACP agents gate `fs/*` and `terminal/*` requests on these flags.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpClientCapabilities {
+    /// The client serves `fs/read_text_file`.
+    #[serde(default)]
+    pub fs_read: bool,
+    /// The client serves `fs/write_text_file`.
+    #[serde(default)]
+    pub fs_write: bool,
+    /// The client serves the `terminal/*` methods.
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+impl AcpClientCapabilities {
+    /// Every client-side filesystem and terminal method is served.
+    pub const fn all() -> Self {
+        Self {
+            fs_read: true,
+            fs_write: true,
+            terminal: true,
         }
     }
 }
@@ -430,10 +462,10 @@ impl RpcError {
 /// Handler for client-side ACP methods an agent may call mid-turn.
 ///
 /// Every method defaults to a JSON-RPC `method not found` error, so a handler
-/// implements only the capabilities it supports. Note that
-/// [`AcpClient::initialize`] still advertises no filesystem or terminal
-/// capabilities, so an agent that gates these requests on `clientCapabilities`
-/// will not send them yet.
+/// implements only the capabilities it supports. Advertise those capabilities
+/// with [`AcpClient::initialize_with_capabilities`]; [`AcpClient::initialize`]
+/// advertises none, so an agent that gates these requests on
+/// `clientCapabilities` will not send them.
 pub trait AcpClientHandler {
     /// Reply to a `session/request_permission` request.
     fn request_permission(&mut self, _params: Value) -> Result<Value, RpcError> {
@@ -511,19 +543,32 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     /// Run the ACP handshake and validate the agent's protocol version and
-    /// capability shapes.
+    /// capability shapes, advertising no client capabilities.
     pub fn initialize(
         &mut self,
         client_info: &ClientInfo,
+    ) -> Result<InitializeResponse, AcpClientError> {
+        self.initialize_with_capabilities(client_info, AcpClientCapabilities::default())
+    }
+
+    /// Run the ACP handshake and validate the agent's protocol version and
+    /// capability shapes, advertising `capabilities`.
+    ///
+    /// Advertise only methods the session's [`AcpClientHandler`] serves: an
+    /// agent may send `fs/*` or `terminal/*` requests once it sees the flag.
+    pub fn initialize_with_capabilities(
+        &mut self,
+        client_info: &ClientInfo,
+        capabilities: AcpClientCapabilities,
     ) -> Result<InitializeResponse, AcpClientError> {
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {
                 "fs": {
-                    "readTextFile": false,
-                    "writeTextFile": false
+                    "readTextFile": capabilities.fs_read,
+                    "writeTextFile": capabilities.fs_write
                 },
-                "terminal": false
+                "terminal": capabilities.terminal
             },
             "clientInfo": client_info
         });
@@ -1078,6 +1123,48 @@ mod tests {
         assert_eq!(
             requests[0]["params"]["clientCapabilities"]["terminal"],
             false
+        );
+        assert_eq!(
+            requests[0]["params"]["clientCapabilities"]["fs"]["readTextFile"],
+            false
+        );
+        assert_eq!(
+            requests[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"],
+            false
+        );
+    }
+
+    #[test]
+    fn initialize_with_capabilities_advertises_the_served_client_methods() {
+        let mut client = scripted(&[initialize_response(PROTOCOL_VERSION)]);
+        client
+            .initialize_with_capabilities(
+                &ClientInfo::new("poracode", "0.1.0"),
+                AcpClientCapabilities {
+                    fs_read: true,
+                    fs_write: false,
+                    terminal: true,
+                },
+            )
+            .expect("initialize");
+
+        let requests = written_messages(client.writer());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "initialize");
+        assert!(
+            requests[0]["params"]["clientCapabilities"]["fs"]["readTextFile"]
+                .as_bool()
+                .expect("readTextFile")
+        );
+        assert!(
+            !requests[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"]
+                .as_bool()
+                .expect("writeTextFile")
+        );
+        assert!(
+            requests[0]["params"]["clientCapabilities"]["terminal"]
+                .as_bool()
+                .expect("terminal")
         );
     }
 

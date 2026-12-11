@@ -2328,6 +2328,199 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
 }
 
 #[test]
+fn v1_memory_and_usage_routes_round_trip_and_broadcast_ws_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    // No bearer: the memory and usage routes are authenticated.
+    for (method, path) in [
+        ("GET", "/api/v1/memory/entries"),
+        ("GET", "/api/v1/usage/summary"),
+        ("POST", "/api/v1/memory/entries"),
+        ("DELETE", "/api/v1/memory/entries/m-e2e-old"),
+        ("POST", "/api/v1/usage/events"),
+    ] {
+        let (status, body) = http_json(&addr, method, path, None, Some(json!({})));
+        assert_eq!(status, 401, "{method} {path}: {body}");
+    }
+
+    let (mut ws, ready) = ws_connect(&addr, &access, "");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+
+    let old_entry = json!({
+        "id": "m-e2e-old",
+        "scope": "global",
+        "projectId": null,
+        "repoKey": null,
+        "category": "fact",
+        "summary": "Older e2e entry",
+        "body": "old body",
+        "confidence": 0.5,
+        "polarity": "positive",
+        "quote": null,
+        "lockedByUser": false,
+        "pinned": false,
+        "archived": false,
+        "usageCount": 0,
+        "lastUsedAt": null,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "source": "manual"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/memory/entries",
+        Some(&access),
+        Some(json!({ "entry": old_entry })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["entry"]["id"], json!("m-e2e-old"), "{body}");
+    assert_eq!(body["entry"]["summary"], json!("Older e2e entry"), "{body}");
+    assert_eq!(body["entry"]["lockedByUser"], json!(0), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["type"], json!("event"), "{event}");
+    assert_eq!(
+        event["event"]["type"],
+        json!("memory-entry-upserted"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["entry"]["id"], json!("m-e2e-old"), "{event}");
+
+    // Flat write body, and the newer entry sorts first.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/memory/entries",
+        Some(&access),
+        Some(json!({
+            "id": "m-e2e-new",
+            "scope": "global",
+            "category": "fact",
+            "summary": "Newer e2e entry",
+            "body": "new body",
+            "confidence": 0.9,
+            "polarity": "positive",
+            "pinned": true,
+            "createdAt": "2026-02-01T00:00:00.000Z",
+            "updatedAt": "2026-02-01T00:00:00.000Z",
+            "source": "manual"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["entry"]["id"], json!("m-e2e-new"), "{body}");
+    assert_eq!(body["entry"]["pinned"], json!(1), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("memory-entry-upserted"),
+        "{event}"
+    );
+
+    let (status, body) = http_json(&addr, "GET", "/api/v1/memory/entries", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["count"], json!(2), "{body}");
+    assert_eq!(body["entries"][0]["id"], json!("m-e2e-new"), "{body}");
+    assert_eq!(body["entries"][1]["id"], json!("m-e2e-old"), "{body}");
+
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/memory/entries/m-e2e-new",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("memory-entry-deleted"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["entryId"], json!("m-e2e-new"), "{event}");
+
+    let (status, body) = http_json(&addr, "GET", "/api/v1/memory/entries", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["count"], json!(1), "{body}");
+    assert_eq!(body["entries"][0]["id"], json!("m-e2e-old"), "{body}");
+
+    // Idempotent delete: no row, no event, still 200. The next WS frame is
+    // the usage append below, so no extra frame was broadcast.
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/memory/entries/m-e2e-new",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(false), "{body}");
+
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/usage/events",
+        Some(&access),
+        Some(json!({
+            "events": [
+                {"ts": 1_700_000_000_000i64, "kind": "turn", "provider": "claude", "value": 1},
+                {"ts": 1_700_000_100_000i64, "kind": "tokens_v2", "provider": "claude", "model": "m", "value": 120}
+            ]
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["count"], json!(2), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("usage-events-appended"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["count"], json!(2), "{event}");
+
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/usage/summary?offset=0&todayIndex=20000",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["offset"], json!(0), "{body}");
+    assert_eq!(body["todayIndex"], json!(20000), "{body}");
+    assert_eq!(body["coreRollup"]["offset"], json!(0), "{body}");
+    assert_eq!(body["coreRollup"]["lastRowId"], json!(2), "{body}");
+    assert_eq!(
+        body["coreRollup"]["buckets"].as_array().map(Vec::len),
+        Some(1),
+        "{body}"
+    );
+    assert!(
+        body["coreRollup"]["accountStats"]
+            .as_array()
+            .expect("account stats")
+            .iter()
+            .any(|row| row[0] == "claude" && row[1]["count"] == 2),
+        "{body}"
+    );
+    assert_eq!(
+        body["tokenRollup"]["scanTodayIndex"],
+        json!(20000),
+        "{body}"
+    );
+    assert_eq!(body["tokenRollup"]["lastRowId"], json!(2), "{body}");
+
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn v1_project_thread_crud_and_agent_event_ingress_broadcast_ws_events() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

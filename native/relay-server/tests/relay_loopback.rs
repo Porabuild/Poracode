@@ -149,9 +149,18 @@ struct WsClient {
 
 impl WsClient {
     fn connect(address: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Self {
+        Self::connect_authority(address, &address.to_string(), path, headers)
+    }
+
+    fn connect_authority(
+        address: SocketAddr,
+        authority: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Self {
         let mut buffered = Buffered::connect(address);
         let mut request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         );
         for (name, value) in headers {
             request.push_str(name);
@@ -656,6 +665,56 @@ fn forward_origin_registration_routes_child_hostname_http_requests() {
     // A host that registers without an origin secret gets no forward origin.
     let (_, plain) = register_host(address(&relay), "srv-plain", "secret-2");
     assert!(plain.get("forwardOrigin").is_none());
+}
+
+#[test]
+fn forward_origin_ws_upgrades_require_the_exact_browser_origin() {
+    let relay = start_relay(RelaxedConfig {
+        forward_base_url: Some("https://forward.test".to_owned()),
+        ..RelaxedConfig::default()
+    });
+    let origin_secret = base64url(&[7u8; 32]);
+    let (mut host, registered) =
+        register_host_with_origin(address(&relay), "srv", "secret", Some(&origin_secret));
+    let owner = registered["forwardOrigin"]["ownerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let forward_id = "01234567-89ab-4cde-8f01-23456789abcd";
+    let label = format!("f-{owner}-{}", forward_id.replace('-', ""));
+    let authority = format!("{label}.forward.test");
+    let origin = format!("https://{authority}");
+
+    // Exact child origin: the upgrade reaches the host as a forwarded channel.
+    let mut visitor = WsClient::connect_authority(
+        address(&relay),
+        &authority,
+        "/hmr",
+        &[("Origin", origin.as_str())],
+    );
+    let open = host.read_json();
+    assert_eq!(open["t"], "ws-open");
+    assert_eq!(open["path"], "/hmr");
+    assert_eq!(open["forward"]["forwardId"], forward_id);
+    assert_eq!(open["forward"]["origin"], origin);
+    visitor.send_close(1000);
+    assert_eq!(host.read_json()["t"], "ws-close");
+
+    // A foreign browser origin is rejected before the handshake.
+    let request = format!(
+        "GET /hmr HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://other.example.test\r\n\r\n"
+    );
+    let foreign = request_bytes(address(&relay), request.as_bytes());
+    assert_eq!(foreign.status, 403);
+    assert_eq!(foreign.body, b"forbidden origin");
+
+    // A missing Origin is not a mismatch (parity with relayServerListen.ts).
+    let mut anonymous = WsClient::connect_authority(address(&relay), &authority, "/hmr", &[]);
+    let open = host.read_json();
+    assert_eq!(open["t"], "ws-open");
+    assert_eq!(open["forward"]["origin"], origin);
+    anonymous.send_close(1000);
+    assert_eq!(host.read_json()["t"], "ws-close");
 }
 
 #[test]

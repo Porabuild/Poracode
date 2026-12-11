@@ -5,8 +5,9 @@
 //! up to the process boundary: admission against the host root's held custody
 //! identity, the bounded runtime-event queues that feed clients, the
 //! sub-agent registry with its retention caps, the declarative Class 1 ACP
-//! provider manifest schema, the ACP JSON-RPC client, and provider-neutral
-//! CLI hook envelope validation (Phases 6.2 and 6.4).
+//! provider manifest schema, the ACP JSON-RPC client, the Codex `app-server`
+//! JSON-RPC client, and provider-neutral CLI hook envelope validation
+//! (Phases 6.2, 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -17,6 +18,7 @@
 pub mod acp_client;
 pub mod acp_manifest;
 pub mod admission;
+pub mod codex_client;
 pub mod event_buffer;
 pub mod hook_coordinator;
 pub mod subagents;
@@ -24,13 +26,20 @@ pub mod subagents;
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
 pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
-    AcpClient, AcpClientError, AcpClientHandler, AcpProcess, AgentCapabilities, AgentInfo,
-    ClientInfo, ContentBlock, InitializeResponse, McpCapabilities, McpServer, NoopHandler,
-    PromptCapabilities, PromptResponse, RpcError, SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, AcpProcess,
+    AgentCapabilities, AgentInfo, ClientInfo, ContentBlock, InitializeResponse, McpCapabilities,
+    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionUpdate,
+    SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
     AdmissionError, CustodyGuard, ExecdSpawnSpec, SpawnRequest, SupervisorAdmissionGuard,
+};
+pub use codex_client::{
+    CodexClient, CodexClientCapabilities, CodexClientError, CodexClientInfo,
+    CodexInitializeResponse, CodexInput, CodexItem, CodexItemKind, CodexNotification,
+    CodexThreadStartOutcome, CodexThreadStartParams, CodexTurn, CodexTurnOutcome,
+    CodexTurnStartParams,
 };
 pub use event_buffer::{
     BackpressureScope, DEFAULT_MAX_PENDING_BYTES_GLOBAL, DEFAULT_MAX_PENDING_BYTES_PER_THREAD,

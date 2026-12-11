@@ -939,6 +939,18 @@ fn handle_connection(shared: Arc<Shared>, stream: TcpStream) {
             let _ = http::write_simple(&mut stream, 502, "server offline");
             return;
         };
+        // A browser always sends Origin on an upgrade, and on a forward child
+        // origin it must be that exact origin. Non-browser clients that omit
+        // Origin stay allowed, matching relayServerListen.ts.
+        if let Some(forward) = &dispatch.forward
+            && request
+                .headers
+                .get("origin")
+                .is_some_and(|origin| origin != &forward.origin)
+        {
+            let _ = http::write_simple(&mut stream, 403, "forbidden origin");
+            return;
+        }
         let target = visitor_target(&request.target, &dispatch.path);
         handle_visitor_ws(
             shared,
