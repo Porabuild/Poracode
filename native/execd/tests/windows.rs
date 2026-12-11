@@ -566,7 +566,7 @@ impl Service {
             .recv_timeout(Duration::from_secs(12))
             .expect("frame deadline");
         if frame["type"] != "connect-reject" {
-            assert_eq!(frame["v"], 4);
+            assert_eq!(frame["v"], 5);
             assert_eq!(frame["rootId"], ROOT);
         }
         frame

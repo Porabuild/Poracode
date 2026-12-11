@@ -226,7 +226,8 @@ export function gitExecResponseLineCap(maxBuffer: number, requestLineBytes = 0):
 class GitExecWorkerClient {
   private child: HelperChild | null = null;
   private childBinaryPath: string | undefined;
-  private stdoutBuffer = "";
+  private stdoutChunks: string[] = [];
+  private stdoutBufferLength = 0;
   private nextId = 1;
   private readonly pending = new Map<number, PendingGitExec>();
   private disabled = false;
@@ -314,11 +315,16 @@ class GitExecWorkerClient {
     });
   }
 
+  private clearStdoutBuffer(): void {
+    this.stdoutChunks = [];
+    this.stdoutBufferLength = 0;
+  }
+
   async dispose(): Promise<void> {
     const child = this.child;
     this.child = null;
     this.childBinaryPath = undefined;
-    this.stdoutBuffer = "";
+    this.clearStdoutBuffer();
     this.rejectAll(new Error("Git execution worker disposed."));
     if (!child) return;
     await new Promise<void>((resolvePromise) => {
@@ -361,7 +367,7 @@ class GitExecWorkerClient {
       const stale = this.child;
       this.child = null;
       this.childBinaryPath = undefined;
-      this.stdoutBuffer = "";
+      this.clearStdoutBuffer();
       // This child can no longer answer its requests. Settle them here because
       // its own close/error handlers stand down once `this.child` changes.
       this.rejectAll(new Error("Git execution helper was replaced."));
@@ -382,7 +388,7 @@ class GitExecWorkerClient {
         windowsHide: true,
       }) as HelperChild;
       child.unref();
-      this.stdoutBuffer = "";
+      this.clearStdoutBuffer();
       this.child = child;
       this.childBinaryPath = binaryPath;
 
@@ -400,7 +406,7 @@ class GitExecWorkerClient {
         if (this.child === child) {
           this.child = null;
           this.childBinaryPath = undefined;
-          this.stdoutBuffer = "";
+          this.clearStdoutBuffer();
           this.rejectAll(error instanceof Error ? error : new Error(String(error)));
         }
       });
@@ -408,7 +414,7 @@ class GitExecWorkerClient {
         if (this.child === child) {
           this.child = null;
           this.childBinaryPath = undefined;
-          this.stdoutBuffer = "";
+          this.clearStdoutBuffer();
           this.rejectAll(new Error(`Git execution worker exited (${code}).`));
         }
       });
@@ -420,19 +426,19 @@ class GitExecWorkerClient {
   }
 
   private handleStdoutChunk(chunk: string): void {
-    const searchFrom = this.stdoutBuffer.length;
-    this.stdoutBuffer += chunk;
-    let newlineIdx = this.stdoutBuffer.indexOf("\n", searchFrom);
-    if (newlineIdx === -1) {
+    const chunkNewline = chunk.indexOf("\n");
+    if (chunkNewline === -1) {
+      this.stdoutChunks.push(chunk);
+      this.stdoutBufferLength += chunk.length;
       const cap = this.stdoutLineCap();
-      if (this.stdoutBuffer.length > cap) {
+      if (this.stdoutBufferLength > cap) {
         const error = new Error(
           `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
         );
         const child = this.child;
         this.child = null;
         this.childBinaryPath = undefined;
-        this.stdoutBuffer = "";
+        this.clearStdoutBuffer();
         this.rejectAll(error);
         try {
           child?.kill();
@@ -442,9 +448,15 @@ class GitExecWorkerClient {
       }
       return;
     }
-    for (; newlineIdx !== -1; newlineIdx = this.stdoutBuffer.indexOf("\n")) {
-      const rawLine = this.stdoutBuffer.slice(0, newlineIdx).trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIdx + 1);
+    const prefixLength = this.stdoutBufferLength;
+    this.stdoutChunks.push(chunk);
+    let buffer =
+      this.stdoutChunks.length === 1 ? this.stdoutChunks[0]! : this.stdoutChunks.join("");
+    let newlineIdx = prefixLength + chunkNewline;
+    this.clearStdoutBuffer();
+    for (; newlineIdx !== -1; newlineIdx = buffer.indexOf("\n")) {
+      const rawLine = buffer.slice(0, newlineIdx).trim();
+      buffer = buffer.slice(newlineIdx + 1);
       if (!rawLine) continue;
 
       let response: GitExecWorkerResponse;
@@ -476,6 +488,10 @@ class GitExecWorkerClient {
       error.stdout = response.stdout;
       error.stderr = response.stderr;
       entry.reject(error);
+    }
+    if (buffer.length > 0) {
+      this.stdoutChunks.push(buffer);
+      this.stdoutBufferLength = buffer.length;
     }
   }
 
