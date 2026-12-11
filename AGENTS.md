@@ -72,6 +72,7 @@ Commit or open a PR only when asked. The `commit`, `pull-request`, and `address-
 - Work tied to a GitHub issue puts the issue number first: `#123 fix(sidebar): show worktree identity while pending`, branch `123-short-slug`, PR body starting with `Closes #123`. Never invent an issue number.
 - Commit bodies explain why. Stage explicit paths. Never bypass hooks with `--no-verify`.
 - PRs target `master`, open as drafts unless the user says ready, and follow `.github/PULL_REQUEST_TEMPLATE.md`: Summary, Why, Benefits, How verified, Before / After (screenshots only when they help review a visible change), Risk & rollback.
+- **Never use GitHub CI as a test loop.** Verify locally that all affected checks pass before pushing; for OS- or runner-specific paths that cannot execute locally, cross-check compilation/lints and audit every sibling test or assertion before pushing. When CI fails, wait for the run's failures to surface, inspect all failing job logs, reproduce and fix every failure locally, verify locally that everything is green, and push one consolidated fix instead of speculative retries or repeated CI reruns.
 
 ## Skills
 

@@ -272,9 +272,9 @@ fn metrics_rejects_non_loopback_peers() {
         .expect("non-loopback target addr");
     if let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_secs(5)) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = writeln!(
+        let _ = write!(
             stream,
-            "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         );
         let mut raw = String::new();
         if stream.read_to_string(&mut raw).is_ok() {

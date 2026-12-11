@@ -560,10 +560,11 @@ impl Service {
         writeln!(pipe, "{}", envelope(kind, body)).unwrap();
         pipe.flush().unwrap();
     }
+    #[track_caller]
     fn next(&mut self) -> Value {
         let frame = self
             .frames
-            .recv_timeout(Duration::from_secs(12))
+            .recv_timeout(Duration::from_secs(30))
             .expect("frame deadline");
         if frame["type"] != "connect-reject" {
             assert_eq!(frame["v"], 5);
@@ -976,7 +977,7 @@ fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
         let mut s = Service::new(&dir, "create");
         s.open(1);
         let e = execution(1);
-        let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','ping -n 30 127.0.0.1' -PassThru -NoNewWindow; [Console]::WriteLine('CHILD_' + $p.Id); $p.WaitForExit()";
+        let script = "$cmd=if($env:ComSpec){$env:ComSpec}else{'cmd.exe'}; $psi=New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName=$cmd; $psi.Arguments='/d /c ping -n 30 127.0.0.1 >nul'; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; $p=[System.Diagnostics.Process]::Start($psi); $id=$p.Id; [Console]::WriteLine('CHILD_'+$id+'_END'); $p.WaitForExit()";
         let encoded = STANDARD.encode(
             script
                 .encode_utf16()
@@ -987,22 +988,37 @@ fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
             &e,
             "scope",
             "powershell.exe",
-            vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+            vec![
+                "-NoLogo".into(),
+                "-NonInteractive".into(),
+                "-NoProfile".into(),
+                "-EncodedCommand".into(),
+                encoded,
+            ],
         );
         let mut output = Vec::new();
         let child_pid = loop {
             let frame = s.next();
-            assert_ne!(frame["type"], "error");
+            assert_ne!(frame["type"], "error", "{frame}");
+            assert_ne!(
+                frame["type"],
+                "retired",
+                "root exited before reporting child pid; output: {}",
+                String::from_utf8_lossy(&output)
+            );
             if frame["type"] != "output" {
                 continue;
             }
             output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
             let text = String::from_utf8_lossy(&output);
-            if let Some(tail) = text.split("CHILD_").nth(1) {
-                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-                if !digits.is_empty() && tail.len() > digits.len() {
-                    break digits.parse::<u32>().unwrap();
-                }
+            if let Some((digits, _)) = text
+                .split("CHILD_")
+                .nth(1)
+                .and_then(|tail| tail.split_once("_END"))
+                && !digits.is_empty()
+                && digits.chars().all(|ch| ch.is_ascii_digit())
+            {
+                break digits.parse::<u32>().unwrap();
             }
         };
         let child = unsafe {
@@ -2146,12 +2162,28 @@ fn multiplexed_terminals_keep_streams_and_inventory_separate() {
     let b = execution(2);
     s.start(&a, "scope-a", "set /p x=&echo FIRST_!x!");
     s.start(&b, "scope-b", "set /p x=&echo SECOND_!x!");
+    let mut output = [Vec::new(), Vec::new()];
+    let mut cursors = [0u64; 2];
     let mut started = 0;
+    let mut retired = 0;
     while started < 2 {
         let f = s.next();
         assert_ne!(f["type"], "error");
+        let index = if f["executionGenerationId"] == a["executionGenerationId"] {
+            0
+        } else {
+            1
+        };
         if f["type"] == "started" {
             started += 1;
+        } else if f["type"] == "output" {
+            assert_eq!(f["fromByte"], cursors[index]);
+            let bytes = STANDARD.decode(f["data"].as_str().unwrap()).unwrap();
+            cursors[index] += bytes.len() as u64;
+            assert_eq!(f["toByte"], cursors[index]);
+            output[index].extend(bytes);
+        } else if f["type"] == "retired" {
+            retired += 1;
         }
     }
     s.send(
@@ -2168,9 +2200,6 @@ fn multiplexed_terminals_keep_streams_and_inventory_separate() {
             json!({"inputSeq":1,"data":STANDARD.encode(b"two\r\n")}),
         ),
     );
-    let mut output = [Vec::new(), Vec::new()];
-    let mut cursors = [0u64; 2];
-    let mut retired = 0;
     while retired < 2 {
         let f = s.next();
         assert_ne!(f["type"], "error");
@@ -3378,7 +3407,7 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     let mut service = Service::new(&dir, "create");
     service.open(1);
     let e = execution(1);
-    let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','exit 0' -PassThru -NoNewWindow; $p.WaitForExit(); $id=$p.Id; $p.Dispose(); [Console]::WriteLine('CHILD_DONE_'+$id); Start-Sleep -Seconds 120";
+    let script = "$cmd=if($env:ComSpec){$env:ComSpec}else{'cmd.exe'}; $psi=New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName=$cmd; $psi.Arguments='/d /c exit 0'; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; $p=[System.Diagnostics.Process]::Start($psi); $id=$p.Id; $p.WaitForExit(); $p.Dispose(); [Console]::WriteLine('CHILD_DONE_'+$id+'_END'); Start-Sleep -Seconds 120";
     let encoded = STANDARD.encode(
         script
             .encode_utf16()
@@ -3389,20 +3418,35 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
         &e,
         "scope",
         "powershell.exe",
-        vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+        vec![
+            "-NoLogo".into(),
+            "-NonInteractive".into(),
+            "-NoProfile".into(),
+            "-EncodedCommand".into(),
+            encoded,
+        ],
     );
     let mut output = Vec::new();
     let child_pid = loop {
         let frame = service.next();
-        assert_ne!(frame["type"], "error");
+        assert_ne!(frame["type"], "error", "{frame}");
+        assert_ne!(
+            frame["type"],
+            "retired",
+            "root exited before reporting child pid; output: {}",
+            String::from_utf8_lossy(&output)
+        );
         if frame["type"] == "output" {
             output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
             let text = String::from_utf8_lossy(&output);
-            if let Some(tail) = text.split("CHILD_DONE_").nth(1) {
-                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-                if !digits.is_empty() && tail.len() > digits.len() {
-                    break digits.parse::<usize>().unwrap();
-                }
+            if let Some((digits, _)) = text
+                .split("CHILD_DONE_")
+                .nth(1)
+                .and_then(|tail| tail.split_once("_END"))
+                && !digits.is_empty()
+                && digits.chars().all(|ch| ch.is_ascii_digit())
+            {
+                break digits.parse::<usize>().unwrap();
             }
         }
     };

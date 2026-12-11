@@ -35,12 +35,13 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    Finalize requests a ready PR. Include final verification/QA evidence and the screenshots the chosen level calls
    for. How verified lists the local checks and whether CI runs the full test suite for this diff
    (`scripts/ci-change-scope.mjs` decides).
-6. Monitor checks for the latest pushed SHA. Read failure logs, fix in-scope failures, verify, create follow-up
-   commits, push, and refresh the PR description as needed. For a failed test shard, run its failing files locally
-   with `bun run vitest run <files>` before and after the fix instead of the full suite. Every push requires a fresh
-   CI assessment. Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or
-   bypass checks. Use CI status/watch operations between meaningful state changes; do not rerun valid local gates
-   while waiting.
+6. Monitor checks for the latest pushed SHA. When CI fails, do not use GitHub CI to test speculative fixes or trigger
+   repeated reruns: collect all failing job logs, reproduce and fix every in-scope failure locally, verify locally that
+   everything passes (for a failed test shard, run its failing files locally with `bun run vitest run <files>` before
+   and after the fix; for cross-OS failures, audit sibling targets/tests locally before pushing), then push one
+   consolidated follow-up commit and refresh the PR description as needed. Every push requires a fresh CI assessment.
+   Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Use
+   CI status/watch operations between meaningful state changes; do not rerun valid local gates while waiting.
 7. Read fresh exact-number PR state. Verify the PR head equals the intended pushed commit, all applicable checks
    passed, required reviews are satisfied, and GitHub permits the merge. Empty/pending/cancelled checks are not green.
    Merge with the configured method, `expectedHeadSha` set to the verified SHA, and without admin override. If the
