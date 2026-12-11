@@ -6,7 +6,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use poracode_framing::{FrameLimit, encode_json_frame, encode_pty_output_frame};
-use poracode_terminal::{OscEvent, OscShellEvent};
+use poracode_terminal::{
+    AutoResponseMatch, AutoResponseRuleSpec, AutoResponseTable, OscEvent, OscShellEvent,
+    PatternKind, StatusAttention, StatusCondition, StatusHints, StatusMatch, StatusRuleSpec,
+    StatusRuleTable, TerminalStatus,
+};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, json};
 use uuid::Uuid;
@@ -199,6 +203,62 @@ pub fn encode_terminal_osc_frame(
     encode_control_frame(identity, framing, "terminal-osc", Value::Object(fields))
 }
 
+/// Encode one additive `terminal-status` control frame for a status rule the
+/// controller matched against stripped output. Only controllers configured
+/// with `statusRules` emit it, so existing streams keep their exact frame set.
+pub fn encode_terminal_status_frame(
+    identity: &Identity,
+    framing: Framing,
+    execution: &Execution,
+    matched: &StatusMatch,
+) -> Result<Vec<u8>, ()> {
+    let Value::Object(mut fields) = execution.fields() else {
+        return Err(());
+    };
+    fields.insert("ruleId".to_owned(), json!(matched.rule_id));
+    fields.insert("status".to_owned(), json!(matched.status.as_str()));
+    fields.insert("attention".to_owned(), json!(matched.attention.as_str()));
+    fields.insert("line".to_owned(), json!(matched.line));
+    for (key, value) in [
+        ("planMode", matched.plan_mode.map(Value::from)),
+        (
+            "approvalPolicy",
+            matched.approval_policy.clone().map(Value::from),
+        ),
+        ("model", matched.model.clone().map(Value::from)),
+        ("effort", matched.effort.clone().map(Value::from)),
+        ("corroborated", matched.corroborated.map(Value::from)),
+    ] {
+        if let Some(value) = value {
+            fields.insert(key.to_owned(), value);
+        }
+    }
+    encode_control_frame(identity, framing, "terminal-status", Value::Object(fields))
+}
+
+/// Encode one additive `terminal-auto-response` control frame for an
+/// auto-response rule the controller matched. The controller never writes the
+/// response to the PTY itself; clients decide whether to inject it.
+pub fn encode_terminal_auto_response_frame(
+    identity: &Identity,
+    framing: Framing,
+    execution: &Execution,
+    matched: &AutoResponseMatch,
+) -> Result<Vec<u8>, ()> {
+    let Value::Object(mut fields) = execution.fields() else {
+        return Err(());
+    };
+    fields.insert("ruleId".to_owned(), json!(matched.rule_id));
+    fields.insert("response".to_owned(), json!(matched.response));
+    fields.insert("line".to_owned(), json!(matched.line));
+    encode_control_frame(
+        identity,
+        framing,
+        "terminal-auto-response",
+        Value::Object(fields),
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Identity {
     pub root_id: String,
@@ -268,6 +328,214 @@ pub struct Start {
     pub rows: u16,
 }
 
+/// Optional data-driven status and auto-response tables configured by a
+/// `start` request. Absent request keys leave both tables unset, so callers
+/// that predate them behave exactly as before.
+#[derive(Clone, Debug, Default)]
+pub struct StartRules {
+    pub status: Option<StatusRuleTable>,
+    pub auto_response: Option<AutoResponseTable>,
+}
+
+impl StartRules {
+    pub fn is_empty(&self) -> bool {
+        self.status.is_none() && self.auto_response.is_none()
+    }
+}
+
+// One status rule travels as `{id,status,attention,priority,condition,kind,
+// pattern,hints}`. `condition` is `"always"` or a terminal status name that
+// scopes the rule to that current status; `kind` is `"substring"` or
+// `"regex"`. Every key is required except `hints`.
+const MAX_START_RULES: usize = 256;
+const MAX_RULE_TEXT: usize = 8192;
+
+fn rule_object(value: Value) -> Result<Map<String, Value>, ()> {
+    match value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(()),
+    }
+}
+
+fn optional_rule_string(fields: &mut Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            if text_valid(&value, MAX_RULE_TEXT, false) {
+                Ok(Some(value))
+            } else {
+                Err(())
+            }
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn terminal_status(value: &str) -> Result<TerminalStatus, ()> {
+    match value {
+        "inactive" => Ok(TerminalStatus::Inactive),
+        "launching" => Ok(TerminalStatus::Launching),
+        "working" => Ok(TerminalStatus::Working),
+        "idle" => Ok(TerminalStatus::Idle),
+        "finished" => Ok(TerminalStatus::Finished),
+        "needs_approval" => Ok(TerminalStatus::NeedsApproval),
+        "needs_reply" => Ok(TerminalStatus::NeedsReply),
+        "error" => Ok(TerminalStatus::Error),
+        _ => Err(()),
+    }
+}
+
+fn status_attention(value: &str) -> Result<StatusAttention, ()> {
+    match value {
+        "none" => Ok(StatusAttention::None),
+        "working" => Ok(StatusAttention::Working),
+        "needs_approval" => Ok(StatusAttention::NeedsApproval),
+        "needs_reply" => Ok(StatusAttention::NeedsReply),
+        "error" => Ok(StatusAttention::Error),
+        _ => Err(()),
+    }
+}
+
+fn rule_condition(fields: &mut Map<String, Value>) -> Result<StatusCondition, ()> {
+    let value = take_string(fields, "condition")?;
+    if value == "always" {
+        return Ok(StatusCondition::Always);
+    }
+    Ok(StatusCondition::CurrentStatus(terminal_status(&value)?))
+}
+
+fn rule_pattern(fields: &mut Map<String, Value>) -> Result<(PatternKind, String), ()> {
+    let kind = match take_string(fields, "kind")?.as_str() {
+        "substring" => PatternKind::Substring,
+        "regex" => PatternKind::Regex,
+        _ => return Err(()),
+    };
+    let pattern = take_string(fields, "pattern")?;
+    if !text_valid(&pattern, MAX_RULE_TEXT, true) {
+        return Err(());
+    }
+    Ok((kind, pattern))
+}
+
+fn rule_priority(fields: &mut Map<String, Value>) -> Result<i32, ()> {
+    fields
+        .remove("priority")
+        .and_then(|value| value.as_i64())
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or(())
+}
+
+fn rule_hints(fields: &mut Map<String, Value>) -> Result<StatusHints, ()> {
+    let Some(value) = fields.remove("hints") else {
+        return Ok(StatusHints::default());
+    };
+    if value.is_null() {
+        return Ok(StatusHints::default());
+    }
+    let mut hints = rule_object(value)?;
+    let mut parsed = StatusHints::default();
+    if let Some(value) = hints.remove("planMode") {
+        parsed.plan_mode = Some(value.as_bool().ok_or(())?);
+    }
+    if let Some(value) = hints.remove("corroborated") {
+        parsed.corroborated = Some(value.as_bool().ok_or(())?);
+    }
+    parsed.approval_policy = optional_rule_string(&mut hints, "approvalPolicy")?;
+    parsed.model = optional_rule_string(&mut hints, "model")?;
+    parsed.effort = optional_rule_string(&mut hints, "effort")?;
+    if !hints.is_empty() {
+        return Err(());
+    }
+    Ok(parsed)
+}
+
+fn status_rule_spec(value: Value) -> Result<StatusRuleSpec, ()> {
+    let mut fields = rule_object(value)?;
+    let id = take_string(&mut fields, "id")?;
+    if !text_valid(&id, 200, true) {
+        return Err(());
+    }
+    let status = terminal_status(&take_string(&mut fields, "status")?)?;
+    let attention = status_attention(&take_string(&mut fields, "attention")?)?;
+    let priority = rule_priority(&mut fields)?;
+    let condition = rule_condition(&mut fields)?;
+    let (kind, pattern) = rule_pattern(&mut fields)?;
+    let hints = rule_hints(&mut fields)?;
+    if !fields.is_empty() {
+        return Err(());
+    }
+    Ok(StatusRuleSpec {
+        id,
+        status,
+        attention,
+        priority,
+        condition,
+        kind,
+        pattern,
+        hints,
+    })
+}
+
+fn auto_response_rule_spec(value: Value) -> Result<AutoResponseRuleSpec, ()> {
+    let mut fields = rule_object(value)?;
+    let id = take_string(&mut fields, "id")?;
+    if !text_valid(&id, 200, true) {
+        return Err(());
+    }
+    let response = take_string(&mut fields, "response")?;
+    if !text_valid(&response, MAX_RULE_TEXT, true) {
+        return Err(());
+    }
+    let priority = rule_priority(&mut fields)?;
+    let condition = rule_condition(&mut fields)?;
+    let (kind, pattern) = rule_pattern(&mut fields)?;
+    if !fields.is_empty() {
+        return Err(());
+    }
+    Ok(AutoResponseRuleSpec {
+        id,
+        response,
+        priority,
+        condition,
+        kind,
+        pattern,
+    })
+}
+
+fn rules_array(fields: &mut Map<String, Value>, key: &str) -> Result<Vec<Value>, ()> {
+    match fields.remove(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(values)) if values.len() <= MAX_START_RULES => Ok(values),
+        Some(_) => Err(()),
+    }
+}
+
+/// Parse the optional rule tables carried on a `start` request. The tables are
+/// compiled here so an invalid pattern rejects the whole frame instead of
+/// surfacing later on live output.
+pub(crate) fn take_start_rules(fields: &mut Map<String, Value>) -> Result<StartRules, ()> {
+    let status = rules_array(fields, "statusRules")?
+        .into_iter()
+        .map(status_rule_spec)
+        .collect::<Result<Vec<_>, ()>>()?;
+    let auto_response = rules_array(fields, "autoResponseRules")?
+        .into_iter()
+        .map(auto_response_rule_spec)
+        .collect::<Result<Vec<_>, ()>>()?;
+    Ok(StartRules {
+        status: if status.is_empty() {
+            None
+        } else {
+            Some(StatusRuleTable::try_new(status).map_err(|_| ())?)
+        },
+        auto_response: if auto_response.is_empty() {
+            None
+        } else {
+            Some(AutoResponseTable::try_new(auto_response).map_err(|_| ())?)
+        },
+    })
+}
+
 #[derive(Debug)]
 pub enum Action {
     Input { seq: u64, bytes: Vec<u8> },
@@ -288,6 +556,7 @@ pub enum Request {
         execution: Execution,
         scope: String,
         start: Start,
+        rules: StartRules,
     },
     Readopt {
         authority: Authority,
@@ -327,11 +596,13 @@ impl From<v3::Request> for Request {
                 execution,
                 scope,
                 start,
+                rules,
             } => Self::Start {
                 authority,
                 execution,
                 scope,
                 start,
+                rules,
             },
             v3::Request::Readopt {
                 authority,
@@ -505,7 +776,7 @@ pub fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 
 // Used only for tests that exercise the map's duplicate-key behavior.
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use poracode_framing::{FRAME_KIND_JSON, FRAME_KIND_PTY_OUTPUT, Frame, decode_frame};
@@ -684,6 +955,171 @@ mod tests {
                     serde_json::from_slice::<Value>(payload).unwrap()["type"],
                     "terminal-osc"
                 );
+            }
+            Frame::PtyOutput(_) => assert_eq!(decoded.kind(), FRAME_KIND_JSON),
+        }
+    }
+
+    fn start_frame(extra: Value) -> Value {
+        let mut frame = json!({
+            "v":PROTOCOL_VERSION,
+            "rootId":ROOT,
+            "type":"start",
+            "operationId":GENERATION,
+            "operationSeq":1,
+            "executionGenerationId":GENERATION,
+            "leaseId":LEASE,
+            "streamGenerationId":STREAM,
+            "rootEpoch":1,
+            "authorityInstanceId":"3b241101-e2bb-4255-8caf-4136c566a966",
+            "scopeKey":"scope",
+            "command":"/bin/sh",
+            "cwd":"/work",
+            "args":[],
+            "env":{},
+            "cols":80,
+            "rows":24
+        });
+        if let Some(fields) = extra.as_object() {
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        frame
+    }
+
+    fn start_rules(extra: Value) -> StartRules {
+        let request =
+            Request::from(v3::parse(start_frame(extra).to_string().as_bytes(), ROOT).unwrap());
+        let Request::Start { rules, .. } = request else {
+            panic!("start frame maps to a start request");
+        };
+        rules
+    }
+
+    #[test]
+    fn start_rules_are_optional_compiled_and_closed() {
+        assert!(
+            start_rules(json!({})).is_empty(),
+            "callers that predate the fields keep empty tables"
+        );
+
+        let configured = start_rules(json!({
+            "statusRules":[{
+                "id":"ready","status":"needs_reply","attention":"needs_reply",
+                "priority":10,"condition":"always","kind":"regex",
+                "pattern":"^ready-for-prompt","hints":{"corroborated":true}
+            }],
+            "autoResponseRules":[{
+                "id":"confirm","response":"yes\n","priority":5,
+                "condition":"needs_reply","kind":"substring","pattern":"ready-for-prompt"
+            }]
+        }));
+        let status = configured.status.as_ref().expect("status table compiles");
+        assert_eq!(status.rules().len(), 1);
+        assert_eq!(status.rules()[0].id, "ready");
+        assert_eq!(
+            configured
+                .auto_response
+                .as_ref()
+                .expect("auto-response table compiles")
+                .rules()
+                .len(),
+            1
+        );
+
+        for invalid in [
+            json!({"statusRules":"nope"}),
+            json!({"statusRules":[{
+                "id":"bad","status":"idle","attention":"none","priority":1,
+                "condition":"always","kind":"regex","pattern":"("
+            }]}),
+            json!({"statusRules":[{
+                "id":"bad","status":"idle","attention":"none","priority":1,
+                "condition":"always","kind":"glob","pattern":"x"
+            }]}),
+            json!({"statusRules":[{
+                "id":"bad","status":"paused","attention":"none","priority":1,
+                "condition":"always","kind":"substring","pattern":"x"
+            }]}),
+            json!({"autoResponseRules":[{
+                "id":"bad","response":"yes","priority":1,
+                "condition":"always","kind":"substring","pattern":"x","extra":true
+            }]}),
+            json!({"statusRules":[{}, {}, {}]}),
+        ] {
+            let frame = start_frame(invalid);
+            assert!(
+                v3::parse(frame.to_string().as_bytes(), ROOT).is_err(),
+                "invalid rule tables reject the whole frame"
+            );
+        }
+        let too_many: Vec<Value> = (0..=MAX_START_RULES)
+            .map(|index| {
+                json!({
+                    "id":format!("rule-{index}"),"status":"idle","attention":"none",
+                    "priority":1,"condition":"always","kind":"substring","pattern":"x"
+                })
+            })
+            .collect();
+        assert!(
+            v3::parse(
+                start_frame(json!({"statusRules":too_many}))
+                    .to_string()
+                    .as_bytes(),
+                ROOT
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn terminal_status_and_auto_response_frames_are_additive() {
+        let identity = Identity::new(ROOT.to_owned()).unwrap();
+        let execution = execution();
+        let status = StatusMatch {
+            rule_id: "ready".to_owned(),
+            status: TerminalStatus::NeedsReply,
+            attention: StatusAttention::NeedsReply,
+            line: "ready-for-prompt".to_owned(),
+            plan_mode: Some(true),
+            approval_policy: None,
+            model: None,
+            effort: None,
+            corroborated: Some(true),
+        };
+        let frame =
+            encode_terminal_status_frame(&identity, Framing::Ndjson, &execution, &status).unwrap();
+        assert_eq!(frame.last(), Some(&b'\n'));
+        let decoded: Value = serde_json::from_slice(&frame[..frame.len() - 1]).unwrap();
+        assert_eq!(decoded["type"], "terminal-status");
+        assert_eq!(decoded["executionGenerationId"], GENERATION);
+        assert_eq!(decoded["ruleId"], "ready");
+        assert_eq!(decoded["status"], "needs_reply");
+        assert_eq!(decoded["attention"], "needs_reply");
+        assert_eq!(decoded["planMode"], true);
+        assert_eq!(decoded["corroborated"], true);
+        assert!(
+            decoded.get("approvalPolicy").is_none(),
+            "unset hints stay absent"
+        );
+
+        let auto = AutoResponseMatch {
+            rule_id: "confirm".to_owned(),
+            response: "yes\n".to_owned(),
+            line: "ready-for-prompt".to_owned(),
+        };
+        let binary =
+            encode_terminal_auto_response_frame(&identity, Framing::Binary, &execution, &auto)
+                .unwrap();
+        let decoded = decode_frame(FRAME_LIMIT, &binary).unwrap().unwrap().0;
+        match decoded {
+            Frame::Json(payload) => {
+                let value: Value = serde_json::from_slice(payload).unwrap();
+                assert_eq!(value["type"], "terminal-auto-response");
+                assert_eq!(value["ruleId"], "confirm");
+                assert_eq!(value["response"], "yes\n");
             }
             Frame::PtyOutput(_) => assert_eq!(decoded.kind(), FRAME_KIND_JSON),
         }

@@ -1,7 +1,7 @@
 //! Closed v3 provisioning, handshake and control messages.
 use super::{
-    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, cursor, dimension,
-    positive, take_number, take_string, text_valid, uuid,
+    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, StartRules, Unique, Value,
+    cursor, dimension, positive, take_number, take_start_rules, take_string, text_valid, uuid,
 };
 use base64::Engine as _;
 
@@ -198,6 +198,7 @@ pub enum Request {
         execution: Execution,
         scope: String,
         start: Start,
+        rules: StartRules,
     },
     Readopt {
         authority: Authority,
@@ -248,6 +249,7 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
                 serde_json::from_value(f.remove("env").ok_or(())?).map_err(|_| ())?;
             let cols = dimension(&mut f, "cols")?;
             let rows = dimension(&mut f, "rows")?;
+            let rules = take_start_rules(&mut f)?;
             if execution.operation_id != execution.generation_id
                 || !text_valid(&scope, 200, true)
                 || !text_valid(&command, 32767, true)
@@ -272,6 +274,7 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
                     cols,
                     rows,
                 },
+                rules,
             }
         }
         "readopt" => {

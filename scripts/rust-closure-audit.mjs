@@ -31,8 +31,6 @@ const TEST_FILE_RE =
  * phase lands, not when the audit becomes inconvenient.
  */
 export const PHASE_ALLOWLIST = Object.freeze({
-  "crate:poracode-hello": 5,
-  "crate:poracode-custody": 5,
   "binary:poracode-hostd": 5,
   "test-only-ts:src/host/db/writerHandoffExecutor.ts": 3,
 });

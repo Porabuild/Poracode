@@ -50,6 +50,35 @@ struct RunningHostd {
     port: u16,
 }
 
+const FRAMED_IPC_LIMIT: poracode_framing::FrameLimit =
+    poracode_framing::FrameLimit::new(16 * 1024 * 1024);
+
+fn write_framed_json(stream: &mut TcpStream, value: &Value) {
+    let payload = serde_json::to_vec(value).expect("framed JSON");
+    let frame = poracode_framing::encode_json_frame(FRAMED_IPC_LIMIT, &payload)
+        .expect("encode framed JSON");
+    stream.write_all(&frame).expect("write framed JSON");
+    stream.flush().expect("flush framed JSON");
+}
+
+#[allow(clippy::panic)]
+fn read_framed_json(stream: &mut TcpStream, decoder: &mut poracode_framing::FrameDecoder) -> Value {
+    loop {
+        if let Some(frame) = decoder.next().expect("decode framed JSON") {
+            match frame {
+                poracode_framing::Frame::Json(payload) => {
+                    return serde_json::from_slice(payload).expect("framed JSON payload");
+                }
+                poracode_framing::Frame::PtyOutput(_) => panic!("unexpected PTY frame"),
+            }
+        }
+        let mut buffer = [0u8; 4096];
+        let count = stream.read(&mut buffer).expect("read framed JSON");
+        assert!(count > 0, "framed IPC channel closed early");
+        decoder.push(&buffer[..count]);
+    }
+}
+
 fn spawn_hostd(root: &Path, extra: &[&str]) -> RunningHostd {
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
         .arg("--serve")
@@ -168,6 +197,57 @@ fn hello_reports_exact_contract() {
             ],
         })
     );
+}
+
+#[test]
+fn framed_ipc_listener_handshakes_and_answers_ping_with_custody_identity() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--framed-ipc"]);
+
+    let custody = &running.ready["custody"];
+    let host_root_id = custody["hostRootId"]
+        .as_str()
+        .expect("ready hostRootId")
+        .to_owned();
+    let fencing_epoch = custody["fencingEpoch"]
+        .as_u64()
+        .expect("ready fencingEpoch");
+    assert_eq!(host_root_id.len(), 64, "{custody}");
+    assert_eq!(fencing_epoch, 1, "{custody}");
+
+    let framed = &running.ready["framedIpc"];
+    assert_eq!(framed["transport"], json!("tcp"), "{framed}");
+    assert_eq!(framed["host"], json!("127.0.0.1"), "{framed}");
+    let port = framed["port"].as_u64().expect("framed IPC port");
+    let target: std::net::SocketAddr = format!("127.0.0.1:{port}")
+        .parse()
+        .expect("framed IPC target");
+    let mut stream =
+        TcpStream::connect_timeout(&target, Duration::from_secs(10)).expect("connect framed IPC");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("framed IPC read timeout");
+    let mut decoder = poracode_framing::FrameDecoder::new(FRAMED_IPC_LIMIT);
+
+    let hello = read_framed_json(&mut stream, &mut decoder);
+    assert_eq!(hello["kind"], json!("hello"), "{hello}");
+    assert_eq!(hello["protocolVersion"], json!(1), "{hello}");
+    assert_eq!(hello["role"], json!("host"), "{hello}");
+
+    write_framed_json(
+        &mut stream,
+        &json!({"kind": "hello", "protocolVersion": 1, "role": "supervisor"}),
+    );
+    write_framed_json(&mut stream, &json!({"type": "ping", "id": 9}));
+    let pong = read_framed_json(&mut stream, &mut decoder);
+    assert_eq!(pong["type"], json!("pong"), "{pong}");
+    assert_eq!(pong["id"], json!(9), "{pong}");
+    assert_eq!(pong["hostRootId"], json!(host_root_id), "{pong}");
+    assert_eq!(pong["fencingEpoch"], json!(fencing_epoch), "{pong}");
+
+    drop(stream);
+    stop_on_stdin_eof(running);
 }
 
 #[test]

@@ -44,6 +44,7 @@ import {
 import {
   dbGetThreadRuntimeItems,
   dbReadThreadRuntimeItems,
+  dbReadThreadRuntimeItemsPage,
   dbReplaceThreadRuntimeItems,
 } from "./runtimeItems";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
@@ -1149,6 +1150,105 @@ describe("Rust-writer-backed reads", () => {
     expect(reads.hasPendingReads).toBe(false);
   });
 
+  it("serves thread pages and runtime history through the writer", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_threads_page":
+            return { threads: [{ id: "thread-1" }], nextCursor: "tp1.cursor" };
+          case "read_legacy_thread_catalog":
+            return { threads: [{ id: "thread-1" }], nextCursor: null, summaries: {} };
+          case "read_thread_runtime_items":
+            return [];
+          case "read_thread_runtime_items_after":
+            return [];
+          case "read_thread_runtime_item":
+            return null;
+          case "read_latest_thread_goal":
+            return null;
+          case "read_thread_conversation_page":
+            return { items: [], nextCursor: null };
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("threadsPage", [{ limit: 2 }])).toEqual({
+        threads: [{ id: "thread-1" }],
+        nextCursor: "tp1.cursor",
+      });
+      expect(await reads.read("legacyThreadCatalog", [{ limit: 2 }])).toEqual({
+        threads: [{ id: "thread-1" }],
+        nextCursor: null,
+        summaries: {},
+      });
+      expect(await reads.read("runtimeItems", ["thread-1"])).toEqual([]);
+      expect(await reads.read("runtimeItemsAfter", ["thread-1", 5])).toEqual([]);
+      expect(await reads.read("runtimeItem", ["thread-1", "item-1"])).toBeNull();
+      expect(
+        await reads.read("runtimeItem", ["thread-1", "item-1", { includeStreams: false }]),
+      ).toBeNull();
+      expect(await reads.read("latestGoal", ["thread-1"])).toBeNull();
+      expect(await reads.read("conversationPage", ["thread-1", undefined, 20])).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+      expect(await reads.read("conversationPage", ["thread-1", 3, 20])).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_threads_page", { query: { limit: 2 } }],
+      ["read_legacy_thread_catalog", { query: { limit: 2 } }],
+      ["read_thread_runtime_items", { threadId: "thread-1" }],
+      ["read_thread_runtime_items_after", { threadId: "thread-1", cursor: 5 }],
+      ["read_thread_runtime_item", { threadId: "thread-1", itemId: "item-1" }],
+      [
+        "read_thread_runtime_item",
+        { threadId: "thread-1", itemId: "item-1", options: { includeStreams: false } },
+      ],
+      ["read_latest_thread_goal", { threadId: "thread-1" }],
+      ["read_thread_conversation_page", { threadId: "thread-1", limit: 20 }],
+      ["read_thread_conversation_page", { threadId: "thread-1", beforePosition: 3, limit: 20 }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("falls back to the worker when the Rust reader refuses a provider-owned payload", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => ({ $poracodeRustReadFallback: "inline-image" }),
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
+      dbReadThreadRuntimeItems("thread-1"),
+    );
+    expect(executeOp).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the read-worker path for operations the Rust reader does not serve", async () => {
     const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
       async () => {
@@ -1159,8 +1259,8 @@ describe("Rust-writer-backed reads", () => {
       rustWriter(executeOp),
     );
     pools.push(reads);
-    expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
-      dbReadThreadRuntimeItems("thread-1"),
+    expect(await reads.read("runtimePage", ["thread-1", undefined, 10, 40])).toEqual(
+      dbReadThreadRuntimeItemsPage("thread-1", undefined, 10, 40),
     );
     expect(executeOp).not.toHaveBeenCalled();
   });

@@ -3,9 +3,12 @@
 //! semantics mirror the Windows runtime; only the transport (UDS instead of
 //! named pipes) and the process custody (process group instead of a job
 //! object) differ.
-use crate::protocol::{Action, Authority, Execution, Identity, Request, Start, v3};
+use crate::protocol::{Action, Authority, Execution, Identity, Request, Start, StartRules, v3};
 use crate::store::{Readoption, Store, StoreOpenError};
-use poracode_terminal::{AnsiStripper, OscEvent, TextCursor, Utf8StreamDecoder};
+use poracode_terminal::{
+    AnsiStripper, AutoResponseMatch, AutoResponseTable, OscEvent, StatusMatch, StatusMatcher,
+    TerminalStatus, TextCursor, Utf8StreamDecoder,
+};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -555,6 +558,13 @@ struct TerminalOsc {
     latest_cwd: Option<String>,
 }
 
+/// One scanned output chunk: the OSC events it carried and the ANSI-stripped
+/// text that data-driven status rules evaluate.
+struct ScannedOutput {
+    events: Vec<OscEvent>,
+    text: String,
+}
+
 impl TerminalOsc {
     fn new() -> Self {
         Self {
@@ -564,11 +574,14 @@ impl TerminalOsc {
         }
     }
 
-    /// Scan one decoded chunk, returning its events and recording the latest
-    /// title and cwd for controller state.
-    fn scan(&mut self, units: &[u16]) -> Vec<OscEvent> {
+    /// Scan one decoded chunk, returning its events and stripped text, and
+    /// recording the latest title and cwd for controller state.
+    fn scan(&mut self, units: &[u16]) -> ScannedOutput {
         if units.is_empty() {
-            return Vec::new();
+            return ScannedOutput {
+                events: Vec::new(),
+                text: String::new(),
+            };
         }
         let text = String::from_utf16_lossy(units);
         let chunk = self.stripper.push(&text);
@@ -579,8 +592,79 @@ impl TerminalOsc {
                 _ => {}
             }
         }
-        chunk.events
+        ScannedOutput {
+            events: chunk.events,
+            text: chunk.text,
+        }
     }
+}
+
+/// Per-controller data-driven rule state. Both tables come from the `start`
+/// request; when unset, output evaluation costs one emptiness check.
+struct TerminalRules {
+    matcher: Option<StatusMatcher>,
+    auto_response: Option<AutoResponseTable>,
+}
+
+impl TerminalRules {
+    fn new(rules: StartRules) -> Self {
+        Self {
+            matcher: rules.status.map(StatusMatcher::new),
+            auto_response: rules.auto_response,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.matcher.is_none() && self.auto_response.is_none()
+    }
+
+    /// Evaluate one ANSI-stripped chunk. The auto-response table observes the
+    /// status the status table established for this chunk.
+    fn evaluate(&mut self, text: &str) -> (Option<StatusMatch>, Option<AutoResponseMatch>) {
+        if text.is_empty() {
+            return (None, None);
+        }
+        let status_match = self
+            .matcher
+            .as_mut()
+            .and_then(|matcher| matcher.evaluate(text));
+        let status = match &self.matcher {
+            Some(matcher) => matcher.status(),
+            None => TerminalStatus::Inactive,
+        };
+        let auto_response = self
+            .auto_response
+            .as_ref()
+            .and_then(|table| table.first_match(text, status));
+        (status_match, auto_response)
+    }
+}
+
+/// Encode the additive `terminal-status` / `terminal-auto-response` frames for
+/// one output chunk. Kept beside `handle_output` so the live-PTY test drives
+/// exactly the frames the daemon emits.
+fn rule_frames(
+    identity: &Identity,
+    framing: crate::protocol::Framing,
+    execution: &Execution,
+    status: Option<&StatusMatch>,
+    auto_response: Option<&AutoResponseMatch>,
+) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    if let Some(matched) = status
+        && let Ok(frame) =
+            crate::protocol::encode_terminal_status_frame(identity, framing, execution, matched)
+    {
+        frames.push(frame);
+    }
+    if let Some(matched) = auto_response
+        && let Ok(frame) = crate::protocol::encode_terminal_auto_response_frame(
+            identity, framing, execution, matched,
+        )
+    {
+        frames.push(frame);
+    }
+    frames
 }
 
 /// Append one raw PTY chunk to retention and scan its decoded text for OSC
@@ -590,7 +674,7 @@ fn append_and_scan(
     osc: &mut TerminalOsc,
     from: u64,
     data: &[u8],
-) -> Result<Vec<OscEvent>, ()> {
+) -> Result<ScannedOutput, ()> {
     let units = retained.append(from, data)?;
     Ok(osc.scan(&units))
 }
@@ -648,6 +732,7 @@ struct Controller {
     input_thread: Option<JoinHandle<()>>,
     retained: Retained,
     osc: TerminalOsc,
+    rules: TerminalRules,
     retained_len: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     reader_stop: Arc<AtomicBool>,
@@ -999,16 +1084,22 @@ impl Daemon {
         let appended_from: u64;
         let mut gap = false;
         let mut osc_events = Vec::new();
+        let mut status_match = None;
+        let mut auto_response_match = None;
         {
             let Some(controller) = self.controllers.get_mut(generation) else {
                 return;
             };
             appended_from = controller.retained.to;
             // Scan output as it arrives, whether or not a client is attached,
-            // so controller OSC state never depends on delivery.
+            // so controller OSC and rule state never depend on delivery.
             match append_and_scan(&mut controller.retained, &mut controller.osc, from, &data) {
-                Ok(events) => {
-                    osc_events = events;
+                Ok(scanned) => {
+                    osc_events = scanned.events;
+                    if !controller.rules.is_empty() {
+                        (status_match, auto_response_match) =
+                            controller.rules.evaluate(&scanned.text);
+                    }
                     controller
                         .retained_len
                         .store(controller.retained.len() as u64, Ordering::Release);
@@ -1070,6 +1161,17 @@ impl Daemon {
         } else {
             None
         };
+        let rule_output = if status_match.is_some() || auto_response_match.is_some() {
+            rule_frames(
+                &self.identity,
+                crate::protocol::framing(),
+                &controller.execution,
+                status_match.as_ref(),
+                auto_response_match.as_ref(),
+            )
+        } else {
+            Vec::new()
+        };
         let Ok(bytes) = crate::protocol::encode_output_frame(
             &self.identity,
             crate::protocol::framing(),
@@ -1083,6 +1185,9 @@ impl Daemon {
             let _ = self.send_encoded(osc_bytes);
         }
         let _ = self.send_encoded(bytes);
+        for frame in rule_output {
+            let _ = self.send_encoded(frame);
+        }
     }
 
     fn flush_exited(&mut self, generation: &str) {
@@ -1191,7 +1296,8 @@ impl Daemon {
                 execution,
                 scope,
                 start,
-            } => self.handle_start(authority, execution, scope, start),
+                rules,
+            } => self.handle_start(authority, execution, scope, start, rules),
             Request::Readopt {
                 authority,
                 execution,
@@ -1291,6 +1397,7 @@ impl Daemon {
         execution: Execution,
         scope: String,
         start: Start,
+        rules: StartRules,
     ) {
         if self.active.as_ref() != Some(&authority) || self.current.is_none() {
             self.invalid_protocol();
@@ -1371,6 +1478,7 @@ impl Daemon {
                             owner,
                             start.cols,
                             start.rows,
+                            rules,
                             &events,
                         ) {
                             Ok(controller) => {
@@ -1981,6 +2089,7 @@ fn start_controller(
     owner_connection: u64,
     cols: u16,
     rows: u16,
+    rules: StartRules,
     events: &mpsc::Sender<MainEvent>,
 ) -> Result<Controller, ()> {
     let generation = execution.generation_id.to_ascii_lowercase();
@@ -2073,6 +2182,7 @@ fn start_controller(
         input_thread: Some(input_thread),
         retained: Retained::new(),
         osc: TerminalOsc::new(),
+        rules: TerminalRules::new(rules),
         retained_len,
         paused,
         reader_stop,
@@ -2508,7 +2618,7 @@ mod tests {
                     let chunk =
                         append_and_scan(&mut retained, &mut osc, cursor, &buffer[..n]).unwrap();
                     cursor += n as u64;
-                    events.extend(chunk);
+                    events.extend(chunk.events);
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
                 Err(_) => break,
@@ -2540,6 +2650,134 @@ mod tests {
         assert_eq!(osc.latest_title.as_deref(), Some("Build"));
         assert_eq!(osc.latest_cwd.as_deref(), Some("/work/project"));
         assert_eq!(retained.to, cursor, "retention and PTY cursor agree");
+    }
+
+    fn live_status_rules() -> StartRules {
+        let mut fields = json!({
+            "statusRules": [{
+                "id": "ready",
+                "status": "needs_reply",
+                "attention": "needs_reply",
+                "priority": 10,
+                "condition": "always",
+                "kind": "regex",
+                "pattern": "^ready-for-prompt",
+                "hints": {"corroborated": true}
+            }],
+            "autoResponseRules": [{
+                "id": "confirm",
+                "response": "yes\n",
+                "priority": 5,
+                "condition": "needs_reply",
+                "kind": "substring",
+                "pattern": "ready-for-prompt"
+            }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        crate::protocol::take_start_rules(&mut fields).unwrap()
+    }
+
+    #[test]
+    fn live_pty_output_triggers_status_and_auto_response_frames() {
+        let identity = Identity::new("3b241101-e2bb-4255-8caf-4136c566a962".to_owned()).unwrap();
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf '\\033[32mready-for-prompt\\033[0m\\n'".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let mut rules = TerminalRules::new(live_status_rules());
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut retained = Retained::new();
+        let mut osc = TerminalOsc::new();
+        let mut stripped = String::new();
+        let mut status_match = None;
+        let mut auto_response_match = None;
+        let mut cursor = 0u64;
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    // The daemon evaluates each chunk; accumulating here makes
+                    // the test independent of where the PTY read boundary lands.
+                    let scanned =
+                        append_and_scan(&mut retained, &mut osc, cursor, &buffer[..n]).unwrap();
+                    cursor += n as u64;
+                    stripped.push_str(&scanned.text);
+                    let (status, auto_response) = rules.evaluate(&stripped);
+                    if status.is_some() {
+                        status_match = status;
+                    }
+                    if auto_response.is_some() {
+                        auto_response_match = auto_response;
+                    }
+                    if status_match.is_some() && auto_response_match.is_some() {
+                        break;
+                    }
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        let matched = status_match
+            .as_ref()
+            .expect("live PTY output matches the status rule");
+        assert_eq!(matched.rule_id, "ready");
+        assert_eq!(matched.status, TerminalStatus::NeedsReply);
+        assert_eq!(
+            matched.attention,
+            poracode_terminal::StatusAttention::NeedsReply
+        );
+        assert_eq!(matched.corroborated, Some(true));
+        assert!(
+            !stripped.contains('\x1b'),
+            "status rules evaluate ANSI-stripped text: {stripped:?}"
+        );
+        let auto_matched = auto_response_match
+            .as_ref()
+            .expect("auto-response observes the new status");
+        assert_eq!(auto_matched.rule_id, "confirm");
+
+        let frames = rule_frames(
+            &identity,
+            crate::protocol::Framing::Ndjson,
+            &execution,
+            status_match.as_ref(),
+            auto_response_match.as_ref(),
+        );
+        assert_eq!(frames.len(), 2, "one additive frame per matched rule table");
+        let status_frame: Value =
+            serde_json::from_slice(&frames[0][..frames[0].len() - 1]).unwrap();
+        assert_eq!(status_frame["type"], "terminal-status");
+        assert_eq!(
+            status_frame["executionGenerationId"],
+            execution.generation_id
+        );
+        assert_eq!(status_frame["ruleId"], "ready");
+        assert_eq!(status_frame["status"], "needs_reply");
+        assert_eq!(status_frame["attention"], "needs_reply");
+        assert_eq!(status_frame["corroborated"], true);
+        let auto_frame: Value = serde_json::from_slice(&frames[1][..frames[1].len() - 1]).unwrap();
+        assert_eq!(auto_frame["type"], "terminal-auto-response");
+        assert_eq!(auto_frame["ruleId"], "confirm");
+        assert_eq!(auto_frame["response"], "yes\n");
     }
 
     #[test]

@@ -624,6 +624,39 @@ describe("ThreadOutputPipeline / CLI hook disables L2", () => {
     expect(session.status).toBe("idle");
   });
 
+  it("strips a split OSC carry on executor-extracted streams", () => {
+    const p = pipeline();
+    const detectTerminalStatus = vi.fn<(data: string) => null>(() => null);
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => []);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "\x1b]9;split-body-",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectTerminalStatus,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: true,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "tail\x07visible\n");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    // The carry's completion never reaches status detection or prevChunk.
+    expect(session.lastStrippedPtyChunk).toBe("visible\n");
+    expect(session.prevChunk).toBe("visible\n");
+    expect(detectTerminalStatus).toHaveBeenCalledWith("visible\n");
+    expect(session.ptyOscCarry).toBe("");
+  });
+
   it("keeps raw-stream extraction for executors that never proved OSC extraction", () => {
     const p = pipeline();
     const handleOscNotification = vi.fn<

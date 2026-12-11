@@ -73,8 +73,6 @@ name = "poracode-lib"
 
 const EXPECTED_GAP_IDS = Object.freeze([
   "binary:poracode-hostd",
-  "crate:poracode-custody",
-  "crate:poracode-hello",
   "test-only-ts:src/host/db/writerHandoffExecutor.ts",
 ]);
 

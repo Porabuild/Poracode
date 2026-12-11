@@ -38,12 +38,31 @@ interface RustReadRoute {
   readonly op: string;
   readonly params: (args: readonly unknown[]) => Record<string, unknown>;
   readonly decode?: (result: unknown, args: readonly unknown[]) => unknown;
+  /**
+   * The reader refuses provider-owned payload projections it cannot reproduce
+   * (payload origins, externalized inline images) with this marker so the read
+   * falls back to the Node worker instead of returning a wrong payload.
+   */
+  readonly fallbackToWorker?: boolean;
+}
+
+const RUST_READ_FALLBACK_KEY = "$poracodeRustReadFallback";
+
+function rustReadFallbackReason(result: unknown): string | null {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
+  const reason = (result as Record<string, unknown>)[RUST_READ_FALLBACK_KEY];
+  return typeof reason === "string" ? reason : null;
 }
 
 /** Read operations the Rust writer can answer today; others keep the worker. */
 const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = {
   projects: { op: "read_projects", params: () => ({}) },
   threads: { op: "read_threads", params: () => ({}) },
+  threadsPage: { op: "read_threads_page", params: (args) => ({ query: args[0] }) },
+  legacyThreadCatalog: {
+    op: "read_legacy_thread_catalog",
+    params: (args) => ({ query: args[0] }),
+  },
   state: {
     op: "read_state_keys",
     params: (args) => ({ keys: [args[0]] }),
@@ -75,6 +94,39 @@ const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = 
       scheduleId: args[0],
       ...(typeof args[1] === "number" ? { limit: args[1] } : {}),
     }),
+  },
+  runtimeItems: {
+    op: "read_thread_runtime_items",
+    params: (args) => ({ threadId: args[0] }),
+    fallbackToWorker: true,
+  },
+  runtimeItemsAfter: {
+    op: "read_thread_runtime_items_after",
+    params: (args) => ({ threadId: args[0], cursor: args[1] }),
+    fallbackToWorker: true,
+  },
+  runtimeItem: {
+    op: "read_thread_runtime_item",
+    params: (args) => ({
+      threadId: args[0],
+      itemId: args[1],
+      ...(args[2] !== undefined ? { options: args[2] } : {}),
+    }),
+    fallbackToWorker: true,
+  },
+  latestGoal: {
+    op: "read_latest_thread_goal",
+    params: (args) => ({ threadId: args[0] }),
+    fallbackToWorker: true,
+  },
+  conversationPage: {
+    op: "read_thread_conversation_page",
+    params: (args) => ({
+      threadId: args[0],
+      ...(typeof args[1] === "number" ? { beforePosition: args[1] } : {}),
+      limit: args[2],
+    }),
+    fallbackToWorker: true,
   },
 };
 
@@ -121,6 +173,18 @@ export class AsyncDatabaseReads {
     }
     const rustRead = this.readThroughRustWriter(operation, args);
     if (rustRead) return rustRead;
+    return this.readThroughWorker(operation, args);
+  }
+
+  private readThroughWorker<K extends DatabaseReadOperation>(
+    operation: K,
+    args: DatabaseReadArguments<K>,
+  ): Promise<DatabaseReadResult<K>> {
+    if (this.closed) {
+      return Promise.reject(
+        new DatabaseReadUnavailableError("Database read capacity is unavailable. Retry shortly."),
+      );
+    }
     if (this.queued.length + [...this.slots].filter((slot) => slot.job).length >= MAX_READS) {
       return Promise.reject(
         new DatabaseReadUnavailableError("Database read capacity is unavailable. Retry shortly."),
@@ -157,11 +221,12 @@ export class AsyncDatabaseReads {
     const writer = this.resolveRustWriter();
     if (!writer?.isReady) return null;
     try {
-      return writer
-        .executeOp<unknown>(route.op, route.params(args))
-        .then(
-          (result) => (route.decode ? route.decode(result, args) : result) as DatabaseReadResult<K>,
-        );
+      return writer.executeOp<unknown>(route.op, route.params(args)).then((result) => {
+        if (route.fallbackToWorker && rustReadFallbackReason(result) !== null) {
+          return this.readThroughWorker(operation, args);
+        }
+        return (route.decode ? route.decode(result, args) : result) as DatabaseReadResult<K>;
+      });
     } catch (error) {
       return Promise.reject(error);
     }

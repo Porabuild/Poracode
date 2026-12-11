@@ -830,6 +830,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             execution,
                             scope,
                             start,
+                            rules: _,
                         } => {
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());

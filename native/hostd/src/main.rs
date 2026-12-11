@@ -16,11 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use poracode_hostd::auth::AuthStore;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::framed_ipc::{FramedIpcHandler, FramedIpcListener};
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
-use poracode_hostd::ownership::{DataFence, OwnerLease};
+use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
 use poracode_hostd::static_web::StaticWeb;
-use serde_json::json;
+use serde_json::{Value, json};
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -66,6 +67,7 @@ struct ServeOptions {
     database: Option<PathBuf>,
     web_root: Option<PathBuf>,
     mint_pairing_token: bool,
+    framed_ipc: bool,
 }
 
 fn flag_value(
@@ -101,6 +103,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         database: None,
         web_root: None,
         mint_pairing_token: false,
+        framed_ipc: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -186,6 +189,12 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 }
                 options.mint_pairing_token = true;
             }
+            "--framed-ipc" => {
+                if inline.is_some() {
+                    return Err("--framed-ipc does not take a value".to_owned());
+                }
+                options.framed_ipc = true;
+            }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
@@ -197,6 +206,26 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         index += 1;
     }
     Ok(options)
+}
+
+fn framed_ipc_handler(custody: CustodyGuard) -> Arc<FramedIpcHandler> {
+    Arc::new(move |request: Value| {
+        let mut response = match request.get("type").and_then(Value::as_str) {
+            Some("ping") => json!({
+                "type": "pong",
+                "hostRootId": custody.host_root_id_hex(),
+                "fencingEpoch": custody.fencing_epoch().0,
+            }),
+            _ => json!({
+                "type": "error",
+                "error": { "code": "unsupported_request" },
+            }),
+        };
+        if let (Some(id), Some(object)) = (request.get("id"), response.as_object_mut()) {
+            object.insert("id".to_owned(), id.clone());
+        }
+        Ok(response)
+    })
 }
 
 fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -305,14 +334,44 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
 
+    let custody = lease.custody();
+    let mut framed_ipc = if options.framed_ipc {
+        match FramedIpcListener::bind(framed_ipc_handler(custody)) {
+            Ok(listener) => Some(listener),
+            Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(format!("failed to bind framed IPC listener: {error}"));
+            }
+        }
+    } else {
+        None
+    };
     let mut ready = json!({
         "type": "ready",
         "host": addr.ip().to_string(),
         "port": addr.port(),
         "ownerGeneration": lease.generation(),
+        "custody": {
+            "hostRootId": custody.host_root_id_hex(),
+            "fencingEpoch": custody.fencing_epoch().0,
+        },
         "helpers": supervisor.infos_json(),
         "schemaVersion": db.schema_version(),
     });
+    if let Some(listener) = &framed_ipc
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert(
+            "framedIpc".to_owned(),
+            json!({
+                "transport": "tcp",
+                "host": listener.local_addr().ip().to_string(),
+                "port": listener.local_addr().port(),
+            }),
+        );
+    }
     if options.mint_pairing_token {
         match auth.mint_pairing() {
             Ok((pairing_token, pairing_expires_at, _id)) => {
@@ -341,6 +400,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     while server.ws_active() > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    if let Some(listener) = framed_ipc.as_mut() {
+        listener.shutdown();
+    }
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
     db.clean_shutdown();
@@ -359,7 +421,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc]"
                 .to_owned(),
         );
     }

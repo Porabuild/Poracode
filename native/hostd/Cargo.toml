@@ -15,6 +15,9 @@ name = "poracode-hostd"
 path = "src/main.rs"
 
 [dependencies]
+poracode-custody = { path = "../crates/poracode-custody" }
+poracode-framing = { path = "../crates/poracode-framing" }
+poracode-hello = { path = "../crates/poracode-hello" }
 poracode-hostdb-writer = { path = "../hostdb-writer" }
 rusqlite = { version = "=0.37.0", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }

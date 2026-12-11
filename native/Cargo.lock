@@ -1870,6 +1870,9 @@ name = "poracode-hostd"
 version = "0.2.0"
 dependencies = [
  "libc",
+ "poracode-custody",
+ "poracode-framing",
+ "poracode-hello",
  "poracode-hostdb-writer",
  "rusqlite",
  "serde",

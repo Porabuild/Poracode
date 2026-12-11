@@ -37,6 +37,21 @@ const UNCORROBORATED_EXTRA_DELAY: Partial<Record<ThreadStatus, number>> = {
 const DEFAULT_WORKING_SILENCE_TIMEOUT = 2000;
 const CLI_HOOK_FIRST_EVENT_GRACE_MS = 600;
 
+/**
+ * Drop the completion of a split OSC sequence held from the previous chunk.
+ * Executor-extracted streams never buffer a local carry themselves, but a
+ * carry can survive from chunks scanned before the executor proved extraction.
+ * Its body is not valid status text, so remove it through the terminator.
+ */
+function stripOscCarryRemainder(carry: string, data: string): string {
+  if (!carry) return data;
+  const bel = data.indexOf("\x07");
+  const st = data.indexOf("\x1b\\");
+  if (bel < 0 && st < 0) return "";
+  if (st < 0 || (bel >= 0 && bel < st)) return data.slice(bel + 1);
+  return data.slice(st + 2);
+}
+
 function isPoracodeOscDebugEnabled(): boolean {
   const v = process.env.PORACODE_DEBUG_OSC;
   return v === "1" || v === "true" || v === "yes";
@@ -553,6 +568,12 @@ export class ThreadOutputPipeline {
       // The executor scanned this PTY stream in Rust and sent the events in
       // `terminal-osc` frames, so never rescan the raw bytes for OSC here.
       session.ptyOscCarry = "";
+      if (ptyCarryIn) {
+        // A split sequence held from a locally scanned chunk still completes
+        // inside this chunk; strip its body before ANSI stripping so it never
+        // reaches status detection as plain text.
+        dataAfterOsc = stripOscCarryRemainder(ptyCarryIn, data);
+      }
       if (preExtractedFrames.length > 0)
         this.handlePreExtractedOscEvents(session, preExtractedFrames);
     } else {

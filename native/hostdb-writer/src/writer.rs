@@ -2795,6 +2795,7 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "read_bounded_transcript" => crate::reader::op_read_bounded_transcript(conn, params),
         "read_projects" => crate::reader::op_read_projects(conn, params),
         "read_threads" => crate::reader::op_read_threads(conn, params),
+        "read_threads_page" => crate::reader::op_read_threads_page(conn, params),
         "read_tray_snapshot" => crate::reader::op_read_tray_snapshot(conn, params),
         "read_state_keys" => crate::reader::op_read_state_keys(conn, params),
         "read_schedules" => crate::reader::op_read_schedules(conn, params),
@@ -2805,6 +2806,16 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "read_project_notes" => crate::reader::op_read_project_notes(conn, params),
         "read_prompt_index" => crate::reader::op_read_prompt_index(conn, params),
         "read_schedule_runs" => crate::reader::op_read_schedule_runs(conn, params),
+        "read_thread_runtime_items" => crate::reader::op_read_thread_runtime_items(conn, params),
+        "read_thread_runtime_items_after" => {
+            crate::reader::op_read_thread_runtime_items_after(conn, params)
+        }
+        "read_thread_runtime_item" => crate::reader::op_read_thread_runtime_item(conn, params),
+        "read_latest_thread_goal" => crate::reader::op_read_latest_thread_goal(conn, params),
+        "read_thread_conversation_page" => {
+            crate::reader::op_read_thread_conversation_page(conn, params)
+        }
+        "read_legacy_thread_catalog" => crate::reader::op_read_legacy_thread_catalog(conn, params),
         "set_state" => op_set_state(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
         "update_project" => op_update_project(conn, params),

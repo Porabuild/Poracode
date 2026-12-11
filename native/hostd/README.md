@@ -12,7 +12,9 @@ versions, platform, architecture, and capability list). `poracode-hostd --serve
 one-time pairing credential) and serves until SIGTERM/SIGINT or, with
 `--exit-on-stdin-eof`, stdin EOF. Optional flags attach the native helpers
 (`--hostdb-writer`, `--execd`, `--mcp-relay`, `--credstore`), an explicit
-database path (`--database`), and the web/PWA root (`--web-root`). The health,
+database path (`--database`), the web/PWA root (`--web-root`), and the
+loopback framed JSON IPC listener (`--framed-ipc`, reported as `framedIpc` in
+the ready line). The health,
 metrics, remote-auth, WebSocket, and read endpoints are documented in
 `src/http.rs`.
 
