@@ -175,10 +175,14 @@ impl SupervisorSessionRegistry {
     /// [`ThreadAttention::None`]; callers report later transitions through
     /// [`Self::update_state`]. A thread that is already live is refused with
     /// [`SessionRegistryError::DuplicateThread`].
+    ///
+    /// The registered snapshot is returned while the registry lock is still
+    /// held, so callers never need a follow-up read that another thread could
+    /// race with a removal.
     pub fn register(
         &self,
         registration: SupervisorSessionRegistration,
-    ) -> Result<(), SessionRegistryError> {
+    ) -> Result<SupervisorSession, SessionRegistryError> {
         validate_identifier("thread id", &registration.thread_id)?;
         validate_identifier("provider id", &registration.provider_id)?;
         if let Some(instance_id) = registration.instance_id.as_deref() {
@@ -202,8 +206,9 @@ impl SupervisorSessionRegistry {
             updated_at_ms: registration.started_at_ms,
         };
         let thread_id = session.thread_id.clone();
+        let snapshot = session.clone();
         sessions.insert(thread_id, session);
-        Ok(())
+        Ok(snapshot)
     }
 
     /// Apply a status/attention transition to a live session.
@@ -215,6 +220,10 @@ impl SupervisorSessionRegistry {
     ///
     /// The recorded `updated_at_ms` never moves backwards, so an update that
     /// raced an earlier timestamp cannot make the projection look stale.
+    ///
+    /// The updated snapshot is returned while the registry lock is still
+    /// held, so callers never need a follow-up read that another thread could
+    /// race with a removal.
     pub fn update_state(
         &self,
         thread_id: &str,
@@ -222,7 +231,7 @@ impl SupervisorSessionRegistry {
         status: ThreadStatus,
         attention: ThreadAttention,
         updated_at_ms: u64,
-    ) -> Result<(), SessionRegistryError> {
+    ) -> Result<SupervisorSession, SessionRegistryError> {
         let mut sessions = self.lock();
         let Some(session) = sessions.get_mut(thread_id) else {
             return Err(SessionRegistryError::UnknownThread(thread_id.to_owned()));
@@ -236,7 +245,7 @@ impl SupervisorSessionRegistry {
         session.status = status;
         session.attention = attention;
         session.updated_at_ms = session.updated_at_ms.max(updated_at_ms);
-        Ok(())
+        Ok(session.clone())
     }
 
     /// One session snapshot.
@@ -326,13 +335,14 @@ mod tests {
     fn registration_records_every_field_and_starts_launching() {
         let registry = SupervisorSessionRegistry::new();
         assert!(registry.is_empty());
-        registry
+        let registered = registry
             .register(registration("thread-1"))
             .expect("register");
         assert_eq!(registry.len(), 1);
         assert!(!registry.is_empty());
 
         let session = registry.get("thread-1").expect("registered session");
+        assert_eq!(session, registered);
         assert_eq!(session.thread_id(), "thread-1");
         assert_eq!(session.provider_id(), "claude");
         assert_eq!(session.instance_id(), Some("work"));
@@ -361,10 +371,11 @@ mod tests {
             (ThreadStatus::Idle, ThreadAttention::None, 2_500),
             (ThreadStatus::Finished, ThreadAttention::None, 3_000),
         ] {
-            registry
+            let updated = registry
                 .update_state("thread-1", GENERATION, status, attention, updated_at_ms)
                 .expect("update");
             let session = registry.get("thread-1").expect("session");
+            assert_eq!(session, updated);
             assert_eq!(session.status(), status);
             assert_eq!(session.attention(), attention);
             assert_eq!(session.updated_at_ms(), updated_at_ms);

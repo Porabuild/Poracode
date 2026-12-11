@@ -87,6 +87,9 @@ const HOST_LOG_RELATIVE_PATH: &str = "logs/host.log";
 /// Cap on `host.log`; an oversized file is truncated before the next append
 /// so a long-lived owner cannot grow it without bound.
 const HOST_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// Cap on the `--acp-manifests` document read; provider manifests are small
+/// arrays, so anything past this is refused instead of buffered.
+const ACP_MANIFESTS_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Best-effort append-only writer for `<root>/logs/host.log`.
 ///
@@ -1096,18 +1099,41 @@ fn resolve_provider_dispatcher(
         return ProviderRuntimeDispatcher::from_manifests(Vec::new())
             .map_err(|error| format!("provider runtime dispatcher refused: {error}"));
     };
-    let json = std::fs::read_to_string(path).map_err(|error| {
-        format!(
-            "--acp-manifests {} could not be read: {error}",
-            path.display()
-        )
-    })?;
+    let json = read_bounded_manifests(path)?;
     ProviderRuntimeDispatcher::from_manifests_json(&json).map_err(|error| {
         format!(
             "--acp-manifests {} is not a valid manifest document: {error}",
             path.display()
         )
     })
+}
+
+/// Read one `--acp-manifests` document, refusing anything past
+/// [`ACP_MANIFESTS_MAX_BYTES`] before it can be buffered or parsed.
+fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        format!(
+            "--acp-manifests {} could not be read: {error}",
+            path.display()
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(ACP_MANIFESTS_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            format!(
+                "--acp-manifests {} could not be read: {error}",
+                path.display()
+            )
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ACP_MANIFESTS_MAX_BYTES {
+        return Err(format!(
+            "--acp-manifests {} exceeds the {ACP_MANIFESTS_MAX_BYTES} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
 fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -1556,5 +1582,15 @@ mod tests {
             error.contains("is not a valid manifest document"),
             "{error}"
         );
+
+        let oversized_path = directory.path().join("oversized.json");
+        let oversized = vec![b' '; usize::try_from(ACP_MANIFESTS_MAX_BYTES).expect("limit") + 1];
+        std::fs::write(&oversized_path, oversized).expect("write oversized manifests");
+        let error = match resolve_provider_dispatcher(Some(&oversized_path)) {
+            Ok(_) => String::new(),
+            Err(error) => error,
+        };
+        assert!(error.contains("exceeds the"), "{error}");
+        assert!(error.contains("byte limit"), "{error}");
     }
 }

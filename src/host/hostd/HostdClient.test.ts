@@ -156,3 +156,92 @@ describe.skipIf(!hostdBinary)("HostdClient with a real poracode-hostd binary", (
     expect(client.exitCode).toBe(0);
   });
 });
+
+describe.skipIf(!hostdBinary)("HostdClient supervisor operations on a real binary", () => {
+  it(
+    "resolves providers and fences the session lifecycle by generation",
+    { timeout: 20_000 },
+    async () => {
+      const dataDir = tempDir("poracode-hostd-supervisor-");
+      const client = await HostdClient.launch({
+        dataDir,
+        ...(hostdBinary === undefined ? {} : { binaryPath: hostdBinary }),
+      });
+      const threadId = "hostd-client-session-1";
+      const generation = "07".repeat(16);
+      const replacement = "09".repeat(16);
+
+      try {
+        await expect(client.resolveProviderPlan("codex")).resolves.toEqual({
+          providerId: "codex",
+          instanceId: null,
+          class: "class2_native",
+          lane: "codex_json_rpc",
+          manifest: null,
+        });
+
+        await expect(client.resolveProviderPlan("not-a-provider")).rejects.toMatchObject({
+          name: "HostdRpcError",
+          code: "provider_not_found",
+        });
+
+        await expect(client.listSupervisorSessions()).resolves.toEqual([]);
+
+        const registered = await client.registerSupervisorSession({
+          threadId,
+          providerId: "codex",
+          generation,
+          startedAtMs: 1_000,
+        });
+        expect(registered).toEqual({
+          threadId,
+          providerId: "codex",
+          instanceId: null,
+          runtimeLane: "codex_json_rpc",
+          generation,
+          status: "launching",
+          attention: "none",
+          startedAtMs: 1_000,
+          updatedAtMs: 1_000,
+        });
+        await expect(client.listSupervisorSessions()).resolves.toEqual([registered]);
+
+        await expect(
+          client.updateSupervisorSessionState({
+            threadId,
+            generation: replacement,
+            status: "working",
+            attention: "working",
+            updatedAtMs: 2_000,
+          }),
+        ).rejects.toMatchObject({ name: "HostdRpcError", code: "generation_mismatch" });
+        await expect(client.listSupervisorSessions()).resolves.toEqual([registered]);
+
+        const updated = await client.updateSupervisorSessionState({
+          threadId,
+          generation,
+          status: "needs_approval",
+          attention: "needs_approval",
+          updatedAtMs: 2_000,
+        });
+        expect(updated).toEqual({
+          ...registered,
+          status: "needs_approval",
+          attention: "needs_approval",
+          updatedAtMs: 2_000,
+        });
+        await expect(client.removeSupervisorSession(threadId, replacement)).rejects.toMatchObject({
+          name: "HostdRpcError",
+          code: "generation_mismatch",
+        });
+
+        await expect(client.removeSupervisorSession(threadId, generation)).resolves.toEqual(
+          updated,
+        );
+        await expect(client.listSupervisorSessions()).resolves.toEqual([]);
+      } finally {
+        await client.close();
+      }
+    },
+  );
+});

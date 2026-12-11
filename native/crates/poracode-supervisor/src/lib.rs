@@ -10,8 +10,9 @@
 //! ACP wrappers, the codex `app-server` JSON-RPC client, the Pi JSONL client,
 //! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
 //! ACP JSONL client, the Claude CLI stream-json control-protocol spike, the
-//! unified provider runtime dispatcher, the active-session registry, and
-//! provider-neutral CLI hook envelope validation (Phases 6.2, 6.4, and 6.5).
+//! unified provider runtime dispatcher, the active-session registry,
+//! provider-neutral CLI hook envelope validation, and the on-demand Node
+//! sidecar lifecycle contract (Phases 6.2, 6.4, 6.5, and 6.6).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -34,6 +35,7 @@ pub mod muse_client;
 pub mod opencode_client;
 pub mod pi_client;
 pub mod session_registry;
+pub mod sidecar;
 pub mod skills_scanner;
 pub mod subagents;
 pub mod tool_filter;
@@ -112,6 +114,11 @@ pub use pi_client::{
 pub use session_registry::{
     SessionRegistryError, SupervisorSession, SupervisorSessionRegistration,
     SupervisorSessionRegistry,
+};
+pub use sidecar::{
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_CONCURRENT_SESSIONS, SIDECAR_PROTOCOL_VERSION,
+    SidecarEvent, SidecarLifecycle, SidecarLifecycleError, SidecarLifecycleState, SidecarPolicy,
+    SidecarRequest, SidecarToolCallStatus, SidecarWireError,
 };
 pub use skills_scanner::{
     DiscoveredSkill, MAX_SKILL_FILE_BYTES, MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, scan_skills,

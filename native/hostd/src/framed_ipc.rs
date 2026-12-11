@@ -400,7 +400,7 @@ fn register_session(
     };
     let generation = required_generation(payload)?;
     let started_at_ms = optional_u64(payload, "startedAtMs")?.unwrap_or_else(now_ms);
-    sessions
+    let session = sessions
         .register(SupervisorSessionRegistration {
             thread_id: thread_id.to_owned(),
             provider_id: plan.provider_id,
@@ -411,9 +411,7 @@ fn register_session(
         })
         .map_err(session_registry_error)?;
     Ok(json!({
-        "session": sessions
-            .get(thread_id)
-            .map(|session| crate::http::supervisor_session_json(&session)),
+        "session": crate::http::supervisor_session_json(&session),
     }))
 }
 
@@ -426,13 +424,11 @@ fn update_session_state(
     let status = required_status(payload)?;
     let attention = required_attention(payload)?;
     let updated_at_ms = optional_u64(payload, "updatedAtMs")?.unwrap_or_else(now_ms);
-    sessions
+    let session = sessions
         .update_state(thread_id, generation, status, attention, updated_at_ms)
         .map_err(session_registry_error)?;
     Ok(json!({
-        "session": sessions
-            .get(thread_id)
-            .map(|session| crate::http::supervisor_session_json(&session)),
+        "session": crate::http::supervisor_session_json(&session),
     }))
 }
 

@@ -777,6 +777,270 @@ fn framed_ipc_supervisor_sessions_project_to_http_with_generation_fencing() {
 }
 
 #[test]
+fn acp_manifests_load_class1_and_skills_scan_over_http_and_framed_ipc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let manifests = dir.path().join("manifests.json");
+    std::fs::write(
+        &manifests,
+        json!([{
+            "id": "qwen",
+            "displayName": "Qwen Code",
+            "binary": "qwen",
+            "acpArgs": ["--acp"],
+            "supportsMcp": true,
+            "supportsSteering": false,
+            "supportsSessionResume": true,
+            "hookSupported": false
+        }])
+        .to_string(),
+    )
+    .expect("write manifests");
+    let manifests_arg = manifests.to_string_lossy().into_owned();
+
+    let running = spawn_hostd(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--framed-ipc",
+            "--mint-pairing-token",
+            "--acp-manifests",
+            &manifests_arg,
+        ],
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let token = running.ready["framedIpc"]["token"]
+        .as_str()
+        .expect("auto-generated framed IPC token")
+        .to_owned();
+    let mut client = FramedClient::connect(&running);
+    client.authenticate(Some(&token));
+
+    // The Class 1 manifest resolves over HTTP with its typed launch plan.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/providers/qwen/plan",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["plan"]["class"], json!("class1_acp"), "{body}");
+    assert_eq!(body["plan"]["lane"], json!("acp"), "{body}");
+    assert_eq!(body["plan"]["manifest"]["id"], json!("qwen"), "{body}");
+    assert_eq!(body["plan"]["manifest"]["binary"], json!("qwen"), "{body}");
+    assert_eq!(
+        body["plan"]["manifest"]["acpArgs"],
+        json!(["--acp"]),
+        "{body}"
+    );
+
+    // The same manifest resolves over framed IPC.
+    let resolved = client.request(
+        json!(1),
+        "supervisor.resolveProvider",
+        json!({"providerId": "qwen"}),
+    );
+    assert_eq!(resolved["ok"], json!(true), "{resolved}");
+    assert_eq!(
+        resolved["result"]["plan"]["class"],
+        json!("class1_acp"),
+        "{resolved}"
+    );
+    assert_eq!(
+        resolved["result"]["plan"]["manifest"]["displayName"],
+        json!("Qwen Code"),
+        "{resolved}"
+    );
+
+    // Skills reads require the bearer.
+    let (status, body) = http_json(&addr, "GET", "/api/v1/supervisor/skills", None, None);
+    assert_eq!(status, 401, "{body}");
+    // An explicit root is authorized before it is read: a path that does not
+    // resolve is refused exactly like an unregistered one (no existence
+    // oracle).
+    let missing_root = dir.path().join("no-skills-here");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        &format!("/api/v1/supervisor/skills?root={}", missing_root.display()),
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("forbidden_skill_root"),
+        "{body}"
+    );
+
+    // An explicit directory root is scanned through the shared scanner once a
+    // registered project owns that path.
+    let skills_root = dir.path().join("skills");
+    std::fs::create_dir_all(skills_root.join("research")).expect("create skills root");
+    std::fs::write(
+        skills_root.join("research/SKILL.md"),
+        "---\nname: deep-research\ndescription: Research a topic across sources.\n---\n",
+    )
+    .expect("write skill");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/projects",
+        Some(&access),
+        Some(json!({
+            "project": {
+                "id": "p-skill-root",
+                "name": "Skill Root Project",
+                "location": {"kind": "posix", "path": skills_root.display().to_string()},
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            },
+            "sortOrder": 0
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        &format!("/api/v1/supervisor/skills?root={}", skills_root.display()),
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let skills = body["skills"].as_array().expect("skills array");
+    assert_eq!(skills.len(), 1, "{body}");
+    assert_eq!(skills[0]["name"], json!("deep-research"), "{body}");
+    assert_eq!(
+        skills[0]["description"],
+        json!("Research a topic across sources."),
+        "{body}"
+    );
+    assert!(
+        skills[0]["path"]
+            .as_str()
+            .expect("skill path")
+            .ends_with("SKILL.md"),
+        "{body}"
+    );
+
+    // A directory outside both the host skills tree and every registered
+    // project is refused even when it exists and contains a skill.
+    let unregistered_root = dir.path().join("unregistered-skills");
+    std::fs::create_dir_all(&unregistered_root).expect("create unregistered root");
+    std::fs::write(
+        unregistered_root.join("SKILL.md"),
+        "---\nname: leaked\ndescription: Must not be scanned.\n---\n",
+    )
+    .expect("write unregistered skill");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        &format!(
+            "/api/v1/supervisor/skills?root={}",
+            unregistered_root.display()
+        ),
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("forbidden_skill_root"),
+        "{body}"
+    );
+
+    // A symlinked request path is refused even when it resolves to an allowed
+    // project tree.
+    #[cfg(unix)]
+    {
+        let symlinked_root = dir.path().join("skills-link");
+        std::os::unix::fs::symlink(&skills_root, &symlinked_root).expect("symlink skills root");
+        let (status, body) = http_json(
+            &addr,
+            "GET",
+            &format!(
+                "/api/v1/supervisor/skills?root={}",
+                symlinked_root.display()
+            ),
+            Some(&access),
+            None,
+        );
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(
+            body["error"]["code"],
+            json!("forbidden_skill_root"),
+            "{body}"
+        );
+    }
+
+    // Without a root the host-owned `<root>/skills` directory is scanned.
+    let host_skill = root.join("skills/ops");
+    std::fs::create_dir_all(&host_skill).expect("create host skills root");
+    std::fs::write(
+        host_skill.join("SKILL.md"),
+        "---\nname: host-ops\ndescription: Host defaults.\n---\n",
+    )
+    .expect("write host skill");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/skills",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["skills"][0]["name"], json!("host-ops"), "{body}");
+
+    drop(client);
+    stop_on_stdin_eof(running);
+
+    // A refused manifest document fails before the owner lease, so the same
+    // root remains ownable afterwards.
+    let invalid_manifests = dir.path().join("invalid-manifests.json");
+    std::fs::write(&invalid_manifests, "{not json").expect("write invalid manifests");
+    let invalid_arg = invalid_manifests.to_string_lossy().into_owned();
+    let root_arg = root.to_string_lossy().into_owned();
+    let output = run_to_exit(&[
+        "--serve",
+        "--root",
+        &root_arg,
+        "--acp-manifests",
+        &invalid_arg,
+        "--exit-on-stdin-eof",
+    ]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("is not a valid manifest document"),
+        "{stderr}"
+    );
+
+    // The refusal stranded no lease: a valid document still serves the root.
+    let recovered = spawn_hostd(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--mint-pairing-token",
+            "--acp-manifests",
+            &manifests_arg,
+        ],
+    );
+    let recovered_addr = format!("127.0.0.1:{}", recovered.port);
+    let recovered_access = mint_access(&recovered_addr, &recovered);
+    let (status, body) = http_json(
+        &recovered_addr,
+        "GET",
+        "/api/v1/supervisor/providers/qwen/plan",
+        Some(&recovered_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["plan"]["class"], json!("class1_acp"), "{body}");
+    stop_on_stdin_eof(recovered);
+}
+
+#[test]
 fn owner_lease_is_exclusive_and_reacquired_after_clean_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

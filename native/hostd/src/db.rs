@@ -9,7 +9,7 @@
 //! removes the sidecars itself on the true last close — before the owner lease
 //! is released, mirroring the standalone writer's clean close.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::Connection;
@@ -117,6 +117,37 @@ impl EmbeddedDb {
     pub fn projects(&self) -> Result<Value, String> {
         let conn = self.lock();
         projects_locked(&conn)
+    }
+
+    /// Canonical filesystem paths of every registered project.
+    ///
+    /// The skills endpoint authorizes an explicit `?root=` against these: only
+    /// the host's `<base_dir>/skills` tree and a registered project's own tree
+    /// are scannable. A stored path that no longer resolves cannot match a
+    /// canonicalized request root, so it is skipped.
+    pub fn canonical_project_paths(&self) -> Result<Vec<PathBuf>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT location_path FROM projects \
+                 WHERE location_path IS NOT NULL AND location_path <> ''",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        let mut paths = Vec::new();
+        for row in rows {
+            let raw = row.map_err(|error| error.to_string())?;
+            let path = Path::new(&raw);
+            if !path.is_absolute() {
+                continue;
+            }
+            if let Ok(path) = std::fs::canonicalize(path) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
     }
 
     /// Threads in catalog order, optionally narrowed to one project.

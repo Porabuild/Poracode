@@ -25,6 +25,11 @@
 //! - `GET /api/v1/auth/sessions` (`session:read`) lists sanitized paired
 //!   sessions and `DELETE /api/v1/auth/sessions/{id}` (`session:operate`)
 //!   revokes one, publishing `auth-session-revoked`.
+//! - `GET /api/v1/supervisor/sessions`, `.../providers/{id}/plan`, and
+//!   `.../skills` (`session:read`) project the live session registry, typed
+//!   provider launch plans, and bounded `SKILL.md` scans; `.../skills` takes
+//!   an optional `?root=<dir>` and refuses a root outside the host skills
+//!   tree and registered projects.
 //! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
 //!   the bearer hook secret, caps the body at 64 KiB, validates the universal
 //!   agent-event envelope through `HookCoordinator` (426 for an older
@@ -633,6 +638,7 @@ fn default_error_message(code: &str) -> &'static str {
         }
         "provider_not_found" => "Provider not found.",
         "invalid_provider_id" => "Invalid provider id.",
+        "forbidden_skill_root" => "The skill root is outside the allowed host directories.",
         _ => "Request failed.",
     }
 }
@@ -1364,6 +1370,9 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("GET", ["api", "v1", "supervisor", "providers", provider_id, "plan"]) => {
             return supervisor_provider_plan(state, provider_id);
         }
+        ("GET", ["api", "v1", "supervisor", "skills"]) => {
+            return list_supervisor_skills(request, state);
+        }
         _ => {}
     }
     let Some(db) = &state.db else {
@@ -1596,6 +1605,70 @@ fn supervisor_provider_plan(state: &ServerState, provider_id: &str) -> Response 
         Err(DispatcherError::UnknownProvider(_)) => Response::error(404, "provider_not_found"),
         Err(_) => Response::error(400, "invalid_provider_id"),
     }
+}
+
+/// `GET /api/v1/supervisor/skills`: the `SKILL.md` definitions under one
+/// skill root (`?root=<dir>`) or the host's own `<base_dir>/skills`
+/// directory when no root is given.
+///
+/// An explicit root is authorized before it is read: a symlinked request path
+/// is refused, and the canonicalized target must be contained in the host's
+/// `<base_dir>/skills` tree or a registered project's canonical path. Every
+/// refusal is the same `403 forbidden_skill_root`, so an unregistered path
+/// cannot be probed for existence. The scan itself is bounded (depth and file
+/// size) and skips hidden, `node_modules`, and symlinked entries. A missing
+/// default root yields an empty list.
+fn list_supervisor_skills(request: &Request, state: &ServerState) -> Response {
+    let root = match request.query_param("root").filter(|root| !root.is_empty()) {
+        Some(root) => match authorized_skill_root(Path::new(root), state) {
+            Some(root) => root,
+            None => return Response::error(403, "forbidden_skill_root"),
+        },
+        None => match &state.base_dir {
+            Some(base_dir) => base_dir.join("skills"),
+            None => return Response::json(200, json!({ "skills": [] })),
+        },
+    };
+    let skills: Vec<Value> = if root.is_dir() {
+        poracode_supervisor::skills_scanner::scan_skills(&[&root])
+            .into_iter()
+            .map(|skill| {
+                json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "path": skill.path.to_string_lossy(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Response::json(200, json!({ "skills": skills }))
+}
+
+/// Resolve one explicit skill root to the canonical directory it may scan.
+///
+/// Returns `None` for a symlinked, missing, non-directory, or unregistered
+/// request path. Containment is checked after canonicalization so a symlink
+/// anywhere in the path cannot escape the host skills tree or a registered
+/// project.
+fn authorized_skill_root(root: &Path, state: &ServerState) -> Option<PathBuf> {
+    let metadata = std::fs::symlink_metadata(root).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(root).ok()?;
+    if let Some(base_dir) = &state.base_dir
+        && let Ok(host_skills) = std::fs::canonicalize(base_dir.join("skills"))
+        && canonical.starts_with(&host_skills)
+    {
+        return Some(canonical);
+    }
+    let project_paths = state.db.as_ref()?.canonical_project_paths().ok()?;
+    project_paths
+        .iter()
+        .any(|project| canonical.starts_with(project))
+        .then_some(canonical)
 }
 
 /// Wire projection of one live supervisor session.

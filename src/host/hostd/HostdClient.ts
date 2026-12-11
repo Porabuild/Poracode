@@ -20,6 +20,8 @@ import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { threadAttentionSchema, threadStatusSchema } from "@/shared/contracts/common";
 import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
@@ -64,6 +66,86 @@ export interface HostdPingResult {
 export interface HostdExit {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
+}
+
+const hostdProviderManifestSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  binary: z.string(),
+  acpArgs: z.array(z.string()),
+  supportsMcp: z.boolean(),
+  supportsSteering: z.boolean(),
+  supportsSessionResume: z.boolean(),
+  hookSupported: z.boolean(),
+});
+
+export type HostdProviderManifest = z.infer<typeof hostdProviderManifestSchema>;
+
+const hostdProviderLaunchPlanSchema = z.object({
+  providerId: z.string(),
+  instanceId: z.string().nullable(),
+  class: z.enum(["class1_acp", "class2_native", "class3_node_sidecar"]),
+  lane: z.string(),
+  manifest: hostdProviderManifestSchema.nullable(),
+});
+
+/** Wire projection of one resolved provider launch decision. */
+export type HostdProviderLaunchPlan = z.infer<typeof hostdProviderLaunchPlanSchema>;
+
+const hostdSupervisorSessionSchema = z.object({
+  threadId: z.string(),
+  providerId: z.string(),
+  instanceId: z.string().nullable(),
+  runtimeLane: z.string(),
+  /** 32-character hex execution generation that owns the session. */
+  generation: z.string(),
+  status: threadStatusSchema,
+  attention: threadAttentionSchema,
+  startedAtMs: z.number().int(),
+  updatedAtMs: z.number().int(),
+});
+
+/** One live supervisor session as hostd projects it. */
+export type HostdSupervisorSession = z.infer<typeof hostdSupervisorSessionSchema>;
+
+const hostdSupervisorSessionListSchema = z.object({
+  sessions: z.array(hostdSupervisorSessionSchema),
+});
+
+/** The atomic session returned by registration and state updates. */
+const hostdSupervisorSessionEnvelopeSchema = z.object({
+  session: hostdSupervisorSessionSchema,
+});
+
+const hostdSupervisorRemovedSessionSchema = z.object({
+  session: hostdSupervisorSessionSchema,
+});
+
+const hostdProviderLaunchPlanEnvelopeSchema = z.object({
+  plan: hostdProviderLaunchPlanSchema,
+});
+
+/** A new supervisor session registration; hostd resolves the runtime lane. */
+export interface HostdSupervisorSessionRegistration {
+  readonly threadId: string;
+  readonly providerId: string;
+  /** Provider instance; hostd refuses one that conflicts with the plan's. */
+  readonly instanceId?: string;
+  /** 32-character hex execution generation that owns the session. */
+  readonly generation: string;
+  /** Wall-clock start in Unix milliseconds; hostd defaults to now. */
+  readonly startedAtMs?: number;
+}
+
+/** A generation-fenced supervisor session status/attention update. */
+export interface HostdSupervisorSessionStateUpdate {
+  readonly threadId: string;
+  /** Generation that must still own the session. */
+  readonly generation: string;
+  readonly status: z.infer<typeof threadStatusSchema>;
+  readonly attention: z.infer<typeof threadAttentionSchema>;
+  /** Wall-clock update in Unix milliseconds; hostd defaults to now. */
+  readonly updatedAtMs?: number;
 }
 
 export interface HostdClientOptions {
@@ -178,6 +260,14 @@ export function tryResolveHostdBinary(): string | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function parseHostdResult<T>(schema: z.ZodType<T>, result: unknown, what: string): T {
+  const parsed = schema.safeParse(result);
+  if (!parsed.success) {
+    throw new Error(`poracode-hostd ${what} returned an invalid payload.`);
+  }
+  return parsed.data;
 }
 
 /**
@@ -437,6 +527,69 @@ export class HostdClient {
   /** Run one `poracode-hostdb-writer` op through hostd's `db.op` envelope. */
   async executeDbOp(op: string, params: Record<string, unknown> = {}): Promise<unknown> {
     return this.callProcedure("db.op", { op, params });
+  }
+
+  /** Every live supervisor session, ordered by thread id. */
+  async listSupervisorSessions(): Promise<HostdSupervisorSession[]> {
+    const result = await this.callProcedure("supervisor.listSessions", null);
+    return parseHostdResult(hostdSupervisorSessionListSchema, result, "supervisor.listSessions")
+      .sessions;
+  }
+
+  /** Resolve a provider id (including `provider:instance`) to its launch plan. */
+  async resolveProviderPlan(providerId: string): Promise<HostdProviderLaunchPlan> {
+    const result = await this.callProcedure("supervisor.resolveProvider", { providerId });
+    return parseHostdResult(
+      hostdProviderLaunchPlanEnvelopeSchema,
+      result,
+      "supervisor.resolveProvider",
+    ).plan;
+  }
+
+  /** Register a live session; hostd resolves the provider's runtime lane. */
+  async registerSupervisorSession(
+    input: HostdSupervisorSessionRegistration,
+  ): Promise<HostdSupervisorSession> {
+    const result = await this.callProcedure("supervisor.registerSession", {
+      threadId: input.threadId,
+      providerId: input.providerId,
+      generation: input.generation,
+      ...(input.instanceId === undefined ? {} : { instanceId: input.instanceId }),
+      ...(input.startedAtMs === undefined ? {} : { startedAtMs: input.startedAtMs }),
+    });
+    return parseHostdResult(
+      hostdSupervisorSessionEnvelopeSchema,
+      result,
+      "supervisor.registerSession",
+    ).session;
+  }
+
+  /** Apply a generation-fenced status/attention transition to a live session. */
+  async updateSupervisorSessionState(
+    input: HostdSupervisorSessionStateUpdate,
+  ): Promise<HostdSupervisorSession> {
+    const result = await this.callProcedure("supervisor.updateSessionState", {
+      threadId: input.threadId,
+      generation: input.generation,
+      status: input.status,
+      attention: input.attention,
+      ...(input.updatedAtMs === undefined ? {} : { updatedAtMs: input.updatedAtMs }),
+    });
+    return parseHostdResult(
+      hostdSupervisorSessionEnvelopeSchema,
+      result,
+      "supervisor.updateSessionState",
+    ).session;
+  }
+
+  /** Remove a live session, fenced by the generation that owns it. */
+  async removeSupervisorSession(
+    threadId: string,
+    generation: string,
+  ): Promise<HostdSupervisorSession> {
+    const result = await this.callProcedure("supervisor.removeSession", { threadId, generation });
+    return parseHostdResult(hostdSupervisorRemovedSessionSchema, result, "supervisor.removeSession")
+      .session;
   }
 
   /** Send one typed framed IPC procedure request. */
