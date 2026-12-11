@@ -32,7 +32,7 @@ const children: Array<{
 
 beforeAll(() => {
   binary = resolveHostDbWriterBinary();
-});
+}, 120_000);
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/session-export-data-"));

@@ -3,14 +3,14 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:fdd0825a3e6c70389beb830becfe6d765f2d426ec94a920a4a7af8f8759a74a2",
-  "keyCount": 390,
+  "manifestHash": "sha256:dd08fd0c55562e65b08406045aa738e8a7bac186f2d74efd80b407501ff4379d",
+  "keyCount": 392,
   "counts": {
     "route": 136,
     "procedure": 195,
     "ws-client": 12,
     "ws-server": 14,
-    "replay": 17,
+    "replay": 19,
     "runtime": 16
   },
   "operations": {
@@ -850,9 +850,17 @@
       "kind": "replay",
       "id": "thread-runtime-events-multi"
     },
+    "replay:thread-scrollback-resync": {
+      "kind": "replay",
+      "id": "thread-scrollback-resync"
+    },
     "replay:thread-state": {
       "kind": "replay",
       "id": "thread-state"
+    },
+    "replay:thread-stream-generation": {
+      "kind": "replay",
+      "id": "thread-stream-generation"
     },
     "replay:windows-agent-statuses": {
       "kind": "replay",

@@ -43,7 +43,7 @@
     "dev:web:server:run:native": "cross-env PORACODE_REMOTE_ACCESS_PORT=49152 node scripts/dev-web-server.mjs",
     "dev:ios": "node scripts/native-dev-ios.mjs",
     "dev:android": "node scripts/native-dev-android.mjs",
-    "build:electron": "node scripts/prepare-pty-job-owner.mjs --if-supported && node scripts/prepare-execd.mjs --if-supported && bun run prepare:credstore && bun run prepare:hostdb-writer && bun run prepare:hostd && cross-env NODE_ENV=production tsdown",
+    "build:electron": "bun run prepare:credstore && bun run prepare:hostdb-writer && bun run prepare:hostd && node scripts/prepare-pty-job-owner.mjs --if-supported && node scripts/prepare-execd.mjs --if-supported && cross-env NODE_ENV=production tsdown",
     "start": "bun run setup:native && electron .",
     "server": "node dist/main/server.cjs",
     "relay": "node dist/main/relay.cjs",

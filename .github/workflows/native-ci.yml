@@ -380,6 +380,19 @@ jobs:
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Setup Rust
+        if: ${{ matrix.shard == 1 }}
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        if: ${{ matrix.shard == 1 }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ios-ci
+
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey: the real harness boots
         # dist/main/server.cjs with the strict checkout-shape layout. That leg
@@ -540,6 +553,20 @@ jobs:
 
       - name: Install native harness dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
+
+      - name: Install Linux helper build tools
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ci
 
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey (native-e2e.mjs
@@ -814,6 +841,20 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
+
+      - name: Install Linux helper build tools
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ci
 
       - name: Build the production headless host
         run: |

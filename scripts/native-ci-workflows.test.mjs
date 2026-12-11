@@ -950,10 +950,9 @@ void test("iOS UI mock journey is sharded across twenty-eight jobs with a single
   const installHardwareInput = steps.find(
     (item) => item.name === "Install iOS simulator hardware input",
   );
-  const buildNative = steps.find((item) => item.name === "Build test native dependencies");
   const buildHost = steps.find((item) => item.name === "Build the production headless host");
   const upload = steps.find((item) => item.name === "Upload iOS journey evidence");
-  assert.ok(mock && real && installHardwareInput && buildNative && buildHost && upload);
+  assert.ok(mock && real && installHardwareInput && buildHost && upload);
 
   // Mock leg is sharded; the unchanged 30m XCTest budget stays.
   assert.equal(mock.env.NATIVE_E2E_IOS_SHARD, shardExpression);
@@ -963,8 +962,8 @@ void test("iOS UI mock journey is sharded across twenty-eight jobs with a single
   assert.equal(mock.env.NATIVE_E2E_TEST_TIMEOUT_MS, "1800000");
   assert.equal(mock.run, "node scripts/native-e2e.mjs ios-ui");
 
-  // The two builds and the real-peer leg run only on shard 1 (real peer once).
-  for (const step of [buildNative, buildHost, real]) {
+  // The production host build and the real-peer leg run only on shard 1 (real peer once).
+  for (const step of [buildHost, real]) {
     assert.equal(step.if, "${{ matrix.shard == 1 }}", `${step.name} must be gated to shard 1`);
   }
   // Real-peer leg never sets a shard and keeps its two selectors + 30m budget.

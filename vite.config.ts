@@ -50,6 +50,13 @@ const CLIENT_OPTIMIZED_DEPS = [
   "@dnd-kit/react/sortable",
   "@git-diff-view/react",
   "@heroui/react",
+  "@heroui/react/alert",
+  "@heroui/react/button",
+  "@heroui/react/dropdown",
+  "@heroui/react/scroll-shadow",
+  "@heroui/react/search-field",
+  "@heroui/react/spinner",
+  "@heroui/react/surface",
   "@heroui/styles",
   "@legendapp/list/react",
   "@lingui/core",
@@ -99,7 +106,6 @@ const CLIENT_OPTIMIZED_DEPS = [
   "remark-math-extended",
   "remark-parse",
   "streamdown",
-  "style-to-js",
   "use-sync-external-store",
   "use-sync-external-store/shim",
   // zustand/react/shallow (useShallow) imports this shim; the web entry
@@ -112,10 +118,6 @@ const CLIENT_OPTIMIZED_DEPS = [
   "zustand/react/shallow",
   "zustand/shallow",
   "zustand/traditional",
-  // Web-host-only deps. The default dev server can also serve the browser app and
-  // noDiscovery skips anything not listed. Keep in sync with the browser graph;
-  // compare against a one-off discovery-enabled cache when dependencies change.
-  "@chenglou/pretext",
 ] as const;
 
 function readEnvValue(env: Record<string, string>, key: string): string {

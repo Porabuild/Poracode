@@ -86,6 +86,7 @@ export function run(crateRoot, command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: crateRoot,
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
     stdio: options.capture ? "pipe" : "inherit",
     ...options,
   });

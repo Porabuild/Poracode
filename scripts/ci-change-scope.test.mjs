@@ -479,6 +479,7 @@ void test("required gates remain present and validate intentionally skipped jobs
   for (const [name, output] of [
     ["typecheck", "core"],
     ["lint", "core"],
+    ["test_native_helpers", "core"],
     ["test_shard", "core"],
     ["test_perf", "test_perf"],
     ["rust_helper", "rust_helper"],
@@ -486,7 +487,10 @@ void test("required gates remain present and validate intentionally skipped jobs
     ["git_helper", "git_helper"],
     ["host_services", "host_services"],
   ]) {
-    assert.equal(core.jobs[name].needs, "changes", name);
+    const needs = Array.isArray(core.jobs[name].needs)
+      ? core.jobs[name].needs
+      : [core.jobs[name].needs];
+    assert.ok(needs.includes("changes"), name);
     assert.match(core.jobs[name].if, new RegExp(`needs\\.changes\\.outputs\\.${output}`), name);
   }
   assert.ok(core.jobs.ci_gate.needs.includes("changes"));
@@ -541,6 +545,9 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
     core: [
       "Generate Codex protocol types",
       "Typecheck",
+      "Install Linux helper build tools",
+      "Setup Rust",
+      "Cache Rust build",
       "Build canonical web client",
       "Verify finalized web outputs",
       "Validate packaged runtime dependencies",
