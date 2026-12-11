@@ -8,11 +8,17 @@ import {
   EXECD_SERVICE_PROTOCOL_VERSION,
 } from "@/shared/contracts/execd";
 import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./ptyFactory";
+import type { ExecutorTerminalCallbacks, TerminalPtyFactoryWithCallbacks } from "./ptyFactory";
+import type {
+  ExecdTerminalAutoResponseFrame,
+  ExecdTerminalOscFrame,
+  ExecdTerminalStatusFrame,
+} from "@/shared/contracts/execd";
 import type { ExecdExecutorService } from "./execdExecutorService";
-import type { IPty, TerminalPtyFactory } from "./managedPty";
+import type { IPty } from "./managedPty";
 
 const native = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
-const execd = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
+const execd = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const resolveExecdBinary = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => string | undefined>(() => undefined),
 );
@@ -98,8 +104,15 @@ function fixture() {
   };
   const service = { selected: false, openPty: execd } as unknown as ExecdExecutorService;
   const rawFactory = createSupervisorPtyFactory({ resourcesDirectory, bundleDirectory }, service);
-  const factory: TerminalPtyFactory = (command, args, options, location, controlled) =>
-    rawFactory(command, args, options, location, controlled, execution);
+  const factory: TerminalPtyFactoryWithCallbacks = (
+    command,
+    args,
+    options,
+    location,
+    controlled,
+    executionId,
+    terminal,
+  ) => rawFactory(command, args, options, location, controlled, executionId ?? execution, terminal);
   const location = { kind: "windows" as const, path: root };
   const options = { name: "xterm-color", cols: 80, rows: 24, cwd: root, env: {} };
   return {
@@ -205,6 +218,77 @@ it("uses an explicit PORACODE_EXECD_BIN override for every admission", () => {
   f.factory("second", ["arg"], f.options, f.location, true);
   expect(execd).toHaveBeenNthCalledWith(1, "first", [], f.options, f.execution);
   expect(execd).toHaveBeenNthCalledWith(2, "second", ["arg"], f.options, f.execution);
+});
+
+it("forwards executor terminal rules and subscribes pre-extracted OSC on the selected handle", () => {
+  const f = fixture();
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
+  const listeners: ((frame: ExecdTerminalOscFrame) => void)[] = [];
+  const pty = {
+    onOscEvent: (listener: (frame: ExecdTerminalOscFrame) => void) => {
+      listeners.push(listener);
+      return { dispose: () => {} };
+    },
+  } as unknown as IPty;
+  const onOscEvent = vi.fn<(frame: ExecdTerminalOscFrame) => void>();
+  const terminalRules: ExecutorTerminalCallbacks = {
+    statusRules: [
+      {
+        id: "ready",
+        status: "needs_reply",
+        attention: "needs_reply",
+        priority: 10,
+        condition: "always",
+        kind: "regex",
+        pattern: "^ready-for-prompt",
+      },
+    ],
+    autoResponseRules: [
+      {
+        id: "confirm",
+        response: "yes\n",
+        priority: 5,
+        condition: "needs_reply",
+        kind: "substring",
+        pattern: "ready-for-prompt",
+      },
+    ],
+    onOscEvent,
+    onTerminalStatus: vi.fn<(frame: ExecdTerminalStatusFrame) => void>(),
+    onTerminalAutoResponse: vi.fn<(frame: ExecdTerminalAutoResponseFrame) => void>(),
+  };
+  execd.mockReturnValueOnce(pty);
+
+  expect(f.factory("selected", [], f.options, f.location, true, f.execution, terminalRules)).toBe(
+    pty,
+  );
+  expect(execd).toHaveBeenCalledExactlyOnceWith(
+    "selected",
+    [],
+    f.options,
+    f.execution,
+    terminalRules,
+  );
+  expect(listeners).toHaveLength(1);
+
+  const frame = { type: "terminal-osc" } as ExecdTerminalOscFrame;
+  listeners[0]?.(frame);
+  expect(onOscEvent).toHaveBeenCalledExactlyOnceWith(frame);
+});
+
+it("leaves an executor handle without pre-extracted OSC unsubscribed", () => {
+  const f = fixture();
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
+  const pty = {} as IPty;
+  execd.mockReturnValueOnce(pty);
+  expect(
+    f.factory("selected", [], f.options, f.location, true, f.execution, {
+      onOscEvent: vi.fn<(frame: ExecdTerminalOscFrame) => void>(),
+    }),
+  ).toBe(pty);
+  expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.execution, {
+    onOscEvent: expect.any(Function),
+  });
 });
 
 it("refuses an executor without the supervisor-owned service and controlled identity", () => {

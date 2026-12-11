@@ -1,13 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRuntimeClosure } from "./runtime-closure.mjs";
@@ -74,9 +66,12 @@ export function prepareDesktopCli(options) {
       throw new Error(`Invalid TUI manifest at ${tuiManifestPath}`);
     publish(`${DESKTOP_CLI_PREFIX}/resources/tui/manifest.json`, tuiManifest);
   }
-  // The same renderer the desktop packages already supports browser bootstrap;
-  // keep the CLI on those exact bytes instead of choosing a stale second build.
-  cpSync(options.rendererDir, join(prefix, "renderer"), { recursive: true, dereference: false });
+  // The desktop CLI serves the Electron app's existing `dist/renderer` at
+  // runtime (see `resolveBundledWebClientDir` in src/host/remote). Staging a
+  // second copy here added about 68 MB to every desktop package for identical
+  // bytes, so only require that the shared build the app already ships exists.
+  if (!existsSync(join(options.rendererDir, "index.html")))
+    throw new Error("Desktop CLI requires the desktop renderer build it shares.");
   const modulePath =
     options.modulePath ?? join(repoRoot, "packages", "poracode-cli", "lib", "desktopBundle.mjs");
   publish("desktop-cli/desktopBundle.mjs", readFileSync(modulePath));

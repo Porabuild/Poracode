@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "chrome-native-host",
   "computer-use-helper",
   "credstore",
   "execd",
@@ -24,6 +25,7 @@ members = [
 # The PTY owner links Windows system libraries and is built explicitly on
 # Windows; the default workspace selection remains usable on other hosts.
 default-members = [
+  "chrome-native-host",
   "computer-use-helper",
   "credstore",
   "execd",

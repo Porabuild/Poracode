@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { Thread } from "@/shared/contracts";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
+import { HostdClient } from "@/host/hostd/HostdClient";
 import type {
   PersistOutcome,
   PersistSupervisorEventOptions,
@@ -419,6 +421,79 @@ describe("BackendHostCore", () => {
         warn.mockRestore();
       }
       await host.dispose();
+    });
+  });
+
+  describe("hostd framed IPC bridge lifecycle", () => {
+    function createHostdHost(
+      overrides: Partial<import("./BackendHostCore").BackendHostCoreOptions> = {},
+    ) {
+      return new BackendHostCore({
+        baseDir: "/data",
+        dbPath: "/data/state.sqlite",
+        supervisor: {
+          appVersion: "test",
+          isDev: false,
+          supervisorPath: "/supervisor.cjs",
+          wslHelpersDir: "/wsl",
+          secretStorageKey: "secret",
+        },
+        onEvent: vi.fn<(event: SupervisorEvent) => void>(),
+        onReset: vi.fn<() => void>(),
+        ...overrides,
+      });
+    }
+
+    it("starts an injected hostd client once, exposes it, and closes it on dispose", async () => {
+      const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const client = { close } as unknown as HostdClient;
+      const factory = vi.fn<(dataDir: string) => Promise<HostdClient>>().mockResolvedValue(client);
+      const host = createHostdHost({ hostdClientFactory: factory, baseDir: "/data" });
+
+      expect(host.getHostdClient()).toBeNull();
+      await host.startHostdBridge();
+      expect(factory).toHaveBeenCalledExactlyOnceWith(resolve("/data"));
+      expect(host.getHostdClient()).toBe(client);
+
+      // Startup is idempotent and never replaces a live owner.
+      await host.startHostdBridge();
+      expect(factory).toHaveBeenCalledOnce();
+      expect(host.getHostdClient()).toBe(client);
+
+      await host.dispose();
+      expect(close).toHaveBeenCalledOnce();
+      expect(host.getHostdClient()).toBeNull();
+    });
+
+    it("is a no-op while the opt-in flag is off and no factory is injected", async () => {
+      vi.stubEnv("PORACODE_HOSTD_FRAMED_IPC", "");
+      const launch = vi.spyOn(HostdClient, "launch");
+      const host = createHostdHost();
+      try {
+        await host.startHostdBridge();
+        expect(launch).not.toHaveBeenCalled();
+        expect(host.getHostdClient()).toBeNull();
+        await host.dispose();
+      } finally {
+        launch.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("skips the environment opt-in when no staged binary resolves", async () => {
+      vi.stubEnv("PORACODE_HOSTD_FRAMED_IPC", "1");
+      vi.stubEnv("PORACODE_HOSTD_BIN", join(tmpdir(), "poracode-hostd-missing-bridge-binary"));
+      const launch = vi.spyOn(HostdClient, "launch");
+      const host = createHostdHost();
+      try {
+        await host.startHostdBridge();
+        expect(launch).not.toHaveBeenCalled();
+        expect(host.getHostdClient()).toBeNull();
+        await host.dispose();
+      } finally {
+        launch.mockRestore();
+        vi.unstubAllEnvs();
+      }
     });
   });
 

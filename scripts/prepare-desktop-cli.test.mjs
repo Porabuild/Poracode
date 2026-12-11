@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
 import { transformRuntimeClosure } from "./runtime-closure.mjs";
+import { resolveBundledWebClientDir } from "../src/host/remote/bundledWebClient.ts";
 import { buildElectronBuilderConfig, verifyDesktopPtyTargets } from "./build-desktop-artifact.mjs";
 import { parse as parseYaml } from "yaml";
 import { PLATFORM_PATTERNS } from "../website/src/lib/releases.ts";
@@ -167,6 +168,9 @@ function fixture(platform = "win32", channel = "stable") {
   // A normal directory models the archive's virtual filesystem. This is not
   // evidence that Electron's real ASAR/native loading has been qualified.
   cpSync(join(stageRoot, "dist"), join(resources, "app.asar", "dist"), { recursive: true });
+  // The desktop app ships one renderer tree in the package; the CLI shares it
+  // instead of staging a second copy under dist/cli-runtime.
+  cpSync(renderer, join(resources, "app.asar", "dist", "renderer"), { recursive: true });
   cpSync(join(stageRoot, "resources", "desktop-cli"), join(resources, "desktop-cli"), {
     recursive: true,
   });
@@ -286,15 +290,19 @@ void test("the actual AppImage updater preserves the CLI's stable image path", (
   }
 });
 
-await test("stages one supported prefix from the declared code closure and the exact shared renderer", () => {
+await test("stages one supported prefix from the declared code closure without a second renderer copy", () => {
   const input = fixture();
   const bundle = readDesktopBundle(input.resources);
   assert.equal(bundle.formatVersion, DESKTOP_CLI_BOOTSTRAP_VERSION);
   assert.equal(bundle.entry, input.entry);
   assert.equal(bundle.commandName, "poracode");
   assert.equal(bundle.appVersion, "2.0.0");
+  assert.ok(
+    !existsSync(join(input.prepared.prefix, "renderer")),
+    "The CLI prefix must not duplicate the desktop package's renderer tree.",
+  );
   assert.equal(
-    readFileSync(join(input.prepared.prefix, "renderer", "index.html"), "utf8"),
+    readFileSync(join(input.resources, "app.asar", "dist", "renderer", "index.html"), "utf8"),
     "<html>owned shared renderer</html>",
   );
   assert.ok(
@@ -317,6 +325,30 @@ await test("stages one supported prefix from the declared code closure and the e
       "u",
     ),
   );
+});
+
+await test("resolves the desktop app's single packaged renderer and the standalone install layout", () => {
+  const input = fixture("darwin");
+  const packagedLib = join(input.resources, "app.asar", "dist", "cli-runtime", "lib");
+  assert.equal(
+    resolveBundledWebClientDir(packagedLib),
+    join(input.resources, "app.asar", "dist", "renderer"),
+  );
+  const unpackedLib = join(input.resources, "app.asar.unpacked", "dist", "cli-runtime", "lib");
+  assert.equal(
+    resolveBundledWebClientDir(unpackedLib),
+    join(input.resources, "app.asar", "dist", "renderer"),
+  );
+
+  const standalone = join(input.root, "standalone-prefix");
+  mkdirSync(join(standalone, "lib"), { recursive: true });
+  mkdirSync(join(standalone, "renderer"), { recursive: true });
+  writeFileSync(join(standalone, "renderer", "index.html"), "<html>standalone renderer</html>");
+  assert.equal(resolveBundledWebClientDir(join(standalone, "lib")), join(standalone, "renderer"));
+
+  const apiOnly = join(input.root, "api-only-prefix");
+  mkdirSync(join(apiOnly, "lib"), { recursive: true });
+  assert.equal(resolveBundledWebClientDir(join(apiOnly, "lib")), join(apiOnly, "renderer"));
 });
 
 await test("rerenders the two macOS executable-name variants without duplicate or stale file identities", () => {

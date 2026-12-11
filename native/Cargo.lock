@@ -1771,6 +1771,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poracode-chrome-native-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "poracode-computer-use"
 version = "0.5.1"
 dependencies = [

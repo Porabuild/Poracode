@@ -4,11 +4,14 @@ import {
 } from "@/shared/providerRuntimeSelection";
 import { randomUUID } from "node:crypto";
 import { spawnExecdPty } from "../../pty/execdPtySpawn";
+import type {
+  ExecutorTerminalCallbacks,
+  TerminalPtyFactoryWithCallbacks,
+} from "../../pty/ptyFactory";
 import {
   managedPtyCustody,
   type ControlledPtyExecution,
   type ManagedPtyCustody,
-  type TerminalPtyFactory,
 } from "../../pty/managedPty";
 import {
   MockAgentLaunchBlockedError,
@@ -2003,6 +2006,25 @@ export class SpawnPipeline {
     const command = input.command
       ? injectWslEnv(input.command, input.projectLocation, terminalAgentEnv)
       : undefined;
+    // Executor control frames arrive only after the PTY handle exists, but the
+    // session is published a few synchronous statements later. Route them
+    // through this holder so they always reach the live pipeline session,
+    // never a stale predecessor.
+    const terminalSession: { current?: SessionRuntime } = {};
+    const terminalRules: ExecutorTerminalCallbacks = {
+      onOscEvent: (frame) => {
+        const session = terminalSession.current;
+        if (session) ctx.outputPipeline.handlePreExtractedOscEvents(session, [frame]);
+      },
+      onTerminalStatus: (frame) => {
+        const session = terminalSession.current;
+        if (session) ctx.outputPipeline.handleExecutorTerminalStatus(session, frame);
+      },
+      onTerminalAutoResponse: (frame) => {
+        const session = terminalSession.current;
+        if (session) ctx.outputPipeline.handleExecutorAutoResponse(session, frame);
+      },
+    };
     let pty;
     if (command) {
       // Mock-QA enforcement: mock sessions must never execute a real provider
@@ -2016,8 +2038,9 @@ export class SpawnPipeline {
         ...terminalEnv,
       };
       try {
-        const createPty: TerminalPtyFactory =
-          ctx.options.createPty ?? ((file, args, options) => spawnExecdPty(file, args, options));
+        const createPty = (ctx.options.createPty ??
+          ((file, args, options) =>
+            spawnExecdPty(file, args, options))) as TerminalPtyFactoryWithCallbacks;
         const controlled = ctx.isExecutionControlled(input.threadId);
         const execution = controlled ? ctx.getControlledPtyExecution(input.threadId) : undefined;
         if (controlled) ctx.markExecutorStartAttempted(input.threadId);
@@ -2034,6 +2057,7 @@ export class SpawnPipeline {
           input.projectLocation,
           controlled,
           execution,
+          terminalRules,
         );
         const custody = managedPtyCustody(pty);
         if (controlled && custody) ctx.attachControlledPty(input.threadId, custody);
@@ -2138,6 +2162,8 @@ export class SpawnPipeline {
       session.initialInstructionsApplied = true;
       ctx.outputPipeline.emitState(session);
     };
+    // Control frames from the executor now have a live pipeline session.
+    terminalSession.current = session;
     if (!isGuiPresentation) {
       ctx.options.emit({ type: "thread-reset", threadId: input.threadId });
     }

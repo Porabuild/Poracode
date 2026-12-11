@@ -1,12 +1,52 @@
 import { statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
+import type { ProjectLocation } from "@/shared/contracts";
+import type { ExecdTerminalOscFrame } from "@/shared/contracts/execd";
 import { readExecdArtifact } from "@/shared/execdArtifact";
 import { execdResource } from "@/shared/runtimeResourceInventory";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
 import type { WslExecPtyHost } from "../wsl/wslexec/pty";
 import { spawnExecdPty, execdTargetForHost, resolveExecdBinaryPath } from "./execdPtySpawn";
 import type { ExecdExecutorService } from "./execdExecutorService";
-import type { TerminalPtyFactory } from "./managedPty";
+import type { ExecdTerminalRuleOptions } from "./execdWindowsPty";
+import type { ControlledPtyExecution, IPty, IWindowsPtyForkOptions } from "./managedPty";
+
+/**
+ * One live executor PTY's rule table plus its pre-extracted OSC subscription.
+ * `onOscEvent` is not an executor start-frame rule: the handle exposes it as
+ * an event, and the wiring below subscribes on the caller's behalf.
+ */
+export interface ExecutorTerminalCallbacks extends ExecdTerminalRuleOptions {
+  onOscEvent?(frame: ExecdTerminalOscFrame): void;
+}
+
+/**
+ * The shared `TerminalPtyFactory` contract plus one optional terminal-rule
+ * table. The extra slot is optional, so this remains assignable to
+ * `TerminalPtyFactory`; production composition forwards rest arguments to it.
+ */
+export type TerminalPtyFactoryWithCallbacks = (
+  command: string,
+  args: string[],
+  options: IWindowsPtyForkOptions,
+  location: ProjectLocation,
+  controlled: boolean,
+  execution?: ControlledPtyExecution,
+  terminal?: ExecutorTerminalCallbacks,
+) => IPty;
+
+/** Subscribe to a handle's pre-extracted OSC batches when it exposes them. */
+export function bindExecutorTerminalOsc(
+  pty: IPty,
+  onOscEvent: (frame: ExecdTerminalOscFrame) => void,
+): void {
+  const subscribe = (pty as { onOscEvent?: unknown }).onOscEvent;
+  if (typeof subscribe !== "function") return;
+  (subscribe as (listener: (frame: ExecdTerminalOscFrame) => void) => { dispose(): void }).call(
+    pty,
+    onOscEvent,
+  );
+}
 
 /** Trusted composition paths; never read from a provider config or public request. */
 interface PtyAssets {
@@ -86,8 +126,8 @@ export function createSupervisorPtyFactory(
   assets: PtyAssets = {},
   service?: ExecdExecutorService,
   wslExec?: WslExecPtyHost,
-): TerminalPtyFactory {
-  return (command, args, options, location, controlled, execution) => {
+): TerminalPtyFactoryWithCallbacks {
+  return (command, args, options, location, controlled, execution, terminal) => {
     if (!controlled) return spawnExecdPty(command, args, options);
     if (location.kind === "wsl" || /^(?:wsl|wsl\.exe)$/iu.test(win32.basename(command))) {
       // The WSL arm is admitted only when the selected distro can host the
@@ -118,7 +158,11 @@ export function createSupervisorPtyFactory(
     if (service?.selected || resolveSupervisorExecdPath(assets)) {
       if (!service || !execution)
         throw new Error("Executor authority was not established before admission.");
-      return service.openPty(command, args, options, execution);
+      const pty = terminal
+        ? service.openPty(command, args, options, execution, terminal)
+        : service.openPty(command, args, options, execution);
+      if (terminal?.onOscEvent) bindExecutorTerminalOsc(pty, terminal.onOscEvent);
+      return pty;
     }
     throw new Error(
       process.platform === "win32"
