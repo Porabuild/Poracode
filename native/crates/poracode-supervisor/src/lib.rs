@@ -6,8 +6,9 @@
 //! identity, the bounded runtime-event queues that feed clients, the
 //! sub-agent registry with its retention caps, the declarative Class 1 ACP
 //! provider manifest schema, the ACP JSON-RPC client, the Codex `app-server`
-//! JSON-RPC client, and provider-neutral CLI hook envelope validation
-//! (Phases 6.2, 6.4, and 6.5).
+//! JSON-RPC client, the Pi JSONL client, the OpenCode loopback HTTP/SSE
+//! client, and provider-neutral CLI hook envelope validation (Phases 6.2,
+//! 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -21,6 +22,8 @@ pub mod admission;
 pub mod codex_client;
 pub mod event_buffer;
 pub mod hook_coordinator;
+pub mod opencode_client;
+pub mod pi_client;
 pub mod subagents;
 
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
@@ -38,8 +41,9 @@ pub use admission::{
 pub use codex_client::{
     CodexClient, CodexClientCapabilities, CodexClientError, CodexClientInfo,
     CodexInitializeResponse, CodexInput, CodexItem, CodexItemKind, CodexNotification,
-    CodexThreadStartOutcome, CodexThreadStartParams, CodexTurn, CodexTurnOutcome,
-    CodexTurnStartParams,
+    CodexServerRequestError, CodexServerRequestHandler, CodexThreadStartOutcome,
+    CodexThreadStartParams, CodexTurn, CodexTurnOutcome, CodexTurnStartParams,
+    NoopServerRequestHandler,
 };
 pub use event_buffer::{
     BackpressureScope, DEFAULT_MAX_PENDING_BYTES_GLOBAL, DEFAULT_MAX_PENDING_BYTES_PER_THREAD,
@@ -54,6 +58,14 @@ pub use hook_coordinator::{
 pub use hook_coordinator::{
     MIN_PROTOCOL_VERSION as MIN_AGENT_EVENT_PROTOCOL_VERSION,
     PROTOCOL_VERSION as AGENT_EVENT_PROTOCOL_VERSION,
+};
+pub use opencode_client::{
+    ChunkedReader, OpenCodeClient, OpenCodeClientError, OpenCodeCreateSession, OpenCodeEventStream,
+    OpenCodeSession, SseEvent, SseReader,
+};
+pub use pi_client::{
+    PiAgentEnd, PiAssistantMessageEvent, PiClient, PiClientError, PiEvent, PiMessageUpdate,
+    PiToolExecutionEnd, PiToolExecutionStart,
 };
 pub use subagents::{
     MAX_ACTIVE_CHILDREN_PER_PARENT, MAX_RETAINED_SETTLED_RUNS_PER_PARENT,

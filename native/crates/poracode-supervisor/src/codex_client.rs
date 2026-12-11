@@ -8,8 +8,10 @@
 //! streaming `item/agentMessage/delta`, `item/started`/`item/completed` tool
 //! calls, and `turn/completed`, and `turn/interrupt`. A notification this
 //! client does not model still reaches the caller as
-//! [`CodexNotification::Other`], and a server-initiated request is answered
-//! `method not found` so an approval request cannot stall a turn.
+//! [`CodexNotification::Other`]. A server-initiated request (an approval or a
+//! user-input elicitation) is dispatched to a [`CodexServerRequestHandler`];
+//! [`CodexClient::turn_start`] delegates to a noop handler that answers
+//! `method not found`, and [`CodexClient::turn_start_with_handler`] serves it.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -432,6 +434,72 @@ impl From<io::Error> for CodexClientError {
     }
 }
 
+/// One JSON-RPC error returned by a [`CodexServerRequestHandler`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodexServerRequestError {
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured error data.
+    pub data: Option<Value>,
+}
+
+impl CodexServerRequestError {
+    /// An error with the given code and message.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    /// The standard JSON-RPC `method not found` error for `method`.
+    pub fn method_not_found(method: &str) -> Self {
+        Self::new(METHOD_NOT_FOUND, format!("method not found: {method}"))
+    }
+
+    /// Attach structured error data.
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+}
+
+impl fmt::Display for CodexServerRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JSON-RPC error {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CodexServerRequestError {}
+
+/// Handler for server-initiated `app-server` requests that arrive mid-turn.
+///
+/// Codex asks the client to decide command/file approvals and to collect
+/// free-form user input (`item/tool/requestUserInput`). Every method defaults
+/// to a JSON-RPC `method not found` error, so a handler implements only the
+/// requests it can answer and an unhandled request cannot stall the turn.
+pub trait CodexServerRequestHandler {
+    /// Answer one server request. The returned value becomes the JSON-RPC
+    /// `result`, for example `{"decision": "approved"}` for a command
+    /// approval or `{"answers": {...}}` for a user-input elicitation.
+    fn handle_request(
+        &mut self,
+        method: &str,
+        _params: Value,
+    ) -> Result<Value, CodexServerRequestError> {
+        Err(CodexServerRequestError::method_not_found(method))
+    }
+}
+
+/// A [`CodexServerRequestHandler`] that reports every request as not found.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopServerRequestHandler;
+
+impl CodexServerRequestHandler for NoopServerRequestHandler {}
+
 /// A blocking Codex `app-server` client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. The client serializes its own request ids and
@@ -496,11 +564,30 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     /// `on_notification` until `turn/completed` for the started turn arrives.
     ///
     /// Notifications for another thread (such as a subagent thread) are still
-    /// passed to the callback but never settle this call's turn.
+    /// passed to the callback but never settle this call's turn. Server-initiated
+    /// requests are answered `method not found` by a
+    /// [`NoopServerRequestHandler`]; use [`Self::turn_start_with_handler`] to
+    /// answer approvals or elicitations.
     pub fn turn_start(
         &mut self,
         params: &CodexTurnStartParams,
         on_notification: &mut dyn FnMut(&CodexNotification),
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
+        let mut handler = NoopServerRequestHandler;
+        self.turn_start_with_handler(params, on_notification, &mut handler)
+    }
+
+    /// Start one turn, dispatching streaming notifications to
+    /// `on_notification` and server-initiated requests to `handler` until
+    /// `turn/completed` for the started turn arrives.
+    ///
+    /// The handler answers an approval request mid-turn, so the turn keeps
+    /// streaming instead of waiting for a decision.
+    pub fn turn_start_with_handler(
+        &mut self,
+        params: &CodexTurnStartParams,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
     ) -> Result<CodexTurnOutcome, CodexClientError> {
         while let Some(notification) = self.pending_notifications.pop_front() {
             on_notification(&notification);
@@ -514,8 +601,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         loop {
             let message = self.read_message()?;
             match classify_message(message)? {
-                CodexMessage::ServerRequest { id, method } => {
-                    self.answer_server_request(id, &method)?;
+                CodexMessage::ServerRequest { id, method, params } => {
+                    self.answer_server_request(id, &method, params, handler)?;
                 }
                 CodexMessage::Notification {
                     method,
@@ -590,6 +677,7 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         if let Some(notification) = self.pending_notifications.pop_front() {
             return Ok(Some(notification));
         }
+        let mut handler = NoopServerRequestHandler;
         loop {
             let message = match self.read_message() {
                 Ok(message) => message,
@@ -597,8 +685,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                 Err(error) => return Err(error),
             };
             match classify_message(message)? {
-                CodexMessage::ServerRequest { id, method } => {
-                    self.answer_server_request(id, &method)?;
+                CodexMessage::ServerRequest { id, method, params } => {
+                    self.answer_server_request(id, &method, params, &mut handler)?;
                 }
                 CodexMessage::Notification { method, params } => {
                     return parse_notification(&method, &params).map(Some);
@@ -615,13 +703,22 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
         let id = self.reserve_id()?;
         self.send_request(id, method, params)?;
+        let mut handler = NoopServerRequestHandler;
         loop {
             let message = self.read_message()?;
             match classify_message(message)? {
                 CodexMessage::ServerRequest {
                     id: request_id,
                     method: request_method,
-                } => self.answer_server_request(request_id, &request_method)?,
+                    params: request_params,
+                } => {
+                    self.answer_server_request(
+                        request_id,
+                        &request_method,
+                        request_params,
+                        &mut handler,
+                    )?;
+                }
                 CodexMessage::Notification { method, params } => {
                     let notification = parse_notification(&method, &params)?;
                     self.pending_notifications.push_back(notification);
@@ -707,15 +804,34 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         Ok(())
     }
 
-    fn answer_server_request(&mut self, id: Value, method: &str) -> Result<(), CodexClientError> {
-        self.send_message(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": METHOD_NOT_FOUND,
-                "message": format!("method not found: {method}")
+    fn answer_server_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        handler: &mut dyn CodexServerRequestHandler,
+    ) -> Result<(), CodexClientError> {
+        match handler.handle_request(method, params) {
+            Ok(result) => self.send_message(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })),
+            Err(error) => {
+                let mut payload = json!({
+                    "code": error.code,
+                    "message": error.message,
+                });
+                if let Some(data) = error.data {
+                    payload["data"] = data;
+                }
+                self.send_message(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": payload
+                }))
             }
-        }))
+        }
     }
 }
 
@@ -741,6 +857,8 @@ enum CodexMessage {
         id: Value,
         /// App-server method name.
         method: String,
+        /// Request params, or `null` when absent.
+        params: Value,
     },
 }
 
@@ -761,6 +879,7 @@ fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
             return Ok(CodexMessage::ServerRequest {
                 id: id.clone(),
                 method,
+                params,
             });
         }
         return Ok(CodexMessage::Notification { method, params });
@@ -1509,6 +1628,125 @@ mod tests {
                 .expect("message")
                 .contains("item/commandExecution/requestApproval")
         );
+    }
+
+    #[test]
+    fn turn_start_with_handler_answers_an_approval_request_mid_turn() {
+        #[derive(Default)]
+        struct ApprovalHandler {
+            requests: Vec<(String, Value)>,
+        }
+
+        impl CodexServerRequestHandler for ApprovalHandler {
+            fn handle_request(
+                &mut self,
+                method: &str,
+                params: Value,
+            ) -> Result<Value, CodexServerRequestError> {
+                self.requests.push((method.to_owned(), params));
+                Ok(json!({ "decision": "approved" }))
+            }
+        }
+
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": "approval-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "command": ["rm", "-rf", "build"]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut handler = ApprovalHandler::default();
+
+        let outcome = client
+            .turn_start_with_handler(
+                &CodexTurnStartParams::text("thread-1", "Clean the build"),
+                &mut |_| {},
+                &mut handler,
+            )
+            .expect("turn/start with handler");
+
+        assert_eq!(outcome.turn.status, "completed");
+        assert_eq!(handler.requests.len(), 1);
+        assert_eq!(
+            handler.requests[0].0,
+            "item/commandExecution/requestApproval"
+        );
+        assert_eq!(
+            handler.requests[0].1["command"],
+            json!(["rm", "-rf", "build"])
+        );
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["jsonrpc"], "2.0");
+        assert_eq!(messages[1]["id"], "approval-1");
+        assert_eq!(messages[1]["result"], json!({ "decision": "approved" }));
+    }
+
+    #[test]
+    fn turn_start_with_handler_sends_handler_errors_as_json_rpc_errors() {
+        #[derive(Default)]
+        struct DenyingHandler;
+
+        impl CodexServerRequestHandler for DenyingHandler {
+            fn handle_request(
+                &mut self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, CodexServerRequestError> {
+                Err(
+                    CodexServerRequestError::new(-32000, "user denied the command")
+                        .with_data(json!({ "reason": "denied" })),
+                )
+            }
+        }
+
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "item/tool/requestUserInput",
+                "params": { "questions": [] }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut handler = DenyingHandler;
+
+        client
+            .turn_start_with_handler(
+                &CodexTurnStartParams::text("thread-1", "Ask me"),
+                &mut |_| {},
+                &mut handler,
+            )
+            .expect("turn/start with handler");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["id"], 7);
+        assert_eq!(messages[1]["error"]["code"], -32000);
+        assert_eq!(messages[1]["error"]["message"], "user denied the command");
+        assert_eq!(messages[1]["error"]["data"]["reason"], "denied");
     }
 
     #[test]

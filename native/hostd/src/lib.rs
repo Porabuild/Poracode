@@ -11,6 +11,7 @@ pub mod framed_ipc;
 pub mod helpers;
 pub mod http;
 pub mod ownership;
+pub mod relay_client;
 pub mod static_web;
 pub mod supervisor_bridge;
 pub mod ws;
