@@ -18,6 +18,23 @@ pub mod ws;
 use poracode_hello::Hello;
 use serde_json::{Value, json};
 
+/// The supervisor core crate embedded in the host (performance-plan Phase
+/// 6.2, decision 1): admission, bounded runtime-event queues, the sub-agent
+/// registry, and declarative Class 1 ACP manifests.
+pub use poracode_supervisor as supervisor_core;
+
+/// The supervisor admission guard bound to this owner incarnation's held
+/// custody. The host composes its supervisor core through this value, so no
+/// `execd` spawn request exists outside `poracode-supervisor`.
+pub fn supervisor_admission_guard(
+    custody: crate::ownership::CustodyGuard,
+) -> supervisor_core::SupervisorAdmissionGuard {
+    supervisor_core::SupervisorAdmissionGuard::new(supervisor_core::CustodyGuard::new(
+        custody.host_root_id(),
+        custody.fencing_epoch(),
+    ))
+}
+
 /// Helper name reported on the wire.
 pub const HELPER_NAME: &str = "poracode-hostd";
 
@@ -92,6 +109,8 @@ pub fn hello_line() -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     #[test]
@@ -111,5 +130,26 @@ mod tests {
             Some(u64::from(PROTOCOL_VERSION)),
             "{payload}"
         );
+    }
+
+    #[test]
+    fn supervisor_admission_guard_binds_to_the_held_custody() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lease = crate::ownership::OwnerLease::acquire(&dir.path().join("host-root"))
+            .expect("owner lease");
+        let guard = supervisor_admission_guard(lease.custody());
+        assert_eq!(
+            guard.custody().host_root_id(),
+            lease.custody().host_root_id()
+        );
+        assert_eq!(
+            guard.custody().fencing_epoch(),
+            lease.custody().fencing_epoch()
+        );
+        let spec = guard
+            .admit(supervisor_core::SpawnRequest::new("t1", "node", "/tmp"))
+            .expect("admitted spawn");
+        assert_eq!(spec.thread_id(), "t1");
+        assert!(guard.is_current(spec.execution_generation()));
     }
 }

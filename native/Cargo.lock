@@ -1898,6 +1898,7 @@ dependencies = [
  "poracode-framing",
  "poracode-hello",
  "poracode-hostdb-writer",
+ "poracode-supervisor",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1967,6 +1968,15 @@ dependencies = [
 [[package]]
 name = "poracode-service-launcher"
 version = "1.0.0"
+
+[[package]]
+name = "poracode-supervisor"
+version = "0.1.0"
+dependencies = [
+ "poracode-custody",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "poracode-terminal"

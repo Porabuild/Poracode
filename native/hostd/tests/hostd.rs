@@ -1986,6 +1986,288 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
 }
 
 #[test]
+fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    // No bearer: every v1 mutation route is authenticated.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/schedules",
+        None,
+        Some(json!({"task": {"id": "unauthorized"}})),
+    );
+    assert_eq!(status, 401, "{body}");
+
+    let (mut ws, ready) = ws_connect(&addr, &access, "");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+
+    // Legacy one-shot notes write dispatches `set_project_notes`.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/v1/projects/p-seed/notes",
+        Some(&access),
+        Some(json!({
+            "notes": {"doc": {"text": "v1 notes"}, "todos": [{"text": "todo"}]},
+            "updatedAt": "2026-01-02T00:00:00.000Z"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("v1 notes"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["type"], json!("event"), "{event}");
+    assert_eq!(
+        event["event"]["type"],
+        json!("project-notes-updated"),
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["notes"]["doc"]["text"],
+        json!("v1 notes"),
+        "{event}"
+    );
+
+    // A second unguarded write is the writer op's last-writer-wins path for a
+    // row without a revision, and it broadcasts the new notes.
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/v1/projects/p-seed/notes",
+        Some(&access),
+        Some(json!({"notes": {"doc": {"text": "overwrite"}, "todos": []}})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("overwrite"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["notes"]["doc"]["text"],
+        json!("overwrite"),
+        "{event}"
+    );
+
+    // Canonical guarded write dispatches `compare_and_set_project_notes`.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/projects/p-seed/notes",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let revision = body["notes"]["revision"]
+        .as_str()
+        .expect("notes revision")
+        .to_owned();
+    let guarded = json!({
+        "baseRevision": revision,
+        "replacement": {"doc": {"text": "v1 guarded"}, "todos": [{"text": "guarded todo"}]}
+    });
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/v1/projects/p-seed/notes",
+        Some(&access),
+        Some(guarded.clone()),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["notes"]["doc"]["text"], json!("v1 guarded"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("project-notes-updated"),
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["notes"]["doc"]["text"],
+        json!("v1 guarded"),
+        "{event}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/v1/projects/p-seed/notes",
+        Some(&access),
+        Some(guarded),
+    );
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "PUT",
+        "/api/v1/projects/missing/notes",
+        Some(&access),
+        Some(json!({"doc": {"text": "x"}, "todos": []})),
+    );
+    assert_eq!(status, 404, "{body}");
+
+    // Schedule upsert -> live event -> visible in the read surface.
+    let task = json!({
+        "id": "sched-v1",
+        "name": "V1 Nightly",
+        "prompt": "Run v1 checks",
+        "agentKind": "claude",
+        "config": {},
+        "recurrence": {},
+        "enabled": true,
+        "projectId": "p-seed",
+        "createdAt": "2026-01-03T00:00:00.000Z",
+        "updatedAt": "2026-01-03T00:00:00.000Z"
+    });
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/schedules",
+        Some(&access),
+        Some(json!({"task": task})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["schedule"]["id"], json!("sched-v1"), "{body}");
+    assert_eq!(body["schedule"]["name"], json!("V1 Nightly"), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("schedule-upserted"),
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["schedule"]["id"],
+        json!("sched-v1"),
+        "{event}"
+    );
+    let (status, body) = http_json(&addr, "GET", "/api/schedules", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["schedules"]
+            .as_array()
+            .expect("schedules")
+            .iter()
+            .any(|row| row["id"] == "sched-v1"),
+        "{body}"
+    );
+
+    // Delete -> live event -> gone from the read surface.
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/schedules/sched-v1",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("schedule-deleted"), "{event}");
+    assert_eq!(event["event"]["scheduleId"], json!("sched-v1"), "{event}");
+    let (status, body) = http_json(&addr, "GET", "/api/schedules", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["schedules"]
+            .as_array()
+            .expect("schedules")
+            .iter()
+            .all(|row| row["id"] != "sched-v1"),
+        "{body}"
+    );
+    // Idempotent delete: no row, no event, still 200.
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/schedules/sched-v1",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(false), "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/schedules",
+        Some(&access),
+        Some(json!({"task": {"name": "missing id"}})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_schedule"), "{body}");
+
+    // PR watch upsert -> live event -> visible; delete by project:number.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/pr-watches",
+        Some(&access),
+        Some(json!({
+            "watch": {
+                "projectId": "p-seed",
+                "prNumber": 7,
+                "headBranch": "feat/v1",
+                "watchEnabled": true
+            }
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["watch"]["projectId"], json!("p-seed"), "{body}");
+    assert_eq!(body["watch"]["prNumber"], json!(7), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["type"],
+        json!("pr-watch-upserted"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["watch"]["prNumber"], json!(7), "{event}");
+    let (status, body) = http_json(&addr, "GET", "/api/pr-watches", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["prWatches"]
+            .as_array()
+            .expect("prWatches")
+            .iter()
+            .any(|row| row["prNumber"] == 7 || row["pr_number"] == 7),
+        "{body}"
+    );
+
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/pr-watches/p-seed:7",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["event"]["type"], json!("pr-watch-deleted"), "{event}");
+    assert_eq!(event["event"]["projectId"], json!("p-seed"), "{event}");
+    assert_eq!(event["event"]["prNumber"], json!(7), "{event}");
+    let (status, body) = http_json(&addr, "GET", "/api/pr-watches", Some(&access), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["prWatches"]
+            .as_array()
+            .expect("prWatches")
+            .iter()
+            .all(|row| row["prNumber"] != 7 && row["pr_number"] != 7),
+        "{body}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        "/api/v1/pr-watches/not-a-watch",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_pr_watch"), "{body}");
+
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

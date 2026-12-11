@@ -22,6 +22,7 @@ members = [
   "crates/poracode-hello",
   "crates/poracode-custody",
   "crates/poracode-paths",
+  "crates/poracode-supervisor",
   "crates/poracode-terminal",
 ]
 # The PTY owner links Windows system libraries and is built explicitly on
@@ -47,6 +48,7 @@ default-members = [
   "crates/poracode-hello",
   "crates/poracode-custody",
   "crates/poracode-paths",
+  "crates/poracode-supervisor",
   "crates/poracode-terminal",
 ]
 exclude = ["git-helper/vendor/gix-hash"]

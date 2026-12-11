@@ -1,4 +1,3 @@
-import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@heroui/react";
@@ -57,13 +56,11 @@ import {
   resolveEffortValue,
   resolveFastValue,
   resolveModelValue,
-  resolveApprovalPolicyValue,
   resolvePreferredAgentKind,
   resolveProviderDraftConfig,
   resolveProviderModelPreference,
   resolveSavedProviderDraftConfig,
   resolveThinkingValue,
-  launchSelectionFields,
 } from "./threadDraftViewHelpers";
 import { composerSelectionEvent, type ComposerSelectionOrigin } from "./composerSelectionMutation";
 import { applyThreadConfigMutation, type SelectionMutationEvent } from "@/shared/selectionBinding";
@@ -113,6 +110,19 @@ import {
   ThreadDraftSlackSection,
 } from "./parts/ThreadDraftSections";
 import { draftLayoutClasses } from "./parts/threadDraftLayout";
+import {
+  agentSupportsPresentation,
+  branchSwitchStatusPatch,
+  draftLaunchApprovalPolicy,
+  draftLaunchConfig,
+  draftMcpMentions,
+  draftWorktreeMode,
+  initialDraftConfig,
+  installedDraftAgents,
+  isolatedSelectionDraftConfig,
+  providerModelPreferenceFromConfig,
+  rememberedProjectDraftConfig,
+} from "./parts/threadDraftHelpers";
 
 export function ThreadDraftView(props: ThreadDraftViewProps) {
   const {
@@ -187,17 +197,10 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   // actually change.
   const installedAgents = useMemo(
     () =>
-      agentStatuses.filter(
-        (status) =>
-          status.installed &&
-          !isRetiredPickerKind(status.kind) &&
-          status.capabilities.presentationModes?.length !== 0 &&
-          !disabledAgents.includes(status.kind) &&
-          (!props.chatOnly ||
-            (
-              status.capabilities.presentationModes ?? [status.capabilities.presentationMode]
-            ).includes("gui")),
-      ),
+      installedDraftAgents(agentStatuses, {
+        disabledAgents,
+        chatOnly: props.chatOnly,
+      }),
     [agentStatuses, disabledAgents, props.chatOnly],
   );
   const preferredAgentKind = resolvePreferredAgentKind(installedAgents, lastDraftConfig);
@@ -213,53 +216,14 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   // scalar reads below are display projections only.
   const [draftConfig, setDraftConfig] = useState<ProviderDraftConfig>(() => {
     if (initialIsolatedSelection) {
-      const { crew: _crew, ...initialProviderConfig } = initialIsolatedSelection.config;
-      return {
-        model: initialProviderConfig.model ?? "",
-        effort: initialProviderConfig.effort ?? "",
-        ...(initialProviderConfig.contextSize !== undefined
-          ? { contextSize: initialProviderConfig.contextSize }
-          : {}),
-        ...(initialProviderConfig.fast !== undefined ? { fast: initialProviderConfig.fast } : {}),
-        ...(initialProviderConfig.thinking !== undefined
-          ? { thinking: initialProviderConfig.thinking }
-          : {}),
-        mode: initialProviderConfig.mode ?? "agent",
-        approvalPolicy: initialProviderConfig.approvalPolicy ?? "",
-        approvalsReviewer: initialProviderConfig.approvalsReviewer ?? "",
-        sandboxMode: initialProviderConfig.sandboxMode ?? "",
-        ...(initialProviderConfig.runtimeVariant
-          ? { runtimeVariant: initialProviderConfig.runtimeVariant }
-          : {}),
-        ...(initialProviderConfig.selectionBinding
-          ? { selectionBinding: initialProviderConfig.selectionBinding }
-          : {}),
-      };
+      return isolatedSelectionDraftConfig(initialIsolatedSelection.config);
     }
-    const initialContext =
-      lastDraftConfig &&
-      lastDraftConfig.agentKind === preferredAgentKind &&
-      lastDraftConfig.contextSize
-        ? lastDraftConfig.contextSize
-        : !preferredAgentKind || isHomeScope
-          ? undefined
-          : useSharedSettings.getState().providerConfigs[preferredAgentKind]?.contextSize;
-    const initialRuntime =
-      lastDraftConfig?.agentKind === preferredAgentKind
-        ? lastDraftConfig?.runtimeVariant
-        : preferredAgentKind && !isHomeScope
-          ? useSharedSettings.getState().providerConfigs[preferredAgentKind]?.runtimeVariant
-          : undefined;
-    return {
-      model: "",
-      effort: "",
-      ...(initialRuntime ? { runtimeVariant: initialRuntime } : {}),
-      ...(initialContext !== undefined ? { contextSize: initialContext } : {}),
-      mode: "agent",
-      approvalPolicy: "",
-      approvalsReviewer: "",
-      sandboxMode: "",
-    };
+    return initialDraftConfig({
+      lastDraftConfig,
+      preferredAgentKind,
+      isHomeScope,
+      providerConfigs: useSharedSettings.getState().providerConfigs,
+    });
   });
   const [draftCrew, setDraftCrew] = useState<ThreadCrewBinding | undefined>(() =>
     draftCrewFromConfig(lastDraftConfig?.crew, savedCrews),
@@ -297,7 +261,11 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   const [worktreeMode, setWorktreeMode] = useState(
     isHomeScope ? false : (lastDraftConfig?.worktreeMode ?? false),
   );
-  const effectiveWorktreeMode = isHomeScope || props.chatOnly ? false : worktreeMode;
+  const effectiveWorktreeMode = draftWorktreeMode({
+    isHomeScope,
+    chatOnly: props.chatOnly,
+    worktreeMode,
+  });
   const lastAppliedAgentKindRef = useRef<AgentStatus["kind"] | undefined>(undefined);
 
   // Presentation-mode picker — only meaningful for adapters that advertise
@@ -319,10 +287,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   // the currently-selected one can't. Clicking an unreachable-for-this-agent
   // tab swaps to a fallback provider rather than being blocked.
   const anyAgentSupports = (presentation: ThreadPresentationMode): boolean =>
-    installedAgents.some((agent) => {
-      const modes = agent.capabilities.presentationModes ?? [agent.capabilities.presentationMode];
-      return modes.includes(presentation);
-    });
+    installedAgents.some((agent) => agentSupportsPresentation(agent, presentation));
   const supportsTerminalMode = anyAgentSupports("terminal");
   const supportsGuiMode = anyAgentSupports("gui");
   const supportsModePicker = supportsTerminalMode && supportsGuiMode;
@@ -421,8 +386,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   const updateProjectDraftConfigStore = useAppStore((s) => s.updateProjectDraftConfig);
   const updateProjectDraftConfigRef = useRef(
     (projectId: string, nextDraftConfig: ProjectDraftConfig) => {
-      const rememberedConfig: ProjectDraftConfig =
-        nextDraftConfig.mode === "plan" ? { ...nextDraftConfig, mode: "agent" } : nextDraftConfig;
+      const rememberedConfig = rememberedProjectDraftConfig(nextDraftConfig);
       updateProjectDraftConfigStore(projectId, rememberedConfig);
       dispatchProjectDraftConfig(projectId, rememberedConfig);
     },
@@ -459,10 +423,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       };
 
   function persistProviderModelPreference(providerKind: string, config: ProviderDraftConfig) {
-    const preference: ProviderModelPreference = {
-      ...(config.effort ? { effort: config.effort } : {}),
-      ...(config.fast !== undefined ? { fast: config.fast } : {}),
-    };
+    const preference = providerModelPreferenceFromConfig(config);
     providerModelPreferencesRef.current = {
       ...providerModelPreferencesRef.current,
       [providerKind]: {
@@ -612,10 +573,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         if (status) {
           store.setStatus(project.id, {
             ...status,
-            branch: result.branch,
-            tracking: result.tracking,
-            ahead: result.ahead,
-            behind: result.behind,
+            ...branchSwitchStatusPatch(result),
           });
         }
       })
@@ -1062,10 +1020,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         includeAlternatePresentations: true,
         lockPresentation: props.chatOnly === true,
         resolvePresentationMode: (agent) => {
-          const supported = agent.capabilities.presentationModes ?? [
-            agent.capabilities.presentationMode,
-          ];
-          return supported.includes(presentationMode)
+          return agentSupportsPresentation(agent, presentationMode)
             ? presentationMode
             : resolveComposerPresentationMode(agent, lastPresentationModeByAgent);
         },
@@ -1773,10 +1728,7 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
         retargetPresentation(next);
         return;
       }
-      const fallback = installedAgents.find((agent) => {
-        const modes = agent.capabilities.presentationModes ?? [agent.capabilities.presentationMode];
-        return modes.includes(next);
-      });
+      const fallback = installedAgents.find((agent) => agentSupportsPresentation(agent, next));
       if (!fallback) return;
       if (commitTransition(fallback)) return;
       retargetPresentation(next);
@@ -1818,17 +1770,15 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     selectedAgent.capabilities,
     presentationMode,
     project.location,
-    {
+    draftMcpMentions({
       browser: browserMcpMention,
       crossagents: crossagentMcpMention,
       chrome: chromeMcpMention,
-      "computer-use": computerUseMention,
-    },
+      computerUse: computerUseMention,
+    }),
     implicitMcpServers,
   );
-  const launchApprovalPolicy = selectedAgentForConfig?.capabilities.approvalPolicies.length
-    ? resolveApprovalPolicyValue(selectedAgentForConfig, approvalPolicy)
-    : approvalPolicy;
+  const launchApprovalPolicy = draftLaunchApprovalPolicy(selectedAgentForConfig, approvalPolicy);
 
   return (
     <div
@@ -1897,25 +1847,23 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
               : {})}
             selectedAgent={selectedAgentForConfig ?? selectedAgent}
             controls={draftControls}
-            config={{
-              ...launchSelectionFields(draftConfig, selectedAgentForConfig?.capabilities),
-              ...(selectedRuntimeVariant ? { runtimeVariant: selectedRuntimeVariant } : {}),
-              ...(workflows &&
-              selectedAgentForConfig &&
-              supportsWorkflowMode(selectedAgentForConfig.capabilities, model)
-                ? { workflows: true }
-                : {}),
-              ...(mode ? { mode } : {}),
-              ...(launchApprovalPolicy ? { approvalPolicy: launchApprovalPolicy } : {}),
-              ...(approvalsReviewer ? { approvalsReviewer } : {}),
-              ...(sandboxMode ? { sandboxMode } : {}),
-              ...mcpConfig,
-              ...(draftCrew
-                ? { crew: draftCrew }
-                : draftCrewExplicitlyCleared
-                  ? { crew: null }
-                  : {}),
-            }}
+            config={draftLaunchConfig({
+              draftConfig,
+              capabilities: selectedAgentForConfig?.capabilities,
+              runtimeVariant: selectedRuntimeVariant,
+              workflows,
+              supportsWorkflows: Boolean(
+                selectedAgentForConfig &&
+                supportsWorkflowMode(selectedAgentForConfig.capabilities, model),
+              ),
+              mode,
+              approvalPolicy: launchApprovalPolicy,
+              approvalsReviewer,
+              sandboxMode,
+              mcpConfig,
+              crew: draftCrew,
+              crewExplicitlyCleared: draftCrewExplicitlyCleared,
+            })}
             compact={compactComposer}
             {...(props.chatOnly ? { hideWorkspaceControls: true } : {})}
             paneCount={props.paneCount}

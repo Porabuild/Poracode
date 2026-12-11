@@ -6,12 +6,10 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   Download,
-  GitFork,
   Link,
   LogIn,
   RefreshCw,
   Search,
-  Trash2,
 } from "lucide-react";
 import {
   acpGenericKind,
@@ -19,7 +17,6 @@ import {
   type AcpRegistryInstallTarget,
   type AgentStatus,
   type AgentStatusesResponse,
-  type InstalledAcpRegistryAgent,
   type Project,
   type RefreshAgentScope,
   type RefreshAgentScopeEnv,
@@ -27,10 +24,8 @@ import {
 import { isNewerVersion } from "@/shared/agents/updateResolver";
 import { localMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
-import { msg } from "@lingui/core/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isWindows, readBridge } from "@/renderer/bridge";
-import { i18n } from "@/renderer/i18n/i18n";
 import { runAgentInstallCommand, runAgentLoginCommand } from "@/renderer/actions/agentLoginActions";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
@@ -40,7 +35,6 @@ import {
   useAgentsScopeMachines,
   useMachines,
   useSelectedMachine,
-  type MachineDescriptor,
 } from "@/renderer/state/machines";
 import { buildWslProjectDistrosKey } from "@/renderer/state/projectKeys";
 import {
@@ -84,6 +78,12 @@ import {
   type NativeAgentRuntimeSlot,
 } from "./nativeAgentRuntimes";
 import { NativeAgentActionControl } from "./NativeAgentActionControl";
+import {
+  AcpRegistryAgentCard,
+  RegistryTag,
+  detectedStatusForKinds,
+  installedRecordForMachine,
+} from "./AcpRegistryAgentCard";
 
 /**
  * Pure version label for a native agent card. Shows the installed version when
@@ -124,13 +124,6 @@ function registrySearchText(agent: AcpRegistryAgent): string {
     .toLowerCase();
 }
 
-function distributionLabel(agent: AcpRegistryAgent): string {
-  if (agent.distribution.npx) return `npx ${agent.distribution.npx.package}`;
-  if (agent.distribution.uvx) return `uvx ${agent.distribution.uvx.package}`;
-  if (agent.distribution.binary) return i18n._(msg`Binary`);
-  return i18n._(msg`Custom`);
-}
-
 interface InstallTarget {
   id: string;
   label: string;
@@ -168,41 +161,6 @@ function findStatusInResponse(
       ? response.wsl.filter((status) => status.envDistro === env.distro)
       : response.windows;
   return pool.find((status) => kindSet.has(status.kind));
-}
-
-function installedRecordForMachine(
-  record: InstalledAcpRegistryAgent | undefined,
-  machine: MachineDescriptor,
-  scopedRegistryStatus: AgentStatus | undefined,
-): InstalledAcpRegistryAgent | undefined {
-  if (!record) return undefined;
-  if (record.installations) {
-    if (machine.ref.env.kind === "wsl") {
-      const wslInstall = record.installations.wsl?.[machine.ref.env.distro];
-      return wslInstall ? { ...record, version: wslInstall.version } : undefined;
-    }
-    const nativeInstall = record.installations.native;
-    return nativeInstall ? { ...record, version: nativeInstall.version } : undefined;
-  }
-  if (machine.ref.env.kind === "wsl") {
-    return scopedRegistryStatus ? record : undefined;
-  }
-  return record;
-}
-
-function AgentIcon(props: {
-  agent: AcpRegistryAgent;
-  installedKind?: string;
-  isInstalled?: boolean;
-}) {
-  return (
-    <ProviderIcon
-      kind={props.installedKind ?? `acp-registry:${props.agent.id}`}
-      icon={props.agent.icon}
-      fallbackLabel={props.agent.name}
-      className={`size-8 shrink-0 rounded-lg ${props.isInstalled ? "!text-foreground !opacity-100" : ""}`}
-    />
-  );
 }
 
 export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string) => void }) {
@@ -456,7 +414,10 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   for (const agent of agents) {
     if (RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS.has(agent.id)) continue;
     if (normalizedQuery && !registrySearchText(agent).includes(normalizedQuery)) continue;
-    const scopedRegistryStatus = findDetectedStatus(acpGenericKind(agent.id));
+    const scopedRegistryStatus = detectedStatusForKinds(
+      detectedInstalledByKind,
+      acpGenericKind(agent.id),
+    );
     const installedRecord = installedRecordForMachine(
       installedById.get(agent.id),
       selectedMachine,
@@ -664,30 +625,8 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
     if (!opened) clearPending();
   };
 
-  const renderTag = (label: string, key?: string) => (
-    <span
-      key={key}
-      className="rounded border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted"
-    >
-      {label}
-    </span>
-  );
-
   function hasDetectedInstalledKind(kind: string): boolean {
     return (detectedInstalledByKind.get(kind)?.length ?? 0) > 0;
-  }
-
-  function findDetectedStatuses(...kinds: Array<string | undefined>): AgentStatus[] {
-    return kinds.flatMap((kind) => (kind ? (detectedInstalledByKind.get(kind) ?? []) : []));
-  }
-
-  function findDetectedStatus(...kinds: Array<string | undefined>): AgentStatus | undefined {
-    const statuses = findDetectedStatuses(...kinds);
-    return (
-      statuses.find((status) => status.authState === "missing" && status.loginCommand) ??
-      statuses.find((status) => status.authState === "missing") ??
-      statuses[0]
-    );
   }
 
   const renderNativeAgentCard = (agent: NativeAgentRegistryEntry) => {
@@ -1060,18 +999,18 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
               <Card.Header className="flex min-w-0 flex-1 flex-col items-start gap-1 p-0">
                 <div className="flex items-center gap-2">
                   <Card.Title className="truncate text-base font-semibold">{agentLabel}</Card.Title>
-                  {renderTag(t`Native`)}
+                  <RegistryTag label={t`Native`} />
                   {!runtimeSlots?.unifiedAgent &&
-                    runtimeSlots?.runtimes.map((slot) =>
-                      renderTag(
-                        t(
+                    runtimeSlots?.runtimes.map((slot) => (
+                      <RegistryTag
+                        key={`${agent.id}-runtime-tag-${slot.id}`}
+                        label={t(
                           installedRuntimes?.has(slot.id)
                             ? slot.installedTag
                             : slot.notInstalledTag,
-                        ),
-                        `${agent.id}-runtime-tag-${slot.id}`,
-                      ),
-                    )}
+                        )}
+                      />
+                    ))}
                 </div>
                 <Card.Description className="line-clamp-2 text-sm text-foreground/85">
                   {t(agent.description)}
@@ -1203,214 +1142,26 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
     );
   };
 
-  const renderAgentCard = (agent: AcpRegistryAgent) => {
-    const adapterKind = acpGenericKind(agent.id);
-    const familyKind = REGISTRY_AGENT_FAMILY_KIND[agent.id];
-    const scopedRegistryStatus = findDetectedStatus(adapterKind);
-    const installedRecord = installedRecordForMachine(
-      installedById.get(agent.id),
-      selectedMachine,
-      scopedRegistryStatus,
-    );
-    const detectedStatuses = findDetectedStatuses(adapterKind, familyKind);
-    const familyDetectedStatuses = findDetectedStatuses(familyKind);
-    const localStatus = findDetectedStatus(adapterKind, familyKind);
-    const localInstalled = familyDetectedStatuses.length > 0;
-    const isRemoteInstalled = isRemoteHost && scopedRegistryStatus !== undefined;
-    const rowInstalledKind = installedRecord?.adapterKind ?? familyKind;
+  const renderRegistryAgentCard = (agent: AcpRegistryAgent) => {
     const actionKey = `${selectedMachine.id}\0${agent.id}`;
-    const isAgentPending = pendingAgentKeys.has(actionKey);
-    const isAuthPending = pendingAuthKeys.has(actionKey);
-    const canRemove = installedRecord !== undefined || isRemoteInstalled;
-    const installedVersion =
-      installedRecord?.version ?? (isRemoteInstalled ? scopedRegistryStatus?.version : undefined);
-    const isAvailable = canRemove || localInstalled;
-    const needsLogin = localStatus?.authState === "missing";
-    const loginCommand = localStatus?.loginCommand;
-    const agentAuthMethod = findAgentAuthMethodForStatus(localStatus);
-    const terminalAuthMethod = findTerminalAuthMethodForStatus(localStatus);
-    const agentAuthStatuses = needsLogin
-      ? detectedStatuses.filter((status) => status.authState === "missing")
-      : detectedStatuses;
-    const agentAuthEntries = agentAuthStatuses.flatMap((status) => {
-      const method = findAgentAuthMethodForStatus(status);
-      return method ? [{ status, method }] : [];
-    });
-    const loginProject = machineProject;
-
     return (
-      <Card key={agent.id} className="w-full p-4">
-        <div className="flex items-start gap-4">
-          <AgentIcon
-            agent={agent}
-            {...(rowInstalledKind ? { installedKind: rowInstalledKind } : {})}
-            isInstalled={isAvailable}
-          />
-
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <div className="flex items-start justify-between gap-4">
-              <Card.Header className="flex min-w-0 flex-1 flex-col items-start gap-1 p-0">
-                <div className="flex items-center gap-2">
-                  <Card.Title className="truncate text-base font-semibold">{agent.name}</Card.Title>
-                  <span className="text-sm font-medium tabular-nums text-muted">
-                    v{installedVersion ?? agent.version}
-                  </span>
-                  {renderTag(t`ACP`)}
-                  {APP_SUPPORTED_ACP_AGENT_IDS.has(agent.id) ? renderTag(t`Native support`) : null}
-                </div>
-                <Card.Description className="line-clamp-2 text-xs text-foreground/85">
-                  {agent.description}
-                </Card.Description>
-              </Card.Header>
-
-              <div className="flex shrink-0 flex-col items-end gap-2">
-                {canRemove ? (
-                  <>
-                    {installedVersion !== undefined && installedVersion !== agent.version ? (
-                      <Button
-                        size="sm"
-                        variant="tertiary"
-                        isPending={isAgentPending}
-                        isDisabled={!isMachineOnline}
-                        onPress={() => updateAgent(agent)}
-                      >
-                        {({ isPending }) => (
-                          <>
-                            {isPending ? (
-                              <PixelLoader size="xs" />
-                            ) : (
-                              <ArrowUpCircle className="size-4" />
-                            )}
-                            {isPending ? t`Updating` : t`Update to v${agent.version}`}
-                          </>
-                        )}
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="tertiary"
-                      className="text-danger hover:bg-danger hover:text-white"
-                      isPending={isAgentPending}
-                      isDisabled={!isMachineOnline}
-                      onPress={() => removeAgent(agent.id)}
-                    >
-                      {({ isPending }) => (
-                        <>
-                          {isPending ? <PixelLoader size="xs" /> : <Trash2 className="size-4" />}
-                          {isPending ? t`Deleting` : t`Delete`}
-                        </>
-                      )}
-                    </Button>
-                  </>
-                ) : localInstalled ? (
-                  <span className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs text-muted">
-                    <CheckCircle2 className="size-3.5 text-success" />
-                    <Trans>Detected</Trans>
-                  </span>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    isPending={isAgentPending}
-                    isDisabled={!isMachineOnline}
-                    onPress={() => installAgent(agent)}
-                  >
-                    {({ isPending }) => (
-                      <>
-                        {isPending ? <PixelLoader size="xs" /> : <Download className="size-4" />}
-                        {isPending ? t`Installing` : t`Install`}
-                      </>
-                    )}
-                  </Button>
-                )}
-                {isAvailable && needsLogin ? (
-                  <div className="flex max-w-[13rem] flex-col items-end gap-1 text-right text-xs text-warning">
-                    <span className="inline-flex items-center gap-1">
-                      <AlertTriangle className="size-3.5" />
-                      <Trans>Sign in required</Trans>
-                    </span>
-                    {agentAuthMethod ? (
-                      <div className="flex flex-col items-end gap-2">
-                        {(agentAuthEntries.length > 0
-                          ? agentAuthEntries
-                          : localStatus
-                            ? [{ status: localStatus, method: agentAuthMethod }]
-                            : []
-                        ).map((entry) => (
-                          <Button
-                            key={`${entry.status.kind}-${entry.status.envKind ?? "local"}-${entry.status.envDistro ?? "default"}-auth`}
-                            size="sm"
-                            variant="tertiary"
-                            isPending={isAuthPending}
-                            isDisabled={!isMachineOnline}
-                            onPress={() =>
-                              authenticateAgent(agent.id, entry.method.id, entry.status)
-                            }
-                          >
-                            <LogIn className="size-3.5" />
-                            {t`Login`}
-                          </Button>
-                        ))}
-                      </div>
-                    ) : loginCommand && localStatus ? (
-                      <Button
-                        size="sm"
-                        variant="tertiary"
-                        isPending={isAuthPending}
-                        isDisabled={!isMachineOnline}
-                        onPress={() =>
-                          runTerminalLogin({
-                            agentKind: adapterKind,
-                            agentId: agent.id,
-                            status: localStatus,
-                            loginCommand,
-                            ...(terminalAuthMethod?.env ? { env: terminalAuthMethod.env } : {}),
-                            ...(loginProject ? { project: loginProject } : {}),
-                          })
-                        }
-                      >
-                        {({ isPending }) => (
-                          <>
-                            {isPending ? <PixelLoader size="xs" /> : <LogIn className="size-3.5" />}
-                            {isPending ? t`Signing in` : t`Login`}
-                          </>
-                        )}
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-
-            <Card.Footer className="flex flex-wrap items-start gap-x-4 gap-y-2 p-0 text-xs text-muted">
-              <span className="font-medium">
-                <Trans>ID: {agent.id}</Trans>
-              </span>
-              <span>{distributionLabel(agent)}</span>
-              {agent.repository ? (
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-foreground"
-                  onClick={() => void readBridge().openExternal(agent.repository!)}
-                >
-                  <GitFork className="size-3.5" />
-                  <Trans>Repository</Trans>
-                </button>
-              ) : null}
-              {agent.website ? (
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-foreground"
-                  onClick={() => void readBridge().openExternal(agent.website!)}
-                >
-                  <Link className="size-3.5" />
-                  <Trans>Website</Trans>
-                </button>
-              ) : null}
-            </Card.Footer>
-          </div>
-        </div>
-      </Card>
+      <AcpRegistryAgentCard
+        key={agent.id}
+        agent={agent}
+        machine={selectedMachine}
+        installedRecord={installedById.get(agent.id)}
+        detectedInstalledByKind={detectedInstalledByKind}
+        isRemoteHost={isRemoteHost}
+        isMachineOnline={isMachineOnline}
+        isAgentPending={pendingAgentKeys.has(actionKey)}
+        isAuthPending={pendingAuthKeys.has(actionKey)}
+        loginProject={machineProject}
+        onInstall={installAgent}
+        onUpdate={updateAgent}
+        onRemove={removeAgent}
+        onAuthenticate={authenticateAgent}
+        onTerminalLogin={runTerminalLogin}
+      />
     );
   };
 
@@ -1451,7 +1202,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
             <h2 className="text-sm font-semibold text-muted">
               <Trans>ACP Agents</Trans>
             </h2>
-            {installedAgents.map(renderAgentCard)}
+            {installedAgents.map(renderRegistryAgentCard)}
           </div>
         )}
 
@@ -1460,7 +1211,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
             <h2 className="text-sm font-semibold text-muted">
               <Trans>Available ACP Agents</Trans>
             </h2>
-            {availableAgents.map(renderAgentCard)}
+            {availableAgents.map(renderRegistryAgentCard)}
           </div>
         )}
       </div>

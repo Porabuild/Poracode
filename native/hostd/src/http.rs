@@ -15,6 +15,10 @@
 //!   with `session:read`; `PUT /api/settings` and `PUT /api/projects/{id}/notes`
 //!   require `session:operate` and publish to the WS event bus. Reads and
 //!   writes go through the embedded `state.sqlite`.
+//! - `/api/v1/*` stateful mutations (`PUT projects/{id}/notes`,
+//!   `POST`/`DELETE` schedules and PR watches) require `session:operate`,
+//!   dispatch the matching writer op, and publish the live event under the
+//!   writer lock.
 //! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`,
 //!   with `afterSeq`/`epoch` replay against the in-memory event log.
 //! - With `--web-root`, allowlisted static assets and the SPA fallback are
@@ -555,6 +559,8 @@ fn default_error_message(code: &str) -> &'static str {
         "invalid_settings" => "Settings must be a JSON object.",
         "invalid_notes" => "Project notes must be a JSON object.",
         "project_notes_conflict" => "Project notes changed since they were read.",
+        "invalid_schedule" => "The request body is not a valid schedule write.",
+        "invalid_pr_watch" => "The request body is not a valid PR watch write.",
         "invalid_request" => "The request body is not a recognized notes write.",
         "unsupported_grant_type" => "Unsupported grant type.",
         "invalid_search_query" => "Conversation search requires a non-empty q.",
@@ -1083,7 +1089,8 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
 
 /// Bearer gate for `/api/*`: reads need `session:read`, writes
 /// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
-/// `session:operate`.
+/// `session:operate`. The v1 POST/DELETE mutation routes gate themselves
+/// explicitly with `session:operate`.
 fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
     let required: &[&str] = if request.method == "PUT" {
         &["session:operate"]
@@ -1129,6 +1136,42 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         return Response::error(500, "database_not_configured");
     };
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Stateful v1 mutation routes are backed by the writer ops and publish
+    // their live events under the writer lock. Every one requires
+    // `session:operate`, including POST and DELETE.
+    match (method, segments.as_slice()) {
+        ("PUT", ["api", "v1", "projects", project_id, "notes"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => put_v1_project_notes(request, state, db, project_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "schedules"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_schedule(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "schedules", schedule_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_schedule(state, db, schedule_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "pr-watches"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_pr_watch(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "pr-watches", watch_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_pr_watch(state, db, watch_id),
+                Err(response) => response,
+            };
+        }
+        _ => {}
+    }
     // Write routes return their own responses (they publish bus events).
     match (method, segments.as_slice()) {
         ("PUT", ["api", "settings"]) => return put_settings(request, state, db),
@@ -1424,6 +1467,178 @@ fn put_project_notes(
     }
 }
 
+/// `PUT /api/v1/projects/{id}/notes`: the stateful notes mutation route.
+///
+/// A canonical guarded write (`{ baseRevision, replacement: { doc, todos } }`)
+/// dispatches the writer's `compare_and_set_project_notes` op; a legacy
+/// one-shot write (`{ notes: ... }` or `{ doc, todos }`) dispatches
+/// `set_project_notes`. Both paths publish `project-notes-updated` from
+/// `EmbeddedDb`.
+fn put_v1_project_notes(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    project_id: &str,
+) -> Response {
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_request");
+    };
+    if body_map.contains_key("replacement") {
+        let Some(replacement_map) = body_map.get("replacement").and_then(Value::as_object) else {
+            return Response::error(400, "invalid_request");
+        };
+        let caller_base = body_map
+            .get("baseRevision")
+            .or_else(|| body_map.get("expectedRevision"))
+            .or_else(|| body_map.get("revision"))
+            .cloned();
+        let replacement = json!({
+            "doc": replacement_map.get("doc").cloned().unwrap_or(Value::Null),
+            "todos": replacement_map.get("todos").cloned().unwrap_or_else(|| json!([])),
+        });
+        let updated_at = body_map
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(now_iso);
+        return match db.compare_and_set_project_notes(
+            project_id,
+            caller_base,
+            &replacement,
+            &updated_at,
+            &state.events,
+        ) {
+            Ok(ProjectNotesSave::Saved(notes)) => {
+                Response::json(200, json!({ "projectId": project_id, "notes": notes }))
+            }
+            Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
+            Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
+            Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+        };
+    }
+    let notes_map = if let Some(notes) = body_map.get("notes").filter(|v| v.is_object()) {
+        notes.as_object()
+    } else if body_map.contains_key("doc") || body_map.contains_key("todos") {
+        Some(body_map)
+    } else {
+        None
+    };
+    let Some(notes_map) = notes_map else {
+        return Response::error(400, "invalid_request");
+    };
+    let replacement = json!({
+        "doc": notes_map.get("doc").cloned().unwrap_or(Value::Null),
+        "todos": notes_map.get("todos").cloned().unwrap_or_else(|| json!([])),
+    });
+    let updated_at = body_map
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .or_else(|| notes_map.get("updatedAt").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_else(now_iso);
+    match db.set_project_notes(project_id, &replacement, &updated_at, &state.events) {
+        Ok(ProjectNotesSave::Saved(notes)) => {
+            Response::json(200, json!({ "projectId": project_id, "notes": notes }))
+        }
+        Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
+        Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
+        Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+    }
+}
+
+/// The schedule (or nested `task`) object from a v1 schedule write body.
+fn schedule_task_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("task") {
+        Some(task) if task.is_object() => Some(task.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// The PR watch (or nested `watch`) object from a v1 PR-watch write body.
+fn pr_watch_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("watch") {
+        Some(watch) if watch.is_object() => Some(watch.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/schedules`: upsert one task (`{ task }` or a flat task).
+fn post_v1_schedule(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(task) = schedule_task_from_body(&body) else {
+        return Response::error(400, "invalid_schedule");
+    };
+    match db.upsert_schedule(&task, &state.events) {
+        Ok(schedule) => Response::json(200, json!({ "ok": true, "schedule": schedule })),
+        Err(message) => Response::error_with_message(400, "invalid_schedule", &message),
+    }
+}
+
+/// `DELETE /api/v1/schedules/{id}`: idempotent task delete.
+fn delete_v1_schedule(state: &ServerState, db: &EmbeddedDb, schedule_id: &str) -> Response {
+    if schedule_id.trim().is_empty() {
+        return Response::error(400, "invalid_schedule");
+    }
+    match db.delete_schedule(schedule_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "scheduleId": schedule_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/pr-watches`: upsert one watch (`{ watch }` or a flat watch).
+fn post_v1_pr_watch(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(watch) = pr_watch_from_body(&body) else {
+        return Response::error(400, "invalid_pr_watch");
+    };
+    match db.upsert_pr_watch(&watch, &state.events) {
+        Ok(stored) => Response::json(200, json!({ "ok": true, "watch": stored })),
+        Err(message) => Response::error_with_message(400, "invalid_pr_watch", &message),
+    }
+}
+
+/// Parse `DELETE /api/v1/pr-watches/{projectId}:{prNumber}`.
+fn parse_pr_watch_id(raw: &str) -> Option<(String, i64)> {
+    let (project_id, pr_number) = raw.rsplit_once(':')?;
+    let project_id = project_id.trim();
+    let pr_number: i64 = pr_number.trim().parse().ok()?;
+    if project_id.is_empty() || pr_number <= 0 {
+        return None;
+    }
+    Some((project_id.to_owned(), pr_number))
+}
+
+/// `DELETE /api/v1/pr-watches/{projectId}:{prNumber}`: idempotent delete.
+fn delete_v1_pr_watch(state: &ServerState, db: &EmbeddedDb, watch_id: &str) -> Response {
+    let Some((project_id, pr_number)) = parse_pr_watch_id(watch_id) else {
+        return Response::error_with_message(
+            400,
+            "invalid_pr_watch",
+            "PR watch id must be <projectId>:<prNumber>.",
+        );
+    };
+    match db.delete_pr_watch(&project_id, pr_number, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({
+                "ok": true,
+                "deleted": deleted,
+                "projectId": project_id,
+                "prNumber": pr_number,
+            }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
 fn now_iso() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1471,6 +1686,43 @@ mod tests {
         // Leak the tempdir so the auth file stays valid for the test.
         std::mem::forget(dir);
         (state, auth, access)
+    }
+
+    fn v1_request(method: &str, path: &str, access: &str) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: b"{}".to_vec(),
+        }
+    }
+
+    #[test]
+    fn v1_mutations_require_operate_scope_even_for_post_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+            .expect("read-only exchange");
+        let read_access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        for (method, path) in [
+            ("PUT", "/api/v1/projects/p1/notes"),
+            ("POST", "/api/v1/schedules"),
+            ("DELETE", "/api/v1/schedules/s1"),
+            ("POST", "/api/v1/pr-watches"),
+            ("DELETE", "/api/v1/pr-watches/p1:1"),
+        ] {
+            let response = api_dispatch(&v1_request(method, path, &read_access), &state);
+            assert_eq!(response.status, 403, "{method} {path}");
+            let body: Value = serde_json::from_slice(&response.body).expect("error body");
+            assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
+        }
     }
 
     fn ws_request(ticket: &str, omit: &[&str]) -> Request {

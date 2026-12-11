@@ -341,6 +341,143 @@ impl EmbeddedDb {
         Ok(ProjectNotesSave::Saved(notes))
     }
 
+    /// Save project notes through the writer's legacy `set_project_notes` op
+    /// under the same lock as the event publish. This is the one-shot save
+    /// path; the writer refuses only when a previously saved row already
+    /// carries a revision (a guarded write) and differs.
+    pub fn set_project_notes(
+        &self,
+        project_id: &str,
+        replacement: &Value,
+        updated_at: &str,
+        events: &EventBus,
+    ) -> Result<ProjectNotesSave, String> {
+        let conn = self.lock();
+        if !project_row_exists_locked(&conn, project_id)? {
+            return Ok(ProjectNotesSave::ProjectMissing);
+        }
+        let result = execute_op(
+            &conn,
+            "set_project_notes",
+            &json!({
+                "notes": {
+                    "projectId": project_id,
+                    "doc": replacement.get("doc").cloned().unwrap_or(Value::Null),
+                    "todos": replacement.get("todos").cloned().unwrap_or_else(|| json!([])),
+                    "updatedAt": updated_at,
+                }
+            }),
+        );
+        match result {
+            Ok(_) => {}
+            Err(error) if error.code == "project_notes_conflict" => {
+                return Ok(ProjectNotesSave::Conflict);
+            }
+            Err(error) => return Err(error.message),
+        }
+        let notes = project_notes_locked(&conn, project_id);
+        events.publish(json!({
+            "type": "project-notes-updated",
+            "kind": "project-notes-updated",
+            "projectId": project_id,
+            "notes": notes.clone(),
+        }));
+        Ok(ProjectNotesSave::Saved(notes))
+    }
+
+    /// Upsert one scheduled task through the writer's `upsert_schedule` op,
+    /// then publish `schedule-upserted` with the stored row under the same
+    /// lock (commit order = event order).
+    pub fn upsert_schedule(&self, task: &Value, events: &EventBus) -> Result<Value, String> {
+        let schedule_id = task
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "schedule id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_schedule", &json!({ "task": task }))
+            .map_err(|error| error.message)?;
+        let schedule = schedule_row_locked(&conn, schedule_id);
+        events.publish(json!({
+            "type": "schedule-upserted",
+            "kind": "schedule-upserted",
+            "schedule": schedule,
+        }));
+        Ok(schedule)
+    }
+
+    /// Delete one scheduled task and publish `schedule-deleted` when a row was
+    /// actually removed. Returns whether the task existed.
+    pub fn delete_schedule(&self, schedule_id: &str, events: &EventBus) -> Result<bool, String> {
+        let conn = self.lock();
+        let existed = schedule_exists_locked(&conn, schedule_id)?;
+        execute_op(&conn, "delete_schedule", &json!({ "id": schedule_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "schedule-deleted",
+                "kind": "schedule-deleted",
+                "scheduleId": schedule_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Upsert one PR watch through the writer's `upsert_pr_watch` op, then
+    /// publish `pr-watch-upserted` with the stored row.
+    pub fn upsert_pr_watch(&self, watch: &Value, events: &EventBus) -> Result<Value, String> {
+        let project_id = watch
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "pr watch projectId must be a non-empty string".to_owned())?;
+        let pr_number = watch
+            .get("prNumber")
+            .and_then(Value::as_i64)
+            .filter(|number| *number > 0)
+            .ok_or_else(|| "pr watch prNumber must be a positive integer".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_pr_watch", &json!({ "watch": watch }))
+            .map_err(|error| error.message)?;
+        let stored = pr_watch_row_locked(&conn, project_id, pr_number);
+        events.publish(json!({
+            "type": "pr-watch-upserted",
+            "kind": "pr-watch-upserted",
+            "watch": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one PR watch and publish `pr-watch-deleted` when a row was
+    /// actually removed. Returns whether the watch existed.
+    pub fn delete_pr_watch(
+        &self,
+        project_id: &str,
+        pr_number: i64,
+        events: &EventBus,
+    ) -> Result<bool, String> {
+        if project_id.trim().is_empty() || pr_number <= 0 {
+            return Err("pr watch requires a project id and a positive prNumber".to_owned());
+        }
+        let conn = self.lock();
+        let existed = pr_watch_exists_locked(&conn, project_id, pr_number)?;
+        execute_op(
+            &conn,
+            "delete_pr_watch",
+            &json!({ "projectId": project_id, "prNumber": pr_number }),
+        )
+        .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "pr-watch-deleted",
+                "kind": "pr-watch-deleted",
+                "projectId": project_id,
+                "prNumber": pr_number,
+            }));
+        }
+        Ok(existed)
+    }
+
     /// Whether a project row exists.
     pub fn project_exists(&self, project_id: &str) -> bool {
         let conn = self.lock();
@@ -837,6 +974,61 @@ fn project_row_exists_locked(conn: &Connection, project_id: &str) -> Result<bool
     Ok(count > 0)
 }
 
+/// Whether one scheduled task exists on the caller's locked connection.
+fn schedule_exists_locked(conn: &Connection, schedule_id: &str) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM scheduled_tasks WHERE id = ?",
+            [schedule_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored scheduled task row (camelCase aliases), or `Null` when absent.
+fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
+    query_rows(
+        conn,
+        "SELECT * FROM scheduled_tasks WHERE id = ?",
+        &[schedule_id],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
+}
+
+/// Whether one PR watch exists on the caller's locked connection.
+fn pr_watch_exists_locked(
+    conn: &Connection,
+    project_id: &str,
+    pr_number: i64,
+) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pr_watches WHERE project_id = ? AND pr_number = ?",
+            rusqlite::params![project_id, pr_number],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored PR watch row (camelCase aliases), or `Null` when absent.
+fn pr_watch_row_locked(conn: &Connection, project_id: &str, pr_number: i64) -> Value {
+    let number = pr_number.to_string();
+    query_rows(
+        conn,
+        "SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?",
+        &[project_id, &number],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
+}
+
 /// Notes rendering on the caller's locked connection. The revision digest
 /// replicates the writer's `notes_row_revision` so a CAS `baseRevision`
 /// round-trips between GET and the compare-and-set op.
@@ -1208,6 +1400,74 @@ mod tests {
                 .get("shared-settings-version")
                 .is_none()
         );
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn legacy_notes_write_publishes_and_conflicts_with_a_guarded_revision() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        db.execute_op(
+            "upsert_project",
+            &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
+        )
+        .expect("upsert project");
+        match db
+            .set_project_notes(
+                "p1",
+                &json!({"doc": {"text": "legacy"}, "todos": []}),
+                "2026-01-02T00:00:00.000Z",
+                &bus,
+            )
+            .expect("legacy save")
+        {
+            ProjectNotesSave::Saved(notes) => {
+                assert_eq!(notes["doc"]["text"], json!("legacy"));
+            }
+            other => panic!("expected a saved notes document, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 1);
+        match db
+            .set_project_notes(
+                "missing",
+                &json!({"doc": Value::Null, "todos": []}),
+                "2026-01-02T00:00:00.000Z",
+                &bus,
+            )
+            .expect("missing project")
+        {
+            ProjectNotesSave::ProjectMissing => {}
+            other => panic!("expected a missing project, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 1);
+
+        // A guarded write stamps a revision; the legacy op then refuses a
+        // differing document instead of overwriting it.
+        match db
+            .compare_and_set_project_notes(
+                "p1",
+                None,
+                &json!({"doc": {"text": "guarded"}, "todos": []}),
+                "2026-01-03T00:00:00.000Z",
+                &bus,
+            )
+            .expect("guarded save")
+        {
+            ProjectNotesSave::Saved(_) => {}
+            other => panic!("expected a saved guarded document, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 2);
+        match db.set_project_notes(
+            "p1",
+            &json!({"doc": {"text": "different"}, "todos": []}),
+            "2026-01-04T00:00:00.000Z",
+            &bus,
+        ) {
+            Ok(ProjectNotesSave::Conflict) => {}
+            other => panic!("expected a notes conflict, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 2);
         db.clean_shutdown();
     }
 
