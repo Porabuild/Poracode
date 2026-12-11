@@ -5,41 +5,23 @@ import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { AlertTriangle, LogIn, LogOut, RefreshCw, Save } from "lucide-react";
 import { isNewerVersion } from "@/shared/agents/updateResolver";
-import type {
-  AgentProviderMetadata,
-  AgentStatus,
-  AgentTerminalAuthMethod,
-} from "@/shared/contracts";
+import type { AgentStatus } from "@/shared/contracts";
 import {
   baseAgentKind,
   extractAcpGenericInstanceId,
   parseAgentProfileKind,
 } from "@/shared/contracts";
-import { friendlyError, localizeCatalogMessage } from "@/shared/messages";
-import { runAgentInstallCommand, runAgentLoginCommand } from "@/renderer/actions/agentLoginActions";
+import { friendlyError } from "@/shared/messages";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useMachines, useSelectedMachine } from "@/renderer/state/machines";
 import { buildWslProjectDistrosKey } from "@/renderer/state/projectKeys";
-import { useProviderUsage } from "@/renderer/state/providerUsageStore";
 import { isRemoteSession, isWindows } from "@/renderer/bridge";
 import { usePairedHostProfiles } from "@/renderer/state/pairedHostProfiles";
 import { usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import {
-  agentAuthTarget,
-  envLabelForStatus,
-  findAgentAuthMethodInStatuses,
-  findProjectForMachine,
-  findStatusForTarget,
-  findTerminalAuthMethodForStatus,
-  findTerminalAuthMethodInStatuses,
-  isAgentAuthMethod,
-  scopeEnvForStatus,
-  statusUpdateScope,
-  shouldPreferTerminalLogin,
-} from "@/renderer/utils/acpRegistryAuth";
+import { findProjectForMachine } from "@/renderer/utils/acpRegistryAuth";
 import { Input, PixelLoader } from "@/renderer/components/common";
 import {
   loadAcpRegistryListing,
@@ -62,43 +44,17 @@ import {
 } from "@/renderer/components/providers/providerManifest";
 import { SettingsPage } from "../SettingsForm";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "../agentRegistryNative";
-import {
-  availableRuntimeInstallOptions,
-  detectAgentRuntime,
-  runtimeStateSummaryText,
-  type NativeAgentRuntimeInstallOption,
-  type NativeAgentRuntimeSlot,
-} from "../nativeAgentRuntimes";
+import { useMachineScopedStatuses } from "../machineScope/useMachineScopedStatuses";
 import { SAVED_CREDENTIAL_MASK } from "../secretMask";
 import { AgentHeader } from "./parts/AgentHeader";
 import { AgentSettingRow } from "./parts/AgentSettingRow";
+import {
+  AgentEnvironmentRows,
+  useAgentAuthController,
+  useAgentRowActions,
+} from "./parts/AgentEnvironmentSection";
 import { ModelVisibilityDropdown } from "./parts/ModelVisibilityDropdown";
-import {
-  AgentEnvironmentRow,
-  AgentInstallEnvironmentRow,
-  type AgentEnvironmentRuntimes,
-} from "./parts/AgentEnvironmentRow";
 import { HookPluginSettings } from "./parts/HookPluginSettings";
-import {
-  MachineAttentionHint,
-  NoMachineStatusRow,
-  RemoteMachineNotice,
-} from "../machineScope/MachineScopeRows";
-import { useMachineScopedStatuses } from "../machineScope/useMachineScopedStatuses";
-import {
-  authRowKey,
-  findAgentAuthMethod,
-  findEnvVarAuthMethod,
-  findTerminalLoginStatus,
-  formatStatusList,
-  hasInteractiveAuthMethods,
-  resolveLivePlanLabel,
-  statusEnvKey,
-  statusForRuntimeVariant,
-  statusHasAuthenticatedLogout,
-  statusNeedsInteractiveLogin,
-  supportsAcpLogoutStatus,
-} from "./parts/authHelpers";
 
 export function SingleAgentSettings(props: {
   agentKind: string;
@@ -110,10 +66,6 @@ export function SingleAgentSettings(props: {
 
 function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0]) {
   const { t } = useLingui();
-  const [authValues, setAuthValues] = useState<Record<string, string>>({});
-  const [authPending, setAuthPending] = useState(false);
-  const [authPendingMessage, setAuthPendingMessage] = useState<string | undefined>();
-  const [authPendingEnvKey, setAuthPendingEnvKey] = useState<string | undefined>();
   // Tag each cached "latest version" with the agent identity it belongs to.
   // On agent switch, the new render derives `undefined` immediately because
   // the stored owner no longer matches — without this, useEffect cleanup runs
@@ -124,37 +76,10 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     hostKey: string;
     version: string | undefined;
   }>();
-  const [latestBinaryEntry, setLatestBinaryEntry] = useState<{
-    agentKind: string;
-    hostKey: string;
-    wslDistro: string | undefined;
-    version: string | undefined;
-  }>();
-  const [installPendingEnvKey, setInstallPendingEnvKey] = useState<string | undefined>();
-  const [runtimeInstallPendingEnvKeys, setRuntimeInstallPendingEnvKeys] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
   const [updatePending, setUpdatePending] = useState(false);
   const [refreshingAgents, setRefreshingAgents] = useState<string[]>([]);
-  // Some providers' signed-in accounts aren't part of the detected status.
-  // Resolved lazily via the registry entry's `accountResolver` when this page
-  // opens; undefined for agents without a resolver.
-  const [providerAccount, setProviderAccount] = useState<AgentProviderMetadata | undefined>();
-  const [binaryUpdatePendingEnvKeys, setBinaryUpdatePendingEnvKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  // After a successful update we hide the stale version and show a loader on
-  // that row until `refreshAgentStatuses` returns with the freshly-detected
-  // version. Without this the user sees "vOld" alongside the success toast and
-  // assumes the update silently failed.
-  const [redetectingEnvKeys, setRedetectingEnvKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const agentStatuses = useAgentStatusesStore((s) => s.agentStatuses);
   const wslAgentStatuses = useAgentStatusesStore((s) => s.wslAgentStatuses);
-  // Live quota read for this provider. Its plan supersedes the detected one,
-  // which is frozen into provider credentials at sign-in time.
-  const providerUsage = useProviderUsage(props.agentKind);
   const projects = useAppStore((state) => state.projects);
   const wslProjectDistrosKey = buildWslProjectDistrosKey(projects);
   const localIsWindows = isWindows();
@@ -197,7 +122,6 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
   const installedStatuses = machineStatuses.filter((a) => a.installed);
   const workspaceIsClientDevice = selectedMachine.kind === "local" && !isRemoteSession();
   const selectedEnv = selectedMachine.ref.env;
-  const selectedWslDistro = selectedEnv.kind === "wsl" ? selectedEnv.distro : undefined;
   const hostEnvStatuses =
     selectedEnv.kind === "wsl"
       ? hostPools.wsl.filter(
@@ -272,7 +196,9 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     {
       resolveProject: () => machineProject,
       ...(providerEntry?.settingsRuntimeSlots
-        ? { runtimeIds: providerEntry.settingsRuntimeSlots.runtimes.map((slot) => slot.id) }
+        ? {
+            runtimeIds: providerEntry.settingsRuntimeSlots.runtimes.map((slot) => slot.id),
+          }
         : {}),
     },
   );
@@ -280,7 +206,8 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     status,
     entry: combinedRuntimeUpdates.entryFor(status),
   }));
-  const hasCombinedRuntimeUpdates = combinedRuntimeEntries.some(({ entry }) => entry.supported);
+  const acpInstanceId = agent ? extractAcpGenericInstanceId(agent.kind) : undefined;
+  const agentLabel = agent?.label ?? props.agentKind;
   // The model profile editor additionally needs a host location to prepare an
   // Ollama context alias, so give its settings host the home-only fallback.
   const modelSettingsProject =
@@ -331,6 +258,31 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     })();
   };
 
+  const auth = useAgentAuthController({
+    agentKind: props.agentKind,
+    agentLabel,
+    agentHost,
+    installedStatuses,
+    installedAnywhere,
+    machineProject,
+    isMachineOnline,
+    distrosForMachine,
+    distrosForHost,
+    acpInstanceId,
+    settingsRuntimeSlots: providerEntry?.settingsRuntimeSlots,
+  });
+  const rowActions = useAgentRowActions({
+    agentKind: props.agentKind,
+    agentLabel,
+    agentHost,
+    isMachineOnline,
+    isRemoteMachine,
+    machineProject,
+    wslDistros,
+    nativeRegistryEntry,
+    distrosForHost,
+  });
+
   const registryAgentId = extractAcpGenericInstanceId(props.agentKind);
   // Read-side guards: any stored "latest version" only counts when its owner
   // matches the currently-rendered agent. A stale value carried over from the
@@ -341,13 +293,6 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     latestRegistryEntry.agentId === registryAgentId &&
     latestRegistryEntry.hostKey === agentHost.key
       ? latestRegistryEntry.version
-      : undefined;
-  const latestBinaryVersion =
-    latestBinaryEntry &&
-    latestBinaryEntry.agentKind === props.agentKind &&
-    latestBinaryEntry.hostKey === agentHost.key &&
-    latestBinaryEntry.wslDistro === selectedWslDistro
-      ? latestBinaryEntry.version
       : undefined;
   useEffect(() => {
     if (!registryAgentId) return;
@@ -367,63 +312,6 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
       cancelled = true;
     };
   }, [agentHost, registryAgentId]);
-
-  // Probe the selected installation's release channel so we can
-  // gate the per-env Update button on "actually outdated" rather than just
-  // "installed". Skipped for ACP-registry agents since they have their own
-  // version-comparison path above.
-  useEffect(() => {
-    if (registryAgentId || hasCombinedRuntimeUpdates) return;
-    let cancelled = false;
-    const kind = props.agentKind;
-    agentHost
-      .getLatestAgentVersion({
-        agentKind: kind,
-        ...(selectedWslDistro ? { wslDistro: selectedWslDistro } : {}),
-      })
-      .then((result) => {
-        if (cancelled) return;
-        setLatestBinaryEntry({
-          agentKind: kind,
-          hostKey: agentHost.key,
-          wslDistro: selectedWslDistro,
-          version: result.version,
-        });
-      })
-      .catch((error) => {
-        // Surface IPC / network failures so users can diagnose missing update
-        // buttons via DevTools instead of seeing a silently empty UI.
-        console.warn(
-          `[SingleAgentSettings] getLatestAgentVersion(${kind}) failed:`,
-          error instanceof Error ? error.message : error,
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentHost, hasCombinedRuntimeUpdates, props.agentKind, registryAgentId, selectedWslDistro]);
-
-  // Resolve the provider account on open through its supported local metadata
-  // source; the account stays undefined (no account line) when unavailable.
-  const accountResolver = providerEntry?.accountResolver;
-  useEffect(() => {
-    setProviderAccount(undefined);
-    if (!accountResolver || !isMachineOnline) {
-      return;
-    }
-    let cancelled = false;
-    accountResolver(distrosForMachine, agentHost)
-      .then((account) => {
-        if (!cancelled) setProviderAccount(account);
-      })
-      .catch(() => {
-        if (!cancelled) setProviderAccount(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountResolver, agentHost, isMachineOnline, wslProjectDistrosKey]);
 
   const refreshKey = `${selectedMachine.id}\0${props.agentKind}`;
   const isRefreshing = refreshingAgents.includes(refreshKey);
@@ -527,260 +415,6 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     (def) => !def.platforms || def.platforms.includes(hostPlatform),
   );
 
-  const missingAuthStatuses = installedStatuses.filter((status) => status.authState === "missing");
-  const envVarAuthMethod =
-    findEnvVarAuthMethod(installedStatuses) ?? findEnvVarAuthMethod(missingAuthStatuses);
-  const agentAuthStatuses =
-    missingAuthStatuses.length > 0 ? missingAuthStatuses : installedStatuses;
-  const agentAuthEntries = agentAuthStatuses.flatMap((status) => {
-    const method = status.authMethods?.find(isAgentAuthMethod);
-    return method ? [{ status, method }] : [];
-  });
-  // Auth-method borrowing spans machines: an env that omitted its methods can
-  // still offer the sign-in another machine's status advertised.
-  const sharedAgentAuthMethod = findAgentAuthMethodInStatuses(installedAnywhere);
-  const sharedTerminalAuthMethod = findTerminalAuthMethodInStatuses(installedAnywhere);
-  const agentAuth =
-    findAgentAuthMethod(agentAuthStatuses) ??
-    (sharedAgentAuthMethod && installedStatuses.length > 0
-      ? {
-          status:
-            agentAuthStatuses.find((status) => status.authMethods?.some(isAgentAuthMethod)) ??
-            installedStatuses[0]!,
-          method: sharedAgentAuthMethod,
-        }
-      : undefined);
-  const loginStatus =
-    findTerminalLoginStatus(installedStatuses) ??
-    missingAuthStatuses.find((status) => status.loginCommand);
-  const loginCommand = loginStatus?.loginCommand;
-  const loginCommandDisplay = loginStatus?.loginCommandDisplay ?? loginCommand;
-  const terminalLoginMethod = findTerminalAuthMethodForStatus(loginStatus);
-  const acpInstanceId = extractAcpGenericInstanceId(agent.kind);
-  // Native ACP adapters (copilot/gemini/cursor) and generic ACP instances all
-  // speak the same `authenticate()` / `logout()` over the supervisor's
-  // unified dispatcher. The settings UI lets the user drive a sign-in or
-  // sign-out whenever the agent exposes a non-env-var auth method (the env-var
-  // case is handled separately by the credential-save block).
-  const supportsAcpAgentAuth =
-    acpInstanceId !== undefined ||
-    installedStatuses.some((status) => status.authMethods?.some(isAgentAuthMethod));
-  const logoutStatuses = installedStatuses.filter((status) =>
-    statusHasAuthenticatedLogout(status, acpInstanceId),
-  );
-  const requiredAuthVars = envVarAuthMethod?.vars.filter((variable) => variable.optional !== true);
-  const canSaveEnvAuth =
-    acpInstanceId !== undefined &&
-    requiredAuthVars?.every((variable) => authValues[variable.name]?.trim()) === true;
-  const saveEnvAuth = () => {
-    if (!envVarAuthMethod || !acpInstanceId || !canSaveEnvAuth || !isMachineOnline) return;
-    const environment = Object.fromEntries(
-      envVarAuthMethod.vars.flatMap((variable) => {
-        const value = authValues[variable.name]?.trim();
-        return value ? [[variable.name, value]] : [];
-      }),
-    );
-    const targetHost = agentHost;
-    setAuthPending(true);
-    targetHost
-      .setAcpRegistryAgentAuth({ agentId: acpInstanceId, environment })
-      .then((result) => {
-        targetHost.recordRegistryInstalls(result.installed);
-        return targetHost.rediscoverAgents(distrosForMachine, { agentKinds: [props.agentKind] });
-      })
-      .then(() => {
-        setAuthValues({});
-        toast.success(t`${agent.label} credentials saved.`);
-      })
-      .catch((error) =>
-        toast.danger(
-          error instanceof Error ? error.message : t`Unable to save ${agent.label} credentials.`,
-        ),
-      )
-      .finally(() => setAuthPending(false));
-  };
-  const authenticateAgent = (auth = agentAuth) => {
-    if (!auth || !supportsAcpAgentAuth || !isMachineOnline) return;
-    const targetHost = agentHost;
-    setAuthPending(true);
-    setAuthPendingEnvKey(authRowKey(auth.status));
-    const authEnv = envLabelForStatus(auth.status);
-    const authMethodName = auth.method.name;
-    setAuthPendingMessage(
-      authEnv
-        ? t`Waiting for ${authEnv} ${authMethodName} authentication. Detected agents will refresh when it finishes.`
-        : t`Waiting for ${authMethodName} authentication. Detected agents will refresh when it finishes.`,
-    );
-    targetHost
-      .authenticateAcpAgent({
-        agentKind: props.agentKind,
-        methodId: auth.method.id,
-        ...agentAuthTarget(auth.status),
-      })
-      .then(() => targetHost.focusAfterAuth())
-      .then(() =>
-        targetHost.rediscoverAgents(distrosForHost(auth.status.envKind, auth.status.envDistro), {
-          agentKinds: [props.agentKind],
-          envs: [scopeEnvForStatus(auth.status)],
-        }),
-      )
-      .then(() => toast.success(t`${agent.label} authenticated.`))
-      .catch((error: unknown) =>
-        toast.danger(
-          error instanceof Error ? friendlyError(error) : t`Unable to authenticate ${agent.label}.`,
-        ),
-      )
-      .finally(() => {
-        setAuthPending(false);
-        setAuthPendingMessage(undefined);
-        setAuthPendingEnvKey(undefined);
-      });
-  };
-  const runTerminalLogin = (status: AgentStatus, method: AgentTerminalAuthMethod | undefined) => {
-    if (!status.loginCommand || !isMachineOnline) return;
-    const targetHost = agentHost;
-    const project = machineProject;
-    const env = envLabelForStatus(status);
-    setAuthPending(true);
-    setAuthPendingEnvKey(authRowKey(status));
-    const methodName = method?.name ?? t`login`;
-    setAuthPendingMessage(
-      env
-        ? t`Waiting for ${env} ${methodName} authentication. Detected agents will refresh when it finishes.`
-        : t`Waiting for ${methodName} authentication. Detected agents will refresh when it finishes.`,
-    );
-    const opened = runAgentLoginCommand({
-      label: status.label,
-      status,
-      command: status.loginCommand,
-      ...(method?.env ? { env: method.env } : {}),
-      ...(project ? { project } : {}),
-      onCommandComplete: () => {
-        setAuthPendingMessage(
-          env
-            ? t`Refreshing ${env} ${status.label} authentication status.`
-            : t`Refreshing ${status.label} authentication status.`,
-        );
-        void targetHost
-          .rediscoverAgents(distrosForHost(status.envKind, status.envDistro), {
-            agentKinds: [props.agentKind],
-            envs: [scopeEnvForStatus(status)],
-          })
-          .catch((error) =>
-            toast.danger(
-              error instanceof Error ? error.message : t`Unable to refresh ${status.label} status.`,
-            ),
-          )
-          .finally(() => {
-            setAuthPending(false);
-            setAuthPendingMessage(undefined);
-            setAuthPendingEnvKey(undefined);
-          });
-      },
-    });
-    if (!opened) {
-      setAuthPending(false);
-      setAuthPendingMessage(undefined);
-      setAuthPendingEnvKey(undefined);
-    }
-  };
-  const logoutAgent = (status: AgentStatus) => {
-    // Native ACP adapters only support sign-out when the agent itself
-    // advertised logout support in its capability bag. acp-generic instances
-    // always allow it because the local ack clear is what drives the UI state.
-    if (!supportsAcpLogoutStatus(status, acpInstanceId) || !isMachineOnline) return;
-    const targetHost = agentHost;
-    const env = envLabelForStatus(status);
-    setAuthPending(true);
-    setAuthPendingEnvKey(authRowKey(status));
-    setAuthPendingMessage(
-      env
-        ? t`Signing out ${env}. Detected agents will refresh when it finishes.`
-        : t`Signing out. Detected agents will refresh when it finishes.`,
-    );
-    targetHost
-      .logoutAcpAgent({
-        agentKind: props.agentKind,
-        ...agentAuthTarget(status),
-      })
-      .then(() =>
-        targetHost.rediscoverAgents(distrosForHost(status.envKind, status.envDistro), {
-          agentKinds: [props.agentKind],
-          envs: [scopeEnvForStatus(status)],
-        }),
-      )
-      .then(() => toast.success(t`${agent.label} logged out.`))
-      .catch((error: unknown) =>
-        toast.danger(error instanceof Error ? error.message : t`Unable to log out ${agent.label}.`),
-      )
-      .finally(() => {
-        setAuthPending(false);
-        setAuthPendingMessage(undefined);
-        setAuthPendingEnvKey(undefined);
-      });
-  };
-  const hasAdvertisedAuthMethods = installedStatuses.some(
-    (status) => (status.authMethods?.length ?? 0) > 0,
-  );
-  const hasAuthSettings =
-    envVarAuthMethod !== undefined ||
-    agentAuth !== undefined ||
-    loginCommand !== undefined ||
-    missingAuthStatuses.length > 0 ||
-    logoutStatuses.length > 0 ||
-    hasAdvertisedAuthMethods;
-  const includeAuthFallbackMetadata = !hasAuthSettings;
-  const authMissing = installedStatuses.some(statusNeedsInteractiveLogin);
-  const missingAuthLabel = formatStatusList(missingAuthStatuses);
-  const showEnvVarOnly = envVarAuthMethod !== undefined && !authMissing;
-  // Interactive auth (browser/CLI sign-in) is per-env — Windows and each WSL
-  // distro hold their own sessions. We split the auth panel into one row per
-  // env so each shows its own state independently. Env-var credentials stay
-  // shared (single block above the per-env rows).
-  // Provider-level: whether *any* machine advertises an interactive sign-in,
-  // so an env whose status omitted methods still renders its login row.
-  const hasInteractiveAuth = installedAnywhere.some(hasInteractiveAuthMethods);
-  // When env-var credentials already satisfy every env, the user is signed in
-  // via the shared key — per-env Logout rows are misleading because there is
-  // no per-env session to revoke. Show just the env-var block in that case.
-  const envVarFullySatisfied =
-    envVarAuthMethod !== undefined &&
-    installedStatuses.length > 0 &&
-    installedStatuses.every((status) => status.authState === "authenticated");
-  // Explicit Settings runtime rows own their sign-in even when detection
-  // returns a terminal command or logout support without auth methods.
-  const runtimeRowsOwnAuth =
-    providerEntry?.settingsRuntimeSlots?.separateEnvironmentRows === true &&
-    installedStatuses.some(
-      (status) =>
-        status.runtimeVariants !== undefined || statusHasAuthenticatedLogout(status, acpInstanceId),
-    );
-  const usePerEnvAuthRows = (hasInteractiveAuth || runtimeRowsOwnAuth) && !envVarFullySatisfied;
-  const clearEnvVarCredentials = () => {
-    if (!envVarAuthMethod || !acpInstanceId || !isMachineOnline) return;
-    const environment = Object.fromEntries(
-      envVarAuthMethod.vars.map((variable) => [variable.name, ""]),
-    );
-    const targetHost = agentHost;
-    setAuthPending(true);
-    targetHost
-      .setAcpRegistryAgentAuth({ agentId: acpInstanceId, environment })
-      .then((result) => {
-        targetHost.recordRegistryInstalls(result.installed);
-        return targetHost.rediscoverAgents(distrosForMachine, { agentKinds: [props.agentKind] });
-      })
-      .then(() => {
-        setAuthValues({});
-        toast.success(t`${agent.label} credentials removed.`);
-      })
-      .catch((error) =>
-        toast.danger(
-          error instanceof Error ? error.message : t`Unable to remove ${agent.label} credentials.`,
-        ),
-      )
-      .finally(() => setAuthPending(false));
-  };
-
   const installedVersion = installedRegistryRecord?.version ?? agent.version;
   const updateAvailable =
     isMachineOnline &&
@@ -797,124 +431,15 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
         agentHost.recordRegistryInstalls(result.installed);
       })
       .then(() =>
-        agentHost.refreshAgentStatuses(distrosForMachine, { agentKinds: [props.agentKind] }),
+        agentHost.refreshAgentStatuses(distrosForMachine, {
+          agentKinds: [props.agentKind],
+        }),
       )
       .then(() => toast.success(t`${agent.label} updated to v${latestRegistryVersion}.`))
       .catch((error) =>
         toast.danger(error instanceof Error ? error.message : t`Unable to update ${agent.label}.`),
       )
       .finally(() => setUpdatePending(false));
-  };
-
-  const performBinaryUpdate = (status: AgentStatus) => {
-    if (!isMachineOnline) return;
-    const scope = statusUpdateScope(status);
-    const envKey = statusEnvKey(status);
-    const envName = isRemoteMachine ? "" : envLabelForStatus(status);
-    const previousVersion = status.version;
-    setBinaryUpdatePendingEnvKeys((current) => new Set(current).add(envKey));
-    agentHost
-      .updateAgentBinary({
-        agentKind: props.agentKind,
-        envKind: scope.envKind,
-        ...(scope.wslDistro ? { wslDistro: scope.wslDistro } : {}),
-      })
-      .then(async (result) => {
-        if (result.ok) {
-          setRedetectingEnvKeys((current) => new Set(current).add(envKey));
-          try {
-            const pools = await agentHost.refreshAgentStatuses(wslDistros, {
-              agentKinds: [props.agentKind],
-              envs: [scopeEnvForStatus(status)],
-            });
-            const newVersion = findStatusForTarget(
-              pools,
-              props.agentKind,
-              scopeEnvForStatus(status),
-            )?.version;
-            if (newVersion && newVersion === previousVersion) {
-              toast.success(
-                envName
-                  ? t`${agent.label} (${envName}) is already up to date.`
-                  : t`${agent.label} is already up to date.`,
-              );
-            } else if (newVersion) {
-              toast.success(
-                envName
-                  ? t`${agent.label} (${envName}) updated to v${newVersion}.`
-                  : t`${agent.label} updated to v${newVersion}.`,
-              );
-            } else {
-              toast.success(
-                envName ? t`${agent.label} (${envName}) updated.` : t`${agent.label} updated.`,
-              );
-            }
-          } finally {
-            setRedetectingEnvKeys((current) => {
-              const next = new Set(current);
-              next.delete(envKey);
-              return next;
-            });
-          }
-          return;
-        }
-        const detail = localizeCatalogMessage(result.output?.trim() ?? "");
-        const detailText = detail ? detail.slice(0, 240) : "";
-        toast.danger(
-          detail
-            ? envName
-              ? t`Unable to update ${agent.label} (${envName}): ${detailText}`
-              : t`Unable to update ${agent.label}: ${detailText}`
-            : envName
-              ? t`Unable to update ${agent.label} (${envName}).`
-              : t`Unable to update ${agent.label}.`,
-        );
-      })
-      .catch((error) =>
-        toast.danger(
-          error instanceof Error
-            ? error.message
-            : envName
-              ? t`Unable to update ${agent.label} (${envName}).`
-              : t`Unable to update ${agent.label}.`,
-        ),
-      )
-      .finally(() =>
-        setBinaryUpdatePendingEnvKeys((current) => {
-          const next = new Set(current);
-          next.delete(envKey);
-          return next;
-        }),
-      );
-  };
-
-  const installAgentInEnvironment = (status: AgentStatus) => {
-    if (!nativeRegistryEntry || !isMachineOnline) return;
-    const envKey = statusEnvKey(status);
-    const project = machineProject;
-    const targetHost = agentHost;
-    setInstallPendingEnvKey(envKey);
-    const opened = runAgentInstallCommand({
-      label: agent.label,
-      command: nativeRegistryEntry.installCommand,
-      ...(project ? { project } : {}),
-      onCommandComplete: (exitCode) => {
-        const clearPending = () =>
-          setInstallPendingEnvKey((current) => (current === envKey ? undefined : current));
-        if (exitCode !== 0) {
-          clearPending();
-          return;
-        }
-        void targetHost
-          .rediscoverAgents(distrosForHost(status.envKind, status.envDistro), {
-            agentKinds: [props.agentKind],
-            envs: [scopeEnvForStatus(status)],
-          })
-          .catch(() => undefined)
-          .finally(clearPending);
-      },
-    });
-    if (!opened) setInstallPendingEnvKey(undefined);
   };
 
   // Providers whose tile hosts several independently installed runtimes
@@ -928,243 +453,33 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
     ? undefined
     : (providerEntry?.settingsRuntimeSlots ?? providerEntry?.runtimeSlots);
 
-  const installRuntimeInEnvironment = (
-    status: AgentStatus,
-    option: NativeAgentRuntimeInstallOption,
-  ) => {
-    if (!isMachineOnline) return;
-    const envKey = statusEnvKey(status);
-    const target = scopeEnvForStatus(status);
-    const targetHost = agentHost;
-    const targetProject = machineProject;
-    const targetDistros = distrosForHost(status.envKind, status.envDistro);
-    const markPending = (pending: boolean) =>
-      setRuntimeInstallPendingEnvKeys((current) => {
-        const next = new Set(current);
-        if (pending) next.add(envKey);
-        else next.delete(envKey);
-        return next;
-      });
-    const refresh = () => {
-      const scope = { agentKinds: [props.agentKind], envs: [target] };
-      return option.installCommand
-        ? targetHost.rediscoverAgents(targetDistros, scope)
-        : targetHost.refreshAgentStatuses(targetDistros, scope);
-    };
-
-    markPending(true);
-    const finish = () => {
-      void (async () => {
-        const runtimeRegistryAgentId = option.registryAgentId;
-        if (runtimeRegistryAgentId) {
-          const result = await targetHost.installAcpRegistryAgent({
-            agentId: runtimeRegistryAgentId,
-            target,
-          });
-          targetHost.recordRegistryInstalls(result.installed);
-        }
-        await refresh();
-      })()
-        .catch((error: unknown) =>
-          toast.danger(
-            error instanceof Error ? error.message : t`Unable to install ${agent.label}.`,
-          ),
-        )
-        .finally(() => markPending(false));
-    };
-
-    if (!option.installCommand) {
-      finish();
-      return;
-    }
-    const opened = runAgentInstallCommand({
-      label: agent.label,
-      command: option.installCommand,
-      ...(targetProject ? { project: targetProject } : {}),
-      // Keep the loader on through detection so the row does not flash back to
-      // "Install" before the freshly-written binary is confirmed.
-      onCommandComplete: (exitCode) => {
-        if (exitCode !== 0) {
-          markPending(false);
-          return;
-        }
-        finish();
-      },
-    });
-    if (!opened) markPending(false);
-  };
-
-  const runtimesForStatus = (status: AgentStatus): AgentEnvironmentRuntimes | undefined => {
-    if (!runtimeSlots) return undefined;
-    const entry = combinedRuntimeUpdates.entryFor(status);
-    const [installOption] = availableRuntimeInstallOptions(runtimeSlots, status);
-    const badge = runtimeSlots.runtimes.find((slot) => slot.id === installOption?.id)?.badge;
-    // A stale runtime is only worth an update action once nothing is missing —
-    // otherwise the install reconciles both in one step. One action covers
-    // every stale runtime, so it only claims a version when exactly one is
-    // behind.
-    const stale = installOption ? [] : entry.runtimes.filter((runtime) => runtime.updateAvailable);
-    const staleVersion = stale.length === 1 ? stale[0]!.latestVersion : undefined;
-    return {
-      summary: runtimeStateSummaryText(runtimeSlots, status, (descriptor) => t(descriptor)),
-      ...(installOption
-        ? {
-            install: {
-              label: badge ? t`Install ${badge}` : t(installOption.installLabel(undefined)),
-              isPending: runtimeInstallPendingEnvKeys.has(statusEnvKey(status)),
-              onInstall: () => installRuntimeInEnvironment(status, installOption),
-            },
-          }
-        : {}),
-      ...(stale.length > 0
-        ? {
-            update: {
-              ...(staleVersion ? { label: `v${staleVersion}` } : {}),
-              isPending: entry.pending,
-              onUpdate: () => void combinedRuntimeUpdates.updateStatus(status),
-            },
-          }
-        : {}),
-    };
-  };
-
-  const collectRowAuthMethods = (rowStatus: AgentStatus) => {
-    if (!usePerEnvAuthRows) return [];
-    const agentMethods =
-      rowStatus.authMethods?.filter(isAgentAuthMethod) ??
-      (sharedAgentAuthMethod ? [sharedAgentAuthMethod] : []);
-    const terminalMethod = rowStatus.loginCommand
-      ? (findTerminalAuthMethodForStatus(rowStatus) ??
-        sharedTerminalAuthMethod ?? {
-          id: "terminal-login",
-          name: t`Login`,
-          type: "terminal" as const,
-        })
-      : undefined;
-    if (shouldPreferTerminalLogin(rowStatus) && terminalMethod) return [terminalMethod];
-    if (agentMethods.length > 0) return agentMethods;
-    return terminalMethod ? [terminalMethod] : [];
-  };
-
-  const runtimesForSlot = (
-    status: AgentStatus,
-    slot: NativeAgentRuntimeSlot,
-  ): AgentEnvironmentRuntimes => {
-    const detection = detectAgentRuntime(slot, status);
-    const entry = combinedRuntimeUpdates.entryFor(status);
-    const runtimeUpdate = entry.runtimes.find((runtime) => runtime.id === slot.id);
-    const installOption = runtimeSlots
-      ? availableRuntimeInstallOptions(runtimeSlots, status).find((option) => option.id === slot.id)
-      : undefined;
-    const badge = slot.badge;
-    return {
-      summary: detection.installed
-        ? detection.version
-          ? `v${detection.version}`
-          : badge
-        : t`not installed`,
-      ...(installOption
-        ? {
-            install: {
-              label: t`Install ${badge}`,
-              isPending: runtimeInstallPendingEnvKeys.has(statusEnvKey(status)),
-              onInstall: () => installRuntimeInEnvironment(status, installOption),
-            },
-          }
-        : {}),
-      ...(runtimeUpdate?.updateAvailable && detection.installed
-        ? {
-            update: {
-              ...(runtimeUpdate.latestVersion ? { label: `v${runtimeUpdate.latestVersion}` } : {}),
-              isPending: entry.pending,
-              onUpdate: () => void combinedRuntimeUpdates.updateStatus(status),
-            },
-          }
-        : {}),
-    };
-  };
-
-  const renderEnvironmentRow = (
-    status: AgentStatus,
-    options?: { slot?: NativeAgentRuntimeSlot },
-  ) => {
-    const envKey = statusEnvKey(status);
-    const slot = options?.slot;
-    const rowStatus = slot ? statusForRuntimeVariant(status, slot.id) : status;
-    const rowKey = authRowKey(rowStatus);
-    const methods = collectRowAuthMethods(rowStatus);
-    const rowMetadata =
-      providerAccount && rowStatus.authState === "authenticated"
-        ? providerAccount
-        : rowStatus.providerMetadata;
-    const accountRuntimeId = runtimeSlots?.accountRuntimeId ?? runtimeSlots?.runtimes[0]?.id;
-    const showAccountProbe = !slot || slot.id === accountRuntimeId;
-    return (
-      <AgentEnvironmentRow
-        key={`${status.kind}-${envKey}${slot ? `:${slot.id}` : ""}`}
-        {...(slot ? { title: slot.badge } : {})}
-        {...(showAccountProbe ? { accountMetadata: providerAccount } : {})}
-        runtimes={slot ? runtimesForSlot(status, slot) : runtimesForStatus(status)}
-        acpInstanceId={acpInstanceId}
-        agentLabel={agent.label}
-        authMethods={methods}
-        authPending={authPendingEnvKey === rowKey}
-        binaryUpdatePending={binaryUpdatePendingEnvKeys.has(envKey)}
-        canLogout={statusHasAuthenticatedLogout(rowStatus, acpInstanceId)}
-        isDisabled={!isMachineOnline}
-        includeAuthFallback={includeAuthFallbackMetadata}
-        isRedetecting={redetectingEnvKeys.has(envKey)}
-        latestBinaryVersion={hasCombinedRuntimeUpdates ? undefined : latestBinaryVersion}
-        livePlan={resolveLivePlanLabel(rowMetadata, providerUsage)}
-        pendingMessage={authPendingEnvKey === rowKey ? authPendingMessage : undefined}
-        status={rowStatus}
-        onLogin={(method) => {
-          if (isAgentAuthMethod(method)) {
-            authenticateAgent({ status: rowStatus, method });
-            return;
-          }
-          runTerminalLogin(rowStatus, method);
-        }}
-        onLogout={() => logoutAgent(rowStatus)}
-        onUpdate={() => performBinaryUpdate(status)}
-      />
-    );
-  };
-
-  const renderInstallableEnvironmentRow = (status: AgentStatus) => {
-    const envKey = statusEnvKey(status);
-    return (
-      <AgentInstallEnvironmentRow
-        key={`${status.kind}-${envKey}-install`}
-        agentLabel={agent.label}
-        installPending={installPendingEnvKey === envKey}
-        isDisabled={!isMachineOnline}
-        status={status}
-        onInstall={installAgentInEnvironment}
-      />
-    );
-  };
-
-  const environmentRows = (
-    <>
-      {installedStatuses.flatMap((status) =>
-        runtimeSlots?.separateEnvironmentRows && status.runtimeVariants
-          ? runtimeSlots.runtimes.map((slot) => renderEnvironmentRow(status, { slot }))
-          : [renderEnvironmentRow(status)],
-      )}
-      {installableStatuses.map(renderInstallableEnvironmentRow)}
-      {installedStatuses.length === 0 && installableStatuses.length === 0 ? (
-        <NoMachineStatusRow
-          machine={selectedMachine}
-          agentKind={props.agentKind}
-          wslDistros={wslDistros}
-          agentHost={agentHost}
-        />
-      ) : null}
-      {isRemoteMachine ? <RemoteMachineNotice machine={selectedMachine} /> : null}
-      <MachineAttentionHint machineIds={othersNeedingAttention} machines={machines} />
-    </>
-  );
+  const {
+    authValues,
+    setAuthValues,
+    missingAuthStatuses,
+    envVarAuthMethod,
+    canSaveEnvAuth,
+    authPending,
+    saveEnvAuth,
+    usePerEnvAuthRows,
+    clearEnvVarCredentials,
+    agentAuth,
+    loginStatus,
+    loginCommand,
+    logoutStatuses,
+    authPendingMessage,
+    authMissing,
+    missingAuthLabel,
+    loginCommandDisplay,
+    supportsAcpAgentAuth,
+    agentAuthEntries,
+    authenticateAgent,
+    terminalLoginMethod,
+    runTerminalLogin,
+    logoutAgent,
+    showEnvVarOnly,
+    hasAuthSettings,
+  } = auth;
 
   return (
     <AgentSettingsHostProvider host={settingsHost}>
@@ -1178,7 +493,7 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
             latestRegistryVersion={latestRegistryVersion}
             toggleDisabled={
               !isHostSettingsReady ||
-              binaryUpdatePendingEnvKeys.size > 0 ||
+              rowActions.binaryUpdatePendingEnvKeys.size > 0 ||
               combinedRuntimeEntries.some(({ entry }) => entry.pending)
             }
             onPerformUpdate={performUpdate}
@@ -1187,7 +502,30 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
           />
 
           {panelOwnsInstallRows ? null : (
-            <div className="space-y-0.5 border-t border-border/10 pt-3">{environmentRows}</div>
+            <div className="space-y-0.5 border-t border-border/10 pt-3">
+              <AgentEnvironmentRows
+                agentKind={props.agentKind}
+                agentLabel={agent.label}
+                agentHost={agentHost}
+                installedStatuses={installedStatuses}
+                installableStatuses={installableStatuses}
+                selectedMachine={selectedMachine}
+                machines={machines}
+                othersNeedingAttention={othersNeedingAttention}
+                wslDistros={wslDistros}
+                isMachineOnline={isMachineOnline}
+                isRemoteMachine={isRemoteMachine}
+                acpInstanceId={acpInstanceId}
+                nativeRegistryEntry={nativeRegistryEntry}
+                providerEntry={providerEntry}
+                runtimeSlots={runtimeSlots}
+                combinedRuntimeUpdates={combinedRuntimeUpdates}
+                distrosForMachine={distrosForMachine}
+                wslProjectDistrosKey={wslProjectDistrosKey}
+                auth={auth}
+                actions={rowActions}
+              />
+            </div>
           )}
         </div>
 

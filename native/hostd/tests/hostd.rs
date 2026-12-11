@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
@@ -3247,4 +3247,415 @@ fn supervisor_bridge_proxies_authenticated_rpc_and_broadcasts_push_events() {
     let hellos = supervisor.join();
     assert_eq!(hellos.len(), 1, "{hellos:?}");
     assert_eq!(hellos[0]["token"], json!(token), "{}", hellos[0]);
+}
+
+// ── v3 relay host link ──────────────────────────────────────────────────────
+
+const MOCK_RELAY_WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MOCK_RELAY_PUBLIC_URL: &str = "https://relay.example/s/srv-1/";
+const MOCK_RELAY_FORWARD_ORIGIN: &str = "https://fwd.example";
+const MOCK_RELAY_FORWARD_OWNER: &str = "0123456789abcdef01234567";
+
+/// A one-connection RFC 6455 v3 relay: registers the host, tunnels one HTTP
+/// `req`, and hands the host's `res` back to the test.
+struct MockRelayHostLink {
+    addr: SocketAddr,
+    served: mpsc::Receiver<Value>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockRelayHostLink {
+    fn spawn(server_id: String, secret: String, origin_secret: Option<String>, path: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
+        let addr = listener.local_addr().expect("mock relay addr");
+        let (served_tx, served_rx) = mpsc::channel();
+        let path = path.to_owned();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept relay host");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("mock relay read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(10)))
+                .expect("mock relay write timeout");
+            let key = mock_relay_handshake(&mut stream);
+            mock_relay_accept(&mut stream, &key);
+
+            let register = mock_relay_read_json(&mut stream).expect("register frame");
+            assert_eq!(register["t"], json!("register"), "{register}");
+            assert_eq!(register["protocolVersion"], json!(3), "{register}");
+            assert_eq!(register["serverId"], json!(server_id), "{register}");
+            assert_eq!(register["secret"], json!(secret), "{register}");
+            if let Some(origin_secret) = &origin_secret {
+                assert_eq!(register["originSecret"], json!(origin_secret), "{register}");
+            }
+
+            mock_relay_send_json(
+                &mut stream,
+                &json!({
+                    "t": "registered",
+                    "serverId": server_id,
+                    "publicUrl": MOCK_RELAY_PUBLIC_URL,
+                    "httpStreaming": true,
+                    "forwardOrigin": {
+                        "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
+                        "ownerId": MOCK_RELAY_FORWARD_OWNER,
+                    },
+                }),
+            );
+            mock_relay_send_json(
+                &mut stream,
+                &json!({
+                    "t": "req",
+                    "id": "relay-req-1",
+                    "method": "GET",
+                    "path": path,
+                    "headers": {"accept": "application/json"},
+                    "clientId": "relay-client-1",
+                }),
+            );
+            let response = mock_relay_read_json(&mut stream).expect("relay response frame");
+            served_tx.send(response).expect("relay served signal");
+            // hostd closes the control link on shutdown (or drops it).
+            let _ = mock_relay_read_frame(&mut stream);
+        });
+        Self {
+            addr,
+            served: served_rx,
+            handle: Some(handle),
+        }
+    }
+
+    fn join(mut self) {
+        self.handle
+            .take()
+            .expect("mock relay handle")
+            .join()
+            .expect("mock relay thread");
+    }
+}
+
+#[test]
+fn relay_host_link_registers_and_proxies_healthz() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let origin_secret = "A".repeat(43);
+    let relay = MockRelayHostLink::spawn(
+        "srv-1".to_owned(),
+        "top-secret".to_owned(),
+        Some(origin_secret.clone()),
+        "/healthz",
+    );
+    let relay_addr = relay.addr.to_string();
+    let running = spawn_hostd_with_env(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--relay-addr",
+            &relay_addr,
+            "--relay-server-id",
+            "srv-1",
+            "--relay-origin-secret",
+            &origin_secret,
+        ],
+        &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+    );
+
+    let ready = &running.ready;
+    assert_eq!(
+        ready["relay"]["publicUrl"],
+        json!(MOCK_RELAY_PUBLIC_URL),
+        "{ready}"
+    );
+    assert_eq!(
+        ready["relay"]["forwardOrigin"],
+        json!({
+            "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
+            "ownerId": MOCK_RELAY_FORWARD_OWNER,
+        }),
+        "{ready}"
+    );
+
+    let response = relay
+        .served
+        .recv_timeout(Duration::from_secs(10))
+        .expect("relay response");
+    assert_eq!(response["t"], json!("res"), "{response}");
+    assert_eq!(response["id"], json!("relay-req-1"), "{response}");
+    assert_eq!(response["status"], json!(200), "{response}");
+    assert_eq!(
+        response["headers"]["content-type"],
+        json!("application/json"),
+        "{response}"
+    );
+    // `{"ok":true}` from hostd's own `GET /healthz`.
+    assert_eq!(response["body"], json!("eyJvayI6dHJ1ZX0="), "{response}");
+
+    stop_on_stdin_eof(running);
+    relay.join();
+}
+
+#[test]
+fn relay_host_link_rejects_loopback_only_metrics() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let relay = MockRelayHostLink::spawn(
+        "srv-1".to_owned(),
+        "top-secret".to_owned(),
+        None,
+        "/metrics",
+    );
+    let relay_addr = relay.addr.to_string();
+    let running = spawn_hostd_with_env(
+        &root,
+        &[
+            "--exit-on-stdin-eof",
+            "--framed-ipc",
+            "--mint-pairing-token",
+            "--relay-addr",
+            &relay_addr,
+            "--relay-server-id",
+            "srv-1",
+        ],
+        &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+    );
+
+    let response = relay
+        .served
+        .recv_timeout(Duration::from_secs(10))
+        .expect("relay response");
+    assert_eq!(response["t"], json!("res"), "{response}");
+    assert_eq!(response["status"], json!(403), "{response}");
+    assert_eq!(
+        response["headers"]["content-type"],
+        json!("application/json"),
+        "{response}"
+    );
+    let expected = json!({
+        "error": {
+            "code": "loopback_only",
+            "message": "This endpoint is only available on loopback.",
+        }
+    })
+    .to_string();
+    assert_eq!(
+        response["body"],
+        json!(mock_relay_base64_encode(expected.as_bytes())),
+        "{response}"
+    );
+
+    stop_on_stdin_eof(running);
+    relay.join();
+}
+
+fn mock_relay_handshake(stream: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let count = stream.read(&mut byte).expect("mock relay handshake read");
+        assert_eq!(count, 1, "mock relay handshake closed early");
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8(head).expect("mock relay handshake UTF-8");
+    let mut lines = text.split("\r\n");
+    assert_eq!(
+        lines.next(),
+        Some("GET /host HTTP/1.1"),
+        "relay host client must dial GET /host"
+    );
+    lines
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_owned())
+        })
+        .next()
+        .expect("Sec-WebSocket-Key")
+}
+
+fn mock_relay_accept(stream: &mut TcpStream, key: &str) {
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {}\r\n\
+         \r\n",
+        mock_relay_accept_value(key)
+    );
+    stream
+        .write_all(response.as_bytes())
+        .expect("mock relay accept write");
+    stream.flush().expect("mock relay accept flush");
+}
+
+fn mock_relay_accept_value(key: &str) -> String {
+    let input = format!("{key}{MOCK_RELAY_WS_GUID}");
+    mock_relay_base64_encode(&mock_relay_sha1(input.as_bytes()))
+}
+
+fn mock_relay_send_json(stream: &mut TcpStream, value: &Value) {
+    mock_relay_send_frame(stream, 0x1, value.to_string().as_bytes());
+}
+
+fn mock_relay_read_json(stream: &mut TcpStream) -> Option<Value> {
+    let (opcode, payload) = mock_relay_read_frame(stream)?;
+    assert_eq!(opcode, 0x1, "expected a text control frame");
+    Some(serde_json::from_slice(&payload).expect("control frame JSON"))
+}
+
+fn mock_relay_send_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mut frame = Vec::with_capacity(payload.len() + 10);
+    frame.push(0x80 | opcode);
+    if payload.len() < 126 {
+        frame.push(payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        frame.push(126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    stream.write_all(&frame).expect("mock relay frame write");
+    stream.flush().expect("mock relay frame flush");
+}
+
+fn mock_relay_read_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let mut head = [0u8; 2];
+    if !mock_relay_read_exact_or_eof(stream, &mut head) {
+        return None;
+    }
+    assert_eq!(head[0] & 0x70, 0, "client must not set RSV bits");
+    let opcode = head[0] & 0x0f;
+    assert_ne!(head[1] & 0x80, 0, "client frames must be masked");
+    let mut length = u64::from(head[1] & 0x7f);
+    if length == 126 {
+        let mut extended = [0u8; 2];
+        assert!(mock_relay_read_exact_or_eof(stream, &mut extended));
+        length = u64::from(u16::from_be_bytes(extended));
+    } else if length == 127 {
+        let mut extended = [0u8; 8];
+        assert!(mock_relay_read_exact_or_eof(stream, &mut extended));
+        length = u64::from_be_bytes(extended);
+    }
+    let mut mask = [0u8; 4];
+    assert!(mock_relay_read_exact_or_eof(stream, &mut mask));
+    let mut payload = vec![0u8; usize::try_from(length).expect("mock relay payload length")];
+    if !payload.is_empty() {
+        assert!(mock_relay_read_exact_or_eof(stream, &mut payload));
+    }
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte ^= mask[index % 4];
+    }
+    Some((opcode, payload))
+}
+
+fn mock_relay_read_exact_or_eof(stream: &mut TcpStream, out: &mut [u8]) -> bool {
+    let mut filled = 0usize;
+    while filled < out.len() {
+        match stream.read(&mut out[filled..]).expect("mock relay read") {
+            0 => {
+                assert_eq!(filled, 0, "mock relay connection closed mid-frame");
+                return false;
+            }
+            count => filled += count,
+        }
+    }
+    true
+}
+
+const MOCK_RELAY_BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn mock_relay_base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let combined = (b0 << 16) | (b1 << 8) | b2;
+        for slot in 0..4 {
+            let shift = 18 - slot * 6;
+            let index = usize::try_from((combined >> shift) & 0x3f).unwrap_or(0);
+            let padding = (slot == 2 && chunk.len() < 2) || (slot == 3 && chunk.len() < 3);
+            out.push(if padding {
+                '='
+            } else {
+                MOCK_RELAY_BASE64_ALPHABET[index] as char
+            });
+        }
+    }
+    out
+}
+
+/// Pure-Rust SHA-1 for the RFC 6455 accept value (same helper shape as the
+/// relay client's private copy).
+fn mock_relay_sha1(input: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    let mut message = input.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in message.as_chunks::<64>().0 {
+        let mut words = [0u32; 80];
+        for (index, word) in words.iter_mut().take(16).enumerate() {
+            let offset = index * 4;
+            *word = u32::from_be_bytes([
+                chunk[offset],
+                chunk[offset + 1],
+                chunk[offset + 2],
+                chunk[offset + 3],
+            ]);
+        }
+        for index in 16..80 {
+            words[index] =
+                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
+                    .rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (index, word) in words.iter().enumerate() {
+            let (f, k) = if index < 20 {
+                ((b & c) | ((!b) & d), 0x5A82_7999)
+            } else if index < 40 {
+                (b ^ c ^ d, 0x6ED9_EBA1)
+            } else if index < 60 {
+                ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC)
+            } else {
+                (b ^ c ^ d, 0xCA62_C1D6)
+            };
+            let tmp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (index, word) in h.iter().enumerate() {
+        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }

@@ -8,8 +8,9 @@
 //! `--shutdown-drain-ms`, the data fence is released, and the owner lease
 //! is released last.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::ToSocketAddrs;
+use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -25,6 +26,9 @@ use poracode_hostd::framed_ipc::{FramedIpcHandler, FramedIpcListener};
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
+use poracode_hostd::relay_client::{
+    RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
+};
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use serde_json::{Value, json};
@@ -37,6 +41,11 @@ const SUPERVISOR_FRAMED_ADDR_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR"
 const SUPERVISOR_FRAMED_TOKEN_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN";
 /// Environment fallback for the loopback hook-ingress bearer secret.
 const HOOK_SECRET_ENV: &str = "PORACODE_HOSTD_HOOK_SECRET";
+/// Environment fallbacks for the v3 relay host link.
+const RELAY_ADDR_ENV: &str = "PORACODE_HOSTD_RELAY_ADDR";
+const RELAY_SERVER_ID_ENV: &str = "PORACODE_HOSTD_RELAY_SERVER_ID";
+const RELAY_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_SECRET";
+const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -172,6 +181,10 @@ struct ServeOptions {
     supervisor_framed_token: Option<String>,
     hook_ingress: bool,
     hook_secret: Option<String>,
+    relay_addr: Option<String>,
+    relay_server_id: Option<String>,
+    relay_secret: Option<String>,
+    relay_origin_secret: Option<String>,
 }
 
 fn flag_value(
@@ -213,6 +226,10 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         supervisor_framed_token: None,
         hook_ingress: false,
         hook_secret: None,
+        relay_addr: None,
+        relay_server_id: None,
+        relay_secret: None,
+        relay_origin_secret: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -333,6 +350,25 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
             "--hook-secret" => {
                 options.hook_secret = Some(flag_value(args, &mut index, inline, "--hook-secret")?);
             }
+            "--relay-addr" => {
+                options.relay_addr = Some(flag_value(args, &mut index, inline, "--relay-addr")?);
+            }
+            "--relay-server-id" => {
+                options.relay_server_id =
+                    Some(flag_value(args, &mut index, inline, "--relay-server-id")?);
+            }
+            "--relay-secret" => {
+                options.relay_secret =
+                    Some(flag_value(args, &mut index, inline, "--relay-secret")?);
+            }
+            "--relay-origin-secret" => {
+                options.relay_origin_secret = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--relay-origin-secret",
+                )?);
+            }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
                     return Err("--exit-on-stdin-eof does not take a value".to_owned());
@@ -391,6 +427,398 @@ fn resolve_hook_secret(explicit: Option<&str>) -> (String, bool) {
         uuid::Uuid::new_v4().simple()
     );
     (random, true)
+}
+
+/// One configured v3 relay host link.
+struct RelayOptions {
+    addr: String,
+    server_id: String,
+    secret: String,
+    origin_secret: Option<String>,
+}
+
+/// Resolve the optional relay host link from flags, then env.
+///
+/// `--relay-addr`, `--relay-server-id`, and `--relay-secret` are required
+/// together; `--relay-origin-secret` is optional and never implies a link on
+/// its own.
+fn resolve_relay(options: &ServeOptions) -> Result<Option<RelayOptions>, String> {
+    let addr = options
+        .relay_addr
+        .clone()
+        .or_else(|| non_empty_env(RELAY_ADDR_ENV));
+    let server_id = options
+        .relay_server_id
+        .clone()
+        .or_else(|| non_empty_env(RELAY_SERVER_ID_ENV));
+    let secret = options
+        .relay_secret
+        .clone()
+        .or_else(|| non_empty_env(RELAY_SECRET_ENV));
+    let origin_secret = options
+        .relay_origin_secret
+        .clone()
+        .or_else(|| non_empty_env(RELAY_ORIGIN_SECRET_ENV));
+    if addr.is_none() && server_id.is_none() && secret.is_none() {
+        if origin_secret.is_some() {
+            return Err(format!(
+                "--relay-origin-secret requires --relay-addr, --relay-server-id, and --relay-secret ({RELAY_ADDR_ENV}, {RELAY_SERVER_ID_ENV}, {RELAY_SECRET_ENV})"
+            ));
+        }
+        return Ok(None);
+    }
+    let missing = |flag: &str, env: &str| {
+        format!("relay host link requires {flag} ({env}) along with its other relay settings")
+    };
+    Ok(Some(RelayOptions {
+        addr: addr.ok_or_else(|| missing("--relay-addr", RELAY_ADDR_ENV))?,
+        server_id: server_id.ok_or_else(|| missing("--relay-server-id", RELAY_SERVER_ID_ENV))?,
+        secret: secret.ok_or_else(|| missing("--relay-secret", RELAY_SECRET_ENV))?,
+        origin_secret,
+    }))
+}
+
+/// A registered v3 relay host link and the loopback HTTP bridge for its
+/// tunneled requests.
+struct RelayAttachment {
+    client: RelayHostClient,
+}
+
+impl RelayAttachment {
+    /// Register with the relay and start forwarding its `req` frames to this
+    /// process's bound HTTP listener.
+    fn connect(options: &RelayOptions, local_addr: SocketAddr) -> Result<Self, String> {
+        let config = RelayClientConfig {
+            relay_addr: options.addr.clone(),
+            server_id: options.server_id.clone(),
+            secret: options.secret.clone(),
+            origin_secret: options.origin_secret.clone(),
+        };
+        let client = RelayHostClient::connect(config, move |request: RelayRequest| {
+            forward_relay_request(local_addr, request)
+        })
+        .map_err(|error| format!("relay host link refused: {error}"))?;
+        Ok(Self { client })
+    }
+
+    /// The `relay` object echoed in the ready line.
+    fn ready_json(&self) -> Value {
+        let registration = self.client.registration();
+        let forward_origin = registration
+            .forward_origin
+            .as_ref()
+            .map_or(Value::Null, |origin| {
+                json!({
+                    "baseUrl": origin.base_url,
+                    "ownerId": origin.owner_id,
+                })
+            });
+        json!({
+            "publicUrl": registration.public_url,
+            "forwardOrigin": forward_origin,
+        })
+    }
+
+    /// Close the relay control link and join its pump. Idempotent.
+    fn shutdown(&mut self) {
+        self.client.close();
+    }
+}
+
+/// Timeouts for the loopback hop; they also bound relay shutdown while the
+/// pump is inside a handler.
+const RELAY_FORWARD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for one proxied response body. The relay control frame budget
+/// is 128 MiB; staying below it keeps a single response from exhausting the
+/// host while the relay could not carry it anyway.
+const RELAY_FORWARD_MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Bridge one relay-dispatched request to the local HTTP listener.
+fn forward_relay_request(local_addr: SocketAddr, request: RelayRequest) -> RelayResponse {
+    match forward_http_request(local_addr, &request) {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!("poracode-hostd: relay forward failed: {error}");
+            relay_error_response(502, "relay_forward_failed")
+        }
+    }
+}
+
+fn relay_error_response(status: u16, code: &str) -> RelayResponse {
+    RelayResponse {
+        status,
+        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        set_cookies: Vec::new(),
+        body: json!({ "ok": false, "error": code })
+            .to_string()
+            .into_bytes(),
+    }
+}
+
+/// Refuse a relay-dispatched request that targets a loopback-only route. The
+/// relay's peer is remote, so it must never reach `/metrics` or the hook
+/// ingress even through an encoded or otherwise equivalent spelling.
+fn relay_loopback_only_response() -> RelayResponse {
+    RelayResponse {
+        status: 403,
+        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        set_cookies: Vec::new(),
+        body: json!({
+            "error": {
+                "code": "loopback_only",
+                "message": "This endpoint is only available on loopback.",
+            }
+        })
+        .to_string()
+        .into_bytes(),
+    }
+}
+
+/// True when a relay target path resolves to a route the local listener only
+/// serves to loopback peers. Query strings are ignored, percent escapes are
+/// decoded once (matching the local parser), repeated slashes collapse, dot
+/// segments resolve, and trailing slashes are trimmed.
+fn is_loopback_only_relay_path(path: &str) -> bool {
+    let decoded = loopback_percent_decode(path.split(['?', '#']).next().unwrap_or(path));
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in decoded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    let normalized = if segments.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", segments.join("/"))
+    };
+    matches!(normalized.as_str(), "/metrics" | "/v1/agent-event")
+}
+
+fn loopback_percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                loopback_hex_digit(bytes[index + 1]),
+                loopback_hex_digit(bytes[index + 2]),
+            )
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn loopback_hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Send the relayed request as raw HTTP/1.1 to the local listener and parse
+/// the full response. The local server closes after every response, so the
+/// body is read to EOF and bounded by `Content-Length`.
+fn forward_http_request(
+    local_addr: SocketAddr,
+    request: &RelayRequest,
+) -> std::io::Result<RelayResponse> {
+    if !valid_http_token(&request.method) || !valid_request_path(&request.path) {
+        return Ok(relay_error_response(400, "invalid_relay_request"));
+    }
+    if is_loopback_only_relay_path(&request.path) {
+        return Ok(relay_loopback_only_response());
+    }
+    let target = relay_forward_target(local_addr);
+    let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\n",
+        request.method, request.path, target
+    );
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if lower == "host"
+            || lower == "content-length"
+            || lower == "accept-encoding"
+            || lower == "expect"
+            || lower == "x-forwarded-for"
+            || lower.starts_with("x-poracode-forward-")
+            || is_hop_by_hop(&lower)
+        {
+            continue;
+        }
+        if !valid_http_token(name) || !valid_header_value(value) {
+            continue;
+        }
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str(&format!(
+        "Accept-Encoding: identity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        request.body.len()
+    ));
+    stream.write_all(head.as_bytes())?;
+    if !request.body.is_empty() {
+        stream.write_all(&request.body)?;
+    }
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    (&mut stream)
+        .take(RELAY_FORWARD_MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > RELAY_FORWARD_MAX_RESPONSE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "local response exceeded the relay forwarding body limit",
+        ));
+    }
+    parse_http_response(&raw, request.method.eq_ignore_ascii_case("HEAD"))
+}
+
+/// Loopback address for the bound listener: an unspecified bind (`0.0.0.0`,
+/// `::`) is reached through its family's loopback address.
+fn relay_forward_target(addr: SocketAddr) -> SocketAddr {
+    if !addr.ip().is_unspecified() {
+        return addr;
+    }
+    match addr {
+        SocketAddr::V4(_) => SocketAddr::from(([127, 0, 0, 1], addr.port())),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port())),
+    }
+}
+
+fn is_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "te"
+            | "trailer"
+            | "upgrade"
+    )
+}
+
+fn valid_http_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+fn valid_header_value(value: &str) -> bool {
+    !value.chars().any(char::is_control)
+}
+
+/// A relayed request path is origin-form: starts with `/` and carries no
+/// spaces or control bytes that could split the loopback request head.
+fn valid_request_path(path: &str) -> bool {
+    path.starts_with('/') && path.bytes().all(|byte| byte > b' ' && byte != 0x7f)
+}
+
+fn parse_http_response(raw: &[u8], head_request: bool) -> std::io::Result<RelayResponse> {
+    let Some(head_end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "local response head missing terminator",
+        ));
+    };
+    let head = std::str::from_utf8(&raw[..head_end]).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("local response head is not UTF-8: {error}"),
+        )
+    })?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let mut status_parts = status_line.splitn(3, ' ');
+    let version = status_parts.next().unwrap_or_default();
+    let status = status_parts
+        .next()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|status| (100..=599).contains(status))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("local response has an invalid status line: {status_line}"),
+            )
+        })?;
+    if !version.starts_with("HTTP/1.") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("local response has an unsupported version: {version}"),
+        ));
+    }
+
+    let mut headers = BTreeMap::new();
+    let mut set_cookies = Vec::new();
+    let mut content_length = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_owned();
+        if name == "set-cookie" {
+            set_cookies.push(value);
+            continue;
+        }
+        if name == "content-length" {
+            content_length = value.parse::<usize>().ok();
+            continue;
+        }
+        if name == "transfer-encoding" && !value.eq_ignore_ascii_case("identity") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "local response used an unsupported transfer-encoding",
+            ));
+        }
+        if is_hop_by_hop(&name) {
+            continue;
+        }
+        headers.insert(name, value);
+    }
+
+    let mut body = raw[head_end + 4..].to_vec();
+    if head_request {
+        body.clear();
+    } else if let Some(length) = content_length {
+        if body.len() < length {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "local response body ended before Content-Length",
+            ));
+        }
+        body.truncate(length);
+    }
+    Ok(RelayResponse {
+        status,
+        headers,
+        set_cookies,
+        body,
+    })
 }
 
 fn framed_ipc_ok(id: Value, result: Value) -> Value {
@@ -619,6 +1047,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .clone()
         .ok_or_else(|| "--serve requires --root <host_root_dir>".to_owned())?;
     let supervisor_options = resolve_supervisor_bridge(&options)?;
+    let relay_options = resolve_relay(&options)?;
     let configured_hook_secret = options
         .hook_secret
         .clone()
@@ -779,6 +1208,47 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             }
         }
     }
+    // Mint the pairing credential before the relay registration: a failed
+    // startup must not leave a live relay registration behind.
+    let pairing = if options.mint_pairing_token {
+        match auth.mint_pairing() {
+            Ok((pairing_token, pairing_expires_at, _id)) => {
+                Some((pairing_token, pairing_expires_at))
+            }
+            Err(error) => {
+                if let Some(listener) = framed_ipc.as_mut() {
+                    listener.shutdown();
+                }
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(format!("pairing token mint refused: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+    // The relay link starts last: the local listener address is known and the
+    // IPC and pairing setup succeeded, so a startup failure cannot strand a
+    // relay registration.
+    let mut relay_attachment = match &relay_options {
+        Some(relay_options) => match RelayAttachment::connect(relay_options, addr) {
+            Ok(attachment) => Some(attachment),
+            Err(error) => {
+                if let Some(listener) = framed_ipc.as_mut() {
+                    listener.shutdown();
+                }
+                if let Some(attachment) = supervisor_attachment.as_mut() {
+                    attachment.shutdown();
+                }
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(error);
+            }
+        },
+        None => None,
+    };
     let mut ready = json!({
         "type": "ready",
         "host": addr.ip().to_string(),
@@ -814,6 +1284,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     {
         object.insert("supervisorBridge".to_owned(), json!(true));
     }
+    if let Some(attachment) = &relay_attachment
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("relay".to_owned(), attachment.ready_json());
+    }
     if let Some((secret, generated)) = &hook_secret
         && let Some(object) = ready.as_object_mut()
     {
@@ -829,21 +1304,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         object.insert("hookIngress".to_owned(), ingress);
     }
-    if options.mint_pairing_token {
-        match auth.mint_pairing() {
-            Ok((pairing_token, pairing_expires_at, _id)) => {
-                if let Some(object) = ready.as_object_mut() {
-                    object.insert("pairingToken".to_owned(), json!(pairing_token));
-                    object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
-                }
-            }
-            Err(error) => {
-                db.clean_shutdown();
-                fence.release();
-                lease.release();
-                return Err(format!("pairing token mint refused: {error}"));
-            }
-        }
+    if let Some((pairing_token, pairing_expires_at)) = &pairing
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("pairingToken".to_owned(), json!(pairing_token));
+        object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
     println!("{ready}");
     let _ = std::io::stdout().flush();
@@ -867,6 +1332,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(listener) = framed_ipc.as_mut() {
         listener.shutdown();
     }
+    if let Some(attachment) = relay_attachment.as_mut() {
+        attachment.shutdown();
+    }
     if let Some(attachment) = supervisor_attachment.as_mut() {
         attachment.shutdown();
     }
@@ -889,7 +1357,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]] [--relay-addr <host:port> --relay-server-id <id> --relay-secret <secret> [--relay-origin-secret <secret>]]"
                 .to_owned(),
         );
     }
@@ -903,6 +1371,46 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("poracode-hostd: {error}");
             ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_only_paths_survive_encoding_and_normalization() {
+        for path in [
+            "/metrics",
+            "/metrics?window=60",
+            "/metrics/",
+            "/metrics//",
+            "/%6detrics",
+            "/metrics%2F",
+            "/api/../metrics",
+            "/v1/agent-event",
+            "/v1/agent-event?secret=x",
+            "/v1/%61gent-event",
+            "//v1//agent-event",
+        ] {
+            assert!(is_loopback_only_relay_path(path), "{path}");
+        }
+        for path in [
+            "/healthz",
+            "/metrics-extra",
+            "/v1/agent-events",
+            "/notmetrics",
+        ] {
+            assert!(!is_loopback_only_relay_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn header_values_reject_control_characters() {
+        assert!(valid_header_value("application/json"));
+        for value in ["bad\0value", "bad\rvalue", "bad\nvalue", "bad\tvalue"] {
+            assert!(!valid_header_value(value), "{value:?}");
         }
     }
 }

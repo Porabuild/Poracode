@@ -5,10 +5,10 @@
 //! up to the process boundary: admission against the host root's held custody
 //! identity, the bounded runtime-event queues that feed clients, the
 //! sub-agent registry with its retention caps, the declarative Class 1 ACP
-//! provider manifest schema, the ACP JSON-RPC client, the Codex `app-server`
+//! provider manifest schema, the ACP JSON-RPC client, the codex `app-server`
 //! JSON-RPC client, the Pi JSONL client, the OpenCode loopback HTTP/SSE
-//! client, and provider-neutral CLI hook envelope validation (Phases 6.2,
-//! 6.4, and 6.5).
+//! client, the Muse MSP JSONL client, the Devin ACP JSONL client, and
+//! provider-neutral CLI hook envelope validation (Phases 6.2, 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -20,8 +20,10 @@ pub mod acp_client;
 pub mod acp_manifest;
 pub mod admission;
 pub mod codex_client;
+pub mod devin_client;
 pub mod event_buffer;
 pub mod hook_coordinator;
+pub mod muse_client;
 pub mod opencode_client;
 pub mod pi_client;
 pub mod subagents;
@@ -45,6 +47,11 @@ pub use codex_client::{
     CodexThreadStartParams, CodexTurn, CodexTurnOutcome, CodexTurnStartParams,
     NoopServerRequestHandler,
 };
+pub use devin_client::{
+    DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,
+    DevinRpcError, DevinSession, DevinStartSession, DevinStreamError, DevinToolCallPhase,
+    DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
+};
 pub use event_buffer::{
     BackpressureScope, DEFAULT_MAX_PENDING_BYTES_GLOBAL, DEFAULT_MAX_PENDING_BYTES_PER_THREAD,
     DEFAULT_MAX_PENDING_EVENTS_GLOBAL, DEFAULT_MAX_PENDING_EVENTS_PER_THREAD, EventBufferError,
@@ -58,6 +65,14 @@ pub use hook_coordinator::{
 pub use hook_coordinator::{
     MIN_PROTOCOL_VERSION as MIN_AGENT_EVENT_PROTOCOL_VERSION,
     PROTOCOL_VERSION as AGENT_EVENT_PROTOCOL_VERSION,
+};
+pub use muse_client::{
+    MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION, MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode,
+    MuseClient, MuseClientError, MuseContentDelta, MuseDeltaStream, MuseEvent, MuseInitialize,
+    MuseItem, MuseItemPhase, MuseMode, MuseModelAccessFailure, MuseRpcError, MuseServerRequest,
+    MuseSession, MuseStartSession, MuseToolCallUpdate, MuseToolStatus, MuseTurnCompletion,
+    MuseTurnError, MuseTurnStatus, classify_model_access_failure, mint_command_id,
+    muse_standard_base_model_id,
 };
 pub use opencode_client::{
     ChunkedReader, OpenCodeClient, OpenCodeClientError, OpenCodeCreateSession, OpenCodeEventStream,
