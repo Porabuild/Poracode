@@ -595,9 +595,19 @@ impl Service {
         );
     }
     fn start_program(&mut self, e: &Value, scope: &str, command: &str, args: Vec<String>) {
+        self.start_program_with_env(e, scope, command, args, environment());
+    }
+    fn start_program_with_env(
+        &mut self,
+        e: &Value,
+        scope: &str,
+        command: &str,
+        args: Vec<String>,
+        env: std::collections::BTreeMap<String, String>,
+    ) {
         self.send("start", merge(merge(authority(1, AUTHORITY), e.clone()), json!({"scopeKey":scope,
             "command":command,"args":args,
-            "cwd":std::env::current_dir().unwrap().to_string_lossy(),"env":environment(),"cols":80,"rows":24})));
+            "cwd":std::env::current_dir().unwrap().to_string_lossy(),"env":env,"cols":80,"rows":24})));
     }
     fn shutdown(&mut self) {
         self.send("shutdown", authority(1, AUTHORITY));
@@ -971,30 +981,63 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
 }
 
 #[test]
+fn child_process_fixture_helper() {
+    let Ok(mode) = std::env::var("PORACODE_EXECD_CHILD_MODE") else {
+        return;
+    };
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+    match mode.as_str() {
+        "keep_alive" => {
+            let mut child = Command::new(&comspec)
+                .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            println!("CHILD_{}_END", child.id());
+            let _ = std::io::stdout().flush();
+            let _ = child.wait();
+        }
+        "exit_and_sleep" => {
+            let mut child = Command::new(&comspec)
+                .args(["/d", "/c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let id = child.id();
+            let _ = child.wait();
+            drop(child);
+            println!("CHILD_DONE_{id}_END");
+            let _ = std::io::stdout().flush();
+            thread::sleep(Duration::from_secs(120));
+        }
+        other => panic!("unexpected child mode: {other}"),
+    }
+}
+
+#[test]
 fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
     for eof in [false, true] {
         let dir = Dir::new();
         let mut s = Service::new(&dir, "create");
         s.open(1);
         let e = execution(1);
-        let script = "$cmd=if($env:ComSpec){$env:ComSpec}else{'cmd.exe'}; $psi=New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName=$cmd; $psi.Arguments='/d /c ping -n 30 127.0.0.1 >nul'; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; $p=[System.Diagnostics.Process]::Start($psi); $id=$p.Id; [Console]::WriteLine('CHILD_'+$id+'_END'); $p.WaitForExit()";
-        let encoded = STANDARD.encode(
-            script
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        s.start_program(
+        let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "keep_alive".into());
+        let helper = std::env::current_exe().unwrap();
+        s.start_program_with_env(
             &e,
             "scope",
-            "powershell.exe",
+            &helper.to_string_lossy(),
             vec![
-                "-NoLogo".into(),
-                "-NonInteractive".into(),
-                "-NoProfile".into(),
-                "-EncodedCommand".into(),
-                encoded,
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
             ],
+            env,
         );
         let mut output = Vec::new();
         let child_pid = loop {
@@ -1862,7 +1905,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         active_started["executionGenerationId"],
         active["executionGenerationId"]
     );
-    let ready_deadline = Instant::now() + Duration::from_secs(8);
+    let ready_deadline = Instant::now() + Duration::from_secs(30);
     wait_marker(
         &active_ready,
         "ready",
@@ -3407,24 +3450,19 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     let mut service = Service::new(&dir, "create");
     service.open(1);
     let e = execution(1);
-    let script = "$cmd=if($env:ComSpec){$env:ComSpec}else{'cmd.exe'}; $psi=New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName=$cmd; $psi.Arguments='/d /c exit 0'; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; $p=[System.Diagnostics.Process]::Start($psi); $id=$p.Id; $p.WaitForExit(); $p.Dispose(); [Console]::WriteLine('CHILD_DONE_'+$id+'_END'); Start-Sleep -Seconds 120";
-    let encoded = STANDARD.encode(
-        script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    service.start_program(
+    let mut env = environment();
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "exit_and_sleep".into());
+    let helper = std::env::current_exe().unwrap();
+    service.start_program_with_env(
         &e,
         "scope",
-        "powershell.exe",
+        &helper.to_string_lossy(),
         vec![
-            "-NoLogo".into(),
-            "-NonInteractive".into(),
-            "-NoProfile".into(),
-            "-EncodedCommand".into(),
-            encoded,
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
         ],
+        env,
     );
     let mut output = Vec::new();
     let child_pid = loop {

@@ -146,11 +146,6 @@ impl RetainedOutput {
     pub(super) fn len(&self) -> usize {
         self.bytes.len()
     }
-
-    #[cfg(test)]
-    pub(super) fn into_bytes(self) -> Vec<u8> {
-        self.bytes.into()
-    }
 }
 
 #[cfg(test)]

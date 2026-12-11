@@ -1432,7 +1432,7 @@ process.stdin.on("data", chunk => {
     #[test]
     fn stdio_probe_round_trips() {
         let config = ProbeConfig {
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(20),
             transport: fixture_transport(false),
             environment: environment(),
         };

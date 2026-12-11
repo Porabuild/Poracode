@@ -18,6 +18,7 @@ enum BridgeEvent {
     Exited(u32, Option<i32>),
     Input(Vec<u8>),
     Resize(u16, u16),
+    #[cfg_attr(windows, allow(dead_code))]
     Kill(i32),
     StdinDone,
 }
