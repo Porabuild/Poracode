@@ -1945,6 +1945,13 @@ name = "poracode-pty-job-owner"
 version = "1.0.0"
 
 [[package]]
+name = "poracode-relay"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "poracode-service-launcher"
 version = "1.0.0"
 
