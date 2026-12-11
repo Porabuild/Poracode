@@ -4829,3 +4829,205 @@ fn mock_relay_sha1(input: &[u8]) -> [u8; 20] {
     }
     out
 }
+
+#[test]
+fn attachment_upload_download_and_strict_rejections() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    let payload = b"content-addressed attachment\n";
+    let encoded = mock_relay_base64_encode(payload);
+    let (status, record) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/attachments",
+        Some(&access),
+        Some(json!({
+            "mimeType": "text/plain",
+            "dataBase64": encoded,
+            "filename": "note.txt",
+        })),
+    );
+    assert_eq!(status, 201, "{record}");
+    let id = record["id"].as_str().expect("attachment id").to_owned();
+    assert_eq!(id.len(), 64, "{record}");
+    assert!(
+        id.bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "{record}"
+    );
+    assert_eq!(record["mimeType"], json!("text/plain"), "{record}");
+    assert_eq!(record["sizeBytes"], json!(payload.len()), "{record}");
+    assert_eq!(record["filename"], json!("note.txt"), "{record}");
+    assert_eq!(
+        std::fs::read(root.join("attachments").join(&id)).expect("stored body"),
+        payload
+    );
+
+    // The upload route alone gets the base64-expanded body budget: a payload
+    // well over the 1 MiB JSON cap still stores.
+    let large_payload = vec![b'a'; 2 * 1024 * 1024];
+    let (status, large_record) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/attachments",
+        Some(&access),
+        Some(json!({
+            "mimeType": "text/plain",
+            "dataBase64": mock_relay_base64_encode(&large_payload),
+        })),
+    );
+    assert_eq!(status, 201, "{large_record}");
+    assert_eq!(
+        large_record["sizeBytes"],
+        json!(large_payload.len()),
+        "{large_record}"
+    );
+    let sidecar: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("attachments").join(format!("{id}.json")))
+            .expect("stored sidecar"),
+    )
+    .expect("sidecar JSON");
+    assert_eq!(sidecar["id"], json!(id));
+    assert_eq!(sidecar["mimeType"], json!("text/plain"));
+    assert_eq!(sidecar["sizeBytes"], json!(payload.len()));
+
+    let authorization = format!("Bearer {access}");
+    let (status, head, body_text) = http_raw(
+        &addr,
+        "GET",
+        &format!("/api/v1/attachments/{id}"),
+        &[("Authorization", authorization.as_str())],
+        None,
+    );
+    assert_eq!(status, 200, "{head}\n{body_text}");
+    assert_eq!(body_text.as_bytes(), payload);
+    assert!(head.contains("Content-Type: text/plain"), "{head}");
+    assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+    assert!(
+        head.contains("Cache-Control: private, max-age=31536000, immutable"),
+        "{head}"
+    );
+
+    // A MIME type outside the allowlist is a 400, not a stored file.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/attachments",
+        Some(&access),
+        Some(json!({"mimeType": "text/html", "dataBase64": encoded})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_attachment"), "{body}");
+
+    // Percent-encoded traversal stays a single malformed id and never
+    // reaches the filesystem: 400 from the id validator.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/attachments/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_attachment"), "{body}");
+
+    // A syntactically valid but absent id is a 404.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        &format!("/api/v1/attachments/{}", "a".repeat(64)),
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("attachment_not_found"),
+        "{body}"
+    );
+
+    // Uploads require session:operate; no bearer is refused.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/attachments",
+        None,
+        Some(json!({"mimeType": "text/plain", "dataBase64": ""})),
+    );
+    assert_eq!(status, 401, "{body}");
+
+    stop_on_stdin_eof(running);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_host_skills_tree_does_not_authorize_its_external_target() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(&root).expect("create host root");
+    let external = dir.path().join("external-skills");
+    std::fs::create_dir_all(external.join("outside")).expect("create external skills");
+    std::fs::write(
+        external.join("outside/SKILL.md"),
+        "---\nname: outside\ndescription: Outside skills.\n---\n",
+    )
+    .expect("write outside skill");
+    std::os::unix::fs::symlink(&external, root.join("skills")).expect("symlink host skills");
+
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    // The symlinked host skills tree must not make its target an allowed root.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        &format!("/api/v1/supervisor/skills?root={}", external.display()),
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("forbidden_skill_root"),
+        "{body}"
+    );
+    stop_on_stdin_eof(running);
+}
+
+#[cfg(unix)]
+#[test]
+fn default_host_skills_symlink_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(&root).expect("create host root");
+    let external = dir.path().join("external-skills");
+    std::fs::create_dir_all(external.join("outside")).expect("create external skills");
+    std::fs::write(
+        external.join("outside/SKILL.md"),
+        "---\nname: outside\ndescription: Outside skills.\n---\n",
+    )
+    .expect("write outside skill");
+    std::os::unix::fs::symlink(&external, root.join("skills")).expect("symlink host skills");
+
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/supervisor/skills",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("forbidden_skill_root"),
+        "{body}"
+    );
+    stop_on_stdin_eof(running);
+}

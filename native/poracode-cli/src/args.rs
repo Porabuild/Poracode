@@ -18,6 +18,10 @@ pub enum Command {
     Help,
     /// Inspect the host-root owner lease.
     Status(StatusOptions),
+    /// Report the platform service manager and owner state.
+    ServiceStatus(ServiceStatusOptions),
+    /// Snapshot host state artifacts.
+    Backup(BackupOptions),
     /// Probe installed Rust helpers.
     Doctor(DoctorOptions),
     /// Tail the host log under the owned root.
@@ -54,6 +58,28 @@ pub struct StatusOptions {
     pub root: Option<PathBuf>,
     /// Emit one JSON document.
     pub json: bool,
+}
+
+/// Options for `service status`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceStatusOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Options for `backup`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackupOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Fresh destination directory for the copied artifacts.
+    pub out: PathBuf,
+    /// Emit one JSON document.
+    pub json: bool,
+    /// Copy even when a live host owner holds the root.
+    pub allow_live: bool,
 }
 
 /// Options for `doctor`.
@@ -107,6 +133,8 @@ Usage:
   {HELPER_NAME} version [--json]
   {HELPER_NAME} logs [--root <dir>] [--lines <n>]
   {HELPER_NAME} status [--root <dir>] [--json]
+  {HELPER_NAME} service status [--root <dir>] [--json]
+  {HELPER_NAME} backup [--root <dir>] --out <dir> [--json] [--allow-live]
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
   {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
   {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
@@ -182,6 +210,8 @@ pub fn parse(args: Vec<String>) -> Result<Command, String> {
         "version" => parse_version(parser),
         "logs" => parse_logs(parser),
         "status" => parse_status(parser),
+        "service" => parse_service(parser),
+        "backup" => parse_backup(parser),
         "doctor" => parse_doctor(parser),
         "serve" => parse_serve(parser),
         "relay" => parse_relay(parser),
@@ -244,6 +274,60 @@ fn parse_status(mut parser: Parser) -> Result<Command, String> {
         }
     }
     Ok(Command::Status(options))
+}
+
+fn parse_service(mut parser: Parser) -> Result<Command, String> {
+    let subcommand = parser
+        .next()
+        .ok_or_else(|| "service requires a subcommand: status".to_owned())?;
+    match subcommand.as_str() {
+        "status" => parse_service_status(parser),
+        other => Err(format!("unknown service command: {other}")),
+    }
+}
+
+fn parse_service_status(mut parser: Parser) -> Result<Command, String> {
+    let mut options = ServiceStatusOptions {
+        root: None,
+        json: false,
+    };
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => {
+                options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
+            }
+            "--json" if inline.is_none() => options.json = true,
+            _ => return Err(format!("unknown service status argument: {argument}")),
+        }
+    }
+    Ok(Command::ServiceStatus(options))
+}
+
+fn parse_backup(mut parser: Parser) -> Result<Command, String> {
+    let mut root = None;
+    let mut out = None;
+    let mut json = false;
+    let mut allow_live = false;
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            "--out" => out = Some(PathBuf::from(parser.value(inline, "--out")?)),
+            "--json" if inline.is_none() => json = true,
+            "--allow-live" if inline.is_none() => allow_live = true,
+            _ => return Err(format!("unknown backup argument: {argument}")),
+        }
+    }
+    let Some(out) = out else {
+        return Err("backup requires --out <dir>".to_owned());
+    };
+    Ok(Command::Backup(BackupOptions {
+        root,
+        out,
+        json,
+        allow_live,
+    }))
 }
 
 fn parse_doctor(mut parser: Parser) -> Result<Command, String> {
@@ -430,6 +514,77 @@ mod tests {
         assert_eq!(
             parse_err(&["status", "--bogus"]),
             "unknown status argument: --bogus"
+        );
+    }
+
+    #[test]
+    fn service_status_parses_root_and_json() {
+        assert_eq!(
+            parse_ok(&["service", "status"]),
+            Command::ServiceStatus(ServiceStatusOptions {
+                root: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["service", "status", "--root", "/tmp/root", "--json"]),
+            Command::ServiceStatus(ServiceStatusOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_err(&["service"]),
+            "service requires a subcommand: status"
+        );
+        assert_eq!(
+            parse_err(&["service", "start"]),
+            "unknown service command: start"
+        );
+        assert_eq!(
+            parse_err(&["service", "status", "--bogus"]),
+            "unknown service status argument: --bogus"
+        );
+    }
+
+    #[test]
+    fn backup_requires_out_and_parses_optional_root_and_json() {
+        assert_eq!(
+            parse_ok(&["backup", "--out", "/tmp/backup"]),
+            Command::Backup(BackupOptions {
+                root: None,
+                out: PathBuf::from("/tmp/backup"),
+                json: false,
+                allow_live: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&[
+                "backup",
+                "--root=/tmp/root",
+                "--out=/tmp/backup",
+                "--json",
+                "--allow-live",
+            ]),
+            Command::Backup(BackupOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                out: PathBuf::from("/tmp/backup"),
+                json: true,
+                allow_live: true,
+            })
+        );
+        assert_eq!(
+            parse_err(&["backup", "--json"]),
+            "backup requires --out <dir>"
+        );
+        assert_eq!(parse_err(&["backup", "--out"]), "--out requires a value");
+        assert_eq!(
+            parse_err(&["backup", "--out", "/tmp/backup", "--bogus"]),
+            "unknown backup argument: --bogus"
+        );
+        assert_eq!(
+            parse_err(&["backup", "--out", "/tmp/backup", "--allow-live=1"]),
+            "unknown backup argument: --allow-live=1"
         );
     }
 

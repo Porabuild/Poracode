@@ -11,8 +11,9 @@
 //! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
 //! ACP JSONL client, the Claude CLI stream-json control-protocol spike, the
 //! unified provider runtime dispatcher, the active-session registry,
-//! provider-neutral CLI hook envelope validation, and the on-demand Node
-//! sidecar lifecycle contract (Phases 6.2, 6.4, 6.5, and 6.6).
+//! provider-neutral CLI hook envelope validation, the provider-neutral
+//! cross-agent workflow DAG scheduler, and the on-demand Node sidecar
+//! lifecycle contract (Phases 6.2, 6.4, 6.5, and 6.6).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
@@ -39,6 +40,7 @@ pub mod sidecar;
 pub mod skills_scanner;
 pub mod subagents;
 pub mod tool_filter;
+pub mod workflow_dag;
 
 pub use acp_client::MIN_PROTOCOL_VERSION as MIN_ACP_PROTOCOL_VERSION;
 pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
@@ -129,3 +131,7 @@ pub use subagents::{
     SubagentRun, SubagentRunStatus,
 };
 pub use tool_filter::McpToolFilterPolicy;
+pub use workflow_dag::{
+    WorkflowDag, WorkflowDagError, WorkflowExecution, WorkflowExecutionError, WorkflowStageSpec,
+    WorkflowStageStatus,
+};

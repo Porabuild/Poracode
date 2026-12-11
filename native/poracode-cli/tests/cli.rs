@@ -45,6 +45,17 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        write!(hex, "{byte:02x}").expect("format digest");
+    }
+    hex
+}
+
 #[cfg(unix)]
 fn wait_for_file(path: &Path) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -262,6 +273,244 @@ fn status_reports_live_and_stale_owner_leases() {
     assert!(text.status.success());
     assert!(stdout(&text).contains("owner: live"));
     assert!(stdout(&text).contains("hostRootId:"));
+}
+
+#[test]
+fn service_status_reports_the_platform_manager_and_owner_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join(".host-fencing-epoch"), "4\n").expect("epoch fixture");
+    let root = dir.path().to_string_lossy().into_owned();
+
+    let output = run(&["service", "status", "--root", &root, "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let payload = json(&output);
+    let expected_manager = if cfg!(target_os = "macos") {
+        "launchd"
+    } else if cfg!(target_os = "linux") {
+        "systemd"
+    } else if cfg!(windows) {
+        "windows-service"
+    } else {
+        "unknown"
+    };
+    assert_eq!(payload["serviceManager"], expected_manager);
+    assert_eq!(payload["owner"], "stopped");
+    assert_eq!(payload["fencingEpoch"].as_u64(), Some(4));
+    assert_eq!(
+        payload["hostRootId"],
+        poracode_cli::status::host_root_id_hex(dir.path())
+    );
+
+    let text = run(&["service", "status", "--root", &root]);
+    assert!(text.status.success(), "{}", stderr(&text));
+    let text = stdout(&text);
+    assert!(text.contains(&format!("serviceManager: {expected_manager}")));
+    assert!(text.contains("owner: stopped"));
+}
+
+#[test]
+fn backup_copies_present_artifacts_and_writes_a_sha256_manifest() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let artifacts: [(&str, &[u8]); 3] = [
+        ("state.sqlite", b"SQLite format 3\0"),
+        (".host-fencing-epoch", b"9\n"),
+        ("shared-settings.json", br#"{"theme":"dark"}"#),
+    ];
+    for (name, bytes) in artifacts {
+        std::fs::write(root.path().join(name), bytes).expect("write artifact");
+    }
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("snapshot");
+    let root_text = root.path().to_string_lossy().into_owned();
+    let out_text = out.to_string_lossy().into_owned();
+
+    let output = run(&["backup", "--root", &root_text, "--out", &out_text, "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let payload = json(&output);
+    assert_eq!(payload["version"].as_u64(), Some(1));
+    assert_eq!(
+        payload["hostRootId"],
+        poracode_cli::status::host_root_id_hex(root.path())
+    );
+    assert!(
+        payload["createdAt"]
+            .as_str()
+            .is_some_and(|created| created.contains('T') && created.ends_with('Z'))
+    );
+    let files = payload["files"].as_array().expect("files array");
+    assert_eq!(files.len(), artifacts.len());
+    for (index, (name, bytes)) in artifacts.iter().enumerate() {
+        assert_eq!(files[index]["name"], *name);
+        assert_eq!(files[index]["sizeBytes"].as_u64(), Some(bytes.len() as u64));
+        assert_eq!(files[index]["sha256"], sha256_hex(bytes));
+        assert_eq!(
+            std::fs::read(out.join(name)).expect("copied artifact"),
+            bytes.to_vec()
+        );
+    }
+    assert!(!out.join("remote-access-auth.json").exists());
+    let manifest_text =
+        std::fs::read_to_string(out.join("backup-manifest.json")).expect("manifest file");
+    let manifest: Value = serde_json::from_str(&manifest_text).expect("manifest JSON");
+    assert_eq!(manifest, payload);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fn mode(path: &std::path::Path) -> u32 {
+            std::fs::metadata(path)
+                .expect("backup metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        }
+        assert_eq!(mode(&out), 0o700, "backup directory must be owner-only");
+        assert_eq!(mode(&out.join("state.sqlite")), 0o600);
+        assert_eq!(mode(&out.join(".host-fencing-epoch")), 0o600);
+        assert_eq!(mode(&out.join("shared-settings.json")), 0o600);
+        assert_eq!(mode(&out.join("backup-manifest.json")), 0o600);
+    }
+
+    let text_out = parent.path().join("text-snapshot");
+    let text = run(&[
+        "backup",
+        "--root",
+        &root_text,
+        "--out",
+        &text_out.to_string_lossy(),
+    ]);
+    assert!(text.status.success(), "{}", stderr(&text));
+    let text = stdout(&text);
+    assert!(text.contains("hostRootId:"));
+    assert!(text.contains("state.sqlite:"));
+}
+
+#[test]
+fn backup_refuses_a_non_empty_destination() {
+    let root = tempfile::tempdir().expect("tempdir");
+    std::fs::write(root.path().join("state.sqlite"), b"db").expect("write artifact");
+    let out = tempfile::tempdir().expect("tempdir");
+    std::fs::write(out.path().join("keep.txt"), b"keep").expect("write destination file");
+
+    let output = run(&[
+        "backup",
+        "--root",
+        &root.path().to_string_lossy(),
+        "--out",
+        &out.path().to_string_lossy(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("not empty"));
+    assert_eq!(
+        std::fs::read(out.path().join("keep.txt")).expect("kept file"),
+        b"keep"
+    );
+    assert!(!out.path().join("backup-manifest.json").exists());
+    assert!(!out.path().join("state.sqlite").exists());
+
+    let empty = out.path().join("empty");
+    std::fs::create_dir_all(&empty).expect("create empty destination");
+    let accepted = run(&[
+        "backup",
+        "--root",
+        &root.path().to_string_lossy(),
+        "--out",
+        &empty.to_string_lossy(),
+    ]);
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert!(empty.join("backup-manifest.json").is_file());
+}
+
+#[test]
+fn backup_refuses_a_destination_inside_the_root() {
+    let root = tempfile::tempdir().expect("tempdir");
+    std::fs::write(root.path().join("state.sqlite"), b"db").expect("write artifact");
+    let out = root.path().join("backup");
+
+    let output = run(&[
+        "backup",
+        "--root",
+        &root.path().to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("inside the host root"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "destination must not be created");
+}
+
+#[test]
+fn backup_refuses_a_live_owner_without_allow_live() {
+    let root = tempfile::tempdir().expect("tempdir");
+    std::fs::write(root.path().join("state.sqlite"), b"db").expect("write artifact");
+    std::fs::write(
+        root.path().join(".host-owner.json"),
+        format!(
+            r#"{{"formatVersion":1,"fencingEpoch":1,"pid":{},"startedAtMs":1}}"#,
+            std::process::id()
+        ),
+    )
+    .expect("write owner record");
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("backup");
+    let root_text = root.path().to_string_lossy().into_owned();
+    let out_text = out.to_string_lossy().into_owned();
+
+    let refused = run(&["backup", "--root", &root_text, "--out", &out_text]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let message = stderr(&refused);
+    assert!(message.contains("live host process"), "{message}");
+    assert!(message.contains("--allow-live"), "{message}");
+    assert!(!out.exists(), "destination must not be created");
+
+    let allowed = run(&[
+        "backup",
+        "--root",
+        &root_text,
+        "--out",
+        &out_text,
+        "--allow-live",
+    ]);
+    assert!(allowed.status.success(), "{}", stderr(&allowed));
+    assert!(out.join("backup-manifest.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_refuses_symlinked_artifacts() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let external = tempfile::tempdir().expect("tempdir");
+    let secret = external.path().join("secret");
+    std::fs::write(&secret, b"outside-root").expect("write external file");
+    std::os::unix::fs::symlink(&secret, root.path().join("state.sqlite"))
+        .expect("symlink artifact");
+    let parent = tempfile::tempdir().expect("tempdir");
+    let out = parent.path().join("backup");
+
+    let output = run(&[
+        "backup",
+        "--root",
+        &root.path().to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("symbolic link"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "destination must not be created");
 }
 
 #[cfg(unix)]

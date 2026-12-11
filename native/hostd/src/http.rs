@@ -29,7 +29,11 @@
 //!   `.../skills` (`session:read`) project the live session registry, typed
 //!   provider launch plans, and bounded `SKILL.md` scans; `.../skills` takes
 //!   an optional `?root=<dir>` and refuses a root outside the host skills
-//!   tree and registered projects.
+//!   tree and registered projects. The default `<base_dir>/skills` root is
+//!   refused when it is itself a symlink.
+//! - `POST /api/v1/attachments` (`session:operate`) stores a strict,
+//!   content-addressed upload; `GET /api/v1/attachments/{id}` (`session:read`)
+//!   serves the raw bytes with a one-year immutable cache policy.
 //! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
 //!   the bearer hook secret, caps the body at 64 KiB, validates the universal
 //!   agent-event envelope through `HookCoordinator` (426 for an older
@@ -64,6 +68,7 @@ use poracode_supervisor::{
     RuntimeLaunchPlan, SupervisorSession, SupervisorSessionRegistry,
 };
 
+use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{
     EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
@@ -80,7 +85,9 @@ const MAX_HANDLERS: usize = 64;
 pub(crate) const MAX_WS_HANDLERS: u64 = 8;
 /// Max request-head bytes read before headers must terminate.
 const MAX_HEAD_BYTES: usize = 128 * 1024;
-/// Max request body bytes buffered (auth/profile JSON payloads are small).
+/// Max request body bytes buffered for ordinary JSON payloads. Attachment
+/// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
+/// [`head_allows_large_body`].
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
@@ -560,6 +567,7 @@ struct Response {
     content_type: String,
     body: Vec<u8>,
     content_length: Option<usize>,
+    cache_control: Option<String>,
 }
 
 impl Response {
@@ -569,6 +577,19 @@ impl Response {
             content_type: "application/json".to_owned(),
             body: value.to_string().into_bytes(),
             content_length: None,
+            cache_control: None,
+        }
+    }
+
+    /// A raw immutable attachment body: one-year private caching, with the
+    /// content length pinned so HEAD can report it without a body.
+    fn attachment(content_type: &str, body: Vec<u8>) -> Self {
+        Response {
+            status: 200,
+            content_type: content_type.to_owned(),
+            content_length: Some(body.len()),
+            body,
+            cache_control: Some("private, max-age=31536000, immutable".to_owned()),
         }
     }
 
@@ -639,6 +660,11 @@ fn default_error_message(code: &str) -> &'static str {
         "provider_not_found" => "Provider not found.",
         "invalid_provider_id" => "Invalid provider id.",
         "forbidden_skill_root" => "The skill root is outside the allowed host directories.",
+        "attachments_not_configured" => "Attachment storage is not configured.",
+        "invalid_attachment" => "The request is not a valid attachment upload.",
+        "attachment_too_large" => "The attachment exceeds the 16 MiB limit.",
+        "attachment_not_found" => "Attachment not found.",
+        "attachment_store_error" => "The attachment could not be stored or read.",
         _ => "Request failed.",
     }
 }
@@ -720,7 +746,9 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
     );
     // JSON/auth/API bodies are per-request state: never store them. Every
     // response forbids content sniffing (including static assets).
-    if response.content_type.starts_with("application/json") {
+    if let Some(cache_control) = &response.cache_control {
+        head.push_str(&format!("Cache-Control: {cache_control}\r\n"));
+    } else if response.content_type.starts_with("application/json") {
         head.push_str("Cache-Control: no-store\r\n");
     }
     head.push_str(&format!(
@@ -738,6 +766,7 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
 fn reason_for(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -838,7 +867,12 @@ fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
     let Some(content_length) = content_length_of(&head) else {
         return HeadRead::Malformed;
     };
-    if content_length > MAX_BODY_BYTES {
+    let body_limit = if head_allows_large_body(&head) {
+        crate::attachments::MAX_UPLOAD_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if content_length > body_limit {
         return HeadRead::BodyTooLarge;
     }
     while data.len() < content_length {
@@ -853,6 +887,22 @@ fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
     let leftover = data.split_off(body_len);
     let body = data;
     HeadRead::Complete(head, body, leftover)
+}
+
+/// Attachment uploads are the one route allowed a body larger than
+/// [`MAX_BODY_BYTES`]: only an exact `POST /api/v1/attachments` request line
+/// gets the base64-expanded cap, so every other route keeps the small limit.
+fn head_allows_large_body(head: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(head);
+    let Some(request_line) = text.lines().next() else {
+        return false;
+    };
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    method == "POST" && normalized_path(path) == "/api/v1/attachments"
 }
 
 /// A request line with exactly method, target, and an `HTTP/1.x` version.
@@ -1373,6 +1423,19 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("GET", ["api", "v1", "supervisor", "skills"]) => {
             return list_supervisor_skills(request, state);
         }
+        // Attachments are host-root files, not database rows, so they are
+        // served before the embedded-db requirement. A GET id keeps every
+        // segment so malformed traversal attempts reach the id validator
+        // (400) instead of falling through to a generic 404.
+        ("POST", ["api", "v1", "attachments"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_attachment(request, state),
+                Err(response) => response,
+            };
+        }
+        ("GET", ["api", "v1", "attachments", rest @ ..]) => {
+            return get_v1_attachment(state, rest);
+        }
         _ => {}
     }
     let Some(db) = &state.db else {
@@ -1625,7 +1688,19 @@ fn list_supervisor_skills(request: &Request, state: &ServerState) -> Response {
             None => return Response::error(403, "forbidden_skill_root"),
         },
         None => match &state.base_dir {
-            Some(base_dir) => base_dir.join("skills"),
+            Some(base_dir) => {
+                let root = base_dir.join("skills");
+                // The default host skills root is as security-sensitive as an
+                // explicit one (Wave 22): a symlink there could point the
+                // scan outside the host-owned tree, so refuse it even though
+                // no request path named it.
+                if std::fs::symlink_metadata(&root)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Response::error(403, "forbidden_skill_root");
+                }
+                root
+            }
             None => return Response::json(200, json!({ "skills": [] })),
         },
     };
@@ -1646,6 +1721,44 @@ fn list_supervisor_skills(request: &Request, state: &ServerState) -> Response {
     Response::json(200, json!({ "skills": skills }))
 }
 
+/// `POST /api/v1/attachments`: strict content-addressed upload. Returns the
+/// stored record (201) with the SHA-256 id clients use for downloads.
+fn post_v1_attachment(request: &Request, state: &ServerState) -> Response {
+    let Some(base_dir) = &state.base_dir else {
+        return Response::error(503, "attachments_not_configured");
+    };
+    match AttachmentStore::new(base_dir).put_json(&request.json_body()) {
+        Ok(record) => Response::json(201, json!(record)),
+        Err(error) => attachment_error_response(error),
+    }
+}
+
+/// `GET /api/v1/attachments/{id}`: raw bytes for one stored attachment. The
+/// id is validated here (400), never joined before validation, so a path
+/// traversal cannot address any file outside the attachments directory.
+fn get_v1_attachment(state: &ServerState, segments: &[&str]) -> Response {
+    let Some(base_dir) = &state.base_dir else {
+        return Response::error(503, "attachments_not_configured");
+    };
+    let id = segments.join("/");
+    match AttachmentStore::new(base_dir).get(&id) {
+        Ok(stored) => Response::attachment(&stored.record.mime_type, stored.bytes),
+        Err(error) => attachment_error_response(error),
+    }
+}
+
+/// Wire projection of one attachment failure.
+fn attachment_error_response(error: AttachmentError) -> Response {
+    match error {
+        AttachmentError::InvalidRequest | AttachmentError::UnsupportedMimeType => {
+            Response::error(400, "invalid_attachment")
+        }
+        AttachmentError::TooLarge => Response::error(413, "attachment_too_large"),
+        AttachmentError::NotFound => Response::error(404, "attachment_not_found"),
+        AttachmentError::Storage => Response::error(500, "attachment_store_error"),
+    }
+}
+
 /// Resolve one explicit skill root to the canonical directory it may scan.
 ///
 /// Returns `None` for a symlinked, missing, non-directory, or unregistered
@@ -1658,11 +1771,19 @@ fn authorized_skill_root(root: &Path, state: &ServerState) -> Option<PathBuf> {
         return None;
     }
     let canonical = std::fs::canonicalize(root).ok()?;
-    if let Some(base_dir) = &state.base_dir
-        && let Ok(host_skills) = std::fs::canonicalize(base_dir.join("skills"))
-        && canonical.starts_with(&host_skills)
-    {
-        return Some(canonical);
+    if let Some(base_dir) = &state.base_dir {
+        let host_skills = base_dir.join("skills");
+        // A symlinked `<root>/skills` must not register the link target as an
+        // allowed tree: canonicalizing it would authorize any external
+        // directory the link points at.
+        let host_skills_is_real_tree = std::fs::symlink_metadata(&host_skills)
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+        if host_skills_is_real_tree
+            && let Ok(canonical_host_skills) = std::fs::canonicalize(&host_skills)
+            && canonical.starts_with(&canonical_host_skills)
+        {
+            return Some(canonical);
+        }
     }
     let project_paths = state.db.as_ref()?.canonical_project_paths().ok()?;
     project_paths
@@ -2385,6 +2506,7 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
             content_type,
             body,
             content_length: Some(content_length),
+            cache_control: None,
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),

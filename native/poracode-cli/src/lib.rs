@@ -1,16 +1,19 @@
 //! Unified Poracode CLI foundation: `poracode-cli`.
 //!
-//! The crate parses the CLI surface, reports the host-root owner lease, probes
-//! installed Rust helpers, and delegates `serve`/`relay` to the helper
-//! binaries it ships beside. It is the Phase 7 replacement path for the
-//! standalone Node CLI entrypoint.
+//! The crate parses the CLI surface, reports the host-root owner lease and
+//! platform service manager, snapshots host state, probes installed Rust
+//! helpers, and delegates `serve`/`relay` to the helper binaries it ships
+//! beside. It is the Phase 7 replacement path for the standalone Node CLI
+//! entrypoint.
 
 pub mod args;
+pub mod backup;
 pub mod delegate;
 pub mod doctor;
 pub mod hello;
 pub mod logs;
 pub mod resolve;
+pub mod service;
 pub mod status;
 
 use args::Command;
@@ -41,6 +44,8 @@ pub fn run(args: Vec<String>) -> i32 {
             0
         }
         Ok(Command::Status(options)) => status::run(&options),
+        Ok(Command::ServiceStatus(options)) => service::run(&options),
+        Ok(Command::Backup(options)) => backup::run(&options),
         Ok(Command::Doctor(options)) => doctor::run(&options),
         Ok(Command::Logs(options)) => logs::run(&options),
         Ok(Command::Serve(options)) => delegate::run_serve(&options),

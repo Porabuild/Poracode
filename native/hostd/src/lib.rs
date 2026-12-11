@@ -4,6 +4,7 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+pub mod attachments;
 pub mod auth;
 pub mod db;
 pub mod events;
