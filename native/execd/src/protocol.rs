@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use poracode_framing::{FrameLimit, encode_json_frame, encode_pty_output_frame};
+use poracode_terminal::{OscEvent, OscShellEvent};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, json};
 use uuid::Uuid;
@@ -116,6 +117,88 @@ pub fn encode_output_frame(
         }
     }
 }
+/// The opt-in switch for structured OSC control events is
+/// `PORACODE_EXECD_TERMINAL_OSC=1` (or `true`); every other value keeps the
+/// historical control-frame set.
+pub fn terminal_osc_value(value: Option<&str>) -> bool {
+    match value {
+        Some(value) => value == "1" || value.eq_ignore_ascii_case("true"),
+        None => false,
+    }
+}
+
+pub fn terminal_osc_enabled() -> bool {
+    terminal_osc_value(std::env::var("PORACODE_EXECD_TERMINAL_OSC").ok().as_deref())
+}
+
+fn shell_event_fields(event: &OscShellEvent) -> Value {
+    match event {
+        OscShellEvent::PromptStart => json!({"kind":"prompt-start"}),
+        OscShellEvent::PromptEnd => json!({"kind":"prompt-end"}),
+        OscShellEvent::CommandPreExec => json!({"kind":"command-pre-exec"}),
+        OscShellEvent::CommandFinished { exit_code } => {
+            json!({"kind":"command-finished","exitCode":exit_code})
+        }
+        OscShellEvent::CommandLine { command, nonce } => {
+            json!({"kind":"command-line","command":command,"nonce":nonce})
+        }
+        OscShellEvent::Property { key, value } => {
+            json!({"kind":"property","key":key,"value":value})
+        }
+    }
+}
+
+fn osc_event_fields(event: &OscEvent) -> Value {
+    match event {
+        OscEvent::Title { code, text } => json!({"kind":"title","code":code,"text":text}),
+        OscEvent::Cwd { path } => json!({"kind":"cwd","path":path}),
+        OscEvent::Notification {
+            code,
+            title,
+            body,
+            payload,
+        } => json!({"kind":"notification","code":code,"title":title,"body":body,"payload":payload}),
+        OscEvent::Shell { code, event } => json!({
+            "kind":"shell","code":code,"event":shell_event_fields(event)
+        }),
+        OscEvent::ProgramStatus {
+            code,
+            state,
+            kind,
+            app,
+        } => json!({
+            "kind":"program-status","code":code,"state":state.as_str(),"reason":kind,"app":app
+        }),
+    }
+}
+
+/// Encode one opt-in `terminal-osc` control frame carrying OSC events
+/// extracted from a PTY output chunk. The frame is additive: PTY output
+/// payload frames keep their existing shape in both framings. An empty event
+/// list is never encoded.
+pub fn encode_terminal_osc_frame(
+    identity: &Identity,
+    framing: Framing,
+    execution: &Execution,
+    events: &[OscEvent],
+    latest_title: Option<&str>,
+    latest_cwd: Option<&str>,
+) -> Result<Vec<u8>, ()> {
+    if events.is_empty() {
+        return Err(());
+    }
+    let Value::Object(mut fields) = execution.fields() else {
+        return Err(());
+    };
+    fields.insert(
+        "events".to_owned(),
+        Value::Array(events.iter().map(osc_event_fields).collect()),
+    );
+    fields.insert("latestTitle".to_owned(), json!(latest_title));
+    fields.insert("latestCwd".to_owned(), json!(latest_cwd));
+    encode_control_frame(identity, framing, "terminal-osc", Value::Object(fields))
+}
+
 #[derive(Clone, Debug)]
 pub struct Identity {
     pub root_id: String,
@@ -529,6 +612,81 @@ mod tests {
         assert_eq!(framing_value(Some("false")), Framing::Ndjson);
         assert_eq!(framing_value(Some("1")), Framing::Binary);
         assert_eq!(framing_value(Some("TRUE")), Framing::Binary);
+    }
+
+    #[test]
+    fn terminal_osc_frames_are_opt_in_and_structured() {
+        assert!(!terminal_osc_value(None));
+        assert!(!terminal_osc_value(Some("0")));
+        assert!(terminal_osc_value(Some("1")));
+        assert!(terminal_osc_value(Some("TRUE")));
+
+        let identity = Identity::new(ROOT.to_owned()).unwrap();
+        let execution = execution();
+        let events = [
+            OscEvent::Title {
+                code: 0,
+                text: "Build".to_owned(),
+            },
+            OscEvent::Cwd {
+                path: "/work/project".to_owned(),
+            },
+            OscEvent::Notification {
+                code: 99,
+                title: "T".to_owned(),
+                body: "B".to_owned(),
+                payload: Some("{\"k\":1}".to_owned()),
+            },
+            OscEvent::Shell {
+                code: 633,
+                event: OscShellEvent::CommandFinished { exit_code: Some(0) },
+            },
+            OscEvent::ProgramStatus {
+                code: 7501,
+                state: poracode_terminal::OscProgramState::Working,
+                kind: None,
+                app: Some("demo".to_owned()),
+            },
+        ];
+        assert_eq!(
+            encode_terminal_osc_frame(&identity, Framing::Ndjson, &execution, &[], None, None),
+            Err(()),
+            "empty event batches are not emitted"
+        );
+        let frame = encode_terminal_osc_frame(
+            &identity,
+            Framing::Ndjson,
+            &execution,
+            &events,
+            Some("Build"),
+            Some("/work/project"),
+        )
+        .unwrap();
+        assert_eq!(frame.last(), Some(&b'\n'));
+        let decoded: Value = serde_json::from_slice(&frame[..frame.len() - 1]).unwrap();
+        assert_eq!(decoded["type"], "terminal-osc");
+        assert_eq!(decoded["executionGenerationId"], GENERATION);
+        assert_eq!(decoded["latestTitle"], "Build");
+        assert_eq!(decoded["latestCwd"], "/work/project");
+        assert_eq!(decoded["events"][0]["kind"], "title");
+        assert_eq!(decoded["events"][1]["path"], "/work/project");
+        assert_eq!(decoded["events"][2]["payload"], "{\"k\":1}");
+        assert_eq!(decoded["events"][3]["event"]["exitCode"], 0);
+        assert_eq!(decoded["events"][4]["state"], "working");
+
+        let binary =
+            encode_terminal_osc_frame(&identity, Framing::Binary, &execution, &events, None, None)
+                .unwrap();
+        let decoded = decode_frame(FRAME_LIMIT, &binary).unwrap().unwrap().0;
+        match decoded {
+            Frame::Json(payload) => {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(payload).unwrap()["type"],
+                    "terminal-osc"
+                );
+            }
+            Frame::PtyOutput(_) => assert_eq!(decoded.kind(), FRAME_KIND_JSON),
+        }
     }
 
     #[test]

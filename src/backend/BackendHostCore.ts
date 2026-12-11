@@ -14,6 +14,7 @@ import {
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
+  getAsyncDatabaseWrites,
   isAsyncDatabaseWritesReady,
 } from "@/host/db/asyncWrites";
 import {
@@ -38,6 +39,7 @@ import {
   type CheckpointRevertOutcome,
   type CheckpointRevertProviderPhase,
   type CheckpointRevertTruncatePhase,
+  type CheckpointRevertClaim,
   getRuntimePersistenceShutdownReport,
   type RuntimeProducerSignal,
   type RuntimeShutdownReport,
@@ -98,6 +100,44 @@ function isTimedOutError(error: unknown): boolean {
  * sessions; the supervisor surfaces it as a plain IPC error message. */
 function isAnchorUnsupportedError(error: unknown): boolean {
   return error instanceof Error && error.message.includes("does not support revert anchors");
+}
+
+/**
+ * Cluster 5 journal writes run on the Rust writer when a writer child owns the
+ * database. The `{ kind: "claimed" | "resume" | "replay", row }` shape matches
+ * `native/hostdb-writer/src/writer/cluster5.rs` exactly; without a writer the
+ * synchronous owner-connection implementation stays authoritative.
+ */
+async function claimCheckpointRevertOperation(
+  input: Parameters<typeof dbClaimCheckpointRevertOperation>[0],
+): Promise<CheckpointRevertClaim> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) return dbClaimCheckpointRevertOperation(input);
+  return writer.executeOp<CheckpointRevertClaim>("claim_checkpoint_revert_operation", {
+    operationKey: input.operationKey,
+    threadId: input.threadId,
+    checkpointItemId: input.checkpointItemId,
+    projectLocationJson: input.projectLocationJson,
+    configJson: input.configJson,
+    ...(input.explicitProjectLocationJson !== undefined
+      ? { explicitProjectLocationJson: input.explicitProjectLocationJson }
+      : {}),
+  });
+}
+
+async function updateCheckpointRevertPhases(
+  operationKey: string,
+  update: Parameters<typeof dbUpdateCheckpointRevertPhases>[1],
+): Promise<void> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) {
+    dbUpdateCheckpointRevertPhases(operationKey, update);
+    return;
+  }
+  await writer.executeOp("update_checkpoint_revert_phases", {
+    operationKey,
+    update,
+  });
 }
 
 export type RevertCheckpointRefusalReason = "THREAD_TURN_ACTIVE" | "INHERITED_FORK_HISTORY";
@@ -276,7 +316,9 @@ export class BackendHostCore {
       });
       this.databaseOpen = true;
       const database = options.databaseSchemaMode
-        ? initDatabase(options.dbPath, { schemaMode: options.databaseSchemaMode })
+        ? initDatabase(options.dbPath, {
+            schemaMode: options.databaseSchemaMode,
+          })
         : initDatabase(options.dbPath);
       if (options.databaseReadWorkerPath) {
         enableAsyncDatabaseReads(
@@ -1018,7 +1060,9 @@ export class BackendHostCore {
         threadId: input.threadId,
         checkpointItemId: input.checkpointItemId,
         ...(input.projectLocation !== undefined
-          ? { explicitProjectLocationJson: JSON.stringify(input.projectLocation) }
+          ? {
+              explicitProjectLocationJson: JSON.stringify(input.projectLocation),
+            }
           : {}),
       });
       if (
@@ -1036,7 +1080,7 @@ export class BackendHostCore {
           removedCompletedTurnAnchors: existing.removedAnchors,
         };
       }
-      dbUpdateCheckpointRevertPhases(input.operationKey, {
+      await updateCheckpointRevertPhases(input.operationKey, {
         outcome: "completed",
         truncatePhase: "noop",
         removedAnchors: [],
@@ -1062,7 +1106,7 @@ export class BackendHostCore {
     const resolvedLocation =
       input.projectLocation ??
       (project ? resolveProjectLocation(project.location, thread?.worktreePath) : undefined);
-    const claim = dbClaimCheckpointRevertOperation({
+    const claim = await claimCheckpointRevertOperation({
       operationKey: input.operationKey,
       threadId: input.threadId,
       checkpointItemId: input.checkpointItemId,
@@ -1108,7 +1152,9 @@ export class BackendHostCore {
       (row.providerPhase === "failed" && row.providerAnchorJson !== null)
     ) {
       if (row.numTurns === 0) {
-        row = this.bumpPhase(journalKey, row, { providerPhase: "skipped_no_turns" });
+        row = await this.bumpPhase(journalKey, row, {
+          providerPhase: "skipped_no_turns",
+        });
       } else {
         const config = row.configJson ? (JSON.parse(row.configJson) as ThreadConfig) : undefined;
         let anchorJson = row.providerAnchorJson;
@@ -1126,10 +1172,12 @@ export class BackendHostCore {
             );
             anchorJson = JSON.stringify(created.anchor);
             // Freeze the absolute target durably before any restore runs.
-            row = this.bumpPhase(journalKey, row, { providerAnchorJson: anchorJson });
+            row = await this.bumpPhase(journalKey, row, {
+              providerAnchorJson: anchorJson,
+            });
           } catch (error) {
             if (!isAnchorUnsupportedError(error)) {
-              row = this.bumpPhase(journalKey, row, {
+              row = await this.bumpPhase(journalKey, row, {
                 providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
               });
             }
@@ -1147,15 +1195,19 @@ export class BackendHostCore {
               },
               { skipThreadMutation: true },
             );
-            row = this.bumpPhase(journalKey, row, { providerPhase: "completed" });
+            row = await this.bumpPhase(journalKey, row, {
+              providerPhase: "completed",
+            });
           } catch (error) {
-            row = this.bumpPhase(journalKey, row, {
+            row = await this.bumpPhase(journalKey, row, {
               providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
             });
           }
         } else if (!anchorJson && row.providerPhase === "pending") {
           // Anchor-unsupported fallback: the legacy relative rollback.
-          row = this.bumpPhase(journalKey, row, { providerPhase: "ambiguous" });
+          row = await this.bumpPhase(journalKey, row, {
+            providerPhase: "ambiguous",
+          });
           try {
             await this.supervisorClient.call(
               "rollbackThreadConversation",
@@ -1166,9 +1218,11 @@ export class BackendHostCore {
               },
               { skipThreadMutation: true },
             );
-            row = this.bumpPhase(journalKey, row, { providerPhase: "completed" });
+            row = await this.bumpPhase(journalKey, row, {
+              providerPhase: "completed",
+            });
           } catch (error) {
-            row = this.bumpPhase(journalKey, row, {
+            row = await this.bumpPhase(journalKey, row, {
               providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
             });
           }
@@ -1188,7 +1242,9 @@ export class BackendHostCore {
         ? (JSON.parse(row.projectLocationJson) as ProjectLocation)
         : null;
       if (!projectLocation || !this.isRevertFileTargetIntact(input.threadId, projectLocation)) {
-        row = this.bumpPhase(journalKey, row, { filesPhase: "skipped_no_location" });
+        row = await this.bumpPhase(journalKey, row, {
+          filesPhase: "skipped_no_location",
+        });
       } else {
         try {
           await this.supervisorClient.call("restoreFileCheckpoint", {
@@ -1196,11 +1252,13 @@ export class BackendHostCore {
             checkpointItemId: input.checkpointItemId,
             projectLocation,
           });
-          row = this.bumpPhase(journalKey, row, { filesPhase: "completed" });
+          row = await this.bumpPhase(journalKey, row, {
+            filesPhase: "completed",
+          });
         } catch {
           // Preserve the established contract: a failing file restore aborts
           // the compound before the transcript is truncated.
-          row = this.bumpPhase(journalKey, row, {
+          row = await this.bumpPhase(journalKey, row, {
             filesPhase: "failed",
             outcome: "failed",
           });
@@ -1216,7 +1274,7 @@ export class BackendHostCore {
     if (row.truncatePhase === "pending") {
       const truncated = this.truncateThreadRuntimeOwned(input.threadId, input.checkpointItemId);
       removedCompletedTurnAnchors = [...truncated.removedCompletedTurnAnchors];
-      row = this.bumpPhase(journalKey, row, {
+      row = await this.bumpPhase(journalKey, row, {
         truncatePhase: truncated.truncated ? "completed" : "noop",
         removedAnchors: truncated.removedCompletedTurnAnchors,
       });
@@ -1228,7 +1286,7 @@ export class BackendHostCore {
         : row.providerPhase === "failed"
           ? "completed_local_only"
           : "completed";
-    this.bumpPhase(journalKey, row, { outcome });
+    await this.bumpPhase(journalKey, row, { outcome });
     return {
       outcome,
       replayed,
@@ -1255,7 +1313,7 @@ export class BackendHostCore {
     };
   }
 
-  private bumpPhase(
+  private async bumpPhase(
     operationKey: string,
     current: CheckpointRevertOperationRow,
     update: {
@@ -1266,8 +1324,8 @@ export class BackendHostCore {
       removedAnchors?: string[];
       outcome?: CheckpointRevertOutcome;
     },
-  ): CheckpointRevertOperationRow {
-    dbUpdateCheckpointRevertPhases(operationKey, update);
+  ): Promise<CheckpointRevertOperationRow> {
+    await updateCheckpointRevertPhases(operationKey, update);
     return {
       ...current,
       providerPhase: update.providerPhase ?? current.providerPhase,

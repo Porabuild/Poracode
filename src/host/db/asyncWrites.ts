@@ -499,6 +499,24 @@ export function getAsyncDatabaseWrites(): AsyncDatabaseWrites | null {
   return currentWrites?.isReady ? currentWrites : null;
 }
 
+export type AsyncDatabaseOpRouting<T> =
+  | { readonly routed: true; readonly result: T }
+  | { readonly routed: false };
+
+/**
+ * Run one `poracode-hostdb-writer --serve` op when a writer child is active.
+ * `routed: false` means no writer owns this database (in-memory and test
+ * databases), so callers keep their synchronous SQLite path as fallback.
+ */
+export async function tryExecuteAsyncDatabaseOp<T>(
+  op: string,
+  params: Record<string, unknown>,
+): Promise<AsyncDatabaseOpRouting<T>> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) return { routed: false };
+  return { routed: true, result: await writer.executeOp<T>(op, params) };
+}
+
 /**
  * Read the newest transcript slice whose stored text fits `maxChars` through
  * the Rust writer. Null when no writer child is active (in-memory or test

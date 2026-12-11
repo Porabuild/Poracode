@@ -27,13 +27,20 @@ import {
   closeAsyncDatabaseReads,
   enableAsyncDatabaseReads,
   readDatabaseAsync,
+  type RustReadWriter,
 } from "./asyncReads";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbAppendUsageEvents } from "./usageEvents";
 import { getProfileCoreStats, getProfileTokenStats } from "../profile";
 import { callDatabaseRpc } from "./databaseRpc";
-import { dbSetState, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import {
+  dbGetProjects,
+  dbGetThreads,
+  dbSetState,
+  dbUpsertProject,
+  dbUpsertThread,
+} from "./projectsThreads";
 import {
   dbGetThreadRuntimeItems,
   dbReadThreadRuntimeItems,
@@ -971,5 +978,124 @@ describe("worker-backed SQLite reads", () => {
       });
       expect(owner.prepare(schemaVersion).get()).toEqual({ value: String(LATEST_SCHEMA_VERSION) });
     });
+  });
+});
+
+describe("Rust-writer-backed reads", () => {
+  function rustWriter(
+    executeOp: (op: string, params: Record<string, unknown>) => Promise<unknown>,
+  ): RustReadWriter {
+    return { isReady: true, executeOp } as unknown as RustReadWriter;
+  }
+
+  it("serves catalog, state, tray, and schedule reads without a Node read worker", async () => {
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_projects":
+            return [{ id: "project-1", name: "Reads" }];
+          case "read_threads":
+            return [{ id: "thread-1" }];
+          case "read_state_keys":
+            return { "window-bounds": '{"width":1200}', missing: null };
+          case "read_tray_snapshot":
+            return {
+              projects: [{ id: "project-1", name: "Reads" }],
+              threads: [],
+            };
+          case "read_schedules":
+            return [];
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("projects", [])).toEqual([{ id: "project-1", name: "Reads" }]);
+      expect(await reads.read("threads", [])).toEqual([{ id: "thread-1" }]);
+      expect(await reads.read("state", ["window-bounds"])).toBe('{"width":1200}');
+      expect(await reads.read("state", ["missing"])).toBeNull();
+      expect(
+        await reads.readTraySnapshot(() => {
+          throw new Error("tray must come from the Rust writer");
+        }),
+      ).toEqual({
+        projects: [{ id: "project-1", name: "Reads" }],
+        threads: [],
+      });
+      expect(
+        await reads.readSchedules(() => {
+          throw new Error("schedules must come from the Rust writer");
+        }),
+      ).toEqual([]);
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_projects", {}],
+      ["read_threads", {}],
+      ["read_state_keys", { keys: ["window-bounds"] }],
+      ["read_state_keys", { keys: ["missing"] }],
+      ["read_tray_snapshot", {}],
+      ["read_schedules", {}],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("keeps the read-worker path for operations the Rust reader does not serve", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => {
+        throw new Error("unsupported reads must not route to the Rust writer");
+      },
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
+      dbReadThreadRuntimeItems("thread-1"),
+    );
+    expect(executeOp).not.toHaveBeenCalled();
+  });
+
+  it("keeps the worker and direct paths when no Rust writer is ready", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => {
+        throw new Error("an unready writer must not serve reads");
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      workerPath,
+      false,
+      60_000,
+      () => ({ isReady: false, executeOp }) as unknown as RustReadWriter,
+    );
+    pools.push(reads);
+    expect(await reads.read("projects", [])).toEqual(dbGetProjects());
+    expect(await reads.read("threads", [])).toEqual(dbGetThreads());
+    expect(await reads.readTraySnapshot(() => ({ projects: [], threads: [] }))).toEqual({
+      projects: [],
+      threads: [],
+    });
+    expect(await reads.readSchedules(() => [])).toEqual([]);
+    expect(executeOp).not.toHaveBeenCalled();
   });
 });

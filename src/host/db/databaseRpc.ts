@@ -30,7 +30,9 @@ import {
 } from "@/host/db";
 import type { BackendDatabaseCall } from "@/shared/backendHostProtocol";
 import { handleMemoryCommand } from "@/host/memory/runtime";
-import { readDatabaseAsync } from "./asyncReads";
+import { tryExecuteAsyncDatabaseOp } from "./asyncWrites";
+import { bumpProfileDataGeneration } from "./connection";
+import { readDatabaseAsync, readTraySnapshotAsync } from "./asyncReads";
 
 /**
  * Runs the renderer-persistence subset on the backend host's SQLite connection.
@@ -49,10 +51,10 @@ export async function callDatabaseRpc(call: BackendDatabaseCall): Promise<unknow
     case "dbGetThreads":
       return readDatabaseAsync("threads", [], dbGetThreads);
     case "dbGetTraySnapshot":
-      // M2: the tray wants a narrow projection, not the full catalog. Its two
-      // indexed scans return only menu columns, so it stays on the owner
-      // connection instead of hydrating rows in a read worker.
-      return dbGetTraySnapshot();
+      // M2: the tray wants a narrow projection, not the full catalog. The Rust
+      // writer answers its two indexed scans; the owner connection is the
+      // direct fallback when no writer owns the database.
+      return readTraySnapshotAsync(() => dbGetTraySnapshot());
     case "dbGetState":
       // A primary-key lookup on the owner connection, like `dbSetState`. The
       // read workers are for catalog and transcript queries; routing this one
@@ -136,7 +138,17 @@ export async function callDatabaseRpc(call: BackendDatabaseCall): Promise<unknow
       return readDatabaseAsync("scheduleRuns", [call.payload.id], () =>
         dbListScheduleRuns(call.payload.id),
       );
-    case "appendUsageEvents":
-      return dbAppendUsageEvents(call.payload.events);
+    case "appendUsageEvents": {
+      // Cluster 6: durable usage_events appends run on the Rust writer when a
+      // writer child owns this database. The sync store stays the fallback for
+      // in-memory/test databases, and both paths advance profile generation so
+      // cached profile stats invalidate.
+      const routed = await tryExecuteAsyncDatabaseOp("append_usage_events", {
+        events: call.payload.events,
+      });
+      if (!routed.routed) return dbAppendUsageEvents(call.payload.events);
+      if (call.payload.events.length > 0) bumpProfileDataGeneration();
+      return undefined;
+    }
   }
 }

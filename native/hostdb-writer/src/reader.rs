@@ -1,19 +1,26 @@
-//! Bounded transcript reads (`read_bounded_transcript`).
+//! Read operations served by the Rust writer (`read_bounded_transcript`,
+//! `read_projects`, `read_threads`, `read_tray_snapshot`, `read_state_keys`,
+//! `read_schedules`).
 //!
-//! Handoff and `read_thread` context need the newest part of a thread's chat
-//! history, not the whole row set. This op prices every item from stored
-//! lengths (payload JSON plus assembled stream head and retained tail), walks
-//! the thread newest-first, and materializes only the contiguous slice whose
-//! formatted-text estimate fits `maxChars`. A multi-megabyte transcript never
-//! crosses the child-process boundary and never lands in the host's Node heap.
+//! Bounded transcript reads price every item from stored lengths (payload JSON
+//! plus assembled stream head and retained tail), walk the thread newest-first,
+//! and materialize only the contiguous slice whose formatted-text estimate fits
+//! `maxChars`. A multi-megabyte transcript never crosses the child-process
+//! boundary and never lands in the host's Node heap. Returned rows use the
+//! persisted wire shape (`id`, `type`, `state`, `parentItemId`, `payload`,
+//! `streams`) the renderer expects from `formatTranscriptItems`, in
+//! chronological (oldest-first) order.
 //!
-//! Returned rows use the persisted wire shape (`id`, `type`, `state`,
-//! `parentItemId`, `payload`, `streams`) the renderer expects from
-//! `formatTranscriptItems`, in chronological (oldest-first) order.
+//! The catalog/state/tray/schedule reads mirror the TypeScript row mappers in
+//! `src/host/db/rowMappers.ts`, `projectsThreads.ts`, `schedules.ts`, and
+//! `databaseRpc.ts`. They select only the columns each projection needs and
+//! preserve the TypeScript list order (`sort_order ASC, rowid ASC` for
+//! projects/threads, `created_at ASC` for schedules) and the JS truthiness
+//! rules for optional fields (an empty string is absent).
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::writer::{OpResult, failed, req_str, sql_failed};
@@ -142,12 +149,8 @@ pub fn op_read_bounded_transcript(conn: &Connection, params: &Value) -> OpResult
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql_failed)?;
-        let streams = assemble_streams(
-            conn,
-            &thread_id,
-            &candidate.item_id,
-            streams_raw.as_deref(),
-        )?;
+        let streams =
+            assemble_streams(conn, &thread_id, &candidate.item_id, streams_raw.as_deref())?;
         let mut item = Map::new();
         item.insert("id".into(), Value::String(candidate.item_id.clone()));
         item.insert("type".into(), Value::String(candidate.item_type.clone()));
@@ -358,6 +361,649 @@ fn assemble_streams(
     Ok(result)
 }
 
+// ── Core catalog/state reads ─────────────────────────────────────────
+
+/// JS truthiness for a stored string: only the empty string is falsy.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn text_or_null(value: Option<String>) -> Value {
+    value.map_or(Value::Null, Value::String)
+}
+
+fn parse_json_column(raw: Option<String>, column: &str) -> OpResult<Option<Value>> {
+    let Some(text) = non_empty(raw) else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|error| failed(format!("{column} is not valid JSON: {error}")))
+}
+
+fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
+    serde_json::from_str(raw)
+        .map_err(|error| failed(format!("{column} is not valid JSON: {error}")))
+}
+
+/// Whether the stored value is the recognized v1 selection-binding record.
+/// Mirrors `isRecognizedSelectionBinding` in `src/shared/selectionBinding.ts`
+/// closely enough for the read projection: strict keys, literal
+/// version/kind, owner shape, nonempty model, and a nonempty carrier map with
+/// exact value types.
+fn is_recognized_selection_binding(value: &Value) -> bool {
+    let Some(record) = value.as_object() else {
+        return false;
+    };
+    if record.len() != 5
+        || record.get("version").and_then(Value::as_i64) != Some(1)
+        || record.get("kind").and_then(Value::as_str) != Some("family-member")
+    {
+        return false;
+    }
+    let Some(owner) = record.get("owner").and_then(Value::as_object) else {
+        return false;
+    };
+    if owner.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "agentKind" | "agentInstanceId" | "presentationMode"
+        )
+    }) {
+        return false;
+    }
+    let Some(agent_kind) = owner.get("agentKind").and_then(Value::as_str) else {
+        return false;
+    };
+    if agent_kind.is_empty() {
+        return false;
+    }
+    match owner.get("agentInstanceId") {
+        None => {}
+        Some(Value::String(id)) if !id.is_empty() => {}
+        _ => return false,
+    }
+    match owner.get("presentationMode").and_then(Value::as_str) {
+        Some("terminal" | "gui") => {}
+        _ => return false,
+    }
+    let Some(model) = record.get("model").and_then(Value::as_str) else {
+        return false;
+    };
+    if model.is_empty() {
+        return false;
+    }
+    let Some(inert) = record.get("inertValues").and_then(Value::as_object) else {
+        return false;
+    };
+    if inert.is_empty() {
+        return false;
+    }
+    inert.iter().all(|(axis, value)| match axis.as_str() {
+        "effort" | "contextSize" => value.is_string(),
+        "fast" | "thinking" => value.is_boolean(),
+        _ => false,
+    })
+}
+
+/// `projectPersistedSelectionBinding`: remove only an unrecognized stamp.
+fn project_selection_binding(mut value: Value) -> Value {
+    if let Some(record) = value.as_object_mut() {
+        let unrecognized = record
+            .get("selectionBinding")
+            .is_some_and(|binding| !is_recognized_selection_binding(binding));
+        if unrecognized {
+            let _ = record.remove("selectionBinding");
+        }
+    }
+    value
+}
+
+/// `readPluginOverrides`: malformed or empty overrides are inert, never fatal.
+fn plugin_overrides_value(raw: Option<String>) -> Option<Value> {
+    let parsed: Value = serde_json::from_str(&non_empty(raw)?).ok()?;
+    let overrides = parsed.as_object()?;
+    if overrides.is_empty()
+        || overrides
+            .iter()
+            .any(|(name, enabled)| name.is_empty() || !enabled.is_boolean())
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+const PROJECT_SELECT: &str = "SELECT id, name, icon, location_kind, location_path, \
+     location_distro, location_linux_path, location_unc_path, last_draft_config, scripts, \
+     search_settings, worktree_location, mcp_servers, gh_account, worktree_base_branch, \
+     pinned_branches, plugin_overrides, workspace_id, disabled, created_at \
+     FROM projects ORDER BY sort_order ASC, rowid ASC";
+
+struct ProjectRow {
+    id: String,
+    name: String,
+    icon: Option<String>,
+    location_kind: String,
+    location_path: Option<String>,
+    location_distro: Option<String>,
+    location_linux_path: Option<String>,
+    location_unc_path: Option<String>,
+    last_draft_config: Option<String>,
+    scripts: Option<String>,
+    search_settings: Option<String>,
+    worktree_location: Option<String>,
+    mcp_servers: Option<String>,
+    gh_account: Option<String>,
+    worktree_base_branch: Option<String>,
+    pinned_branches: Option<String>,
+    plugin_overrides: Option<String>,
+    workspace_id: Option<String>,
+    disabled: i64,
+    created_at: String,
+}
+
+fn read_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
+    Ok(ProjectRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        icon: row.get(2)?,
+        location_kind: row.get(3)?,
+        location_path: row.get(4)?,
+        location_distro: row.get(5)?,
+        location_linux_path: row.get(6)?,
+        location_unc_path: row.get(7)?,
+        last_draft_config: row.get(8)?,
+        scripts: row.get(9)?,
+        search_settings: row.get(10)?,
+        worktree_location: row.get(11)?,
+        mcp_servers: row.get(12)?,
+        gh_account: row.get(13)?,
+        worktree_base_branch: row.get(14)?,
+        pinned_branches: row.get(15)?,
+        plugin_overrides: row.get(16)?,
+        workspace_id: row.get(17)?,
+        disabled: row.get(18)?,
+        created_at: row.get(19)?,
+    })
+}
+
+fn project_value(row: ProjectRow) -> OpResult<Value> {
+    let mut project = Map::new();
+    project.insert("id".into(), Value::String(row.id));
+    project.insert("name".into(), Value::String(row.name));
+    if let Some(icon) = non_empty(row.icon) {
+        project.insert("icon".into(), Value::String(icon));
+    }
+    let mut location = Map::new();
+    match row.location_kind.as_str() {
+        "wsl" => {
+            location.insert("kind".into(), Value::String("wsl".into()));
+            location.insert("distro".into(), text_or_null(row.location_distro));
+            location.insert("linuxPath".into(), text_or_null(row.location_linux_path));
+            location.insert("uncPath".into(), text_or_null(row.location_unc_path));
+        }
+        "posix" => {
+            location.insert("kind".into(), Value::String("posix".into()));
+            location.insert("path".into(), text_or_null(row.location_path));
+        }
+        // The TypeScript mapper treats every other persisted kind as Windows.
+        _ => {
+            location.insert("kind".into(), Value::String("windows".into()));
+            location.insert("path".into(), text_or_null(row.location_path));
+        }
+    }
+    project.insert("location".into(), Value::Object(location));
+    if let Some(value) = parse_json_column(row.last_draft_config, "projects.last_draft_config")? {
+        project.insert("lastDraftConfig".into(), project_selection_binding(value));
+    }
+    if let Some(value) = parse_json_column(row.scripts, "projects.scripts")? {
+        project.insert("scripts".into(), value);
+    }
+    if let Some(value) = parse_json_column(row.search_settings, "projects.search_settings")? {
+        project.insert("searchSettings".into(), value);
+    }
+    if let Some(value) = parse_json_column(row.worktree_location, "projects.worktree_location")? {
+        project.insert("worktreeLocation".into(), value);
+    }
+    if let Some(value) = parse_json_column(row.mcp_servers, "projects.mcp_servers")? {
+        project.insert("mcpServers".into(), value);
+    }
+    if let Some(value) = parse_json_column(row.gh_account, "projects.gh_account")? {
+        project.insert("ghAccount".into(), value);
+    }
+    if let Some(branch) = non_empty(row.worktree_base_branch) {
+        project.insert("worktreeBaseBranch".into(), Value::String(branch));
+    }
+    if let Some(value) = parse_json_column(row.pinned_branches, "projects.pinned_branches")? {
+        project.insert("pinnedBranches".into(), value);
+    }
+    if let Some(value) = plugin_overrides_value(row.plugin_overrides) {
+        project.insert("pluginOverrides".into(), value);
+    }
+    if let Some(workspace_id) = non_empty(row.workspace_id) {
+        project.insert("workspaceId".into(), Value::String(workspace_id));
+    }
+    if row.disabled != 0 {
+        project.insert("disabled".into(), Value::Bool(true));
+    }
+    project.insert("createdAt".into(), Value::String(row.created_at));
+    Ok(Value::Object(project))
+}
+
+/// Full project catalog, ordered exactly like `dbGetProjects`.
+pub fn op_read_projects(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let mut stmt = conn.prepare(PROJECT_SELECT).map_err(sql_failed)?;
+    let rows = stmt.query_map([], read_project_row).map_err(sql_failed)?;
+    let mut projects = Vec::new();
+    for row in rows {
+        projects.push(project_value(row.map_err(sql_failed)?)?);
+    }
+    Ok(Value::Array(projects))
+}
+
+const THREAD_SELECT: &str = "SELECT id, project_id, additional_directories, \
+     workspace_grant_revision, workspace_id, title, agent_kind, agent_instance_id, config, \
+     status, attention, error_message, thread_status_source, can_resume_with_config, \
+     session_ref, worktree_path, worktree_branch, pr_number, group_id, group_name, \
+     parent_thread_id, forked_from, archived, archived_at, done, done_at, starred, \
+     presentation_mode, created_at, updated_at, active_turn_started_at, last_turn_started_at, \
+     last_turn_ended_at, interrupted_turn \
+     FROM threads ORDER BY sort_order ASC, rowid ASC";
+
+const MAX_WORKSPACE_DIRECTORY_ENTRIES: usize = 16;
+
+struct ThreadRow {
+    id: String,
+    project_id: String,
+    additional_directories: String,
+    workspace_grant_revision: i64,
+    workspace_id: Option<String>,
+    title: String,
+    agent_kind: String,
+    agent_instance_id: Option<String>,
+    config: String,
+    status: String,
+    attention: String,
+    error_message: Option<String>,
+    thread_status_source: Option<String>,
+    can_resume_with_config: i64,
+    session_ref: Option<String>,
+    worktree_path: Option<String>,
+    worktree_branch: Option<String>,
+    pr_number: Option<i64>,
+    group_id: Option<String>,
+    group_name: Option<String>,
+    parent_thread_id: Option<String>,
+    forked_from: Option<String>,
+    archived: i64,
+    archived_at: Option<String>,
+    done: i64,
+    done_at: Option<String>,
+    starred: i64,
+    presentation_mode: String,
+    created_at: String,
+    updated_at: String,
+    active_turn_started_at: Option<String>,
+    last_turn_started_at: Option<String>,
+    last_turn_ended_at: Option<String>,
+    interrupted_turn: Option<String>,
+}
+
+fn read_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
+    Ok(ThreadRow {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        additional_directories: row.get(2)?,
+        workspace_grant_revision: row.get(3)?,
+        workspace_id: row.get(4)?,
+        title: row.get(5)?,
+        agent_kind: row.get(6)?,
+        agent_instance_id: row.get(7)?,
+        config: row.get(8)?,
+        status: row.get(9)?,
+        attention: row.get(10)?,
+        error_message: row.get(11)?,
+        thread_status_source: row.get(12)?,
+        can_resume_with_config: row.get(13)?,
+        session_ref: row.get(14)?,
+        worktree_path: row.get(15)?,
+        worktree_branch: row.get(16)?,
+        pr_number: row.get(17)?,
+        group_id: row.get(18)?,
+        group_name: row.get(19)?,
+        parent_thread_id: row.get(20)?,
+        forked_from: row.get(21)?,
+        archived: row.get(22)?,
+        archived_at: row.get(23)?,
+        done: row.get(24)?,
+        done_at: row.get(25)?,
+        starred: row.get(26)?,
+        presentation_mode: row.get(27)?,
+        created_at: row.get(28)?,
+        updated_at: row.get(29)?,
+        active_turn_started_at: row.get(30)?,
+        last_turn_started_at: row.get(31)?,
+        last_turn_ended_at: row.get(32)?,
+        interrupted_turn: row.get(33)?,
+    })
+}
+
+fn insert_non_empty(map: &mut Map<String, Value>, key: &str, value: Option<String>) {
+    if let Some(text) = non_empty(value) {
+        map.insert(key.to_string(), Value::String(text));
+    }
+}
+
+fn thread_value(row: ThreadRow) -> OpResult<Value> {
+    if !(0..=9_007_199_254_740_991).contains(&row.workspace_grant_revision) {
+        return Err(failed(
+            "threads.workspace_grant_revision is outside the safe integer range",
+        ));
+    }
+    let directories = required_json_column(
+        &row.additional_directories,
+        "threads.additional_directories",
+    )?;
+    let Some(directory_list) = directories.as_array() else {
+        return Err(failed("threads.additional_directories must be an array"));
+    };
+    if directory_list.len() > MAX_WORKSPACE_DIRECTORY_ENTRIES {
+        return Err(failed(
+            "threads.additional_directories exceeds the entry limit",
+        ));
+    }
+    let config = project_selection_binding(required_json_column(&row.config, "threads.config")?);
+
+    let mut thread = Map::new();
+    thread.insert("id".into(), Value::String(row.id));
+    thread.insert("projectId".into(), Value::String(row.project_id));
+    thread.insert("additionalDirectories".into(), directories);
+    thread.insert(
+        "workspaceGrantRevision".into(),
+        Value::from(row.workspace_grant_revision),
+    );
+    insert_non_empty(&mut thread, "workspaceId", row.workspace_id);
+    thread.insert("title".into(), Value::String(row.title));
+    thread.insert("agentKind".into(), Value::String(row.agent_kind));
+    insert_non_empty(&mut thread, "agentInstanceId", row.agent_instance_id);
+    thread.insert("config".into(), config);
+    thread.insert("status".into(), Value::String(row.status.clone()));
+    thread.insert("attention".into(), Value::String(row.attention));
+    if row.status == "error" {
+        insert_non_empty(&mut thread, "errorMessage", row.error_message);
+    }
+    insert_non_empty(&mut thread, "threadStatusSource", row.thread_status_source);
+    thread.insert(
+        "canResumeWithConfig".into(),
+        Value::Bool(row.can_resume_with_config == 1),
+    );
+    if let Some(value) = parse_json_column(row.session_ref, "threads.session_ref")? {
+        thread.insert("sessionRef".into(), value);
+    }
+    insert_non_empty(&mut thread, "worktreePath", row.worktree_path);
+    insert_non_empty(&mut thread, "worktreeBranch", row.worktree_branch);
+    if let Some(number) = row.pr_number {
+        thread.insert("prNumber".into(), Value::from(number));
+    }
+    insert_non_empty(&mut thread, "groupId", row.group_id);
+    insert_non_empty(&mut thread, "groupName", row.group_name);
+    insert_non_empty(&mut thread, "parentThreadId", row.parent_thread_id);
+    if let Some(value) = parse_json_column(row.forked_from, "threads.forked_from")? {
+        thread.insert("forkedFrom".into(), value);
+    }
+    thread.insert("archived".into(), Value::Bool(row.archived == 1));
+    insert_non_empty(&mut thread, "archivedAt", row.archived_at);
+    thread.insert("done".into(), Value::Bool(row.done == 1));
+    insert_non_empty(&mut thread, "doneAt", row.done_at);
+    thread.insert("starred".into(), Value::Bool(row.starred == 1));
+    thread.insert(
+        "presentationMode".into(),
+        Value::String(if row.presentation_mode == "gui" {
+            "gui".into()
+        } else {
+            "terminal".into()
+        }),
+    );
+    thread.insert("createdAt".into(), Value::String(row.created_at));
+    thread.insert("updatedAt".into(), Value::String(row.updated_at));
+    insert_non_empty(
+        &mut thread,
+        "activeTurnStartedAt",
+        row.active_turn_started_at,
+    );
+    insert_non_empty(&mut thread, "lastTurnStartedAt", row.last_turn_started_at);
+    insert_non_empty(&mut thread, "lastTurnEndedAt", row.last_turn_ended_at);
+    match row.interrupted_turn {
+        Some(value) if value == "error" || value == "restart" => {
+            thread.insert("interruptedTurn".into(), Value::String(value));
+        }
+        _ => {}
+    }
+    Ok(Value::Object(thread))
+}
+
+/// Full thread catalog, ordered exactly like `dbGetThreads`.
+pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let mut stmt = conn.prepare(THREAD_SELECT).map_err(sql_failed)?;
+    let rows = stmt.query_map([], read_thread_row).map_err(sql_failed)?;
+    let mut threads = Vec::new();
+    for row in rows {
+        threads.push(thread_value(row.map_err(sql_failed)?)?);
+    }
+    Ok(Value::Array(threads))
+}
+
+/// The desktop tray's narrow projection: two project fields and the eight
+/// thread fields `dbGetTraySnapshot` exposes.
+pub fn op_read_tray_snapshot(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let mut projects_stmt = conn
+        .prepare("SELECT id, name FROM projects ORDER BY sort_order ASC, rowid ASC")
+        .map_err(sql_failed)?;
+    let project_rows = projects_stmt
+        .query_map([], |row| {
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+            }))
+        })
+        .map_err(sql_failed)?;
+    let mut projects = Vec::new();
+    for row in project_rows {
+        projects.push(row.map_err(sql_failed)?);
+    }
+
+    let mut threads_stmt = conn
+        .prepare(
+            "SELECT id, project_id, title, status, updated_at, archived, done, worktree_branch \
+             FROM threads ORDER BY sort_order ASC, rowid ASC",
+        )
+        .map_err(sql_failed)?;
+    let thread_rows = threads_stmt
+        .query_map([], |row| {
+            let mut thread = Map::new();
+            thread.insert("id".into(), Value::String(row.get(0)?));
+            thread.insert("projectId".into(), Value::String(row.get(1)?));
+            thread.insert("title".into(), Value::String(row.get(2)?));
+            thread.insert("status".into(), Value::String(row.get(3)?));
+            thread.insert("updatedAt".into(), Value::String(row.get(4)?));
+            thread.insert("archived".into(), Value::Bool(row.get::<_, i64>(5)? == 1));
+            thread.insert("done".into(), Value::Bool(row.get::<_, i64>(6)? == 1));
+            let branch: Option<String> = row.get(7)?;
+            if let Some(branch) = non_empty(branch) {
+                thread.insert("worktreeBranch".into(), Value::String(branch));
+            }
+            Ok(Value::Object(thread))
+        })
+        .map_err(sql_failed)?;
+    let mut threads = Vec::new();
+    for row in thread_rows {
+        threads.push(row.map_err(sql_failed)?);
+    }
+
+    Ok(serde_json::json!({
+        "projects": projects,
+        "threads": threads,
+    }))
+}
+
+/// Multi-key `app_state` read: `{ "keys": ["a", "b"] }` returns
+/// `{ "a": "value", "b": null }` in request order. The single-key
+/// `dbGetState` projection selects `state[key] ?? null`.
+pub fn op_read_state_keys(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let keys = params
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| failed("params.keys must be an array of strings"))?;
+    let mut stmt = conn
+        .prepare("SELECT value FROM app_state WHERE key = ?")
+        .map_err(sql_failed)?;
+    let mut values = Map::new();
+    for key in keys {
+        let key = key
+            .as_str()
+            .ok_or_else(|| failed("params.keys must contain only strings"))?;
+        let value: Option<String> = stmt
+            .query_row([key], |row| row.get(0))
+            .optional()
+            .map_err(sql_failed)?;
+        values.insert(key.to_string(), text_or_null(value));
+    }
+    Ok(Value::Object(values))
+}
+
+/// The default automation `resolveScheduleAutomation(undefined)` returns.
+fn default_schedule_automation() -> Value {
+    serde_json::json!({
+        "version": 1,
+        "mode": {"kind": "new-thread"},
+        "maxRuntimeSeconds": 3600,
+        "maxIterations": Value::Null,
+        "stopOnError": false,
+        "misfirePolicy": "coalesce",
+        "retryPolicy": {"kind": "none"},
+        "completionPolicy": {"kind": "none"},
+    })
+}
+
+const SCHEDULE_SELECT: &str = "SELECT id, name, prompt, agent_kind, config, recurrence, \
+     automation, iteration_count, enabled, project_id, next_run_at, last_run_at, \
+     last_completed_at, last_status, last_result, last_error, created_at, updated_at \
+     FROM scheduled_tasks ORDER BY created_at ASC";
+
+struct ScheduleRow {
+    id: String,
+    name: String,
+    prompt: String,
+    agent_kind: String,
+    config: String,
+    recurrence: String,
+    automation: Option<String>,
+    iteration_count: i64,
+    enabled: i64,
+    project_id: Option<String>,
+    next_run_at: Option<String>,
+    last_run_at: Option<String>,
+    last_completed_at: Option<String>,
+    last_status: String,
+    last_result: Option<String>,
+    last_error: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+fn read_schedule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
+    Ok(ScheduleRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        prompt: row.get(2)?,
+        agent_kind: row.get(3)?,
+        config: row.get(4)?,
+        recurrence: row.get(5)?,
+        automation: row.get(6)?,
+        iteration_count: row.get(7)?,
+        enabled: row.get(8)?,
+        project_id: row.get(9)?,
+        next_run_at: row.get(10)?,
+        last_run_at: row.get(11)?,
+        last_completed_at: row.get(12)?,
+        last_status: row.get(13)?,
+        last_result: row.get(14)?,
+        last_error: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+    })
+}
+
+fn schedule_value(row: ScheduleRow) -> OpResult<Value> {
+    let config =
+        project_selection_binding(required_json_column(&row.config, "scheduled_tasks.config")?);
+    let recurrence = normalize_schedule_recurrence(required_json_column(
+        &row.recurrence,
+        "scheduled_tasks.recurrence",
+    )?);
+    let automation = match parse_json_column(row.automation, "scheduled_tasks.automation")? {
+        Some(value) => value,
+        None => default_schedule_automation(),
+    };
+    let mut schedule = Map::new();
+    schedule.insert("id".into(), Value::String(row.id));
+    schedule.insert("name".into(), Value::String(row.name));
+    schedule.insert("prompt".into(), Value::String(row.prompt));
+    schedule.insert("agentKind".into(), Value::String(row.agent_kind));
+    schedule.insert("config".into(), config);
+    schedule.insert("recurrence".into(), recurrence);
+    schedule.insert("automation".into(), automation);
+    schedule.insert("iterationCount".into(), Value::from(row.iteration_count));
+    schedule.insert("enabled".into(), Value::Bool(row.enabled == 1));
+    schedule.insert("projectId".into(), text_or_null(row.project_id));
+    schedule.insert("nextRunAt".into(), text_or_null(row.next_run_at));
+    schedule.insert("lastRunAt".into(), text_or_null(row.last_run_at));
+    schedule.insert(
+        "lastCompletedAt".into(),
+        text_or_null(row.last_completed_at),
+    );
+    schedule.insert("lastStatus".into(), Value::String(row.last_status));
+    schedule.insert("lastResult".into(), text_or_null(row.last_result));
+    schedule.insert("lastError".into(), text_or_null(row.last_error));
+    schedule.insert("createdAt".into(), Value::String(row.created_at));
+    schedule.insert("updatedAt".into(), Value::String(row.updated_at));
+    Ok(Value::Object(schedule))
+}
+
+/// Match the TypeScript recurrence schema's trim: a weekly/cron `timeZone`
+/// loses surrounding whitespace, and an empty/whitespace-only value is absent.
+fn normalize_schedule_recurrence(mut recurrence: Value) -> Value {
+    let Some(record) = recurrence.as_object_mut() else {
+        return recurrence;
+    };
+    if !matches!(
+        record.get("kind").and_then(Value::as_str),
+        Some("weekly" | "cron")
+    ) {
+        return recurrence;
+    }
+    if let Some(Value::String(zone)) = record.get("timeZone").cloned() {
+        let trimmed = zone.trim();
+        if trimmed.is_empty() {
+            record.remove("timeZone");
+        } else if trimmed != zone {
+            record.insert("timeZone".into(), Value::String(trimmed.to_string()));
+        }
+    }
+    recurrence
+}
+
+/// All schedules, ordered exactly like `dbGetSchedules`.
+pub fn op_read_schedules(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let mut stmt = conn.prepare(SCHEDULE_SELECT).map_err(sql_failed)?;
+    let rows = stmt.query_map([], read_schedule_row).map_err(sql_failed)?;
+    let mut schedules = Vec::new();
+    for row in rows {
+        schedules.push(schedule_value(row.map_err(sql_failed)?)?);
+    }
+    Ok(Value::Array(schedules))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,8 +1055,7 @@ mod tests {
     }
 
     fn op(conn: &Connection, params: Value) -> Result<Value, String> {
-        crate::writer::execute_op(conn, "read_bounded_transcript", &params)
-            .map_err(|e| e.message)
+        crate::writer::execute_op(conn, "read_bounded_transcript", &params).map_err(|e| e.message)
     }
 
     #[test]
@@ -624,6 +1269,436 @@ mod tests {
                 json!({"threadId": "t1", "maxChars": 10, "maxItems": -1})
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    fn read_op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
+        crate::writer::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    fn object_keys(value: &Value) -> Result<Vec<&str>, String> {
+        Ok(value
+            .as_object()
+            .ok_or("expected a JSON object")?
+            .keys()
+            .map(String::as_str)
+            .collect())
+    }
+
+    fn seed_project_row(conn: &Connection) -> Result<(), String> {
+        conn.execute(
+            "INSERT INTO projects (\
+               id, name, icon, location_kind, location_path, location_distro, \
+               location_linux_path, location_unc_path, last_draft_config, scripts, \
+               search_settings, worktree_location, mcp_servers, gh_account, \
+               worktree_base_branch, pinned_branches, plugin_overrides, workspace_id, \
+               disabled, sort_order, created_at\
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "p1",
+                "Alpha",
+                "lucide:rocket",
+                "posix",
+                "/tmp/alpha",
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Some(r#"{"model":"m","selectionBinding":{"version":2}}"#),
+                Some(r#"{"setupScript":"bun install"}"#),
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Some(r#"{"login":"octo"}"#),
+                Some("origin/main"),
+                Some(r#"["main"]"#),
+                Some(r#"{"plugin-a":true}"#),
+                Some("workspace-a"),
+                1,
+                1,
+                "2026-01-02T00:00:00.000Z"
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO projects (\
+               id, name, icon, location_kind, location_path, location_distro, \
+               location_linux_path, location_unc_path, last_draft_config, scripts, \
+               search_settings, worktree_location, mcp_servers, gh_account, \
+               worktree_base_branch, pinned_branches, plugin_overrides, workspace_id, \
+               disabled, sort_order, created_at\
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                "p2",
+                "Beta",
+                Option::<String>::None,
+                "wsl",
+                Option::<String>::None,
+                Some("Ubuntu"),
+                Some("/home/u/beta"),
+                Some(r"\\wsl$\Ubuntu\home\u\beta"),
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                Option::<String>::None,
+                0,
+                0,
+                "2026-01-01T00:00:00.000Z"
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn read_projects_matches_db_get_projects_shape_and_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_project_row(&conn)?;
+        let projects = read_op(&conn, "read_projects", json!({}))?;
+        let projects = projects.as_array().ok_or("projects must be an array")?;
+        let ids: Vec<&str> = projects
+            .iter()
+            .map(|project| project["id"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(ids, vec!["p2", "p1"]);
+
+        assert_eq!(
+            object_keys(&projects[0])?,
+            vec!["id", "name", "location", "createdAt"]
+        );
+        assert_eq!(
+            projects[0]["location"],
+            json!({
+                "kind": "wsl",
+                "distro": "Ubuntu",
+                "linuxPath": "/home/u/beta",
+                "uncPath": r"\\wsl$\Ubuntu\home\u\beta",
+            })
+        );
+        assert!(projects[0].get("disabled").is_none());
+
+        assert_eq!(
+            object_keys(&projects[1])?,
+            vec![
+                "id",
+                "name",
+                "icon",
+                "location",
+                "lastDraftConfig",
+                "scripts",
+                "ghAccount",
+                "worktreeBaseBranch",
+                "pinnedBranches",
+                "pluginOverrides",
+                "workspaceId",
+                "disabled",
+                "createdAt",
+            ]
+        );
+        assert_eq!(
+            projects[1]["location"],
+            json!({"kind": "posix", "path": "/tmp/alpha"})
+        );
+        // An unrecognized stamp is projected away; the control stays exact.
+        assert_eq!(projects[1]["lastDraftConfig"], json!({"model": "m"}));
+        assert_eq!(
+            projects[1]["scripts"],
+            json!({"setupScript": "bun install"})
+        );
+        assert_eq!(projects[1]["ghAccount"], json!({"login": "octo"}));
+        assert_eq!(projects[1]["pinnedBranches"], json!(["main"]));
+        assert_eq!(projects[1]["pluginOverrides"], json!({"plugin-a": true}));
+        assert_eq!(projects[1]["disabled"], Value::Bool(true));
+        Ok(())
+    }
+
+    #[test]
+    fn read_threads_matches_db_get_threads_shape_and_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "UPDATE threads SET workspace_id = 'workspace-a', title = 'Alpha', \
+               agent_instance_id = 'inst-1', config = '{\"model\":\"m\"}', \
+               status = 'error', attention = 'error', error_message = 'boom', \
+               thread_status_source = 'server', can_resume_with_config = 1, \
+               session_ref = '{\"providerSessionId\":\"s\"}', \
+               worktree_path = '/tmp/wt', worktree_branch = 'feat', pr_number = 7, \
+               group_id = 'g', group_name = 'G', parent_thread_id = 'parent', \
+               forked_from = '{\"version\":1}', archived = 1, \
+               archived_at = '2026-01-02T00:00:00.000Z', done = 1, \
+               done_at = '2026-01-02T00:00:00.000Z', starred = 1, \
+               presentation_mode = 'gui', updated_at = '2026-01-03T00:00:00.000Z', \
+               active_turn_started_at = '2026-01-03T00:00:00.000Z', \
+               last_turn_started_at = '2026-01-02T00:00:00.000Z', \
+               last_turn_ended_at = '2026-01-03T00:00:00.000Z', \
+               interrupted_turn = 'restart', \
+               additional_directories = '[{\"kind\":\"posix\",\"path\":\"/extra\"}]' \
+             WHERE id = 't1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO threads (\
+               id, project_id, title, agent_kind, config, status, attention, \
+               presentation_mode, sort_order, created_at, updated_at\
+             ) VALUES ('t2', 'p1', 'Beta', 'codex', '{}', 'inactive', 'none', \
+               'terminal', 1, '2026-01-04T00:00:00.000Z', '2026-01-04T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let threads = read_op(&conn, "read_threads", json!({}))?;
+        let threads = threads.as_array().ok_or("threads must be an array")?;
+        let ids: Vec<&str> = threads
+            .iter()
+            .map(|thread| thread["id"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(ids, vec!["t1", "t2"]);
+
+        assert_eq!(
+            object_keys(&threads[0])?,
+            vec![
+                "id",
+                "projectId",
+                "additionalDirectories",
+                "workspaceGrantRevision",
+                "workspaceId",
+                "title",
+                "agentKind",
+                "agentInstanceId",
+                "config",
+                "status",
+                "attention",
+                "errorMessage",
+                "threadStatusSource",
+                "canResumeWithConfig",
+                "sessionRef",
+                "worktreePath",
+                "worktreeBranch",
+                "prNumber",
+                "groupId",
+                "groupName",
+                "parentThreadId",
+                "forkedFrom",
+                "archived",
+                "archivedAt",
+                "done",
+                "doneAt",
+                "starred",
+                "presentationMode",
+                "createdAt",
+                "updatedAt",
+                "activeTurnStartedAt",
+                "lastTurnStartedAt",
+                "lastTurnEndedAt",
+                "interruptedTurn",
+            ]
+        );
+        assert_eq!(
+            threads[0]["additionalDirectories"],
+            json!([{"kind": "posix", "path": "/extra"}])
+        );
+        assert_eq!(threads[0]["config"], json!({"model": "m"}));
+        assert_eq!(threads[0]["status"], "error");
+        assert_eq!(threads[0]["errorMessage"], "boom");
+        assert_eq!(threads[0]["threadStatusSource"], "server");
+        assert_eq!(threads[0]["canResumeWithConfig"], Value::Bool(true));
+        assert_eq!(threads[0]["prNumber"], json!(7));
+        assert_eq!(threads[0]["presentationMode"], "gui");
+        assert_eq!(threads[0]["interruptedTurn"], "restart");
+
+        assert_eq!(
+            object_keys(&threads[1])?,
+            vec![
+                "id",
+                "projectId",
+                "additionalDirectories",
+                "workspaceGrantRevision",
+                "title",
+                "agentKind",
+                "config",
+                "status",
+                "attention",
+                "canResumeWithConfig",
+                "archived",
+                "done",
+                "starred",
+                "presentationMode",
+                "createdAt",
+                "updatedAt",
+            ]
+        );
+        assert!(threads[1].get("errorMessage").is_none());
+        assert!(threads[1].get("interruptedTurn").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn read_tray_snapshot_matches_db_get_tray_snapshot_shape() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, disabled, sort_order, created_at) \
+             VALUES ('p2', 'Beta', 'posix', '/tmp/p2', 0, 1, '2026-01-02T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO threads (\
+               id, project_id, title, agent_kind, config, status, attention, \
+               worktree_branch, sort_order, created_at, updated_at, archived, done\
+             ) VALUES ('t2', 'p1', 'Beta', 'codex', '{}', 'inactive', 'none', \
+               'feat', 1, '2026-01-04T00:00:00.000Z', '2026-01-04T00:00:00.000Z', 1, 1)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let snapshot = read_op(&conn, "read_tray_snapshot", json!({}))?;
+        assert_eq!(
+            snapshot,
+            json!({
+                "projects": [
+                    {"id": "p1", "name": "P"},
+                    {"id": "p2", "name": "Beta"},
+                ],
+                "threads": [
+                    {
+                        "id": "t1",
+                        "projectId": "p1",
+                        "title": "T",
+                        "status": "inactive",
+                        "updatedAt": "2026-01-01T00:00:00.000Z",
+                        "archived": false,
+                        "done": false,
+                    },
+                    {
+                        "id": "t2",
+                        "projectId": "p1",
+                        "title": "Beta",
+                        "status": "inactive",
+                        "updatedAt": "2026-01-04T00:00:00.000Z",
+                        "archived": true,
+                        "done": true,
+                        "worktreeBranch": "feat",
+                    },
+                ],
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_state_keys_returns_requested_values_in_request_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES ('a', '1'), ('b', '2')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let state = read_op(
+            &conn,
+            "read_state_keys",
+            json!({"keys": ["b", "missing", "a"]}),
+        )?;
+        assert_eq!(
+            crate::js_json::json_string(&state),
+            r#"{"b":"2","missing":null,"a":"1"}"#
+        );
+        assert!(read_op(&conn, "read_state_keys", json!({})).is_err());
+        assert!(read_op(&conn, "read_state_keys", json!({"keys": [1]})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_schedules_matches_db_get_schedules_shape_and_order() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        conn.execute(
+            "INSERT INTO scheduled_tasks (\
+               id, name, prompt, agent_kind, config, recurrence, automation, \
+               iteration_count, enabled, project_id, next_run_at, last_run_at, \
+               last_completed_at, last_status, last_result, last_error, created_at, updated_at\
+             ) VALUES \
+               ('s1', 'First', 'do it', 'claude', \
+                 '{\"model\":\"m\",\"selectionBinding\":{\"version\":2}}', \
+                 '{\"kind\":\"weekly\",\"days\":[1,3,5],\"time\":\"09:00\",\"timeZone\":\"  UTC  \"}', \
+                 '{\"version\":1,\"mode\":{\"kind\":\"new-thread\"},\"maxRuntimeSeconds\":600,\"maxIterations\":2,\"stopOnError\":true,\"misfirePolicy\":\"skip\",\"retryPolicy\":{\"kind\":\"none\"},\"completionPolicy\":{\"kind\":\"none\"}}', \
+                 2, 1, 'p1', '2026-01-05T09:00:00.000Z', NULL, NULL, 'never', NULL, NULL, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'), \
+               ('s2', 'Second', 'later', 'codex', '{\"model\":\"n\"}', \
+                 '{\"kind\":\"weekly\",\"days\":[2,4],\"time\":\"10:00\",\"timeZone\":\"   \"}', NULL, 0, 0, NULL, NULL, NULL, \
+                 NULL, 'never', NULL, NULL, '2026-01-02T00:00:00.000Z', \
+                 '2026-01-02T00:00:00.000Z')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let schedules = read_op(&conn, "read_schedules", json!({}))?;
+        let schedules = schedules.as_array().ok_or("schedules must be an array")?;
+        let ids: Vec<&str> = schedules
+            .iter()
+            .map(|schedule| schedule["id"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(ids, vec!["s1", "s2"]);
+        assert_eq!(
+            object_keys(&schedules[0])?,
+            vec![
+                "id",
+                "name",
+                "prompt",
+                "agentKind",
+                "config",
+                "recurrence",
+                "automation",
+                "iterationCount",
+                "enabled",
+                "projectId",
+                "nextRunAt",
+                "lastRunAt",
+                "lastCompletedAt",
+                "lastStatus",
+                "lastResult",
+                "lastError",
+                "createdAt",
+                "updatedAt",
+            ]
+        );
+        assert_eq!(schedules[0]["config"], json!({"model": "m"}));
+        assert_eq!(schedules[0]["automation"]["maxRuntimeSeconds"], json!(600));
+        assert_eq!(schedules[0]["enabled"], Value::Bool(true));
+        assert_eq!(schedules[0]["projectId"], "p1");
+        assert_eq!(schedules[0]["nextRunAt"], "2026-01-05T09:00:00.000Z");
+        assert_eq!(schedules[0]["iterationCount"], json!(2));
+        assert_eq!(
+            schedules[0]["recurrence"],
+            json!({"kind": "weekly", "days": [1, 3, 5], "time": "09:00", "timeZone": "UTC"}),
+            "a padded time zone is trimmed"
+        );
+        assert_eq!(
+            schedules[1]["recurrence"],
+            json!({"kind": "weekly", "days": [2, 4], "time": "10:00"}),
+            "a whitespace-only time zone is absent"
+        );
+
+        assert_eq!(schedules[1]["config"], json!({"model": "n"}));
+        assert_eq!(schedules[1]["projectId"], Value::Null);
+        assert_eq!(
+            schedules[1]["automation"],
+            json!({
+                "version": 1,
+                "mode": {"kind": "new-thread"},
+                "maxRuntimeSeconds": 3600,
+                "maxIterations": Value::Null,
+                "stopOnError": false,
+                "misfirePolicy": "coalesce",
+                "retryPolicy": {"kind": "none"},
+                "completionPolicy": {"kind": "none"},
+            })
         );
         Ok(())
     }

@@ -5,7 +5,7 @@
 //! object) differ.
 use crate::protocol::{Action, Authority, Execution, Identity, Request, Start, v3};
 use crate::store::{Readoption, Store, StoreOpenError};
-use poracode_terminal::{TextCursor, Utf8StreamDecoder};
+use poracode_terminal::{AnsiStripper, OscEvent, TextCursor, Utf8StreamDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -489,21 +489,26 @@ impl Retained {
             text: Utf8StreamDecoder::new(),
         }
     }
-    fn append(&mut self, from: u64, data: &[u8]) -> Result<(), ()> {
+    /// Append the newly seen suffix of `data` and return the UTF-16 units it
+    /// decoded to, so OSC extraction can scan the same decoded stream that
+    /// retention counts.
+    fn append(&mut self, from: u64, data: &[u8]) -> Result<Vec<u16>, ()> {
         if from == self.to {
             self.bytes.extend(data.iter().copied());
-            self.text.push(data);
+            let units = self.text.push(data);
             self.to += data.len() as u64;
-            Ok(())
+            Ok(units)
         } else if from < self.to {
             let skip = (self.to - from) as usize;
             if skip < data.len() {
                 let rest = &data[skip..];
                 self.bytes.extend(rest.iter().copied());
-                self.text.push(rest);
+                let units = self.text.push(rest);
                 self.to += rest.len() as u64;
+                Ok(units)
+            } else {
+                Ok(Vec::new())
             }
-            Ok(())
         } else {
             Err(())
         }
@@ -535,6 +540,59 @@ impl Retained {
     fn len(&self) -> usize {
         self.bytes.len()
     }
+}
+
+// ---------------------------------------------------------------------------
+// OSC extraction (per controller).
+// ---------------------------------------------------------------------------
+
+/// Per-controller OSC extraction state. The stripper scans the same decoded
+/// stream retention counts, so escape sequences split across PTY chunks are
+/// handled once, in order, without re-parsing retained bytes.
+struct TerminalOsc {
+    stripper: AnsiStripper,
+    latest_title: Option<String>,
+    latest_cwd: Option<String>,
+}
+
+impl TerminalOsc {
+    fn new() -> Self {
+        Self {
+            stripper: AnsiStripper::new(),
+            latest_title: None,
+            latest_cwd: None,
+        }
+    }
+
+    /// Scan one decoded chunk, returning its events and recording the latest
+    /// title and cwd for controller state.
+    fn scan(&mut self, units: &[u16]) -> Vec<OscEvent> {
+        if units.is_empty() {
+            return Vec::new();
+        }
+        let text = String::from_utf16_lossy(units);
+        let chunk = self.stripper.push(&text);
+        for event in &chunk.events {
+            match event {
+                OscEvent::Title { text, .. } => self.latest_title = Some(text.clone()),
+                OscEvent::Cwd { path } => self.latest_cwd = Some(path.clone()),
+                _ => {}
+            }
+        }
+        chunk.events
+    }
+}
+
+/// Append one raw PTY chunk to retention and scan its decoded text for OSC
+/// events. `handle_output` and the live-PTY tests share this path.
+fn append_and_scan(
+    retained: &mut Retained,
+    osc: &mut TerminalOsc,
+    from: u64,
+    data: &[u8],
+) -> Result<Vec<OscEvent>, ()> {
+    let units = retained.append(from, data)?;
+    Ok(osc.scan(&units))
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +647,7 @@ struct Controller {
     waiter_thread: Option<JoinHandle<()>>,
     input_thread: Option<JoinHandle<()>>,
     retained: Retained,
+    osc: TerminalOsc,
     retained_len: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     reader_stop: Arc<AtomicBool>,
@@ -938,21 +997,27 @@ impl Daemon {
     fn handle_output(&mut self, generation: &str, from: u64, data: Vec<u8>) {
         let base_deliverable = !self.ending && self.active.is_some() && self.current.is_some();
         let appended_from: u64;
-        let gap: bool;
+        let mut gap = false;
+        let mut osc_events = Vec::new();
         {
             let Some(controller) = self.controllers.get_mut(generation) else {
                 return;
             };
             appended_from = controller.retained.to;
-            gap = controller.retained.append(from, &data).is_err();
-            if !gap {
-                controller
-                    .retained_len
-                    .store(controller.retained.len() as u64, Ordering::Release);
-                debug_assert!(
-                    controller.retained.text_cursor().bytes.0 as u64 <= controller.retained.to,
-                    "UTF-16 cursor exceeded the retained PTY byte stream"
-                );
+            // Scan output as it arrives, whether or not a client is attached,
+            // so controller OSC state never depends on delivery.
+            match append_and_scan(&mut controller.retained, &mut controller.osc, from, &data) {
+                Ok(events) => {
+                    osc_events = events;
+                    controller
+                        .retained_len
+                        .store(controller.retained.len() as u64, Ordering::Release);
+                    debug_assert!(
+                        controller.retained.text_cursor().bytes.0 as u64 <= controller.retained.to,
+                        "UTF-16 cursor exceeded the retained PTY byte stream"
+                    );
+                }
+                Err(()) => gap = true,
             }
         }
         if gap {
@@ -992,6 +1057,19 @@ impl Daemon {
         if frame_data.is_empty() {
             return;
         }
+        let osc_frame = if crate::protocol::terminal_osc_enabled() && !osc_events.is_empty() {
+            crate::protocol::encode_terminal_osc_frame(
+                &self.identity,
+                crate::protocol::framing(),
+                &controller.execution,
+                &osc_events,
+                controller.osc.latest_title.as_deref(),
+                controller.osc.latest_cwd.as_deref(),
+            )
+            .ok()
+        } else {
+            None
+        };
         let Ok(bytes) = crate::protocol::encode_output_frame(
             &self.identity,
             crate::protocol::framing(),
@@ -1001,6 +1079,9 @@ impl Daemon {
         ) else {
             return;
         };
+        if let Some(osc_bytes) = osc_frame {
+            let _ = self.send_encoded(osc_bytes);
+        }
         let _ = self.send_encoded(bytes);
     }
 
@@ -1991,6 +2072,7 @@ fn start_controller(
         waiter_thread: Some(waiter_thread),
         input_thread: Some(input_thread),
         retained: Retained::new(),
+        osc: TerminalOsc::new(),
         retained_len,
         paused,
         reader_stop,
@@ -2397,6 +2479,67 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("got:hello"));
         let (code, _) = wait_for_pid(spawned.pid as i32);
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn live_pty_output_extracts_osc_title_cwd_and_program_status() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf '\\033]0;Build\\007\\033]7;file://host/work/project\\007\\033]7501;state=working:app=demo\\033\\\\visible\\n'".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut retained = Retained::new();
+        let mut osc = TerminalOsc::new();
+        let mut events = Vec::new();
+        let mut cursor = 0u64;
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk =
+                        append_and_scan(&mut retained, &mut osc, cursor, &buffer[..n]).unwrap();
+                    cursor += n as u64;
+                    events.extend(chunk);
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        assert!(
+            events.contains(&OscEvent::Title {
+                code: 0,
+                text: "Build".to_string()
+            }),
+            "OSC 0 title is extracted from live PTY output: {events:?}"
+        );
+        assert!(
+            events.contains(&OscEvent::Cwd {
+                path: "/work/project".to_string()
+            }),
+            "OSC 7 cwd is extracted from live PTY output: {events:?}"
+        );
+        assert!(
+            events.contains(&OscEvent::ProgramStatus {
+                code: 7501,
+                state: poracode_terminal::OscProgramState::Working,
+                kind: None,
+                app: Some("demo".to_string())
+            }),
+            "OSC 7501 program status is extracted from live PTY output: {events:?}"
+        );
+        assert_eq!(osc.latest_title.as_deref(), Some("Build"));
+        assert_eq!(osc.latest_cwd.as_deref(), Some("/work/project"));
+        assert_eq!(retained.to, cursor, "retention and PTY cursor agree");
     }
 
     #[test]

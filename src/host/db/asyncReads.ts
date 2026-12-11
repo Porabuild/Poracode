@@ -1,5 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
+import type { ScheduledTask } from "@/shared/contracts";
 import { cacheImagePreview, readImagePreviewSnapshot } from "../remote/server/imagePreview";
+import { getAsyncDatabaseWrites } from "./asyncWrites";
 import { decodeDatabaseReadFailure } from "./databaseReadErrors";
 import type {
   DatabaseReadArguments,
@@ -11,6 +13,7 @@ import {
   DatabaseReadUnavailableError,
   databaseReadWorkerMessageSchema,
 } from "./databaseReadProtocol";
+import type { DbTraySnapshot } from "./projectsThreads";
 
 const READ_WORKERS = 2;
 const WARM_READ_WORKERS = 1;
@@ -20,6 +23,41 @@ const IDLE_WORKER_RETIREMENT_MS = 60_000;
 const MAX_READS = 64;
 // Complete or cancel before the runtime fence's five-second maximum hold.
 const READ_DEADLINE_MS = 4_000;
+
+/**
+ * The narrow Rust-writer surface a read needs. The live writer child owns the
+ * same database connection and serializes reads and writes, so a catalog read
+ * served here never boots a second 53 MB Node read-worker process.
+ */
+export interface RustReadWriter {
+  readonly isReady: boolean;
+  executeOp<T>(op: string, params: Record<string, unknown>): Promise<T>;
+}
+
+interface RustReadRoute {
+  readonly op: string;
+  readonly params: (args: readonly unknown[]) => Record<string, unknown>;
+  readonly decode?: (result: unknown, args: readonly unknown[]) => unknown;
+}
+
+/** Read operations the Rust writer can answer today; others keep the worker. */
+const RUST_READ_ROUTES: Partial<Record<DatabaseReadOperation, RustReadRoute>> = {
+  projects: { op: "read_projects", params: () => ({}) },
+  threads: { op: "read_threads", params: () => ({}) },
+  state: {
+    op: "read_state_keys",
+    params: (args) => ({ keys: [args[0]] }),
+    decode: (result, args) => {
+      const key = args[0];
+      if (typeof key !== "string") throw new Error("State reads require a string key.");
+      if (typeof result !== "object" || result === null || Array.isArray(result)) {
+        throw new Error("Database writer returned an invalid state read.");
+      }
+      const value = (result as Record<string, unknown>)[key];
+      return typeof value === "string" ? value : null;
+    },
+  },
+};
 
 interface ReadJob {
   readonly id: number;
@@ -50,16 +88,21 @@ export class AsyncDatabaseReads {
     private readonly workerPath: string,
     private readonly imagePreviews = false,
     private readonly idleRetirementMs = IDLE_WORKER_RETIREMENT_MS,
+    private readonly resolveRustWriter: () => RustReadWriter | null = getAsyncDatabaseWrites,
   ) {}
 
   read<K extends DatabaseReadOperation>(
     operation: K,
     args: DatabaseReadArguments<K>,
   ): Promise<DatabaseReadResult<K>> {
-    if (
-      this.closed ||
-      this.queued.length + [...this.slots].filter((slot) => slot.job).length >= MAX_READS
-    ) {
+    if (this.closed) {
+      return Promise.reject(
+        new DatabaseReadUnavailableError("Database read capacity is unavailable. Retry shortly."),
+      );
+    }
+    const rustRead = this.readThroughRustWriter(operation, args);
+    if (rustRead) return rustRead;
+    if (this.queued.length + [...this.slots].filter((slot) => slot.job).length >= MAX_READS) {
       return Promise.reject(
         new DatabaseReadUnavailableError("Database read capacity is unavailable. Retry shortly."),
       );
@@ -78,6 +121,52 @@ export class AsyncDatabaseReads {
       });
       this.dispatch();
     });
+  }
+
+  /**
+   * Serve a supported read directly from the Rust writer when its child is
+   * ready; null means "use the forked Node read worker as before". A writer
+   * that dies between the readiness check and the request rejects this read,
+   * matching the worker's own unavailable-receipt path.
+   */
+  private readThroughRustWriter<K extends DatabaseReadOperation>(
+    operation: K,
+    args: DatabaseReadArguments<K>,
+  ): Promise<DatabaseReadResult<K>> | null {
+    const route = RUST_READ_ROUTES[operation];
+    if (!route) return null;
+    const writer = this.resolveRustWriter();
+    if (!writer?.isReady) return null;
+    try {
+      return writer
+        .executeOp<unknown>(route.op, route.params(args))
+        .then(
+          (result) => (route.decode ? route.decode(result, args) : result) as DatabaseReadResult<K>,
+        );
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  /** Tray projection through the Rust writer; direct owner read when absent. */
+  readTraySnapshot(directRead: () => DbTraySnapshot): Promise<DbTraySnapshot> {
+    return this.readRustOrDirect("read_tray_snapshot", {}, directRead);
+  }
+
+  /** Schedule list through the Rust writer; direct owner read when absent. */
+  readSchedules(directRead: () => ScheduledTask[]): Promise<ScheduledTask[]> {
+    return this.readRustOrDirect("read_schedules", {}, directRead);
+  }
+
+  private readRustOrDirect<T>(
+    op: string,
+    params: Record<string, unknown>,
+    directRead: () => T,
+  ): Promise<T> {
+    if (this.closed) {
+      return Promise.reject(new DatabaseReadUnavailableError("Database reader is closing."));
+    }
+    return readWithRustWriterOrDirect(this.resolveRustWriter, op, params, directRead);
   }
 
   private dispatch(): void {
@@ -122,6 +211,8 @@ export class AsyncDatabaseReads {
    * Windows, so the first catalog read after launch would otherwise wait.
    */
   warm(): void {
+    // A ready Rust writer serves the catalog/state reads that warm exists for.
+    if (this.resolveRustWriter()?.isReady) return;
     while (!this.closed && this.slots.size + this.terminating.size < WARM_READ_WORKERS) {
       if (!this.spawnWorker()) return;
     }
@@ -310,6 +401,21 @@ export class AsyncDatabaseReads {
   }
 }
 
+function readWithRustWriterOrDirect<T>(
+  resolveWriter: () => RustReadWriter | null,
+  op: string,
+  params: Record<string, unknown>,
+  directRead: () => T,
+): Promise<T> {
+  const writer = resolveWriter();
+  if (!writer?.isReady) return Promise.resolve().then(directRead);
+  try {
+    return writer.executeOp<T>(op, params);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 let currentReads: AsyncDatabaseReads | null = null;
 
 export function enableAsyncDatabaseReads(
@@ -333,6 +439,20 @@ export function readDatabaseAsync<K extends DatabaseReadOperation>(
   directRead: () => DatabaseReadResult<K>,
 ): Promise<DatabaseReadResult<K>> {
   return currentReads ? currentReads.read(operation, args) : Promise.resolve().then(directRead);
+}
+
+/** Tray snapshot through the Rust writer; direct owner read when absent. */
+export function readTraySnapshotAsync(directRead: () => DbTraySnapshot): Promise<DbTraySnapshot> {
+  return currentReads
+    ? currentReads.readTraySnapshot(directRead)
+    : readWithRustWriterOrDirect(getAsyncDatabaseWrites, "read_tray_snapshot", {}, directRead);
+}
+
+/** Schedule list through the Rust writer; direct owner read when absent. */
+export function readSchedulesAsync(directRead: () => ScheduledTask[]): Promise<ScheduledTask[]> {
+  return currentReads
+    ? currentReads.readSchedules(directRead)
+    : readWithRustWriterOrDirect(getAsyncDatabaseWrites, "read_schedules", {}, directRead);
 }
 
 export async function closeAsyncDatabaseReads(): Promise<void> {

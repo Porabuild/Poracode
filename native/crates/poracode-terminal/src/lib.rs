@@ -244,12 +244,81 @@ pub enum OscEvent {
     /// `file://` scheme and authority removed when present; percent escaping is
     /// preserved.
     Cwd { path: String },
-    /// OSC 9 and OSC 777 notifications.
+    /// OSC 9, OSC 777, and OSC 99 (Kitty) notifications. `payload` holds the
+    /// raw JSON object text when the body is a JSON object, mirroring the
+    /// shared extractor's `payload` field.
     Notification {
         code: u16,
         title: String,
         body: String,
+        payload: Option<String>,
     },
+    /// OSC 133 (FinalTerm/iTerm2) and OSC 633 (VS Code) shell-integration
+    /// markers.
+    Shell { code: u16, event: OscShellEvent },
+    /// OSC 7501 Program Status Protocol update.
+    ProgramStatus {
+        code: u16,
+        state: OscProgramState,
+        kind: Option<String>,
+        app: Option<String>,
+    },
+}
+
+/// A shell-integration marker shared by OSC 133 and OSC 633.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OscShellEvent {
+    /// Prompt start (marker `A`).
+    PromptStart,
+    /// Prompt end (marker `B`).
+    PromptEnd,
+    /// Command about to execute (marker `C`).
+    CommandPreExec,
+    /// Command finished (marker `D`).
+    CommandFinished { exit_code: Option<i32> },
+    /// VS Code command line (OSC 633 marker `E`).
+    CommandLine {
+        command: String,
+        nonce: Option<String>,
+    },
+    /// VS Code shell property (OSC 633 marker `P`).
+    Property { key: String, value: String },
+}
+
+/// Program state reported by an OSC 7501 status update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OscProgramState {
+    Idle,
+    Working,
+    Blocked,
+    Done,
+    Error,
+    Clear,
+}
+
+impl OscProgramState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Error => "error",
+            Self::Clear => "clear",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "idle" => Some(Self::Idle),
+            "working" => Some(Self::Working),
+            "blocked" => Some(Self::Blocked),
+            "done" => Some(Self::Done),
+            "error" => Some(Self::Error),
+            "clear" => Some(Self::Clear),
+            _ => None,
+        }
+    }
 }
 
 /// Stripped text plus the OSC events encountered while producing it.
@@ -271,6 +340,10 @@ enum AnsiState {
     StringEscape,
 }
 
+/// Cap CUF-to-spaces expansion so hostile or buggy PTY output cannot force
+/// huge allocations, matching `src/shared/ansi.ts`.
+const MAX_CUF_SPACES: usize = 8192;
+
 /// Streaming ANSI CSI/SGR stripper and OSC extractor.
 ///
 /// State survives across pushes, so escape sequences split over arbitrary
@@ -280,6 +353,8 @@ pub struct AnsiStripper {
     state: AnsiState,
     osc_body: String,
     osc_overflowed: bool,
+    csi_params: String,
+    preserve_layout: bool,
 }
 
 impl Default for AnsiStripper {
@@ -290,11 +365,33 @@ impl Default for AnsiStripper {
 
 impl AnsiStripper {
     pub fn new() -> Self {
+        Self::with_layout_preservation(false)
+    }
+
+    /// Stripper that translates CUP (`CSI ... H`/`f`) to newlines and CUF
+    /// (`CSI ... C`) to spaces before stripping, matching the shared
+    /// `stripAnsiPreservingLayout` helper.
+    pub fn new_preserving_layout() -> Self {
+        Self::with_layout_preservation(true)
+    }
+
+    pub fn with_layout_preservation(preserve_layout: bool) -> Self {
         Self {
             state: AnsiState::Ground,
             osc_body: String::new(),
             osc_overflowed: false,
+            csi_params: String::new(),
+            preserve_layout,
         }
+    }
+
+    pub fn preserve_layout(&self) -> bool {
+        self.preserve_layout
+    }
+
+    pub fn set_preserve_layout(&mut self, preserve_layout: bool) {
+        self.preserve_layout = preserve_layout;
+        self.csi_params.clear();
     }
 
     /// Drop any partial sequence and return to plain-text parsing.
@@ -302,6 +399,7 @@ impl AnsiStripper {
         self.state = AnsiState::Ground;
         self.osc_body.clear();
         self.osc_overflowed = false;
+        self.csi_params.clear();
     }
 
     pub fn push(&mut self, chunk: &str) -> AnsiChunk {
@@ -322,7 +420,10 @@ impl AnsiStripper {
                 }
             }
             AnsiState::Escape => match character {
-                '[' => self.state = AnsiState::Csi,
+                '[' => {
+                    self.csi_params.clear();
+                    self.state = AnsiState::Csi;
+                }
                 ']' => {
                     self.osc_body.clear();
                     self.osc_overflowed = false;
@@ -347,10 +448,25 @@ impl AnsiStripper {
                 }
             },
             AnsiState::Csi => match character {
-                c if ('\u{30}'..='\u{3f}').contains(&c) => {}
-                c if ('\u{20}'..='\u{2f}').contains(&c) => {}
-                c if ('\u{40}'..='\u{7e}').contains(&c) => self.state = AnsiState::Ground,
+                c if ('\u{30}'..='\u{3f}').contains(&c) => {
+                    if self.preserve_layout {
+                        self.csi_params.push(c);
+                    }
+                }
+                c if ('\u{20}'..='\u{2f}').contains(&c) => {
+                    if self.preserve_layout {
+                        self.csi_params.push(c);
+                    }
+                }
+                c if ('\u{40}'..='\u{7e}').contains(&c) => {
+                    if self.preserve_layout {
+                        self.apply_csi_layout(c, output);
+                        self.csi_params.clear();
+                    }
+                    self.state = AnsiState::Ground;
+                }
                 _ => {
+                    self.csi_params.clear();
                     self.state = AnsiState::Ground;
                     output.text.push(character);
                 }
@@ -386,6 +502,37 @@ impl AnsiStripper {
         }
     }
 
+    /// Translate a layout-carrying CSI final byte before stripping it. CUP
+    /// (`H`/`f` with only numeric parameters) becomes a newline; CUF (`C` with
+    /// only a numeric count) becomes spaces capped like the shared helper.
+    fn apply_csi_layout(&self, final_byte: char, output: &mut AnsiChunk) {
+        match final_byte {
+            'H' | 'f'
+                if self
+                    .csi_params
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b';') =>
+            {
+                output.text.push('\n');
+            }
+            'C' if self.csi_params.bytes().all(|b| b.is_ascii_digit()) => {
+                let count = if self.csi_params.is_empty() {
+                    1
+                } else {
+                    self.csi_params
+                        .parse::<u64>()
+                        .map_or(MAX_CUF_SPACES, |value| {
+                            usize::try_from(value).map_or(MAX_CUF_SPACES, |value| value)
+                        })
+                        .max(1)
+                        .min(MAX_CUF_SPACES)
+                };
+                output.text.extend(std::iter::repeat_n(' ', count));
+            }
+            _ => {}
+        }
+    }
+
     fn push_osc_char(&mut self, character: char) {
         if self.osc_body.len() < MAX_OSC_BODY_BYTES {
             self.osc_body.push(character);
@@ -416,24 +563,391 @@ fn parse_osc_body(body: &str) -> Option<OscEvent> {
         "7" => Some(OscEvent::Cwd {
             path: cwd_path(payload),
         }),
-        "9" => Some(OscEvent::Notification {
-            code: 9,
-            title: String::new(),
-            body: payload.to_string(),
-        }),
+        "9" => Some(notification(9, String::new(), payload.to_string())),
+        "99" => parse_kitty_notification(payload),
         "777" => {
             let remainder = payload.strip_prefix("notify;")?;
             let (title, notification_body) = match remainder.split_once(';') {
                 Some((title, notification_body)) => (title, notification_body),
                 None => (remainder, ""),
             };
-            Some(OscEvent::Notification {
-                code: 777,
-                title: title.to_string(),
-                body: notification_body.to_string(),
+            Some(notification(
+                777,
+                title.to_string(),
+                notification_body.to_string(),
+            ))
+        }
+        "133" => Some(OscEvent::Shell {
+            code: 133,
+            event: parse_shell_marker(133, payload)?,
+        }),
+        "633" => Some(OscEvent::Shell {
+            code: 633,
+            event: parse_shell_marker(633, payload)?,
+        }),
+        "7501" => parse_program_status(payload),
+        _ => None,
+    }
+}
+
+fn notification(code: u16, title: String, body: String) -> OscEvent {
+    let payload = json_object(&body);
+    OscEvent::Notification {
+        code,
+        title,
+        body,
+        payload,
+    }
+}
+
+/// Parse a Kitty OSC 99 parameter string. The `p=<type>:<value>` parameter
+/// carries the payload; title payloads become the title, everything else
+/// (body, subtitle, untyped) becomes the body.
+fn parse_kitty_notification(raw: &str) -> Option<OscEvent> {
+    let mut payload_type = "";
+    let mut payload_value = "";
+    for part in raw.split(';') {
+        if let Some(rest) = part.strip_prefix("p=") {
+            match rest.split_once(':') {
+                Some((kind, value)) => {
+                    payload_type = kind;
+                    payload_value = value;
+                }
+                None => {
+                    payload_type = "";
+                    payload_value = rest;
+                }
+            }
+        }
+    }
+    if payload_value.is_empty() {
+        return None;
+    }
+    let (title, body) = if payload_type == "title" {
+        (payload_value.to_string(), String::new())
+    } else {
+        (String::new(), payload_value.to_string())
+    };
+    Some(notification(99, title, body))
+}
+
+/// Parse an OSC 133 or 633 body into its shell-integration marker. `E` and `P`
+/// exist only in the VS Code (633) vocabulary; anything else is stripped
+/// without an event, matching the shared extractor.
+fn parse_shell_marker(code: u16, body: &str) -> Option<OscShellEvent> {
+    if body.is_empty() {
+        return None;
+    }
+    let (marker, rest) = match body.split_once(';') {
+        Some((marker, rest)) => (marker, rest),
+        None => (body, ""),
+    };
+    if marker.len() != 1 {
+        return None;
+    }
+    match marker {
+        "A" => Some(OscShellEvent::PromptStart),
+        "B" => Some(OscShellEvent::PromptEnd),
+        "C" => Some(OscShellEvent::CommandPreExec),
+        "D" => Some(OscShellEvent::CommandFinished {
+            exit_code: if rest.is_empty() {
+                None
+            } else {
+                parse_leading_decimal(rest)
+            },
+        }),
+        "E" if code == 633 => {
+            let (command, nonce) = match rest.split_once(';') {
+                Some((command, nonce)) => (
+                    decode_osc633_argument(command),
+                    (!nonce.is_empty()).then(|| nonce.to_string()),
+                ),
+                None => (decode_osc633_argument(rest), None),
+            };
+            Some(OscShellEvent::CommandLine { command, nonce })
+        }
+        "P" if code == 633 => {
+            let separator = rest.find('=')?;
+            if separator == 0 {
+                return None;
+            }
+            Some(OscShellEvent::Property {
+                key: rest[..separator].to_string(),
+                value: decode_osc633_argument(&rest[separator + 1..]),
             })
         }
         _ => None,
+    }
+}
+
+/// Decode a VS Code OSC 633 argument: `\\` is a literal backslash and `\xHH`
+/// is the byte with that hex code. Unrecognized escapes pass through.
+fn decode_osc633_argument(value: &str) -> String {
+    if !value.contains('\\') {
+        return value.to_string();
+    }
+    let characters: Vec<char> = value.chars().collect();
+    let mut decoded = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if character == '\\'
+            && let Some(&next) = characters.get(index + 1)
+        {
+            if next == '\\' {
+                decoded.push('\\');
+                index += 2;
+                continue;
+            }
+            if next == 'x'
+                && let (Some(high), Some(low)) = (
+                    characters.get(index + 2).and_then(|c| c.to_digit(16)),
+                    characters.get(index + 3).and_then(|c| c.to_digit(16)),
+                )
+            {
+                if let Some(byte) = char::from_u32(high * 16 + low) {
+                    decoded.push(byte);
+                }
+                index += 4;
+                continue;
+            }
+        }
+        decoded.push(character);
+        index += 1;
+    }
+    decoded
+}
+
+/// Parse `Number.parseInt(value, 10)` for the numeric part: leading
+/// whitespace, one sign, and the leading decimal digits.
+fn parse_leading_decimal(value: &str) -> Option<i32> {
+    let trimmed = value.trim_start();
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    if end == 0 {
+        return None;
+    }
+    let magnitude = digits[..end].parse::<i32>().ok()?;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// Parse an OSC 7501 body of `:`-separated `key=value` fields. Unknown keys
+/// are ignored and an unrecognized or missing `state` drops the update.
+fn parse_program_status(body: &str) -> Option<OscEvent> {
+    let mut state = None;
+    let mut kind = None;
+    let mut app = None;
+    for field in body.split(':') {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        if key.is_empty() {
+            continue;
+        }
+        match key {
+            "state" => state = Some(value),
+            "kind" => kind = Some(value),
+            "app" => app = Some(value),
+            _ => {}
+        }
+    }
+    Some(OscEvent::ProgramStatus {
+        code: 7501,
+        state: OscProgramState::parse(state?)?,
+        kind: kind.filter(|value| !value.is_empty()).map(str::to_string),
+        app: app.filter(|value| !value.is_empty()).map(str::to_string),
+    })
+}
+
+/// Return the raw text when it is one syntactically valid JSON object,
+/// matching the shared extractor's `tryParseJson` object requirement without
+/// adding a JSON dependency to this crate.
+fn json_object(text: &str) -> Option<String> {
+    let mut parser = JsonObjectParser {
+        bytes: text.as_bytes(),
+        index: 0,
+    };
+    parser.skip_whitespace();
+    if parser.peek() != Some(b'{') {
+        return None;
+    }
+    parser.value(0)?;
+    parser.skip_whitespace();
+    (parser.index == parser.bytes.len()).then(|| text.to_string())
+}
+
+struct JsonObjectParser<'a> {
+    bytes: &'a [u8],
+    index: usize,
+}
+
+impl JsonObjectParser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.index).copied()
+    }
+
+    fn skip_whitespace(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.index += 1;
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        self.skip_whitespace();
+        match self.peek()? {
+            b'{' => self.object(depth + 1),
+            b'[' => self.array(depth + 1),
+            b'"' => self.string(),
+            b't' => self.literal(b"true"),
+            b'f' => self.literal(b"false"),
+            b'n' => self.literal(b"null"),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => None,
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Option<()> {
+        self.index += 1;
+        self.skip_whitespace();
+        if self.peek() == Some(b'}') {
+            self.index += 1;
+            return Some(());
+        }
+        loop {
+            self.skip_whitespace();
+            if self.peek() != Some(b'"') {
+                return None;
+            }
+            self.string()?;
+            self.skip_whitespace();
+            if self.peek() != Some(b':') {
+                return None;
+            }
+            self.index += 1;
+            self.value(depth)?;
+            self.skip_whitespace();
+            match self.peek()? {
+                b',' => self.index += 1,
+                b'}' => {
+                    self.index += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Option<()> {
+        self.index += 1;
+        self.skip_whitespace();
+        if self.peek() == Some(b']') {
+            self.index += 1;
+            return Some(());
+        }
+        loop {
+            self.value(depth)?;
+            self.skip_whitespace();
+            match self.peek()? {
+                b',' => self.index += 1,
+                b']' => {
+                    self.index += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn string(&mut self) -> Option<()> {
+        if self.peek() != Some(b'"') {
+            return None;
+        }
+        self.index += 1;
+        loop {
+            match self.peek()? {
+                b'"' => {
+                    self.index += 1;
+                    return Some(());
+                }
+                b'\\' => {
+                    self.index += 1;
+                    match self.peek()? {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => self.index += 1,
+                        b'u' => {
+                            self.index += 1;
+                            for _ in 0..4 {
+                                if !self.peek()?.is_ascii_hexdigit() {
+                                    return None;
+                                }
+                                self.index += 1;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                byte if byte < 0x20 => return None,
+                _ => self.index += 1,
+            }
+        }
+    }
+
+    fn number(&mut self) -> Option<()> {
+        if self.peek() == Some(b'-') {
+            self.index += 1;
+        }
+        match self.peek()? {
+            b'0' => self.index += 1,
+            b'1'..=b'9' => {
+                self.index += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.index += 1;
+                }
+            }
+            _ => return None,
+        }
+        if self.peek() == Some(b'.') {
+            self.index += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.index += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.index += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+        }
+        Some(())
+    }
+
+    fn literal(&mut self, literal: &[u8]) -> Option<()> {
+        if self
+            .bytes
+            .get(self.index..self.index.checked_add(literal.len())?)?
+            == literal
+        {
+            self.index += literal.len();
+            Some(())
+        } else {
+            None
+        }
     }
 }
 
@@ -560,6 +1074,17 @@ impl fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
+/// Optional terminal-status hints a rule carries alongside its status and
+/// attention, mirroring the shared `TerminalStatusHint` fields.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StatusHints {
+    pub plan_mode: Option<bool>,
+    pub approval_policy: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub corroborated: Option<bool>,
+}
+
 #[derive(Clone, Debug)]
 pub struct StatusRuleSpec {
     pub id: String,
@@ -569,6 +1094,7 @@ pub struct StatusRuleSpec {
     pub condition: StatusCondition,
     pub kind: PatternKind,
     pub pattern: String,
+    pub hints: StatusHints,
 }
 
 #[derive(Clone, Debug)]
@@ -578,6 +1104,7 @@ pub struct StatusRule {
     pub attention: StatusAttention,
     pub priority: i32,
     pub condition: StatusCondition,
+    hints: StatusHints,
     pattern: CompiledPattern,
 }
 
@@ -610,6 +1137,7 @@ impl StatusRuleTable {
                 attention: spec.attention,
                 priority: spec.priority,
                 condition: spec.condition,
+                hints: spec.hints,
                 pattern,
             });
         }
@@ -631,6 +1159,13 @@ pub struct StatusMatch {
     pub status: TerminalStatus,
     pub attention: StatusAttention,
     pub line: String,
+    /// Optional hints carried by the winning rule, matching
+    /// `TerminalStatusHint`'s optional fields.
+    pub plan_mode: Option<bool>,
+    pub approval_policy: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub corroborated: Option<bool>,
 }
 
 /// Stateful matcher: evaluates a table against stripped terminal lines and
@@ -703,6 +1238,11 @@ impl StatusMatcher {
             status: rule.status,
             attention: rule.attention,
             line: line.to_string(),
+            plan_mode: rule.hints.plan_mode,
+            approval_policy: rule.hints.approval_policy.clone(),
+            model: rule.hints.model.clone(),
+            effort: rule.hints.effort.clone(),
+            corroborated: rule.hints.corroborated,
         };
         self.status = matched.status;
         self.attention = matched.attention;
@@ -1047,7 +1587,8 @@ mod tests {
             vec![OscEvent::Notification {
                 code: 9,
                 title: String::new(),
-                body: "Build finished".to_string()
+                body: "Build finished".to_string(),
+                payload: None
             }]
         );
 
@@ -1058,7 +1599,8 @@ mod tests {
             vec![OscEvent::Notification {
                 code: 777,
                 title: "Title".to_string(),
-                body: "Body text".to_string()
+                body: "Body text".to_string(),
+                payload: None
             }]
         );
 
@@ -1069,7 +1611,8 @@ mod tests {
             vec![OscEvent::Notification {
                 code: 777,
                 title: "Only title".to_string(),
-                body: String::new()
+                body: String::new(),
+                payload: None
             }]
         );
     }
@@ -1082,7 +1625,317 @@ mod tests {
             "link"
         );
         assert_eq!(stripper.push("\x1bPqdcs payload\x1b\\text").text, "text");
-        assert_eq!(stripper.push("\x1b]7501;state=working\x07").text, "");
+        let chunk = stripper.push("\x1b]7501;state=working\x07");
+        assert_eq!(chunk.text, "");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::ProgramStatus {
+                code: 7501,
+                state: OscProgramState::Working,
+                kind: None,
+                app: None
+            }],
+            "OSC 7501 is parsed instead of silently stripped"
+        );
+    }
+
+    #[test]
+    fn extracts_osc99_kitty_notifications() {
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]99;i=1;e=1;d=0;p=title:Build Complete\x1b\\");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 99,
+                title: "Build Complete".to_string(),
+                body: String::new(),
+                payload: None
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]99;i=1;d=1;p=body:All tests passed\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 99,
+                title: String::new(),
+                body: "All tests passed".to_string(),
+                payload: None
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]99;i=1;p=subtitle:Project X\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 99,
+                title: String::new(),
+                body: "Project X".to_string(),
+                payload: None
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]99;i=1;e=1\x07");
+        assert!(
+            chunk.events.is_empty(),
+            "an OSC 99 without a p= payload produces no event"
+        );
+    }
+
+    #[test]
+    fn extracts_json_notification_payloads() {
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]9;{\"event\":\"stop\",\"agent\":\"claude\"}\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 9,
+                title: String::new(),
+                body: "{\"event\":\"stop\",\"agent\":\"claude\"}".to_string(),
+                payload: Some("{\"event\":\"stop\",\"agent\":\"claude\"}".to_string())
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]777;notify;Title;{broken json\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 777,
+                title: "Title".to_string(),
+                body: "{broken json".to_string(),
+                payload: None
+            }],
+            "malformed JSON stays on the body without a payload"
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]777;notify;T;[1,2,3]\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Notification {
+                code: 777,
+                title: "T".to_string(),
+                body: "[1,2,3]".to_string(),
+                payload: None
+            }],
+            "JSON arrays are not object payloads"
+        );
+    }
+
+    #[test]
+    fn extracts_osc133_shell_integration_markers() {
+        let cases = [
+            ("\x1b]133;A\x07", OscShellEvent::PromptStart),
+            ("\x1b]133;B\x1b\\", OscShellEvent::PromptEnd),
+            ("\x1b]133;C\x07", OscShellEvent::CommandPreExec),
+            (
+                "\x1b]133;D;137\x07",
+                OscShellEvent::CommandFinished {
+                    exit_code: Some(137),
+                },
+            ),
+            (
+                "\x1b]133;D\x07",
+                OscShellEvent::CommandFinished { exit_code: None },
+            ),
+            (
+                "\x1b]133;D;abc\x07",
+                OscShellEvent::CommandFinished { exit_code: None },
+            ),
+        ];
+        for (sequence, event) in cases {
+            let mut stripper = AnsiStripper::new();
+            let chunk = stripper.push(sequence);
+            assert_eq!(
+                chunk.events,
+                vec![OscEvent::Shell { code: 133, event }],
+                "OSC 133 sequence {sequence:?}"
+            );
+        }
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]133;E;echo\x07\x1b]133;P;Cwd=/tmp\x07");
+        assert!(chunk.events.is_empty(), "E and P markers are OSC 633-only");
+    }
+
+    #[test]
+    fn extracts_osc633_shell_integration_markers() {
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper
+            .push("\x1b]633;A\x07\x1b]633;B\x1b\\\x1b]633;C\x07\x1b]633;D;0\x07\x1b]633;D\x07");
+        assert_eq!(
+            chunk.events,
+            vec![
+                OscEvent::Shell {
+                    code: 633,
+                    event: OscShellEvent::PromptStart
+                },
+                OscEvent::Shell {
+                    code: 633,
+                    event: OscShellEvent::PromptEnd
+                },
+                OscEvent::Shell {
+                    code: 633,
+                    event: OscShellEvent::CommandPreExec
+                },
+                OscEvent::Shell {
+                    code: 633,
+                    event: OscShellEvent::CommandFinished { exit_code: Some(0) }
+                },
+                OscEvent::Shell {
+                    code: 633,
+                    event: OscShellEvent::CommandFinished { exit_code: None }
+                },
+            ]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]633;E;echo a\\x3bb;nonce-1\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Shell {
+                code: 633,
+                event: OscShellEvent::CommandLine {
+                    command: "echo a;b".to_string(),
+                    nonce: Some("nonce-1".to_string())
+                }
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]633;P;Cwd=/path/with\\x20space\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::Shell {
+                code: 633,
+                event: OscShellEvent::Property {
+                    key: "Cwd".to_string(),
+                    value: "/path/with space".to_string()
+                }
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]633;Z;ignored\x07\x1b]633;P;NoEqualsHere\x07");
+        assert!(chunk.events.is_empty(), "unknown or malformed markers drop");
+    }
+
+    #[test]
+    fn extracts_osc7501_program_status_variants() {
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]7501;state=blocked:kind=question:app=demo\x07");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::ProgramStatus {
+                code: 7501,
+                state: OscProgramState::Blocked,
+                kind: Some("question".to_string()),
+                app: Some("demo".to_string())
+            }]
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper
+            .push("\x1b]7501;state=done:app=:extra=ignored:kind=permission:state=error\x1b\\");
+        assert_eq!(
+            chunk.events,
+            vec![OscEvent::ProgramStatus {
+                code: 7501,
+                state: OscProgramState::Error,
+                kind: Some("permission".to_string()),
+                app: None
+            }],
+            "later duplicate fields win and empty values become absent"
+        );
+
+        let mut stripper = AnsiStripper::new();
+        let chunk = stripper.push("\x1b]7501;state=sleeping:app=demo\x07");
+        assert!(chunk.events.is_empty(), "unknown states drop the update");
+    }
+
+    #[test]
+    fn preserves_layout_for_cup_and_cuf_when_enabled() {
+        let mut stripper = AnsiStripper::new_preserving_layout();
+        let chunk = stripper.push("\x1b[3;3HDo you trust\x1b[4;3Hthe contents");
+        assert_eq!(chunk.text, "\nDo you trust\nthe contents");
+        assert!(chunk.events.is_empty());
+
+        let chunk = stripper.push(">\x1b[1C1.\x1b[1CYes\x1b[C.\x1b[4Cdone");
+        assert_eq!(chunk.text, "> 1. Yes .    done");
+
+        let mut stripper = AnsiStripper::new_preserving_layout();
+        assert_eq!(
+            stripper.push(">\x1b[0Czero").text,
+            "> zero",
+            "CUF 0 advances one space like the shared helper"
+        );
+
+        let mut stripper = AnsiStripper::new_preserving_layout();
+        assert_eq!(stripper.push("\x1b[1;1Hfoo\x1b[2;1fbar").text, "\nfoo\nbar");
+        assert_eq!(
+            stripper.push("\x1b[?25lhidden\x1b[2K").text,
+            "hidden",
+            "private-mode CSI sequences are stripped without layout output"
+        );
+        assert_eq!(
+            stripper.push(&format!("\x1b[{}C", MAX_CUF_SPACES * 4)).text,
+            " ".repeat(MAX_CUF_SPACES),
+            "CUF expansion is capped like the shared helper"
+        );
+
+        let mut stripper = AnsiStripper::new();
+        assert_eq!(
+            stripper.push("\x1b[3;3HDo you trust\x1b[1C now").text,
+            "Do you trust now",
+            "layout preservation stays opt-in"
+        );
+    }
+
+    #[test]
+    fn status_match_carries_extended_terminal_status_hints() {
+        let mut spec = status_spec(
+            "copilot-plan",
+            TerminalStatus::Idle,
+            StatusAttention::None,
+            10,
+            StatusCondition::Always,
+            PatternKind::Substring,
+            "plan mode",
+        );
+        spec.hints = StatusHints {
+            plan_mode: Some(true),
+            approval_policy: Some("autopilot".to_string()),
+            model: Some("gpt-5".to_string()),
+            effort: Some("high".to_string()),
+            corroborated: Some(true),
+        };
+        let mut matcher = StatusMatcher::new(status_table(vec![spec]));
+        let matched = matcher.evaluate("plan mode").expect("rule matches");
+        assert_eq!(matched.plan_mode, Some(true));
+        assert_eq!(matched.approval_policy.as_deref(), Some("autopilot"));
+        assert_eq!(matched.model.as_deref(), Some("gpt-5"));
+        assert_eq!(matched.effort.as_deref(), Some("high"));
+        assert_eq!(matched.corroborated, Some(true));
+
+        let mut matcher = StatusMatcher::new(status_table(vec![status_spec(
+            "plain",
+            TerminalStatus::Idle,
+            StatusAttention::None,
+            0,
+            StatusCondition::Always,
+            PatternKind::Substring,
+            "ready",
+        )]));
+        let matched = matcher.evaluate("ready").expect("rule matches");
+        assert_eq!(matched.plan_mode, None);
+        assert_eq!(matched.approval_policy, None);
+        assert_eq!(matched.model, None);
+        assert_eq!(matched.effort, None);
+        assert_eq!(matched.corroborated, None);
     }
 
     #[test]
@@ -1113,6 +1966,7 @@ mod tests {
             condition,
             kind,
             pattern: pattern.to_string(),
+            hints: StatusHints::default(),
         }
     }
 

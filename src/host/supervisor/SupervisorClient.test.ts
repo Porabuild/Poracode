@@ -5613,3 +5613,115 @@ describe("SupervisorClient canonical credit negotiation (B1)", () => {
     );
   });
 });
+
+describe("SupervisorClient transport injection", () => {
+  beforeEach(() => {
+    forkMock.mockReset();
+  });
+
+  it("routes sends and inbound replies through an injected FramedIpcChannel", async () => {
+    const child = makeFakeChild();
+    forkMock.mockReturnValue(child);
+    const listeners = new Set<(message: unknown) => void>();
+    const send = vi.fn<(message: unknown, callback?: SendCallback) => boolean>(
+      (_message, callback) => {
+        callback?.(null);
+        return true;
+      },
+    );
+    const close = vi.fn<() => void>();
+    const transport = {
+      isConnected: true,
+      send,
+      onMessage: (listener: (message: unknown) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onClose: () => () => undefined,
+      close,
+    };
+    const transportFactory = vi.fn<NonNullable<SupervisorClientOptions["transportFactory"]>>(
+      () => transport,
+    );
+    const client = new SupervisorClient({
+      appVersion: "test",
+      isDev: true,
+      supervisorPath: "/fake/supervisor.cjs",
+      wslHelpersDir: "/fake/wsl",
+      secretStorageKey: "key",
+      baseDir: "/base",
+      onEvent: vi.fn<(event: SupervisorEvent) => void>(),
+      onReset: vi.fn<() => void>(),
+      transportFactory,
+    });
+    void client.start();
+
+    expect(transportFactory).toHaveBeenCalledWith(child);
+
+    const reply = client.confirmCrossHostThreadGrants("request-1", true);
+    const request = send.mock.calls[0]?.[0] as {
+      id: string;
+      type: string;
+      payload: unknown;
+    };
+    expect(request).toMatchObject({
+      type: "cross-host-grants-confirm-v1",
+      payload: { requestId: "request-1", ok: true },
+    });
+    // The injected channel replaces Node fork IPC for outbound traffic.
+    expect(child.send).not.toHaveBeenCalled();
+
+    for (const listener of listeners) listener({ replyTo: request.id, ok: true, data: undefined });
+    await expect(reply).resolves.toBeUndefined();
+
+    child.emit("close", 0);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects in-flight requests when an injected channel closes before child exit", async () => {
+    const child = makeFakeChild();
+    forkMock.mockReturnValue(child);
+    const closeListeners = new Set<(error?: Error) => void>();
+    const send = vi.fn<(message: unknown, callback?: SendCallback) => boolean>(
+      (_message, callback) => {
+        callback?.(null);
+        return true;
+      },
+    );
+    const close = vi.fn<() => void>();
+    const transport = {
+      isConnected: true,
+      send,
+      onMessage: () => () => undefined,
+      onClose: (listener: (error?: Error) => void) => {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      close,
+    };
+    const client = new SupervisorClient({
+      appVersion: "test",
+      isDev: true,
+      supervisorPath: "/fake/supervisor.cjs",
+      wslHelpersDir: "/fake/wsl",
+      secretStorageKey: "key",
+      baseDir: "/base",
+      onEvent: vi.fn<(event: SupervisorEvent) => void>(),
+      onReset: vi.fn<() => void>(),
+      transportFactory: () => transport,
+    });
+    void client.start();
+
+    const reply = client.confirmCrossHostThreadGrants("request-1", true);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const failure = new Error("Supervisor socket closed.");
+    for (const listener of closeListeners) listener(failure);
+
+    // The request settles from the close signal, not from its timeout.
+    await expect(reply).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    child.emit("close", 0);
+  });
+});
