@@ -1080,6 +1080,268 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
 }
 
 #[test]
+fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
+    fn assert_no_auth_secrets(value: &Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    assert!(
+                        !matches!(
+                            key.as_str(),
+                            "tokenHash"
+                                | "refreshTokenHash"
+                                | "accessToken"
+                                | "refreshToken"
+                                | "client"
+                                | "pairingCredentials"
+                        ),
+                        "session list leaked {key}: {value}"
+                    );
+                    assert_no_auth_secrets(child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    assert_no_auth_secrets(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(&root).expect("create host root");
+    let auth_path = root.join("remote-access-auth.json");
+    // Seed two paired sessions with client metadata before hostd takes the
+    // root: one operator and one read-only observer.
+    let seeded = poracode_hostd::auth::AuthStore::open(&auth_path);
+    let (pairing_one, _, _) = seeded.mint_pairing().expect("mint operator pairing");
+    let operator = seeded
+        .exchange_pairing(
+            &pairing_one,
+            None,
+            Some(json!({"label": "Studio Mac", "os": "macOS", "deviceType": "desktop"})),
+        )
+        .expect("operator session");
+    let (pairing_two, _, _) = seeded.mint_pairing().expect("mint observer pairing");
+    let observer = seeded
+        .exchange_pairing(
+            &pairing_two,
+            Some(&["session:read".to_owned()]),
+            Some(json!({"label": "Phone", "deviceType": "mobile"})),
+        )
+        .expect("observer session");
+    let (pairing_three, _, _) = seeded.mint_pairing().expect("mint target pairing");
+    let target = seeded
+        .exchange_pairing(
+            &pairing_three,
+            None,
+            Some(json!({"label": "Old Laptop", "deviceType": "desktop"})),
+        )
+        .expect("target session");
+    drop(seeded);
+    let operator_access = operator["accessToken"]
+        .as_str()
+        .expect("operator access")
+        .to_owned();
+    let observer_access = observer["accessToken"]
+        .as_str()
+        .expect("observer access")
+        .to_owned();
+    let operator_id = operator["sessionId"]
+        .as_str()
+        .expect("operator session id")
+        .to_owned();
+    let observer_id = observer["sessionId"]
+        .as_str()
+        .expect("observer session id")
+        .to_owned();
+    let target_access = target["accessToken"]
+        .as_str()
+        .expect("target access")
+        .to_owned();
+    let target_id = target["sessionId"]
+        .as_str()
+        .expect("target session id")
+        .to_owned();
+
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+
+    // The management routes are authenticated.
+    let (status, body) = http_json(&addr, "GET", "/api/v1/auth/sessions", None, None);
+    assert_eq!(status, 401, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        &format!("/api/v1/auth/sessions/{observer_id}"),
+        None,
+        None,
+    );
+    assert_eq!(status, 401, "{body}");
+
+    // Read-only sessions may list but never revoke.
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        &format!("/api/v1/auth/sessions/{target_id}"),
+        Some(&observer_access),
+        None,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
+
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/auth/sessions",
+        Some(&observer_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_no_auth_secrets(&body);
+    let sessions = body["sessions"].as_array().expect("sessions");
+    assert_eq!(sessions.len(), 3, "{body}");
+    for row in sessions {
+        for field in [
+            "sessionId",
+            "clientName",
+            "scopes",
+            "createdAt",
+            "lastConnectedAt",
+        ] {
+            assert!(row.get(field).is_some(), "{field} missing: {row}");
+        }
+        assert!(row["createdAt"].as_str().is_some_and(|v| v.ends_with('Z')));
+    }
+    let operator_row = sessions
+        .iter()
+        .find(|row| row["sessionId"] == json!(operator_id))
+        .expect("operator session listed");
+    assert_eq!(operator_row["clientName"], json!("Studio Mac"), "{body}");
+    assert_eq!(
+        operator_row["scopes"].as_array().expect("scopes").len(),
+        7,
+        "{body}"
+    );
+    let observer_row = sessions
+        .iter()
+        .find(|row| row["sessionId"] == json!(observer_id))
+        .expect("observer session listed");
+    assert_eq!(observer_row["clientName"], json!("Phone"), "{body}");
+    assert_eq!(observer_row["scopes"], json!(["session:read"]), "{body}");
+    let target_row = sessions
+        .iter()
+        .find(|row| row["sessionId"] == json!(target_id))
+        .expect("target session listed");
+    assert_eq!(target_row["clientName"], json!("Old Laptop"), "{body}");
+
+    // Revoke the target session while its own WS and the observer's WS are
+    // both live. The observer sees the broadcast; the revoked socket closes
+    // with 1008 before any broadcast reaches it.
+    let (mut revoked_ws, _ready) = ws_connect(&addr, &target_access, "");
+    let (mut observer_ws, _ready) = ws_connect(&addr, &observer_access, "");
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        &format!("/api/v1/auth/sessions/{target_id}"),
+        Some(&operator_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(true), "{body}");
+    let event = read_ws_json(&mut observer_ws);
+    assert_eq!(event["type"], json!("event"), "{event}");
+    assert_eq!(
+        event["event"]["type"],
+        json!("auth-session-revoked"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["sessionId"], json!(target_id), "{event}");
+    let (opcode, payload) = revoked_ws.read_frame();
+    assert_eq!(opcode, 8, "revoked session must get a close frame");
+    assert_eq!(payload, 1008u16.to_be_bytes(), "close code must be 1008");
+    revoked_ws.expect_eof();
+
+    // The revoked session's bearer is rejected from then on.
+    let (status, body) = http_json(&addr, "GET", "/api/projects", Some(&target_access), None);
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("invalid_access_token"),
+        "{body}"
+    );
+
+    // Listing again drops the revoked session, and a repeated revoke is an
+    // idempotent no-op.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/auth/sessions",
+        Some(&observer_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let sessions = body["sessions"].as_array().expect("sessions");
+    assert_eq!(sessions.len(), 2, "{body}");
+    assert!(
+        sessions
+            .iter()
+            .all(|row| row["sessionId"] != json!(target_id)),
+        "{body}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "DELETE",
+        &format!("/api/v1/auth/sessions/{target_id}"),
+        Some(&operator_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deleted"], json!(false), "{body}");
+    // The other sessions' bearers still work.
+    let (status, body) = http_json(&addr, "GET", "/api/projects", Some(&observer_access), None);
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/v1/auth/sessions",
+        Some(&operator_access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+
+    // The revocation is persisted, with the old hashes retained only in the
+    // revocation list.
+    let persisted: Value =
+        serde_json::from_str(&std::fs::read_to_string(&auth_path).expect("read auth file"))
+            .expect("auth JSON");
+    let persisted_ids: Vec<&str> = persisted["accessSessions"]
+        .as_array()
+        .expect("access sessions")
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(persisted_ids.len(), 2, "{persisted}");
+    assert!(persisted_ids.contains(&operator_id.as_str()), "{persisted}");
+    assert!(persisted_ids.contains(&observer_id.as_str()), "{persisted}");
+    assert!(!persisted_ids.contains(&target_id.as_str()), "{persisted}");
+    assert_eq!(
+        persisted["revokedTokenHashes"]
+            .as_array()
+            .expect("revoked hashes")
+            .len(),
+        2,
+        "{persisted}"
+    );
+
+    observer_ws.send_frame(8, b"");
+    let _ = observer_ws.read_frame();
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn unauthenticated_projects_returns_401() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");
@@ -1202,6 +1464,20 @@ impl WsClient {
         }
         self.stream.write_all(&frame).expect("ws write frame");
         let _ = self.stream.flush();
+    }
+
+    /// Assert the server closed the connection without sending another frame:
+    /// no buffered bytes beyond what was read, then EOF.
+    fn expect_eof(&mut self) {
+        assert_eq!(
+            self.pos,
+            self.leftover.len(),
+            "unexpected bytes after close: {:?}",
+            &self.leftover[self.pos..]
+        );
+        let mut buffer = [0u8; 64];
+        let count = self.stream.read(&mut buffer).expect("ws read after close");
+        assert_eq!(count, 0, "revoked socket delivered bytes after close");
     }
 }
 
@@ -2321,6 +2597,185 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
     );
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"]["code"], json!("invalid_pr_watch"), "{body}");
+
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn thread_runtime_events_apply_persist_and_broadcast_ws_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let (mut ws, _ready) = ws_connect(&addr, &access, "");
+
+    let events_path = "/api/v1/threads/t-seed/runtime-events";
+    // No bearer: the route is authenticated before any state change.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        events_path,
+        None,
+        Some(json!({"events": []})),
+    );
+    assert_eq!(status, 401, "{body}");
+    // Malformed batches are rejected without touching the database.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        events_path,
+        Some(&access),
+        Some(json!({"events": "not-an-array"})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("invalid_runtime_events"),
+        "{body}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        events_path,
+        Some(&access),
+        Some(json!({"events": [42]})),
+    );
+    assert_eq!(status, 400, "{body}");
+    // An unknown thread is a 404 and publishes nothing.
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/v1/threads/t-missing/runtime-events",
+        Some(&access),
+        Some(
+            json!({"events": [{"type": "item.started", "itemId": "x", "itemType": "assistant_message"}]}),
+        ),
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], json!("thread_not_found"), "{body}");
+
+    let batch = json!({
+        "events": [
+            {
+                "type": "item.started",
+                "itemId": "item-live",
+                "itemType": "assistant_message",
+                "payload": {"content": [{"kind": "text", "text": "Live reply"}]}
+            },
+            {"type": "item.completed", "itemId": "item-live"}
+        ]
+    });
+    let (status, body) = http_json(&addr, "POST", events_path, Some(&access), Some(batch));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["threadId"], json!("t-seed"), "{body}");
+    assert_eq!(body["count"], json!(2), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(event["type"], json!("event"), "{event}");
+    assert_eq!(
+        event["event"]["type"],
+        json!("thread-runtime-events"),
+        "{event}"
+    );
+    assert_eq!(event["event"]["threadId"], json!("t-seed"), "{event}");
+    assert_eq!(
+        event["event"]["events"]
+            .as_array()
+            .expect("broadcast events")
+            .len(),
+        2,
+        "{event}"
+    );
+    assert_eq!(
+        event["event"]["events"][0]["itemId"],
+        json!("item-live"),
+        "{event}"
+    );
+
+    // The batch landed in the runtime items read surface as one completed item.
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/items",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let item = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["item_id"] == json!("item-live"))
+        .expect("applied runtime item");
+    assert_eq!(item["type"], json!("assistant_message"), "{item}");
+    assert_eq!(item["state"], json!("completed"), "{item}");
+    assert!(
+        item["payload"]
+            .as_str()
+            .expect("payload text")
+            .contains("Live reply"),
+        "{item}"
+    );
+
+    // A follow-up update merges into the same item (the writer op did not
+    // replace the thread's runtime items).
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        events_path,
+        Some(&access),
+        Some(json!({
+            "events": [{
+                "type": "item.updated",
+                "itemId": "item-live",
+                "payload": {"content": [{"kind": "text", "text": "Updated reply"}]}
+            }]
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["count"], json!(1), "{body}");
+    let event = read_ws_json(&mut ws);
+    assert_eq!(
+        event["event"]["events"][0]["type"],
+        json!("item.updated"),
+        "{event}"
+    );
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/items",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let item = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["item_id"] == json!("item-live"))
+        .expect("updated runtime item");
+    assert!(
+        item["payload"]
+            .as_str()
+            .expect("payload text")
+            .contains("Updated reply"),
+        "{item}"
+    );
+
+    // An empty batch is a no-op success (no broadcast to drain).
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        events_path,
+        Some(&access),
+        Some(json!({"events": []})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["count"], json!(0), "{body}");
 
     ws.send_frame(8, b"");
     let _ = ws.read_frame();

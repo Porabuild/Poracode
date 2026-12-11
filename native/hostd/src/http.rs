@@ -17,10 +17,14 @@
 //!   to the WS event bus. Reads and writes go through the embedded
 //!   `state.sqlite`.
 //! - `/api/v1/*` stateful mutations (`PUT projects/{id}/notes`,
-//!   `POST`/`PATCH`/`DELETE` projects and threads, `POST`/`DELETE` schedules
+//!   `POST`/`PATCH`/`DELETE` projects and threads,
+//!   `POST threads/{id}/runtime-events`, `POST`/`DELETE` schedules
 //!   and PR watches, `POST`/`DELETE` memory entries, `POST` usage events)
 //!   require `session:operate`, dispatch the matching writer op, and publish
 //!   the live event under the writer lock.
+//! - `GET /api/v1/auth/sessions` (`session:read`) lists sanitized paired
+//!   sessions and `DELETE /api/v1/auth/sessions/{id}` (`session:operate`)
+//!   revokes one, publishing `auth-session-revoked`.
 //! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
 //!   the bearer hook secret, caps the body at 64 KiB, validates the universal
 //!   agent-event envelope through `HookCoordinator` (426 for an older
@@ -150,6 +154,7 @@ pub struct ServerState {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
+    ws_revocations: crate::ws::WsRevocationRegistry,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
@@ -172,6 +177,7 @@ impl ServerState {
             supervisor_bridge: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
+            ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
@@ -517,6 +523,7 @@ enum Dispatch {
         bus: Arc<EventBus>,
         after_seq: Option<u64>,
         declared_epoch: Option<String>,
+        revocation: crate::ws::WsRevocation,
     },
 }
 
@@ -648,6 +655,7 @@ fn handle_connection(
             bus,
             after_seq,
             declared_epoch,
+            revocation,
         } => {
             crate::ws::serve_connection(
                 stream,
@@ -660,6 +668,7 @@ fn handle_connection(
                     after_seq,
                     declared_epoch,
                 },
+                revocation,
             );
         }
     }
@@ -1026,9 +1035,10 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
     let Some(ticket) = request.query_param("ticket") else {
         return Dispatch::Respond(Response::error(401, "invalid_websocket_ticket"));
     };
-    if let Err(error) = auth.consume_ws_ticket(ticket) {
-        return Dispatch::Respond(Response::from_auth(error));
-    }
+    let session_id = match auth.consume_ws_ticket(ticket) {
+        Ok(session_id) => session_id,
+        Err(error) => return Dispatch::Respond(Response::from_auth(error)),
+    };
     // Optional replay cursor: `afterSeq` (aliases `lastSeenSeq`/`lastSeq`/
     // `seq`) plus the `epoch` the client last saw (alias `lastSeenEpoch`).
     // Parsed leniently: a malformed cursor is treated as absent rather than
@@ -1048,12 +1058,19 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
         .or_else(|| request.query_param("lastSeenEpoch"))
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
+    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
+    // A revocation racing the handshake may have flipped latches before this
+    // one existed; re-checking the store after registration closes that window.
+    if !auth.session_exists(&session_id) {
+        crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
+    }
     Dispatch::Upgrade {
         key: key.to_owned(),
         reservation,
         bus: Arc::clone(&state.events),
         after_seq,
         declared_epoch,
+        revocation,
     }
 }
 
@@ -1246,10 +1263,23 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     if let Err(response) = require_api_auth(request, state) {
         return response;
     }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Paired-session management is auth-store backed and needs no embedded
+    // database, so it is served before the `db` requirement. `GET` already
+    // passed the `session:read` gate above; `DELETE` needs `session:operate`.
+    match (method, segments.as_slice()) {
+        ("GET", ["api", "v1", "auth", "sessions"]) => return list_v1_auth_sessions(state),
+        ("DELETE", ["api", "v1", "auth", "sessions", session_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_auth_session(state, session_id),
+                Err(response) => response,
+            };
+        }
+        _ => {}
+    }
     let Some(db) = &state.db else {
         return Response::error(500, "database_not_configured");
     };
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     // Stateful v1 mutation routes are backed by the writer ops and publish
     // their live events under the writer lock. Every one requires
     // `session:operate`, including POST and DELETE.
@@ -1281,6 +1311,12 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("PATCH", ["api", "v1", "threads", thread_id]) => {
             return match require_api_scopes(request, state, &["session:operate"]) {
                 Ok(()) => patch_v1_thread(request, state, db, thread_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "threads", thread_id, "runtime-events"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_thread_runtime_events(request, state, db, thread_id),
                 Err(response) => response,
             };
         }
@@ -1976,6 +2012,44 @@ fn patch_v1_thread(
     }
 }
 
+/// `POST /api/v1/threads/{id}/runtime-events`: apply one batch
+/// (`{ events: [...] }`) through the writer's `apply_thread_runtime_events`
+/// op and publish `thread-runtime-events` under the writer lock. An empty
+/// batch commits idempotently without a broadcast.
+fn post_v1_thread_runtime_events(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    thread_id: &str,
+) -> Response {
+    if thread_id.trim().is_empty() {
+        return Response::error(400, "invalid_thread");
+    }
+    let body = request.json_body();
+    let Some(events) = body.get("events").and_then(Value::as_array) else {
+        return Response::error_with_message(
+            400,
+            "invalid_runtime_events",
+            "events must be an array.",
+        );
+    };
+    if events.iter().any(|event| !event.is_object()) {
+        return Response::error_with_message(
+            400,
+            "invalid_runtime_events",
+            "Every runtime event must be an object.",
+        );
+    }
+    match db.apply_thread_runtime_events(thread_id, events, &state.events) {
+        Ok(Some(count)) => Response::json(
+            200,
+            json!({ "ok": true, "threadId": thread_id, "count": count }),
+        ),
+        Ok(None) => Response::error(404, "thread_not_found"),
+        Err(message) => Response::error_with_message(400, "invalid_runtime_events", &message),
+    }
+}
+
 /// `DELETE /api/v1/threads/{id}`: idempotent thread delete.
 fn delete_v1_thread(state: &ServerState, db: &EmbeddedDb, thread_id: &str) -> Response {
     if thread_id.trim().is_empty() {
@@ -1988,6 +2062,40 @@ fn delete_v1_thread(state: &ServerState, db: &EmbeddedDb, thread_id: &str) -> Re
         ),
         Err(_) => Response::error(500, "database_error"),
     }
+}
+
+/// `GET /api/v1/auth/sessions`: sanitized paired-session summaries (never
+/// token hashes or raw client metadata).
+fn list_v1_auth_sessions(state: &ServerState) -> Response {
+    let Some(auth) = &state.auth else {
+        return Response::error(503, "auth_not_configured");
+    };
+    Response::json(200, json!({ "sessions": auth.list_sessions() }))
+}
+
+/// `DELETE /api/v1/auth/sessions/{id}`: revoke one paired session, close its
+/// live WebSockets with 1008, and publish `auth-session-revoked` to the
+/// remaining connections (mirrors `RemoteAccessServer.releaseLiveSession`).
+fn delete_v1_auth_session(state: &ServerState, session_id: &str) -> Response {
+    let Some(auth) = &state.auth else {
+        return Response::error(503, "auth_not_configured");
+    };
+    let revoked = match auth.revoke_session(session_id) {
+        Ok(revoked) => revoked,
+        Err(error) => return Response::from_auth(error),
+    };
+    if revoked {
+        crate::ws::revoke_ws_session(&state.ws_revocations, session_id);
+        state.events.publish(json!({
+            "type": "auth-session-revoked",
+            "kind": "auth-session-revoked",
+            "sessionId": session_id,
+        }));
+    }
+    Response::json(
+        200,
+        json!({ "ok": true, "deleted": revoked, "sessionId": session_id }),
+    )
 }
 
 fn now_iso() -> String {
@@ -2119,6 +2227,8 @@ mod tests {
             ("POST", "/api/v1/threads"),
             ("PATCH", "/api/v1/threads/t1"),
             ("DELETE", "/api/v1/threads/t1"),
+            ("POST", "/api/v1/threads/t1/runtime-events"),
+            ("DELETE", "/api/v1/auth/sessions/session-1"),
             ("POST", "/api/v1/schedules"),
             ("DELETE", "/api/v1/schedules/s1"),
             ("POST", "/api/v1/pr-watches"),

@@ -611,6 +611,48 @@ impl EmbeddedDb {
         Ok(existed)
     }
 
+    /// Apply one thread's runtime events through the writer's
+    /// `apply_thread_runtime_events` op, then publish `thread-runtime-events`
+    /// with the accepted batch under the same lock (commit order = event
+    /// order). `Ok(None)` when the thread row is absent (nothing is applied or
+    /// published); `Ok(Some(count))` carries the applied event count.
+    pub fn apply_thread_runtime_events(
+        &self,
+        thread_id: &str,
+        events: &[Value],
+        bus: &EventBus,
+    ) -> Result<Option<usize>, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        let result = execute_op(
+            &conn,
+            "apply_thread_runtime_events",
+            &json!({ "threadId": thread_id, "events": events }),
+        )
+        .map_err(|error| error.message)?;
+        if result.get("outcome").and_then(Value::as_str) != Some("committed") {
+            return Err(result
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("runtime event batch failed")
+                .to_owned());
+        }
+        if !events.is_empty() {
+            bus.publish(json!({
+                "type": "thread-runtime-events",
+                "kind": "thread-runtime-events",
+                "threadId": thread_id,
+                "events": events,
+            }));
+        }
+        Ok(Some(events.len()))
+    }
+
     /// Whether a project row exists.
     pub fn project_exists(&self, project_id: &str) -> bool {
         let conn = self.lock();

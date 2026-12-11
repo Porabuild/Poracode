@@ -5,12 +5,16 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_supervisor::acp_client::{
     AcpClientHandler, AcpProcess, ClientInfo, ContentBlock, McpServer, RpcError, SessionUpdateKind,
 };
 use serde_json::{Value, json};
+
+/// Distinguishes logs created within the same nanosecond by parallel tests.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempLog(PathBuf);
 
@@ -20,8 +24,9 @@ impl TempLog {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         Self(std::env::temp_dir().join(format!(
-            "poracode-fake-acp-{}-{nanos}.log",
+            "poracode-fake-acp-{}-{nanos}-{id}.log",
             std::process::id()
         )))
     }

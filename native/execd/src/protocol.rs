@@ -318,6 +318,16 @@ impl Execution {
     }
 }
 
+/// How a `start` request binds the child's standard I/O. `pty` is the
+/// historical default; `pipe` is an opt-in non-PTY mode advertised through
+/// `pipe-custody-v1` where the platform implements it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartMode {
+    #[default]
+    Pty,
+    Pipe,
+}
+
 #[derive(Debug)]
 pub struct Start {
     pub command: String,
@@ -326,6 +336,7 @@ pub struct Start {
     pub env: BTreeMap<String, String>,
     pub cols: u16,
     pub rows: u16,
+    pub mode: StartMode,
 }
 
 /// Optional data-driven status and auto-response tables configured by a

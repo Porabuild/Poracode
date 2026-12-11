@@ -5,9 +5,10 @@
 //! up to the process boundary: admission against the host root's held custody
 //! identity, the bounded runtime-event queues that feed clients, the
 //! sub-agent registry with its retention caps, the declarative Class 1 ACP
-//! provider manifest schema, the ACP JSON-RPC client, the codex `app-server`
-//! JSON-RPC client, the Pi JSONL client, the OpenCode loopback HTTP/SSE
-//! client, the Muse MSP JSONL client, the Devin ACP JSONL client, and
+//! provider manifest schema, the ACP JSON-RPC client, the Antigravity and Grok
+//! ACP wrappers, the codex `app-server` JSON-RPC client, the Pi JSONL client,
+//! the OpenCode loopback HTTP/SSE client, the Muse MSP JSONL client, the Devin
+//! ACP JSONL client, the Claude CLI stream-json control-protocol spike, and
 //! provider-neutral CLI hook envelope validation (Phases 6.2, 6.4, and 6.5).
 //!
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
@@ -19,9 +20,12 @@
 pub mod acp_client;
 pub mod acp_manifest;
 pub mod admission;
+pub mod antigravity_client;
+pub mod claude_stream_client;
 pub mod codex_client;
 pub mod devin_client;
 pub mod event_buffer;
+pub mod grok_client;
 pub mod hook_coordinator;
 pub mod muse_client;
 pub mod opencode_client;
@@ -40,6 +44,17 @@ pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
     AdmissionError, CustodyGuard, ExecdSpawnSpec, SpawnRequest, SupervisorAdmissionGuard,
 };
+pub use antigravity_client::{
+    ANTIGRAVITY_ACP_ARGS, ANTIGRAVITY_ACP_COMMAND, ANTIGRAVITY_ACP_DATA_ROOT_NAME,
+    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, ANTIGRAVITY_MIN_AGY_VERSION, AgyVersion, AgyVersionError,
+    AntigravityClient, AntigravityClientError, AntigravityLaunchConfig, validate_agy_version,
+};
+pub use claude_stream_client::{
+    CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeAssistant, ClaudeContentBlock, ClaudeControlHandler,
+    ClaudeControlRequest, ClaudeControlResponse, ClaudePermissionDecision, ClaudePermissionRequest,
+    ClaudeResult, ClaudeStreamClient, ClaudeStreamError, ClaudeStreamFrame, ClaudeSystem,
+    ClaudeUsage,
+};
 pub use codex_client::{
     CodexClient, CodexClientCapabilities, CodexClientError, CodexClientInfo,
     CodexInitializeResponse, CodexInput, CodexItem, CodexItemKind, CodexNotification,
@@ -56,6 +71,9 @@ pub use event_buffer::{
     BackpressureScope, DEFAULT_MAX_PENDING_BYTES_GLOBAL, DEFAULT_MAX_PENDING_BYTES_PER_THREAD,
     DEFAULT_MAX_PENDING_EVENTS_GLOBAL, DEFAULT_MAX_PENDING_EVENTS_PER_THREAD, EventBufferError,
     QueuedRuntimeEvent, RuntimeEventBatch, RuntimeEventBuffer, RuntimeEventBufferLimits,
+};
+pub use grok_client::{
+    GROK_ACP_COMMAND, GROK_ACP_SUBCOMMAND, GrokClient, GrokClientError, GrokLaunchConfig,
 };
 pub use hook_coordinator::{
     AgentEventAcceptance, AgentEventDisposition, AgentEventEnvelope, AgentEventIntent,

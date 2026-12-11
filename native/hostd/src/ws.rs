@@ -13,10 +13,11 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -40,6 +41,8 @@ const CLOSE_INVALID_PAYLOAD: u16 = 1007;
 const CLOSE_MESSAGE_TOO_BIG: u16 = 1009;
 /// Close code for endpoint shutdown (going away).
 const CLOSE_GOING_AWAY: u16 = 1001;
+/// Close code for a revoked remote-access session (policy violation).
+const CLOSE_POLICY_VIOLATION: u16 = 1008;
 /// Cumulative cap on one (possibly fragmented) client message.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Read poll interval while checking the shutdown flag.
@@ -80,6 +83,73 @@ impl Drop for WsReservation {
     }
 }
 
+/// Session id → live connection revocation latches. The upgrade path registers
+/// one latch per upgraded connection; revoking the session sets every latch so
+/// its WS loops close with 1008 and stop delivering events.
+pub(crate) type WsRevocationRegistry = Arc<Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>>;
+
+/// One upgraded connection's revocation latch. Dropping it deregisters the
+/// latch on every handler exit path, so a session's entry never outlives its
+/// last connection.
+pub(crate) struct WsRevocation {
+    registry: WsRevocationRegistry,
+    session_id: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl WsRevocation {
+    /// Register a fresh latch for `session_id`.
+    pub(crate) fn register(registry: &WsRevocationRegistry, session_id: String) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(session_id.clone())
+            .or_default()
+            .push(Arc::clone(&flag));
+        Self {
+            registry: Arc::clone(registry),
+            session_id,
+            flag,
+        }
+    }
+
+    fn is_revoked(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for WsRevocation {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(flags) = sessions.get_mut(&self.session_id) {
+            flags.retain(|flag| !Arc::ptr_eq(flag, &self.flag));
+            if flags.is_empty() {
+                sessions.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+/// Mark every active connection of `session_id` revoked. Returns how many
+/// latches were set; the WS loops answer with a 1008 Close and stop delivering
+/// `EventBus` frames.
+pub(crate) fn revoke_ws_session(registry: &WsRevocationRegistry, session_id: &str) -> usize {
+    let sessions = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(flags) = sessions.get(session_id) else {
+        return 0;
+    };
+    for flag in flags {
+        flag.store(true, Ordering::SeqCst);
+    }
+    flags.len()
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -117,6 +187,7 @@ pub(crate) fn serve_connection(
     shutdown: &AtomicBool,
     bus: &Arc<EventBus>,
     cursor: ReplayCursor,
+    revocation: WsRevocation,
 ) {
     let accept = compute_accept(key);
     let handshake = format!(
@@ -139,6 +210,7 @@ pub(crate) fn serve_connection(
         pos: 0,
         events_rx: None,
         events_sent_seq: 0,
+        revoked: Arc::clone(&revocation.flag),
     };
     // Subscribe before taking the replay snapshot so a live publish racing
     // the replay is either in the snapshot or queued on the channel (the
@@ -181,10 +253,18 @@ pub(crate) fn serve_connection(
             let _ = write_close(&mut reader.stream, CLOSE_GOING_AWAY);
             break;
         }
+        if revocation.is_revoked() {
+            let _ = write_close(&mut reader.stream, CLOSE_POLICY_VIOLATION);
+            break;
+        }
         let frame = match read_frame(&mut reader, shutdown) {
             FrameRead::Frame(frame) => frame,
             FrameRead::Shutdown => {
                 let _ = write_close(&mut reader.stream, CLOSE_GOING_AWAY);
+                break;
+            }
+            FrameRead::Revoked => {
+                let _ = write_close(&mut reader.stream, CLOSE_POLICY_VIOLATION);
                 break;
             }
             FrameRead::ProtocolError(code) => {
@@ -338,12 +418,17 @@ struct FrameReader {
     events_rx: Option<std::sync::mpsc::Receiver<(u64, String)>>,
     /// Highest event seq already written to this socket (replay + live).
     events_sent_seq: u64,
+    /// Session-revocation latch; once set, no further event frames may be
+    /// written and the loop closes with a 1008.
+    revoked: Arc<AtomicBool>,
 }
 
 enum ReadOutcome {
     Ok,
     Closed,
     Shutdown,
+    /// The session was revoked while waiting; the caller answers Close (1008).
+    Revoked,
 }
 
 impl FrameReader {
@@ -360,6 +445,11 @@ impl FrameReader {
             if seq <= self.events_sent_seq {
                 continue;
             }
+            // Revocation wins over any broadcast already queued on the
+            // channel: the revoked client must not receive it.
+            if self.revoked.load(Ordering::SeqCst) {
+                return false;
+            }
             if write_text_frame(&mut self.stream, &frame).is_err() {
                 return false;
             }
@@ -368,13 +458,16 @@ impl FrameReader {
         true
     }
 
-    /// Fill `out` fully, retrying read timeouts so the shutdown flag stays
-    /// observable; returns `Closed` on EOF/error.
+    /// Fill `out` fully, retrying read timeouts so the shutdown and revocation
+    /// flags stay observable; returns `Closed` on EOF/error.
     fn read_exact(&mut self, out: &mut [u8], shutdown: &AtomicBool) -> ReadOutcome {
         let mut filled = 0usize;
         while filled < out.len() {
             if shutdown.load(Ordering::SeqCst) {
                 return ReadOutcome::Shutdown;
+            }
+            if self.revoked.load(Ordering::SeqCst) {
+                return ReadOutcome::Revoked;
             }
             if self.pos < self.buffer.len() {
                 let take = (self.buffer.len() - self.pos).min(out.len() - filled);
@@ -393,10 +486,19 @@ impl FrameReader {
                         if error.kind() == std::io::ErrorKind::WouldBlock
                             || error.kind() == std::io::ErrorKind::TimedOut =>
                     {
+                        // Idle tick: a revoked session closes before any live
+                        // event-bus frame is delivered.
+                        if self.revoked.load(Ordering::SeqCst) {
+                            return ReadOutcome::Revoked;
+                        }
                         // Idle tick: deliver live event-bus frames before
                         // blocking again on the client socket.
                         if !self.flush_pending_events() {
-                            return ReadOutcome::Closed;
+                            return if self.revoked.load(Ordering::SeqCst) {
+                                ReadOutcome::Revoked
+                            } else {
+                                ReadOutcome::Closed
+                            };
                         }
                         continue;
                     }
@@ -413,6 +515,8 @@ enum FrameRead {
     Frame(Frame),
     /// Server shutdown; the caller answers Close (1001).
     Shutdown,
+    /// The session was revoked; the caller answers Close (1008).
+    Revoked,
     /// RFC 6455 violation; the caller answers Close with this status.
     ProtocolError(u16),
     /// EOF or transport error; the connection ends without a Close.
@@ -424,6 +528,7 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
     match reader.read_exact(&mut head, shutdown) {
         ReadOutcome::Ok => {}
         ReadOutcome::Shutdown => return FrameRead::Shutdown,
+        ReadOutcome::Revoked => return FrameRead::Revoked,
         ReadOutcome::Closed => return FrameRead::Closed,
     }
     let fin = head[0] & 0x80 != 0;
@@ -445,6 +550,7 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
         match reader.read_exact(&mut ext, shutdown) {
             ReadOutcome::Ok => {}
             ReadOutcome::Shutdown => return FrameRead::Shutdown,
+            ReadOutcome::Revoked => return FrameRead::Revoked,
             ReadOutcome::Closed => return FrameRead::Closed,
         }
         len = u64::from(u16::from_be_bytes(ext));
@@ -453,6 +559,7 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
         match reader.read_exact(&mut ext, shutdown) {
             ReadOutcome::Ok => {}
             ReadOutcome::Shutdown => return FrameRead::Shutdown,
+            ReadOutcome::Revoked => return FrameRead::Revoked,
             ReadOutcome::Closed => return FrameRead::Closed,
         }
         len = u64::from_be_bytes(ext);
@@ -472,6 +579,7 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
     match reader.read_exact(&mut mask_key, shutdown) {
         ReadOutcome::Ok => {}
         ReadOutcome::Shutdown => return FrameRead::Shutdown,
+        ReadOutcome::Revoked => return FrameRead::Revoked,
         ReadOutcome::Closed => return FrameRead::Closed,
     }
     let mut payload = vec![0u8; len as usize];
@@ -479,6 +587,7 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
         match reader.read_exact(&mut payload, shutdown) {
             ReadOutcome::Ok => {}
             ReadOutcome::Shutdown => return FrameRead::Shutdown,
+            ReadOutcome::Revoked => return FrameRead::Revoked,
             ReadOutcome::Closed => return FrameRead::Closed,
         }
     }
@@ -622,9 +731,12 @@ mod tests {
         active: Arc<AtomicU64>,
         shutdown: Arc<AtomicBool>,
         bus: Arc<EventBus>,
+        revocations: WsRevocationRegistry,
         read_buf: Vec<u8>,
         read_pos: usize,
     }
+
+    const TEST_SESSION_ID: &str = "test-session";
 
     fn masked_frame(fin: bool, opcode: u8, payload: &[u8], mask: bool) -> Vec<u8> {
         masked_frame_bytes((if fin { 0x80 } else { 0x00 }) | opcode, payload, mask)
@@ -682,10 +794,14 @@ mod tests {
         let active_thread = Arc::clone(&active);
         let _ = server.set_nodelay(true);
         let bus_thread = Arc::clone(&bus);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let revocations_thread = Arc::clone(&revocations);
         let handle = std::thread::spawn(move || {
             let reservation =
                 WsReservation::try_acquire(&active_thread, crate::http::MAX_WS_HANDLERS)
                     .expect("reserve ws slot");
+            let revocation =
+                WsRevocation::register(&revocations_thread, TEST_SESSION_ID.to_owned());
             serve_connection(
                 server,
                 Vec::new(),
@@ -697,6 +813,7 @@ mod tests {
                     after_seq,
                     declared_epoch,
                 },
+                revocation,
             );
         });
         let mut pair = TestPair {
@@ -705,6 +822,7 @@ mod tests {
             active,
             shutdown,
             bus,
+            revocations,
             read_buf: Vec::new(),
             read_pos: 0,
         };
@@ -974,6 +1092,7 @@ mod tests {
             .expect("reserve slot");
         assert_eq!(active.load(Ordering::SeqCst), 1);
         let shutdown = AtomicBool::new(false);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
         serve_connection(
             server,
             Vec::new(),
@@ -982,6 +1101,7 @@ mod tests {
             &shutdown,
             &Arc::new(EventBus::new()),
             ReplayCursor::default(),
+            WsRevocation::register(&revocations, TEST_SESSION_ID.to_owned()),
         );
         assert_eq!(active.load(Ordering::SeqCst), 0);
         drop(client);
@@ -993,6 +1113,20 @@ mod tests {
         pair.shutdown.store(true, Ordering::SeqCst);
         pair.expect_close(CLOSE_GOING_AWAY);
         pair.join();
+    }
+
+    #[test]
+    fn session_revocation_closes_1008_without_delivering_queued_events() {
+        let mut pair = spawn_pair();
+        assert_eq!(revoke_ws_session(&pair.revocations, TEST_SESSION_ID), 1);
+        // A broadcast published after the revocation is queued on the bus
+        // channel but must never reach this socket.
+        pair.bus
+            .publish(json!({ "type": "auth-session-revoked", "sessionId": "s1" }));
+        pair.expect_close(CLOSE_POLICY_VIOLATION);
+        pair.join();
+        // The latch deregistered with the connection.
+        assert_eq!(revoke_ws_session(&pair.revocations, TEST_SESSION_ID), 0);
     }
 
     #[test]

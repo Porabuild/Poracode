@@ -126,6 +126,21 @@ mod tests {
     }
 
     #[test]
+    fn hello_advertises_pipe_custody_only_where_it_is_implemented() {
+        let hello = hello();
+        #[cfg(unix)]
+        assert!(
+            hello.contains("\"pipe-custody-v1\""),
+            "POSIX hello advertises pipe custody: {hello}"
+        );
+        #[cfg(not(unix))]
+        assert!(
+            !hello.contains("\"pipe-custody-v1\""),
+            "pipe custody is POSIX-only: {hello}"
+        );
+    }
+
+    #[test]
     fn binary_framing_is_an_opt_in_flag() {
         let mut plain = vec![OsString::from("--serve"), OsString::from("/tmp/state")];
         assert!(!take_binary_framing_flag(&mut plain));

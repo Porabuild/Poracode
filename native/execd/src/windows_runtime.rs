@@ -8,8 +8,8 @@ mod transport;
 mod workers;
 
 use crate::protocol::{
-    Action, Authority, Execution, Identity, Request, encode_control_frame, encode_output_frame,
-    framing, v3,
+    Action, Authority, Execution, Identity, Request, StartMode, encode_control_frame,
+    encode_output_frame, framing, v3,
 };
 use crate::store::{Readoption, Store, StoreOpenError};
 use execution::{Controller, Event, EventKind};
@@ -832,6 +832,12 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             start,
                             rules: _,
                         } => {
+                            // Pipe custody is POSIX-only; never silently fall
+                            // back to a ConPTY when a caller asked for pipes.
+                            if start.mode != StartMode::Pty {
+                                invalid = true;
+                                continue;
+                            }
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
                             if current_connection
@@ -1942,6 +1948,7 @@ mod tests {
                     env: std::env::vars().collect(),
                     cols: 80,
                     rows: 24,
+                    mode: StartMode::Pty,
                 };
                 let running = pty::launch(start, job, &execution::LaunchGate::default())
                     .ok()

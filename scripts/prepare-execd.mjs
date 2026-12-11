@@ -163,6 +163,7 @@ function hello(run, executable, arch, platform = "win32") {
             "executor-inventory-v2",
             "epoch-barrier-v1",
             "process-group-custody-v1",
+            "pipe-custody-v1",
             "unix-socket-custody-v1",
             "mutual-hmac-v1",
             "lease-renewal-v1",

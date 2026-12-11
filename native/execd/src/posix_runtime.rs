@@ -3,7 +3,9 @@
 //! semantics mirror the Windows runtime; only the transport (UDS instead of
 //! named pipes) and the process custody (process group instead of a job
 //! object) differ.
-use crate::protocol::{Action, Authority, Execution, Identity, Request, Start, StartRules, v3};
+use crate::protocol::{
+    Action, Authority, Execution, Identity, Request, Start, StartMode, StartRules, v3,
+};
 use crate::store::{Readoption, Store, StoreOpenError};
 use poracode_terminal::{
     AnsiStripper, AutoResponseMatch, AutoResponseTable, OscEvent, StatusMatch, StatusMatcher,
@@ -11,6 +13,7 @@ use poracode_terminal::{
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -220,12 +223,136 @@ impl Handshakes {
 }
 
 // ---------------------------------------------------------------------------
-// POSIX PTY spawning (shared with the `--pty` bridge).
+// POSIX spawning: PTY (shared with the `--pty` bridge) and pipe custody.
 // ---------------------------------------------------------------------------
 
 pub(crate) struct SpawnedPty {
     pub pid: u32,
     pub master: File,
+}
+
+/// A non-PTY child. stdout and stderr share one pipe so the existing
+/// single-cursor output framing stays ordered; stdin is a separate pipe.
+pub(crate) struct SpawnedPipe {
+    pub pid: u32,
+    pub reader: File,
+    pub writer: File,
+}
+
+pub(crate) enum SpawnedStdio {
+    Pty(SpawnedPty),
+    Pipe(SpawnedPipe),
+}
+
+impl SpawnedStdio {
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            Self::Pty(spawned) => spawned.pid,
+            Self::Pipe(spawned) => spawned.pid,
+        }
+    }
+
+    /// Split into the child pid, the parent-side output reader, the
+    /// parent-side input writer, and whether resize applies.
+    fn into_parts(self) -> Result<(u32, File, File, bool), ()> {
+        match self {
+            Self::Pty(spawned) => {
+                let writer = spawned.master.try_clone().map_err(|_| ())?;
+                Ok((spawned.pid, spawned.master, writer, true))
+            }
+            Self::Pipe(spawned) => Ok((spawned.pid, spawned.reader, spawned.writer, false)),
+        }
+    }
+}
+
+pub(crate) fn spawn_stdio(start: &Start) -> Result<SpawnedStdio, ()> {
+    match start.mode {
+        StartMode::Pty => spawn_posix_pty(start).map(SpawnedStdio::Pty),
+        StartMode::Pipe => spawn_posix_pipe(start).map(SpawnedStdio::Pipe),
+    }
+}
+
+/// Owned C strings and argv pointers shared by both spawn paths. The
+/// pointers reference the `CString` buffers, which do not move when this
+/// value moves, so they stay valid across the fork.
+struct ChildCommand {
+    program: CString,
+    /// Owns the argv buffers referenced by `pointers`; never read directly.
+    _argv: Vec<CString>,
+    pointers: Vec<*const libc::c_char>,
+    env: Vec<(CString, CString)>,
+    cwd: CString,
+}
+
+impl ChildCommand {
+    fn new(start: &Start) -> Result<Self, ()> {
+        let program = CString::new(start.command.as_str()).map_err(|_| ())?;
+        let mut argv: Vec<CString> = Vec::with_capacity(start.args.len() + 1);
+        argv.push(program.clone());
+        for arg in &start.args {
+            argv.push(CString::new(arg.as_str()).map_err(|_| ())?);
+        }
+        let mut pointers: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+        pointers.push(std::ptr::null());
+        let mut env: Vec<(CString, CString)> = Vec::with_capacity(start.env.len());
+        for (name, value) in &start.env {
+            env.push((
+                CString::new(name.as_str()).map_err(|_| ())?,
+                CString::new(value.as_str()).map_err(|_| ())?,
+            ));
+        }
+        Ok(Self {
+            program,
+            _argv: argv,
+            pointers,
+            env,
+            cwd: CString::new(start.cwd.as_str()).map_err(|_| ())?,
+        })
+    }
+}
+
+/// Child-side tail shared by PTY and pipe spawns: close inherited parent
+/// fds, apply cwd and env, then exec. Callers have already bound stdio.
+fn exec_child(child: &ChildCommand) -> ! {
+    unsafe {
+        let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
+        let cap = if max_fd > 2 && max_fd < 65536 {
+            max_fd
+        } else {
+            65536
+        };
+        let mut fd: libc::c_int = 3;
+        while i64::from(fd) < cap {
+            libc::close(fd);
+            fd += 1;
+        }
+        if libc::chdir(child.cwd.as_ptr()) != 0 {
+            libc::_exit(127);
+        }
+        for (name, value) in &child.env {
+            libc::setenv(name.as_ptr(), value.as_ptr(), 1);
+        }
+        libc::execvp(child.program.as_ptr(), child.pointers.as_ptr());
+        libc::_exit(127);
+    }
+}
+
+fn pipe_pair() -> Result<(libc::c_int, libc::c_int), ()> {
+    let mut fds = [-1; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(());
+    }
+    for fd in fds {
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) < 0 {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+                return Err(());
+            }
+        }
+    }
+    Ok((fds[0], fds[1]))
 }
 
 fn make_winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -315,24 +442,7 @@ fn process_alive(pid: u32) -> bool {
 /// stdio, chdirs, applies the environment, and execs. Returns the session
 /// leader pid (== pgid) and the parent-side master fd.
 pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
-    use std::ffi::CString;
-
-    let command = CString::new(start.command.as_str()).map_err(|_| ())?;
-    let cwd = CString::new(start.cwd.as_str()).map_err(|_| ())?;
-    let mut argv: Vec<CString> = Vec::with_capacity(start.args.len() + 1);
-    argv.push(command.clone());
-    for arg in &start.args {
-        argv.push(CString::new(arg.as_str()).map_err(|_| ())?);
-    }
-    let mut pointers: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
-    pointers.push(std::ptr::null());
-    let mut env_pairs: Vec<(CString, CString)> = Vec::with_capacity(start.env.len());
-    for (name, value) in &start.env {
-        env_pairs.push((
-            CString::new(name.as_str()).map_err(|_| ())?,
-            CString::new(value.as_str()).map_err(|_| ())?,
-        ));
-    }
+    let child = ChildCommand::new(start)?;
     let ws = make_winsize(start.cols, start.rows);
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
@@ -385,26 +495,8 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
             if slave != 2 {
                 libc::dup2(slave, 2);
             }
-            let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
-            let cap = if max_fd > 2 && max_fd < 65536 {
-                max_fd
-            } else {
-                65536
-            };
-            let mut fd: libc::c_int = 3;
-            while i64::from(fd) < cap {
-                libc::close(fd);
-                fd += 1;
-            }
-            if libc::chdir(cwd.as_ptr()) != 0 {
-                libc::_exit(127);
-            }
-            for (name, value) in &env_pairs {
-                libc::setenv(name.as_ptr(), value.as_ptr(), 1);
-            }
-            libc::execvp(command.as_ptr(), pointers.as_ptr());
-            libc::_exit(127);
         }
+        exec_child(&child);
     }
     unsafe {
         libc::close(slave);
@@ -412,6 +504,56 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
     Ok(SpawnedPty {
         pid: pid as u32,
         master: unsafe { File::from_raw_fd(master) },
+    })
+}
+
+/// Spawn `start` with piped stdio in its own session. The child calls
+/// `setsid`, binds the pipe ends to stdin/stdout/stderr (stderr shares
+/// stdout so the framed output stream stays single-cursor), then execs.
+pub(crate) fn spawn_posix_pipe(start: &Start) -> Result<SpawnedPipe, ()> {
+    let child = ChildCommand::new(start)?;
+    let (stdin_read, stdin_write) = pipe_pair()?;
+    let (stdout_read, stdout_write) = match pipe_pair() {
+        Ok(pair) => pair,
+        Err(()) => {
+            unsafe {
+                libc::close(stdin_read);
+                libc::close(stdin_write);
+            }
+            return Err(());
+        }
+    };
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            for fd in [stdin_read, stdin_write, stdout_read, stdout_write] {
+                libc::close(fd);
+            }
+        }
+        return Err(());
+    }
+    if pid == 0 {
+        unsafe {
+            if libc::setsid() == -1 {
+                libc::_exit(127);
+            }
+            if libc::dup2(stdin_read, 0) < 0
+                || libc::dup2(stdout_write, 1) < 0
+                || libc::dup2(stdout_write, 2) < 0
+            {
+                libc::_exit(127);
+            }
+        }
+        exec_child(&child);
+    }
+    unsafe {
+        libc::close(stdin_read);
+        libc::close(stdout_write);
+    }
+    Ok(SpawnedPipe {
+        pid: pid as u32,
+        reader: unsafe { File::from_raw_fd(stdout_read) },
+        writer: unsafe { File::from_raw_fd(stdin_write) },
     })
 }
 
@@ -725,7 +867,8 @@ struct Controller {
     execution: Execution,
     stream_ids: HashSet<String>,
     pid: u32,
-    master: File,
+    reader: File,
+    tty: bool,
     input_tx: Option<mpsc::Sender<Vec<u8>>>,
     reader_thread: Option<JoinHandle<()>>,
     waiter_thread: Option<JoinHandle<()>>,
@@ -1449,9 +1592,9 @@ impl Daemon {
             self.invalid_protocol();
             return;
         }
-        match spawn_posix_pty(&start) {
+        match spawn_stdio(&start) {
             Ok(spawned) => {
-                let pid = spawned.pid;
+                let pid = spawned.pid();
                 let creation = now_ms().max(1).to_string();
                 let job = format!("pgid:{pid}");
                 match self
@@ -1766,8 +1909,8 @@ impl Daemon {
                 }
             }
             Action::Resize { cols, rows } => {
-                if controller.exited.is_none() && !controller.closing {
-                    set_winsize(controller.master.as_raw_fd(), cols, rows);
+                if controller.tty && controller.exited.is_none() && !controller.closing {
+                    set_winsize(controller.reader.as_raw_fd(), cols, rows);
                     controller.cols = cols;
                     controller.rows = rows;
                 }
@@ -2085,7 +2228,7 @@ impl Daemon {
 
 fn start_controller(
     execution: Execution,
-    spawned: SpawnedPty,
+    spawned: SpawnedStdio,
     owner_connection: u64,
     cols: u16,
     rows: u16,
@@ -2093,9 +2236,9 @@ fn start_controller(
     events: &mpsc::Sender<MainEvent>,
 ) -> Result<Controller, ()> {
     let generation = execution.generation_id.to_ascii_lowercase();
-    let pid = spawned.pid;
-    let reader_master = spawned.master.try_clone().map_err(|_| ())?;
-    let write_master = spawned.master.try_clone().map_err(|_| ())?;
+    let (pid, reader, writer, tty) = spawned.into_parts()?;
+    let reader_master = reader.try_clone().map_err(|_| ())?;
+    let write_master = writer;
     let paused = Arc::new(AtomicBool::new(false));
     let reader_stop = Arc::new(AtomicBool::new(false));
     let retained_len = Arc::new(AtomicU64::new(0));
@@ -2175,7 +2318,8 @@ fn start_controller(
         stream_ids: HashSet::from([execution.stream_id.to_ascii_lowercase()]),
         execution,
         pid,
-        master: spawned.master,
+        reader,
+        tty,
         input_tx: Some(input_tx),
         reader_thread: Some(reader_thread),
         waiter_thread: Some(waiter_thread),
@@ -2561,6 +2705,7 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             cols: 80,
             rows: 24,
+            mode: StartMode::Pty,
         };
         let spawned = spawn_posix_pty(&start).unwrap();
         assert!(spawned.pid > 0);
@@ -2603,6 +2748,7 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             cols: 80,
             rows: 24,
+            mode: StartMode::Pty,
         };
         let spawned = spawn_posix_pty(&start).unwrap();
         let mut master = spawned.master;
@@ -2699,6 +2845,7 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             cols: 80,
             rows: 24,
+            mode: StartMode::Pty,
         };
         let mut rules = TerminalRules::new(live_status_rules());
         let spawned = spawn_posix_pty(&start).unwrap();
@@ -2792,6 +2939,7 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             cols: 80,
             rows: 24,
+            mode: StartMode::Pty,
         };
         let spawned = spawn_posix_pty(&start).unwrap();
         let mut master = spawned.master;
@@ -2869,5 +3017,92 @@ mod tests {
         retained.acknowledge(4);
         let cursor = retained.text_cursor();
         assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+    }
+
+    #[test]
+    fn pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pipe,
+        };
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let spawned = spawn_stdio(&start).unwrap();
+        assert!(matches!(&spawned, SpawnedStdio::Pipe(_)));
+        let pid = spawned.pid();
+        let (events, event_rx) = mpsc::channel();
+        let controller = start_controller(
+            execution,
+            spawned,
+            1,
+            80,
+            24,
+            StartRules::default(),
+            &events,
+        )
+        .unwrap();
+        // The child must lead its own group so close can signal descendants.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::getpgid(pid as i32) } != pid as i32 {
+            assert!(
+                Instant::now() < deadline,
+                "pipe child never became its own group leader"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let payload = b"alpha\nbeta\n";
+        controller
+            .input_tx
+            .as_ref()
+            .unwrap()
+            .send(payload.to_vec())
+            .unwrap();
+        let mut output = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while output.len() < payload.len() && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(MainEvent::Output { data, .. }) => output.extend_from_slice(&data),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert_eq!(
+            output, payload,
+            "pipe stdio must round-trip bytes without PTY CR/LF translation or echo"
+        );
+
+        // The close path signals the leader and its whole group.
+        kill_group(pid, libc::SIGTERM);
+        let mut exited = None;
+        let mut eof = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (exited.is_none() || !eof) && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(MainEvent::Exited { code, .. }) => exited = Some(code),
+                Ok(MainEvent::Eof { .. }) => eof = true,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert_eq!(exited, Some(128 + libc::SIGTERM as u32));
+        assert!(eof, "pipe stdout must reach EOF after close");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group_empty(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(group_empty(pid), "close must leave no live process group");
     }
 }

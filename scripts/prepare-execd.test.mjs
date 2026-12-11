@@ -77,8 +77,8 @@ function guiBytes(triple) {
 }
 const correctHello = {
   helper: "poracode-execd",
-  helperVersion: "0.4.0",
-  protocolVersion: 4,
+  helperVersion: "0.5.0",
+  protocolVersion: 5,
   platform: "win32",
   arch: "x64",
   capabilities: [
@@ -90,6 +90,7 @@ const correctHello = {
     "mutual-hmac-v1",
     "lease-renewal-v1",
     "execution-readoption-v1",
+    "stream-writeback-v1",
   ],
 };
 function fakeCompiler(command, args, options) {
@@ -166,8 +167,8 @@ void test("handshakes the host, structurally checks the cross target, and remove
   assert.equal(helloPaths.length, 1);
   assert(helloPaths[0].includes("x86_64-pc-windows-msvc"));
   assert.equal(manifest.formatVersion, 1);
-  assert.equal(manifest.protocolVersion, 4);
-  assert.equal(manifest.helperVersion, "0.4.0");
+  assert.equal(manifest.protocolVersion, 5);
+  assert.equal(manifest.helperVersion, "0.5.0");
   assert.deepEqual(Object.keys(manifest.targets), ["win32-x64", "win32-arm64"]);
   for (const target of Object.keys(manifest.targets))
     assert.equal(
@@ -311,8 +312,8 @@ for (const [protocolVersion, hostOnly] of [
     );
     assert.equal(renames, hostOnly ? 2 : 3);
     assert.equal(manifest.sourceSha256, old.sourceSha256);
-    assert.equal(manifest.protocolVersion, 4);
-    assert.equal(manifest.helperVersion, "0.4.0");
+    assert.equal(manifest.protocolVersion, 5);
+    assert.equal(manifest.helperVersion, "0.5.0");
     assert.notDeepEqual(stagedFiles(f), before);
     assert.deepEqual(execdResource(f.outDir).manifest, manifest);
     for (const target of Object.keys(old.targets))
@@ -340,7 +341,7 @@ void test("rebuilds changed-source v1 staging for an arm64 host", () => {
   });
   assert.deepEqual(commands, ["aarch64-pc-windows-msvc", "hello"]);
   assert.notEqual(manifest.sourceSha256, old.sourceSha256);
-  assert.equal(manifest.protocolVersion, 4);
+  assert.equal(manifest.protocolVersion, 5);
   assert(readExecdArtifact(f.outDir, "win32-arm64"));
 });
 
@@ -680,7 +681,7 @@ void test("refuses unexpected files and concurrent staging mutations", () => {
 for (const [name, value] of Object.entries({
   legacyProtocol: { protocolVersion: 1 },
   legacyHelper: { helperVersion: "0.1.0" },
-  future: { protocolVersion: 5 },
+  future: { protocolVersion: 6 },
   format: { formatVersion: 2 },
   fields: { future: true },
   invalid: null,
@@ -709,7 +710,7 @@ for (const [name, response] of Object.entries({
   legacyHelper: JSON.stringify({ ...correctHello, helperVersion: "0.1.0" }),
   priorProtocol: JSON.stringify({ ...correctHello, protocolVersion: 2 }),
   priorHelper: JSON.stringify({ ...correctHello, helperVersion: "0.2.0" }),
-  futureProtocol: JSON.stringify({ ...correctHello, protocolVersion: 5 }),
+  futureProtocol: JSON.stringify({ ...correctHello, protocolVersion: 6 }),
   missingCapability: JSON.stringify({
     ...correctHello,
     capabilities: correctHello.capabilities.slice(1),
