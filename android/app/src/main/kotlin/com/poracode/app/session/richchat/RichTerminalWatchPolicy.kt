@@ -85,4 +85,46 @@ internal object RichTerminalWatchPolicy {
             TerminalConnectionFailure.Network,
         )
     }
+
+    fun suspended(state: RichTerminalState, generation: Long): RichTerminalState = state.copy(
+        lease = state.lease?.copy(generation = generation),
+        watching = false,
+        activeOperations = emptySet(),
+        failure = null,
+        needsAuthoritativeRefresh = state.lease != null,
+        connection = TerminalConnectionStatus(TerminalConnectionPhase.Suspended),
+    )
+
+    fun streamGenerationBoundary(
+        state: RichTerminalState,
+        lease: RichTerminalLease,
+        generation: Long,
+        streamGeneration: String,
+    ): RichTerminalState = state.copy(
+        lease = lease.copy(generation = generation),
+        watching = false,
+        activeOperations = emptySet(),
+        needsAuthoritativeRefresh = true,
+        connection = TerminalConnectionStatus(TerminalConnectionPhase.Connecting),
+        streamBoundaryRevision = state.streamBoundaryRevision + 1,
+        lastStreamBoundaryGeneration = streamGeneration,
+    )
+
+    fun discardedCursor(state: RichTerminalState, generation: Long): RichTerminalState = state.copy(
+        lease = state.lease?.copy(generation = generation),
+        cursor = state.cursor?.let { TerminalCursorState.watching(it.watchId) },
+        needsAuthoritativeRefresh = false,
+        processState = null,
+        exitCode = null,
+        dimensions = null,
+        watchError = null,
+    )
+
+    fun hostExited(state: RichTerminalState, generation: Long, exitCode: Int?): RichTerminalState =
+        state.copy(
+            lease = state.lease?.copy(generation = generation),
+            processState = com.poracode.app.model.terminal.TerminalProcessState.Exited,
+            exitCode = exitCode,
+            activeOperations = emptySet(),
+        )
 }

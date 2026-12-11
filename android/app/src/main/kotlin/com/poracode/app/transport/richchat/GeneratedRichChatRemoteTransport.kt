@@ -5,7 +5,6 @@ import com.poracode.app.protocol.GeneratedRemoteV3RichChatContract
 import com.poracode.app.protocol.GeneratedRemoteV3RichChatContract.JsonRoute
 import com.poracode.app.protocol.ProtocolConstants
 import com.poracode.app.transport.RemoteApiClient
-import java.net.URLEncoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -95,7 +94,7 @@ class GeneratedRichChatRemoteTransport(
         }
         mutate(
             "threadCommand",
-            PreparedMutation(
+            PreparedRichChatMutation(
                 path = metadata.path.replace(
                     "{threadId}",
                     encode(route.pathValues.getValue("threadId")),
@@ -141,7 +140,7 @@ class GeneratedRichChatRemoteTransport(
         val route = prepare {
             GeneratedRemoteV3RichChatContract.terminalStart(input.toPayload())
         }
-        mutate("terminalStart", PreparedMutation("/api/terminal/start", route.body))
+        mutate("terminalStart", PreparedRichChatMutation("/api/terminal/start", route.body))
     }
 
     override suspend fun writeTerminal(threadId: String, data: String) {
@@ -454,7 +453,7 @@ class GeneratedRichChatRemoteTransport(
         return GeneratedRichChatSessionActionCodec.response(name, raw)
     }
 
-    private suspend fun mutate(operation: String, mutation: PreparedMutation) {
+    private suspend fun mutate(operation: String, mutation: PreparedRichChatMutation) {
         val raw = executeRichChatOperation(operation, mutating = true) {
             http.requestText(
                 mutation.path,
@@ -470,56 +469,19 @@ class GeneratedRichChatRemoteTransport(
         }
     }
 
-    private fun threadPath(route: JsonRoute, suffix: String): PreparedMutation = PreparedMutation(
-        path = "/api/threads/${encode(route.pathValues.getValue("threadId"))}/$suffix",
-        body = route.body,
-    )
+    private fun threadPath(route: JsonRoute, suffix: String): PreparedRichChatMutation =
+        PreparedRichChatMutation(
+            path = "/api/threads/${encode(route.pathValues.getValue("threadId"))}/$suffix",
+            body = route.body,
+        )
 
-    private fun <T> prepare(block: () -> T): T = try {
-        block()
-    } catch (_: RemoteClientException) {
-        throw RichChatInvalidRequestException("Rich-chat request failed contract validation.")
-    }
-
-    private fun encode(value: String): String =
-        URLEncoder.encode(value, Charsets.UTF_8.name())
-            .replace("+", "%20")
-            .replace("%21", "!")
-            .replace("%27", "'")
-            .replace("%28", "(")
-            .replace("%29", ")")
-            .replace("%7E", "~")
-
-    private fun wireMetadata(
-        id: String,
-        bodyKind: String,
-        responseKind: String,
-    ): GeneratedRemoteV3RichChatContract.RouteMetadata {
-        val metadata = prepare { GeneratedRemoteV3RichChatContract.routeMetadata(id) }
-        if (metadata.bodyKind != bodyKind || metadata.responseKind != responseKind) {
-            throw RichChatInvalidRequestException("Rich-chat route metadata is incompatible.")
-        }
-        return metadata
-    }
-
-    private fun String.toAuthKind(): RichChatAuthKind = when (this) {
-        "bearer" -> RichChatAuthKind.BEARER
-        "bearer-or-query" -> RichChatAuthKind.BEARER_OR_QUERY
-        else -> throw RichChatInvalidRequestException("Rich-chat route auth is incompatible.")
-    }
-
-    private fun invalidResult(operation: String, mutating: Boolean): RichChatTransportException =
-        if (mutating) {
-            RichChatMutationOutcomeUnknownException(operation)
-        } else {
-            RichChatInvalidResponseException()
-        }
-
-    private data class PreparedMutation(
-        val path: String,
-        val body: String,
-        val headers: Map<String, String> = emptyMap(),
-    )
+    private inline fun <T> prepare(block: () -> T): T = prepareRichChatRequest(block)
+    private fun encode(value: String): String = encodeRichChatPathSegment(value)
+    private fun wireMetadata(id: String, bodyKind: String, responseKind: String) =
+        richChatRouteMetadata(id, bodyKind, responseKind)
+    private fun String.toAuthKind(): RichChatAuthKind = toRichChatAuthKind()
+    private fun invalidResult(operation: String, mutating: Boolean) =
+        invalidRichChatResult(operation, mutating)
 
     private companion object {
         const val PROCEDURE_PATH = "/api/git/call"

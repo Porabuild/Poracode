@@ -13,7 +13,7 @@ final class ReplayGitStateParityTapeTests: XCTestCase {
     )
     // Deliberate generation pin: the v13 wire contract. Raise consciously with
     // the next protocol bump and the committed tape together.
-    XCTAssertEqual(ProtocolConstants.remoteProtocolVersion, 16)
+    XCTAssertEqual(ProtocolConstants.remoteProtocolVersion, 17)
   }
 
   // MARK: - Lifecycle (thread-reset / thread-exited)

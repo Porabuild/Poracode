@@ -347,17 +347,30 @@ final class RichChatRemoteAPITests: XCTestCase {
   }
 
   func testReadFailuresStayDefiniteIncluding5xx() async throws {
-    try RichChatCapturingURLProtocol.enqueueJSON(.object([:]), status: 503)
+    try RichChatCapturingURLProtocol.enqueueJSON(.object([:]), status: 500)
     let api = makeAPI()
     do {
       _ = try await api.richHistory(threadID: "thread-1", targetEntryCount: 10)
       XCTFail("Expected definite read failure")
     } catch let error as RemoteClientError {
-      XCTAssertEqual(error.status, 503)
+      XCTAssertEqual(error.status, 500)
     } catch is RichChatTransportFailure {
       XCTFail("Read failures must never be classified as ambiguous")
     }
     XCTAssertEqual(RichChatCapturingURLProtocol.requests.count, 1)
+
+    // A transient 503 safe read retries once, then still surfaces as a definite RemoteClientError.
+    try RichChatCapturingURLProtocol.enqueueJSON(.object([:]), status: 503)
+    try RichChatCapturingURLProtocol.enqueueJSON(.object([:]), status: 503)
+    do {
+      _ = try await api.richHistory(threadID: "thread-1", targetEntryCount: 10)
+      XCTFail("Expected definite 503 read failure after bounded retry")
+    } catch let error as RemoteClientError {
+      XCTAssertEqual(error.status, 503)
+    } catch is RichChatTransportFailure {
+      XCTFail("Read failures must never be classified as ambiguous")
+    }
+    XCTAssertEqual(RichChatCapturingURLProtocol.requests.count, 3)
   }
 
   private func makeAPI() -> GeneratedRichChatRemoteAPI {

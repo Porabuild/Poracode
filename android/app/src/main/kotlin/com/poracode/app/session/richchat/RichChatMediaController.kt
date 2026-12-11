@@ -12,13 +12,10 @@ import com.poracode.app.transport.richchat.RuntimeImagePathSegment
 import com.poracode.app.transport.RemoteBinaryResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 sealed interface RichImagePrefetchTarget {
     data class Local(val path: String) : RichImagePrefetchTarget
@@ -239,104 +236,11 @@ class RichChatMediaController(
         }
     }
 
-    private data class ImageCacheKey(
-        val hostKey: RichChatHostKey,
-        val generation: Long,
-        val kind: String,
-        val id: String,
-        val variant: String?,
-    )
+    private val imageCache = RichChatImageCache(fetchScope)
 
-    private val imageCacheLock = Any()
-    private val imageCache = LinkedHashMap<ImageCacheKey, RemoteBinaryResponse>(16, 0.75f, true)
-    private var imageCacheBytes = 0L
-    private var cachedHostKey: RichChatHostKey? = null
-    private val inFlightImages =
-        ConcurrentHashMap<ImageCacheKey, Deferred<RichChatOperationResult<RemoteBinaryResponse>>>()
+    fun enterBackground() = imageCache.enterBackground()
 
-    fun enterBackground() {
-        cancelInFlightImages()
-        clearImageCache()
-    }
-
-    fun clearImageCache() {
-        synchronized(imageCacheLock) {
-            imageCache.clear()
-            imageCacheBytes = 0L
-            cachedHostKey = null
-        }
-    }
-
-    private fun cancelInFlightImages() {
-        val active = inFlightImages.values.toList()
-        inFlightImages.clear()
-        active.forEach { it.cancel() }
-    }
-
-    private fun ensureCacheHost(hostKey: RichChatHostKey) {
-        synchronized(imageCacheLock) {
-            if (cachedHostKey != null && cachedHostKey != hostKey) {
-                imageCache.clear()
-                imageCacheBytes = 0L
-            }
-            cachedHostKey = hostKey
-        }
-    }
-
-    private fun readCachedImage(key: ImageCacheKey): RemoteBinaryResponse? = synchronized(imageCacheLock) {
-        imageCache[key]
-    }
-
-    /**
-     * Coalesces concurrent requests for the same image on a decoupled
-     * supervisor scope so cancelling one caller (for example scrolling a tile
-     * off screen) never aborts the download for another active waiter. Shared
-     * fetches cancel on [enterBackground] or host/lease invalidation.
-     */
-    private suspend fun loadCoalescedImage(
-        cacheKey: ImageCacheKey,
-        host: RichChatHostLease,
-        fetch: suspend () -> RemoteBinaryResponse,
-    ): RichChatOperationResult<RemoteBinaryResponse> {
-        ensureCacheHost(host.key)
-        readCachedImage(cacheKey)?.let { return RichChatOperationResult.Success(it) }
-        if (cacheKey.variant != null) {
-            readCachedImage(cacheKey.copy(variant = null))?.let {
-                return RichChatOperationResult.Success(it)
-            }
-        }
-        val deferred = inFlightImages.computeIfAbsent(cacheKey) { key ->
-            fetchScope.async {
-                try {
-                    val result = load(host, fetch)
-                    if (result is RichChatOperationResult.Success) {
-                        storeCachedImage(key, result.value)
-                    }
-                    result
-                } finally {
-                    inFlightImages.remove(key)
-                }
-            }
-        }
-        return deferred.await()
-    }
-
-    private fun storeCachedImage(key: ImageCacheKey, value: RemoteBinaryResponse) {
-        val size = value.bytes.size.toLong()
-        if (size <= 0L || size > MAX_CACHED_IMAGE_BYTES) return
-        synchronized(imageCacheLock) {
-            imageCache.remove(key)?.let { imageCacheBytes -= it.bytes.size.toLong() }
-            while (imageCache.isNotEmpty() &&
-                (imageCacheBytes + size > MAX_CACHED_IMAGE_BYTES || imageCache.size >= MAX_CACHED_IMAGES)
-            ) {
-                val oldest = imageCache.entries.iterator()
-                imageCacheBytes -= oldest.next().value.bytes.size.toLong()
-                oldest.remove()
-            }
-            imageCache[key] = value
-            imageCacheBytes += size
-        }
-    }
+    fun clearImageCache() = imageCache.clear()
 
     suspend fun loadLocalImage(
         path: String,
@@ -349,8 +253,10 @@ class RichChatMediaController(
             return RichChatOperationResult.Failed(RichChatOperationFailure.Backgrounded)
         }
         if (failure != null || host == null) return RichChatOperationResult.Failed(failure!!)
-        val cacheKey = ImageCacheKey(host.key, host.generation, "local", path, variant)
-        return loadCoalescedImage(cacheKey, host) { gateway.loadLocalImage(host, path, variant) }
+        val cacheKey = RichImageCacheKey(host.key, host.generation, "local", path, variant)
+        return imageCache.loadCoalesced(cacheKey, host.key) {
+            load(host) { gateway.loadLocalImage(host, path, variant) }
+        }
     }
 
     suspend fun loadRuntimeImage(
@@ -369,9 +275,9 @@ class RichChatMediaController(
             }
         }
         val refId = "${lease.threadId}:${ref.itemId}:${path.joinToString("/")}"
-        val cacheKey = ImageCacheKey(lease.host.key, lease.host.generation, "runtime", refId, variant)
-        return loadCoalescedImage(cacheKey, lease.host) {
-            gateway.loadRuntimeImage(lease.host, lease.threadId, ref.itemId, path, variant)
+        val cacheKey = RichImageCacheKey(lease.host.key, lease.host.generation, "runtime", refId, variant)
+        return imageCache.loadCoalesced(cacheKey, lease.host.key) {
+            load(lease.host) { gateway.loadRuntimeImage(lease.host, lease.threadId, ref.itemId, path, variant) }
         }
     }
 
@@ -398,8 +304,6 @@ class RichChatMediaController(
     }
 
     private companion object {
-        const val MAX_CACHED_IMAGES = 64
-        const val MAX_CACHED_IMAGE_BYTES = 24L * 1024L * 1024L
         const val DEFAULT_IMAGE_PREFETCH_LIMIT = 4
     }
 

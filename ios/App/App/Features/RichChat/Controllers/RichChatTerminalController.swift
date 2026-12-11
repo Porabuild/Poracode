@@ -19,7 +19,7 @@ final class RichChatTerminalController {
   }
   private let watchTask = RichChatControllerTaskSlot()
   private let streamTask = RichChatControllerTaskSlot()
-  private let resyncTask = RichChatControllerTaskSlot()
+  let resyncTask = RichChatControllerTaskSlot()
   private let operationTask = RichChatControllerTaskSlot()
   private let resizeTask = RichChatControllerTaskSlot()
   private var pendingResize: RichChatTerminalSize?
@@ -430,7 +430,7 @@ final class RichChatTerminalController {
     owns(target: context.target, revision: context.revision)
   }
 
-  private func owns(target: RichChatThreadTarget, revision: UInt64) -> Bool {
+  func owns(target: RichChatThreadTarget, revision: UInt64) -> Bool {
     richChatOwns(
       target: target,
       revision: revision,
@@ -439,6 +439,8 @@ final class RichChatTerminalController {
       isBackgrounded: isBackgrounded
     )
   }
+
+  var currentRevision: UInt64 { revision }
 
   private func clearWatch() {
     cancelResize()
@@ -483,22 +485,4 @@ final class RichChatTerminalController {
       state.applyConnection(connection)
     }
   }
-
-  private func scheduleFreshBaseline(
-    terminalID: String,
-    target: RichChatThreadTarget
-  ) {
-    let owner = revision
-    resyncTask.launch { [weak self] in
-      do {
-        try await Task.sleep(for: .milliseconds(250))
-        try Task.checkCancellation()
-      } catch { return }
-      guard let self, self.owns(target: target, revision: owner),
-        self.state.terminalID == terminalID
-      else { return }
-      await self.watch(terminalID: terminalID)
-    }
-  }
-
 }
