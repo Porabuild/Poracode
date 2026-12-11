@@ -1,0 +1,131 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  EXECD_SERVICE_PROTOCOL_VERSION,
+  decodeExecdBinaryFrame,
+  encodeExecdBinaryJsonFrame,
+  encodeExecdBinaryPtyOutputFrame,
+  type ExecdServiceReply,
+} from "@/shared/contracts/execd";
+import { ExecdExecutorService, type ExecdPtyOutputFrame } from "./execdExecutorService";
+
+const rootId = randomUUID();
+const executionGenerationId = randomUUID();
+const streamGenerationId = randomUUID();
+const leaseId = randomUUID();
+const operationId = randomUUID();
+const execution = {
+  operationId,
+  operationSeq: 3,
+  executionGenerationId,
+  leaseId,
+  scopeKey: "thread",
+};
+const encoder = new TextEncoder();
+
+interface ServiceInternals {
+  rootId: string;
+  executions: Map<string, typeof execution>;
+  streams: Map<string, string>;
+  children: Map<
+    string,
+    { matches(frame: { executionGenerationId: string }): boolean; receive(frame: unknown): void }
+  >;
+  inbox: Array<{ frame: ExecdServiceReply; bytes: Buffer }>;
+  failure: Error | undefined;
+  receiveBytes(chunk: Buffer): void;
+}
+
+function internals(): ServiceInternals {
+  return new ExecdExecutorService(() => undefined) as unknown as ServiceInternals;
+}
+
+describe("execd binary framing", () => {
+  it("decodes a PTY output frame without copying or base64", () => {
+    const raw = Buffer.from([0x1b, 0x5b, 0x33, 0x32, 0x6d, 0x00, 0xff, 0xc3, 0xa9]);
+    const wire = encodeExecdBinaryPtyOutputFrame(executionGenerationId, 41, 50, raw);
+    const frame = decodeExecdBinaryFrame(wire);
+    expect(frame.kind).toBe("pty-output");
+    if (frame.kind !== "pty-output") return;
+    expect(frame.executionGenerationId).toBe(executionGenerationId);
+    expect([frame.fromByte, frame.toByte]).toEqual([41, 50]);
+    expect(Buffer.from(frame.data).equals(raw)).toBe(true);
+    // The payload is a view into the wire buffer, not a copy.
+    expect(frame.data.buffer).toBe(wire.buffer);
+  });
+
+  it("rejects truncated, oversized, and malformed binary frames", () => {
+    const wire = encodeExecdBinaryPtyOutputFrame(executionGenerationId, 0, 3, Buffer.from("abc"));
+    expect(() => decodeExecdBinaryFrame(wire.subarray(0, wire.length - 1))).toThrow(
+      /length differs/u,
+    );
+    expect(() => decodeExecdBinaryFrame(wire.subarray(0, 4))).toThrow(/incomplete/u);
+    const unknown = Buffer.from(wire);
+    unknown[4] = 0x7f;
+    expect(() => decodeExecdBinaryFrame(unknown)).toThrow(/kind is unknown/u);
+    const large = Buffer.from(wire);
+    large.writeUInt32BE(1024 * 1024 + 1, 0);
+    expect(() => decodeExecdBinaryFrame(large)).toThrow(/too large/u);
+    expect(() =>
+      encodeExecdBinaryPtyOutputFrame(executionGenerationId, 4, 10, Buffer.from("abc")),
+    ).toThrow(/cursors differ/u);
+  });
+
+  it("routes binary PTY output straight to the matching execution", () => {
+    const service = internals();
+    service.rootId = rootId;
+    service.executions.set(executionGenerationId, execution);
+    service.streams.set(executionGenerationId, streamGenerationId);
+    const received: ExecdPtyOutputFrame[] = [];
+    service.children.set(executionGenerationId, {
+      matches: (frame) => frame.executionGenerationId === executionGenerationId,
+      receive: (frame) => received.push(frame as ExecdPtyOutputFrame),
+    });
+
+    const raw = Buffer.from("hello\tworld\n");
+    const wire = encodeExecdBinaryPtyOutputFrame(executionGenerationId, 7, 7 + raw.length, raw);
+    // Split inside the binary header to exercise partial reads.
+    service.receiveBytes(wire.subarray(0, 3));
+    expect(received).toEqual([]);
+    service.receiveBytes(wire.subarray(3));
+
+    expect(service.failure).toBeUndefined();
+    expect(received).toHaveLength(1);
+    const reply = received[0]!;
+    expect(reply.type).toBe("output");
+    expect(reply.executionGenerationId).toBe(executionGenerationId);
+    expect(reply.streamGenerationId).toBe(streamGenerationId);
+    expect(reply.fromByte).toBe(7);
+    expect(reply.toByte).toBe(7 + raw.length);
+    // The binary path hands the raw payload view through: no base64 re-encode
+    // or decode happens between the wire and the pty consumer.
+    expect(typeof reply.data).not.toBe("string");
+    expect(Buffer.from(reply.data).equals(raw)).toBe(true);
+  });
+
+  it("still accepts newline-delimited replies for unnegotiated executors", () => {
+    const service = internals();
+    service.rootId = rootId;
+    const reply = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      type: "shutdown-complete",
+    };
+    service.receiveBytes(Buffer.from(`${JSON.stringify(reply)}\n`));
+    expect(service.failure).toBeUndefined();
+    expect(service.inbox.map((item) => item.frame)).toEqual([reply]);
+  });
+
+  it("decodes binary JSON control frames", () => {
+    const service = internals();
+    service.rootId = rootId;
+    const reply = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId,
+      type: "shutdown-complete",
+    };
+    service.receiveBytes(encodeExecdBinaryJsonFrame(encoder.encode(JSON.stringify(reply))));
+    expect(service.failure).toBeUndefined();
+    expect(service.inbox.map((item) => item.frame)).toEqual([reply]);
+  });
+});

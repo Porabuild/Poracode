@@ -32,7 +32,12 @@ import {
   inlineRowTriggerClass,
   normalizeCallTitleSeparator,
 } from "./chatRow";
-import { CommandOutputViewport } from "./CommandOutputViewport";
+import {
+  CommandOutputViewport,
+  boundedCommandOutputTail,
+  MAX_COMMAND_OUTPUT_CHARS,
+} from "./CommandOutputViewport";
+import { readRetainedStreamTail } from "@/renderer/state/slices/runtimeStreamRetention";
 import { iconForCommandIntent } from "./CommandExecution";
 import { formatDiffSummaryLabel, formatKindVerb } from "./FileChange";
 import { ToolCallRowOpenContext, useToolCallRowOpenSignal } from "./toolCallRowOpenContext";
@@ -790,10 +795,9 @@ function getCommandRow(
     payload && (command || (payload.actions?.length ?? 0) > 0)
       ? commandPayloadDisplay(payload, command)
       : undefined;
+  const streamOutput = item.streams.command_output;
   const output =
-    item.streams.command_output && item.streams.command_output.length > 0
-      ? item.streams.command_output
-      : extractAcpResultText(payload);
+    streamOutput && streamOutput.length > 0 ? streamOutput : extractAcpResultText(payload);
   const outputPath = display?.kind === "view" ? display.parts?.path : undefined;
   const isRunning = item.state !== "completed";
   const isErrorExit =
@@ -808,7 +812,17 @@ function getCommandRow(
     rightLabelClassName: isErrorExit ? "text-danger" : "text-[color:var(--muted)]",
     hasDetails: output.length > 0,
     sections: [],
-    bodyText: isExpanded ? output : undefined,
+    // The viewport bounds this again; cutting here avoids carrying a
+    // multi-megabyte stream string through the row model. A retained
+    // projection reads its bounded tail instead of flattening the full rope.
+    bodyText: isExpanded
+      ? streamOutput && streamOutput.length > 0 && item.streamRetention?.command_output
+        ? readRetainedStreamTail(
+            { text: streamOutput, retention: item.streamRetention.command_output },
+            MAX_COMMAND_OUTPUT_CHARS,
+          )
+        : boundedCommandOutputTail(output)
+      : undefined,
     bodyLanguage: outputPath ? detectLanguageFromPath(outputPath) : undefined,
   };
 }

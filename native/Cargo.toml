@@ -12,6 +12,8 @@ members = [
   "wslexec",
   "mcp-relay",
   "pty-job-owner",
+  "poracode-hook",
+  "usage-scanner",
   "server-service-launcher",
   "crates/poracode-framing",
   "crates/poracode-hello",
@@ -32,6 +34,8 @@ default-members = [
   "wslfs",
   "wslexec",
   "mcp-relay",
+  "poracode-hook",
+  "usage-scanner",
   "server-service-launcher",
   "crates/poracode-framing",
   "crates/poracode-hello",
@@ -76,6 +80,10 @@ panic = "unwind"
 # Cargo cannot override LTO per package; computer-use now shares full LTO.
 opt-level = 3
 strip = "debuginfo"
+
+[profile.release.package.poracode-usage-scanner]
+# JSONL parsing is the hot path; size-optimized code measurably slows it.
+opt-level = 3
 
 # The two previously rustc-built Windows launchers retain their optimization
 # and debug settings while still using the shared unwind panic strategy.

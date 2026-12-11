@@ -10,7 +10,9 @@ name: Server artifact (reusable)
 # (the arm64 runner stages the published x64 prebuilds), native linux-arm64 and
 # native darwin-x64 qualification of the SAME uploaded bytes, and Windows x64
 # (built and qualified natively on a Windows runner; better-sqlite3 publishes
-# win32-x64 prebuilds, so there is no cross build). A
+# win32-x64 prebuilds, so there is no cross build). The linux-arm64 host
+# helpers (credstore, hostdb-writer) build natively on an arm runner and are
+# staged into the Linux leg before it assembles the tarball. A
 # target is only published when its leg produced and verified it.
 
 on:
@@ -62,9 +64,71 @@ env:
   BUN_INSTALL_GLOBAL_STORE: "0"
 
 jobs:
+  # The Linux tarball advertises linux-arm64, but the x64 build leg cannot
+  # cross-compile every helper (hostdb-writer compiles bundled SQLite through
+  # the target C toolchain). Build the arm64 helpers on a native arm runner and
+  # stage them into the Linux leg before it assembles the tarball.
+  linux_arm64_helpers:
+    name: Build linux-arm64 native helpers
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.0"
+
+      - name: Install Linux helper build tools
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install --yes musl-tools; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::apt-get install failed after $attempt attempts."
+              exit 1
+            fi
+            echo "::warning::apt-get install attempt $attempt failed; retrying."
+            sleep $((attempt * 10))
+          done
+
+      - name: Setup Rust for native helpers
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache native workspace build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Build the linux-arm64 helpers
+        run: |
+          set -euo pipefail
+          node scripts/prepare-credstore.mjs --arch arm64 --require
+          node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
+
+      - name: Upload the linux-arm64 helpers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}-linux-arm64-helpers
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ inputs.retention_days }}
+
   # ── Build and qualify one tarball per machine family ─────────────
   build:
     name: Build and qualify (${{ matrix.name }})
+    needs: linux_arm64_helpers
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +221,23 @@ jobs:
           workspaces: native
           key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
+      - name: Download the linux-arm64 helpers
+        if: ${{ matrix.name == 'linux' && contains(inputs.require_targets, 'linux-arm64') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact_name }}-linux-arm64-helpers
+          path: resources
+
+      - name: Restore the linux-arm64 helper executable bits
+        # upload-artifact stores every file as 0644, so the tarball would ship
+        # unlaunchable helpers without this.
+        if: ${{ matrix.name == 'linux' && contains(inputs.require_targets, 'linux-arm64') }}
+        run: |
+          set -euo pipefail
+          chmod +x resources/credstore/linux-arm64/poracode-credstore
+          chmod +x resources/hostdb-writer/linux-arm64/poracode-hostdb-writer
+        shell: bash
+
       - name: Build and assemble the server artifact
         env:
           REQUIRE_TARGETS: ${{ matrix.require_targets }}
@@ -178,6 +259,10 @@ jobs:
           bun run prepare:computer-use-helper
           bun run prepare:mcp-relay
           bun run prepare:git-helper
+          # Host helpers: this leg stages its own arch (linux-arm64 was
+          # downloaded above; macOS is universal, Windows is x64).
+          bun run prepare:credstore
+          bun run prepare:hostdb-writer
           if [ "${RUNNER_OS}" = "Windows" ]; then
             bun run prepare:service-launcher
             node --test scripts/prepare-service-launcher.test.mjs

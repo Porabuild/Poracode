@@ -5,9 +5,13 @@
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
+
+const thisDirectory =
+  typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
 
 export interface RustWriterHello {
   readonly helper: string;
@@ -54,6 +58,39 @@ function packagedBinaryPaths(): string[] {
   return stagedTargetIds().map((id) => join(resourcesPath, "hostdb-writer", id, executableName()));
 }
 
+/**
+ * Install roots that can carry a staged `resources/hostdb-writer` tree. A
+ * standalone server runs `<root>/lib/server.cjs` (or `<prefix>/current/lib`),
+ * the source tree lives three ancestors below the repo root, and the bundled
+ * Node sits at `<root>/runtime/node`. `process.cwd()` stays first so a launch
+ * from the repo still prefers the checkout's staged artifact.
+ */
+function installRoots(): string[] {
+  const roots = new Set<string>([resolve()]);
+  const addAncestors = (start: string, depth: number): void => {
+    let current = resolve(start);
+    for (let index = 0; index <= depth; index += 1) {
+      roots.add(current);
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  };
+  addAncestors(thisDirectory, 4);
+  addAncestors(dirname(process.execPath), 2);
+  return [...roots];
+}
+
+function stagedResourceBinaryPaths(): string[] {
+  const paths: string[] = [];
+  for (const root of installRoots()) {
+    for (const id of stagedTargetIds()) {
+      paths.push(join(root, "resources", "hostdb-writer", id, executableName()));
+    }
+  }
+  return paths;
+}
+
 function cargoTargetDirectory(): string {
   const targetDirectory = process.env.CARGO_TARGET_DIR?.trim();
   if (!targetDirectory) return join(nativeDirectory(), "target");
@@ -68,15 +105,13 @@ function repoDebugBinaryPath(): string {
 
 function candidateBinaryPaths(): string[] {
   // Dev cargo build first (freshest while iterating), then the staged
-  // release artifact under resources/hostdb-writer/<target>/ staged by
-  // `bun run prepare:hostdb-writer`, then the packaged Electron resources
-  // copy. The PORACODE_HOSTDB_WRITER_BIN override in
-  // resolveHostDbWriterBinary() still wins over all of these.
+  // release artifact under resources/hostdb-writer/<target>/ (resolved from
+  // the working directory, the module install root, or the bundled Node's
+  // install root), then the packaged Electron resources copy. The
+  // PORACODE_HOSTDB_WRITER_BIN override in resolveHostDbWriterBinary() still
+  // wins over all of these.
   const debugBinary = repoDebugBinaryPath();
-  const stagedBinaries = stagedTargetIds().map((id) =>
-    resolve("resources", "hostdb-writer", id, executableName()),
-  );
-  return [debugBinary, ...stagedBinaries, ...packagedBinaryPaths()];
+  return [debugBinary, ...stagedResourceBinaryPaths(), ...packagedBinaryPaths()];
 }
 
 function collectInputFiles(directory: string, files: string[]): void {

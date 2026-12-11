@@ -30,6 +30,32 @@ const ALL_HIGHLIGHT_LANGUAGES = Object.keys(LANGUAGE_LOADERS) as HighlightLangua
 export const SHIKI_THEMES = ["github-light", "github-dark"] as const;
 export type ShikiTheme = (typeof SHIKI_THEMES)[number];
 
+/**
+ * Highlighting is synchronous on the main thread, so anything past this bound
+ * renders as plain text instead of blocking for hundreds of milliseconds
+ * (100 KiB measured ~201 ms, 1 MiB ~1.9 s). The bound keeps every ordinary
+ * code block highlighted while leaving oversized dumps responsive.
+ */
+export const MAX_HIGHLIGHT_CHARS = 65_536;
+
+/**
+ * Stable, bounded key for the disposable highlight cache. Hashing instead of
+ * storing the source in the key keeps key construction O(n) with a tiny result
+ * and stops every rendered keystroke from retaining a full copy of the body.
+ * Two independent 32-bit FNV-1a passes plus the length make a collision
+ * negligible for a 200-entry document cache.
+ */
+export function codeFingerprint(text: string): string {
+  let primary = 0x811c9dc5;
+  let secondary = 0x9e3779b9;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    primary = Math.imul(primary ^ unit, 0x01000193);
+    secondary = Math.imul(secondary ^ unit, 0x85ebca6b);
+  }
+  return `${text.length.toString(36)}.${(primary >>> 0).toString(36)}.${(secondary >>> 0).toString(36)}`;
+}
+
 export interface LoadedHighlightResult {
   html: string | null;
 }
@@ -90,6 +116,9 @@ export function highlightLoadedCode(
   lang: string,
   theme: ShikiTheme,
 ): LoadedHighlightResult | null {
+  // Resolve immediately even before the engine/grammar loads: an oversized
+  // body must never trigger a synchronous tokenization pass.
+  if (text.length > MAX_HIGHLIGHT_CHARS) return { html: null };
   const highlighter = getLoadedShikiHighlighter(lang);
   if (!highlighter) return null;
   try {

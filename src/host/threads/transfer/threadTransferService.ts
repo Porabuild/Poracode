@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, open, readdir, realpath, rm, stat, truncate } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import {
+  appendFile,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -37,6 +48,9 @@ import {
   saveUploadedAttachmentFile,
 } from "@/host/attachments/attachmentStorage";
 import { dbGetProject, dbGetProjects, dbGetThread } from "@/host/db";
+import { getSqlite, isDatabaseInitialized } from "@/host/db/connection";
+import { notifyProjectThreadDataChanged } from "@/host/db/projectThreadChanges";
+import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { dbCreateTransferredThread } from "@/host/db/threadForks";
 import { dbStageThreadTransferTranscript } from "@/host/db/threadTransferTranscript";
 import { RemoteHttpError } from "@/host/remote/auth";
@@ -241,6 +255,117 @@ async function parsePackagedItems(compressed: Buffer, header: ThreadTransferPack
     throw new ThreadTransferPackageError("inconsistent transcript");
   }
   return items;
+}
+
+/** The helper reports failures as one `error[<code>]: <message>` line on stderr. */
+const HOSTDB_WRITER_ERROR = /^error\[([a-z-]+)\]: ([\s\S]*)$/mu;
+const MAX_HELPER_OUTPUT_BYTES = 1024 * 1024;
+
+interface HostDbWriterImportTarget {
+  readonly binary: string;
+  /** The database this process owns; the helper writes it from the same file. */
+  readonly databasePath: string;
+}
+
+/**
+ * `poracode-hostdb-writer --import-transfer` when a matching helper binary is
+ * staged and this process owns a file-backed database. It streams the package
+ * into the thread, items, turns, and fork context instead of materializing the
+ * whole transcript in this heap (B2).
+ */
+function hostDbWriterImportTarget(): HostDbWriterImportTarget | undefined {
+  if (!isDatabaseInitialized()) return undefined;
+  let databasePath: string;
+  try {
+    databasePath = getSqlite().name;
+  } catch {
+    return undefined;
+  }
+  if (!databasePath || databasePath === ":memory:") return undefined;
+  const binary = tryResolveHostDbWriterBinary();
+  if (!binary) return undefined;
+  return { binary, databasePath };
+}
+
+function hostDbWriterImportError(status: number, stderr: string): Error {
+  const match = HOSTDB_WRITER_ERROR.exec(stderr.trim());
+  const message = (match?.[2] ?? stderr).trim();
+  switch (match?.[1]) {
+    case "invalid-package":
+      // Same visible shape as `ThreadTransferPackageError` from this module.
+      return new ThreadTransferPackageError(
+        message.replace(/^Invalid thread transfer package: /u, ""),
+      );
+    case "thread-exists":
+      return new Error(msg("thread.alreadyExists"));
+    case "project-missing":
+      return new Error(msg("thread.transferProjectUnavailable"));
+    default:
+      return new Error(message || `poracode-hostdb-writer --import-transfer exited ${status}`);
+  }
+}
+
+function runHostDbWriterImport(
+  binary: string,
+  args: readonly string[],
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      if (stdout.length < MAX_HELPER_OUTPUT_BYTES) stdout += chunk;
+    });
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      if (stderr.length < MAX_HELPER_OUTPUT_BYTES) stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ status: code ?? -1, stdout, stderr }));
+  });
+}
+
+/** Streams the package into the owned database; returns the built thread row. */
+async function importTransferredThreadWithHostDbWriter(
+  target: HostDbWriterImportTarget,
+  staged: StagedImport,
+  thread: Thread,
+  header: ThreadTransferPackageHeader,
+  movedPaths: ReadonlyMap<string, string>,
+): Promise<Thread> {
+  const requestPath = join(staged.dir, "import-thread.json");
+  await writeFile(
+    requestPath,
+    JSON.stringify({
+      thread,
+      turns: header.transcript.turns,
+      sortOrder: -Date.now(),
+      attachmentPaths: Object.fromEntries(movedPaths),
+    }),
+    "utf8",
+  );
+  try {
+    const { status, stdout, stderr } = await runHostDbWriterImport(target.binary, [
+      "--import-transfer",
+      staged.packagePath,
+      "--database",
+      target.databasePath,
+      "--thread-file",
+      requestPath,
+    ]);
+    if (status !== 0) throw hostDbWriterImportError(status, stderr);
+    const summary = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as {
+      itemCount?: unknown;
+    } | null;
+    if (typeof summary?.itemCount !== "number") {
+      throw new Error("poracode-hostdb-writer --import-transfer returned no summary");
+    }
+  } finally {
+    await rm(requestPath, { force: true }).catch(() => undefined);
+  }
+  // The helper wrote the rows, so the in-process change notification that
+  // `dbCreateTransferredThread` raises runs here instead.
+  notifyProjectThreadDataChanged();
+  return thread;
 }
 
 /**
@@ -772,10 +897,12 @@ export class ThreadTransferService {
     const project = requireProject(command.projectId);
     const pkg = await openThreadTransferPackage(staged.packagePath);
     const { header } = pkg;
-    const items = await parsePackagedItems(
-      await pkg.readPart("items", MAX_ITEMS_JSON_BYTES),
-      header,
-    );
+    // The Rust writer streams the transcript straight into SQLite; the
+    // TypeScript parse below only runs when no helper binary is available.
+    const importTarget = hostDbWriterImportTarget();
+    const items = importTarget
+      ? undefined
+      : await parsePackagedItems(await pkg.readPart("items", MAX_ITEMS_JSON_BYTES), header);
     if (header.git && (isHomeProjectId(project.id) || project.location.kind === "wsl")) {
       throw refusal(
         project.location.kind === "wsl"
@@ -872,11 +999,19 @@ export class ThreadTransferService {
         createdAt: header.thread.createdAt,
         updatedAt: now,
       };
-      const created = await dbCreateTransferredThread({
-        thread,
-        items: rewriteAttachmentPaths(items, movedPaths),
-        turns: header.transcript.turns,
-      });
+      const created = importTarget
+        ? await importTransferredThreadWithHostDbWriter(
+            importTarget,
+            staged,
+            thread,
+            header,
+            movedPaths,
+          )
+        : await dbCreateTransferredThread({
+            thread,
+            items: rewriteAttachmentPaths(items ?? [], movedPaths),
+            turns: header.transcript.turns,
+          });
       return {
         kind: "commit",
         thread: created,

@@ -194,7 +194,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     });
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
     resolveSupervisorExecdMock.mockReset();
-    resolveSupervisorExecdMock.mockReturnValue(undefined);
+    resolveSupervisorExecdMock.mockReturnValue("/fake/poracode-execd");
   });
 
   afterEach(() => {
@@ -354,7 +354,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   }
 
   it("reconciles an orphan and journals its rotated lease before reattaching", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const first = fixture();
     const operationId = randomUUID();
     const starting = start(first.client, operationId);
@@ -450,11 +449,12 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     await expect(handshake.promise).resolves.toBe(peer.executorInstanceId);
   });
 
-  it("journals a POSIX controlled launch, records its pgid identity, and readopts it after restart", async () => {
+  it("journals a POSIX controlled launch despite the retired opt-out, records its pgid identity, and readopts it after restart", async () => {
     Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
+    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "0");
     // Default-on: no PORACODE_EXECD_BIN opt-in is required when the binary
-    // resolves (here the resolver reports a packaged/staged/dev binary).
+    // resolves (here the resolver reports a packaged/staged/dev binary). The
+    // retired PORACODE_CONTROLLED_POSIX_EXECD opt-out must not disable custody.
     vi.stubEnv("PORACODE_EXECD_BIN", "");
     resolveSupervisorExecdMock.mockReturnValue("/fake/poracode-execd");
     const posixCapabilities = [
@@ -588,7 +588,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("does not journal a POSIX controlled launch when no execd binary resolves", async () => {
     Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
     vi.stubEnv("PORACODE_EXECD_BIN", "");
     resolveSupervisorExecdMock.mockReturnValue(undefined);
     const posixLaunch = {
@@ -616,38 +615,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     });
     await starting;
     expect(journal.getClaim(operationId)).toBeUndefined();
-  });
-
-  it("does not journal a POSIX controlled launch when PORACODE_CONTROLLED_POSIX_EXECD=0 disables custody", async () => {
-    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
-    vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "0");
-    vi.stubEnv("PORACODE_EXECD_BIN", "/fake/poracode-execd");
-    // Even a resolvable binary must not enable custody when explicitly off.
-    resolveSupervisorExecdMock.mockReturnValue("/fake/poracode-execd");
-    const posixLaunch = {
-      ...launch,
-      projectLocation: { kind: "posix" as const, path: "/repo" },
-    };
-    const f = fixture();
-    const operationId = randomUUID();
-    const starting = f.client.call("controlThreadExecution", {
-      version: 2,
-      action: "start",
-      operationId,
-      launch: posixLaunch,
-    });
-    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
-    expect(f.requests[0]!.type).toBe("controlThreadExecution");
-    f.reply(f.requests[0]!, {
-      version: 2,
-      operationId,
-      threadId: launch.threadId,
-      state: "started",
-    });
-    await starting;
-    expect(journal.getClaim(operationId)).toBeUndefined();
-    expect(resolveSupervisorExecdMock).not.toHaveBeenCalled();
   });
 
   function finalRecordItem(input: {
@@ -697,7 +664,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   }
 
   it("collects a dead execution's final tail through the durable output pipeline", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID();
     const generation = operationId;
     const leaseId = randomUUID();
@@ -787,7 +753,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("does not recollect a final record once the ledger covers its end", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID();
     const generation = operationId;
     const leaseId = randomUUID();
@@ -819,7 +784,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("collects the full final range when no stream ledger row exists", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID();
     const generation = operationId;
     const leaseId = randomUUID();
@@ -857,7 +821,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("keeps a rejected re-adoption reconciling without blocking unrelated work", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const first = fixture();
     const operationId = randomUUID();
     const starting = start(first.client, operationId);
@@ -928,7 +891,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("reconnects a lost pipe within the same supervisor using a fresh incarnation", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture({
       recoverExecutorSession: () => ({
         threadId: launch.threadId,
@@ -1059,7 +1021,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["contradiction", "invalid", "before-commit", "after-commit"] as const)(
     "publishes inventory quarantine only after a committed %s",
     async (boundary) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       initDatabase(join(directory, "threads.sqlite"));
       try {
         dbUpsertProject(
@@ -1155,7 +1116,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["named", "unnamed", "ensure", "controlled"] as const)(
     "blocks a %s launch after a global rollback even after a clean handshake",
     async (variant) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const executorStoreId = randomUUID();
       const executorInstanceId = randomUUID();
       const root = journal.authority;
@@ -1196,7 +1156,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["named", "unnamed"] as const)(
     "allows an ordinary %s launch without executor custody evidence",
     async (variant) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
       const f = fixture();
       const pending = f.client.call("startThread", variant === "named" ? launch : unnamedLaunch);
       await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -1208,7 +1167,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("refuses an old cancellation immediately when a rejected snapshot contains a live orphan", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const executorStoreId = randomUUID();
     const executorInstanceId = randomUUID();
     const root = journal.authority;
@@ -1293,7 +1251,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   ] as const)(
     "records only authenticated negotiation contradictions in %s across restart",
     async (phase) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const first = fixture();
       const operationId = randomUUID();
       const starting = start(first.client, operationId);
@@ -1421,7 +1378,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each([false, true])(
     "refuses cached cancellation for a process-linked rejected orphan (reopen=%s)",
     async (reopen) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const executorInstanceId = randomUUID();
       const executorStoreId = randomUUID();
       const root = journal.authority;
@@ -1559,7 +1515,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   ] as const)(
     "reconciles before %s and refuses a contradicted cancellation (scope differs: %s)",
     async (procedure, differentScope) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const old = witnessAndTakeOver();
       expect(journal.getClaim(old.operationId)?.state).toBe("retired");
       const f = fixture();
@@ -1619,7 +1574,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("holds an unrelated launch until the witnessed inventory is reconciled and opened", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const old = witnessAndTakeOver();
     const f = fixture();
     const pending = f.client.call("startThread", { ...launch, threadId: "unrelated" });
@@ -1647,7 +1601,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["launch", "retirement"] as const)(
     "publishes a confirmed-false %s as recovery immediately after its journal commit",
     async (stage) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       createProjectionThreads();
       try {
         const published: SupervisorEvent[] = [];
@@ -1694,7 +1647,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("publishes exact no-admission release before an after-commit failure and retry", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     createProjectionThreads();
     try {
       const published: SupervisorEvent[] = [];
@@ -1745,6 +1697,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("publishes owner-loss recovery only once across the commit and reset sweep", async () => {
     createProjectionThreads();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     try {
       const published: SupervisorEvent[] = [];
       const f = fixture({
@@ -1778,7 +1731,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["not-admitted", "not-attempted", "retired"] as const)(
     "confirms exact %s cancellation after host restart and clean inventory",
     async (outcome) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const f = fixture();
       const operationId = randomUUID();
       const starting = start(f.client, operationId);
@@ -1884,7 +1836,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("persists a rejected inventory contradiction across host restart", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -2015,7 +1966,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("confirms a pre-dispatch rejection after a clean inventory reconciles", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const old = witnessAndTakeOver();
     const f = fixture();
     const pending = f.client.call("startThread", { ...launch, threadId: "unrelated" });
@@ -2040,7 +1990,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   ] as const)(
     "reconciles an already claimed scope before %s when inventory is %s",
     async (procedure, state) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID();
       const onExecutionCustodyChanged = vi.fn<() => string | undefined>(
         () => journal.getClaim(operationId)?.state,
@@ -2118,7 +2067,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("retains and retries a lost owner when the journal write is locked", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     initDatabase(join(directory, "threads.sqlite"));
     try {
       dbUpsertProject(
@@ -2263,24 +2211,17 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     }
   });
 
-  it.each([true, false])(
-    "fails closed with a witnessed store when executor service is unavailable (enabled: %s)",
-    async (enabled) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", enabled ? "1" : "0");
-      witnessAndTakeOver();
-      const f = fixture();
-      const pending = f.client.call("startThread", launch).catch((error: unknown) => error);
-      await vi.waitFor(() => expect(f.requests).toHaveLength(enabled ? 1 : 0));
-      if (enabled) {
-        f.reply(f.requests[0]!, { version: 2, unavailable: true });
-      }
-      expect(await pending).toMatchObject({ message: expect.stringMatching(/unavailable/u) });
-      expect(f.requests).toHaveLength(enabled ? 1 : 0);
-    },
-  );
+  it("fails closed with a witnessed store when executor service is unavailable", async () => {
+    witnessAndTakeOver();
+    const f = fixture();
+    const pending = f.client.call("startThread", launch).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, { version: 2, unavailable: true });
+    expect(await pending).toMatchObject({ message: expect.stringMatching(/unavailable/u) });
+    expect(f.requests).toHaveLength(1);
+  });
 
   it("keeps the first non-executor fallback when no executor store was witnessed", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       operationId = randomUUID(),
       pending = start(f.client, operationId);
@@ -2294,7 +2235,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("reconciles an authenticated service before admitting an executor launch", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture();
     const pending = start(f.client, operationId);
@@ -2325,7 +2265,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("does not advance the executor witness when started identity validation fails", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture(),
       pending = start(f.client, operationId);
@@ -2341,7 +2280,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("uses v2 executor retirement proof for a v1 reservation and preserves its reply shape", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture(),
       starting = start(f.client, operationId);
@@ -2384,7 +2322,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["not-admitted", "retired"] as const)(
     "recovers a failed executor launch with exact %s evidence",
     async (outcome) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2451,7 +2388,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["unconfirmed", "missing outcome", "foreign operation", "foreign thread"] as const)(
     "keeps a failed executor launch ambiguous after %s cleanup",
     async (cleanup) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2477,7 +2413,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("recovers executor launch errors through the controlled workspace bridge", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture({
         prepareWorkspaceLaunch: () => ({
@@ -2511,7 +2446,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["unavailable", "transport failure", "timeout"] as const)(
     "preserves the launch error when cleanup has a %s",
     async (failure) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = f.client.call(
@@ -2554,7 +2488,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   ] as const)(
     "keeps launch cleanup ambiguous when the %s changes %s cancellation",
     async (owner, when) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2581,7 +2514,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["in flight", "completed"] as const)(
     "does not duplicate a %s cancellation when the executor launch fails",
     async (state) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2617,7 +2549,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("does not attempt cleanup after an executor launch transport failure", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture();
     f.child.send.mockImplementation((message, callback) => {
@@ -2637,7 +2568,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("does not attempt cleanup after an executor launch times out", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const operationId = randomUUID(),
       f = fixture(),
       starting = f.client.call(
@@ -2656,7 +2586,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["not-admitted", "retired"] as const)(
     "passes exact %s evidence to the required atomic journal operation",
     async (outcome) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2696,7 +2625,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["foreign operation", "foreign executor"] as const)(
     "rejects a retirement reply with %s even when it claims executor proof",
     async (foreign) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const operationId = randomUUID(),
         f = fixture(),
         starting = start(f.client, operationId);
@@ -2727,7 +2655,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["not-admitted", "retired"] as const)(
     "fails closed when the atomic journal operation for %s is unavailable",
     async (outcome) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const method =
         outcome === "not-admitted" ? "recordExecutorNotAdmitted" : "completeExecutorRetirement";
       const target = journal as unknown as Record<string, unknown>;
@@ -2756,7 +2683,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("rejects a rolled-back admission witness before dispatch", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const root = journal.authority,
       storeId = randomUUID(),
       instance = randomUUID();
@@ -2826,7 +2752,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("refuses a barrier witness that omits its admitted execution", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const root = journal.authority,
       storeId = randomUUID(),
       instance = randomUUID(),
@@ -2872,7 +2797,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("serializes executor starts so operation sequences cannot overtake", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       firstId = randomUUID(),
       secondId = randomUUID();
@@ -2912,7 +2836,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["revoked", "owner changed", "scope changed", "new grant"] as const)(
     "rechecks a queued workspace launch when its grant is %s",
     async (change) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const firstId = randomUUID(),
         secondId = randomUUID();
       const initial = {
@@ -2973,7 +2896,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   )(
     "fences a queued start before $outcome $procedure cancellation without waiting for admission",
     async ({ procedure, outcome }) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const firstId = randomUUID(),
         secondId = randomUUID();
       const reader = vi.fn<NonNullable<SupervisorClientOptions["prepareWorkspaceLaunch"]>>(
@@ -3058,7 +2980,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("keeps later executor admission closed when a cancelled dispatch lacks a witness", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       operationId = randomUUID(),
       pending = start(f.client, operationId);
@@ -3090,7 +3011,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   it.each(["not-admitted", "retired"] as const)(
     "joins the durable %s decision when the start reply arrives first",
     async (outcome) => {
-      vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
       const f = fixture();
       const operationId = randomUUID();
       const starting = start(f.client, operationId);
@@ -3118,7 +3038,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   );
 
   it("rejects both callers when the start reply precedes a cancellation without executor proof", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3141,7 +3060,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("rejects a confirmed start reply for a different operation", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3153,7 +3071,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("rejects a start reply that contradicts the durable no-admission outcome", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3194,7 +3111,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("persists an authenticated started reply that contradicts no-admission", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3238,7 +3154,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     ["cancelled", "before-commit"],
     ["cancelled", "after-commit"],
   ] as const)("publishes a late %s contradiction only after %s", async (replyKind, boundary) => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     initDatabase(join(directory, "threads.sqlite"));
     try {
       dbUpsertProject(
@@ -3326,7 +3241,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     ["not-admitted", "after commit error"],
     ["retired", "after commit error"],
   ] as const)("reopens admission after exact %s evidence, %s", async (outcome, order) => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3369,7 +3283,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("does not clear ambiguous admission when a different execution retires", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture();
     const firstId = randomUUID();
     const first = start(f.client, firstId);
@@ -3401,7 +3314,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("reuses the same authority epoch after supervisor restart with the same store", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       firstId = randomUUID(),
       pending = start(f.client, firstId);
@@ -3467,7 +3379,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("answers only exactly retired inventory claims without a supervisor", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       operationId = randomUUID();
     const starting = start(f.client, operationId);
@@ -3589,7 +3500,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("reoffers the same authority when the epoch-open acknowledgement was lost", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       firstId = randomUUID();
     const pending = start(f.client, firstId).catch((error: unknown) => error);
@@ -3630,7 +3540,6 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
   });
 
   it("does not create a launch claim when cancellation wins during authority negotiation", async () => {
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     const f = fixture(),
       operationId = randomUUID();
     let active = true;
@@ -3653,6 +3562,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("commits the final scoped launch and dispatch before IPC, and refuses duplicate starts", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const scope = {
       primaryLocation: launch.projectLocation,
       additionalDirectories: [],
@@ -3708,6 +3618,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("does not send if the dispatch commit fails", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     fault = (point) => {
       if (point === "before-launch-dispatch-commit") throw new Error("dispatch commit failed");
@@ -3741,6 +3652,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("records a lost or refused launch reply as ambiguous", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const pending = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3766,6 +3678,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     "journals %s cancellation and refuses to redispatch an unconfirmed retirement",
     async (procedure) => {
       const operationId = randomUUID();
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture();
       const pending = start(f.client, operationId);
       await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3795,6 +3708,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     const onExecutionCustodyChanged = vi.fn<() => string | undefined>(
       () => journal.getClaim(operationId)?.state,
     );
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture({ onExecutionCustodyChanged });
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3816,6 +3730,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("joins concurrent cancellation entry points only after checking their scope", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3860,6 +3775,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("returns each caller's version when a reservation cancellation is shared with control", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3892,6 +3808,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("refuses an unknown reservation cancellation against a claimed scope", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3912,6 +3829,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     "never redispatches a recorded %s retirement",
     async (state) => {
       const operationId = randomUUID();
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture();
       const starting = start(f.client, operationId);
       await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3934,6 +3852,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("rejects a confirmed retirement reply if the exact owner identity changed", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -3958,6 +3877,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     "blocks %s and a GUI controlled launch while the thread has a custody claim",
     async (procedure) => {
       const operationId = randomUUID();
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture();
       const starting = start(f.client, operationId);
       await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4008,6 +3928,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
         additionalDirectories: [],
         revision: 1,
       };
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture(
         scoped ? { prepareWorkspaceLaunch: () => ({ owner: "owner", scope }) } : {},
       );
@@ -4067,6 +3988,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("allows an unrelated thread while one scope is claimed", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4096,6 +4018,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("allows an exact prepared controlled launch replay, but not a changed replay", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     journal.prepareControlledLaunch({
       operationId,
       launch: controlledThreadLaunchSchema.parse(launch),
@@ -4119,6 +4042,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("refuses an older prepared claim whose generation differs before dispatch", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     journal.prepareControlledLaunch({
       operationId,
       executionGenerationId: randomUUID(),
@@ -4132,6 +4056,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("records only matching same-child exits and leaves successor retirement unproven", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4153,6 +4078,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("keeps an exit before the start reply ambiguous", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4165,6 +4091,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("marks an in-flight retirement ambiguous when its supervisor is lost", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4205,6 +4132,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
 
   it("does not treat an unknown reservation on a replacement supervisor as retirement proof", async () => {
     const operationId = randomUUID();
+    resolveSupervisorExecdMock.mockReturnValue(undefined);
     const f = fixture();
     const starting = start(f.client, operationId);
     await vi.waitFor(() => expect(f.requests).toHaveLength(1));
@@ -4258,6 +4186,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     async ({ platform: os, location, mode, journaled }) => {
       Object.defineProperty(process, "platform", { configurable: true, value: os });
       const operationId = randomUUID();
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture();
       const pending = f.client.call("controlThreadExecution", {
         version: 2,
@@ -4280,6 +4209,7 @@ describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
     "classifies the final prepared %s presentation",
     async (mode) => {
       const operationId = randomUUID();
+      resolveSupervisorExecdMock.mockReturnValue(undefined);
       const f = fixture({ prepareStartThread: (input) => ({ ...input, presentationMode: mode }) });
       const pending = start(f.client, operationId);
       await vi.waitFor(() => expect(f.requests).toHaveLength(1));

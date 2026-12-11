@@ -467,7 +467,7 @@ describe("ItemMarkdownInner", () => {
     { refreshRate: 60, initial: "**Hello**" },
     { refreshRate: 120, initial: "**Hello**" },
   ])(
-    "reveals text at 60 updates per second on a $refreshRate Hz display: $initial",
+    "reveals text at the ~18 Hz cadence on a $refreshRate Hz display: $initial",
     async ({ refreshRate, initial }) => {
       const frames = new Map<number, FrameRequestCallback>();
       let nextFrame = 0;
@@ -487,20 +487,29 @@ describe("ItemMarkdownInner", () => {
         const visibleTarget = target.replaceAll("**", "");
         rerender(<SmoothItemMarkdown text={target} isStreaming />);
         let previousLength = 5;
-        for (let frame = 0; frame < 8; frame += 1) {
+        const revealFrames: number[] = [];
+        // Rich markdown emits on a 55ms cadence rather than once per display
+        // frame. Over 200ms that is four reveals on both refresh rates, where
+        // the old per-frame cadence produced 12 or 24.
+        const frameCount = Math.round((refreshRate * 200) / 1_000);
+        for (let frame = 0; frame < frameCount; frame += 1) {
+          const before = previousLength;
           act(() => {
             const pending = [...frames.values()];
             frames.clear();
             for (const callback of pending) callback(1_000 + (frame * 1_000) / refreshRate);
           });
           const displayed = container.querySelector("p")?.textContent ?? "";
-          const shouldAdvance = frame % (refreshRate / 60) === 0;
-          expect(displayed.length > previousLength).toBe(shouldAdvance);
-          expect(displayed.length).toBeGreaterThanOrEqual(previousLength);
+          if (displayed.length > before) revealFrames.push(frame);
+          expect(displayed.length).toBeGreaterThanOrEqual(before);
           expect(displayed.length).toBeLessThan(visibleTarget.length);
           expect(visibleTarget.startsWith(displayed)).toBe(true);
           previousLength = displayed.length;
         }
+        expect(revealFrames).toHaveLength(4);
+        expect(
+          ((revealFrames.at(-1)! - revealFrames[0]!) * 1_000) / refreshRate,
+        ).toBeGreaterThanOrEqual(3 * 55);
         rerender(<SmoothItemMarkdown text={target} isStreaming={false} />);
         expect(container.querySelector("p")?.textContent).toBe(visibleTarget);
         expect(frames.size).toBe(0);

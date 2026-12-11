@@ -220,7 +220,7 @@ describe("ProjectWatcherClient", () => {
     old.unsubscribe();
     const replacement = instance.watch("/new", nextChanged);
     native.reply({ kind: "ready", id: 0 });
-    expect(native.writes).toEqual([{ protocolVersion: 4, id: 2, kind: "watch", rootPath: "/new" }]);
+    expect(native.writes).toEqual([{ protocolVersion: 5, id: 2, kind: "watch", rootPath: "/new" }]);
     native.reply({ kind: "ready", id: 1 });
     native.reply({ kind: "changed", id: 1, scope: "git" });
     native.reply({ kind: "ready", id: 2 });
@@ -245,7 +245,7 @@ describe("ProjectWatcherClient", () => {
     current.reply({ kind: "ready", id: 0 });
     expect(current.writes).toEqual([
       {
-        protocolVersion: 4,
+        protocolVersion: 5,
         kind: "watch",
         id: 1,
         rootPath: "/repo",

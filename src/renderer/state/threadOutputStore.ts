@@ -35,6 +35,15 @@ interface ThreadOutputState {
  */
 const MAX_BYTES = 500_000;
 
+/**
+ * Done and archived threads restore from the authoritative supervisor
+ * transcript when reopened, so retaining a renderer copy only pins memory for
+ * threads the sidebar will not replay.
+ */
+export function retainsThreadOutput(thread: { archived?: boolean; done?: boolean }): boolean {
+  return thread.archived !== true && thread.done !== true;
+}
+
 export const useThreadOutputStore = create<ThreadOutputState>()((set, get) => ({
   buffers: {},
 

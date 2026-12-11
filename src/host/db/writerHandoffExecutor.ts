@@ -23,7 +23,7 @@ import {
   readHostDbWriterHelloFromBinary,
   resolveHostDbWriterBinary,
   type RustWriterHello,
-} from "./shadow/rustWriter";
+} from "./rustWriter";
 import {
   WriterHandoffRefusedError,
   advanceWriterHandoff,

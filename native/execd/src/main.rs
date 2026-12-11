@@ -10,10 +10,11 @@ mod store;
 mod windows_runtime;
 
 use protocol::{
-    PROTOCOL_VERSION,
+    Framing, PROTOCOL_VERSION,
     v3::{CAPABILITIES, Provisioning},
 };
 use serde_json::json;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,8 +36,23 @@ fn arch() -> &'static str {
 fn hello() -> String {
     json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":PROTOCOL_VERSION, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string()
 }
+/// Remove the opt-in `--binary-framing` flag anywhere in the argument list.
+/// The environment switch is the normal path; the flag exists for manual runs.
+fn take_binary_framing_flag(args: &mut Vec<OsString>) -> bool {
+    let mut requested = false;
+    args.retain(|arg| {
+        if arg.as_os_str() == "--binary-framing" {
+            requested = true;
+            false
+        } else {
+            true
+        }
+    });
+    requested
+}
 fn run() -> bool {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let flag = take_binary_framing_flag(&mut args);
     if args.len() == 1 && args[0] == "--hello" {
         return writeln!(io::stdout().lock(), "{}", hello()).is_ok();
     }
@@ -58,6 +74,12 @@ fn run() -> bool {
     };
     drop(frame);
     close_bootstrap_input();
+    let framing = if flag || protocol::framing_from_env() == Framing::Binary {
+        Framing::Binary
+    } else {
+        Framing::Ndjson
+    };
+    protocol::set_framing(framing);
     serve(provisioning, PathBuf::from(&args[1]))
 }
 #[cfg(windows)]
@@ -101,5 +123,22 @@ mod tests {
     #[test]
     fn hello_contract_is_exact() {
         assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.5.0", "protocolVersion":5, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
+    }
+
+    #[test]
+    fn binary_framing_is_an_opt_in_flag() {
+        let mut plain = vec![OsString::from("--serve"), OsString::from("/tmp/state")];
+        assert!(!take_binary_framing_flag(&mut plain));
+        assert_eq!(plain.len(), 2);
+        let mut flagged = vec![
+            OsString::from("--serve"),
+            OsString::from("--binary-framing"),
+            OsString::from("/tmp/state"),
+        ];
+        assert!(take_binary_framing_flag(&mut flagged));
+        assert_eq!(
+            flagged,
+            vec![OsString::from("--serve"), OsString::from("/tmp/state")]
+        );
     }
 }

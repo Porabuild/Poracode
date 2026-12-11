@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { getCachedWslHomeDirectory, type AgentEnvContext } from "../../base";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCommandHeads,
+  buildWslHookBinaryCommandHead,
   buildWslHookCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
@@ -21,7 +23,9 @@ import {
   removeStagedPluginDir,
   removeWslPath,
   resolvePluginVerificationIo,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   verifyStagedPluginAt,
   writeNativeHookWrapper,
@@ -180,16 +184,20 @@ export async function installGrokPlugin(
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
   const globalGrokDir = options?.globalGrokDirOverride
     ? resolve(options.globalGrokDirOverride)
     : nativeGlobalGrokDir();
   const hookFilePath = join(globalGrokDir, GLOBAL_HOOK_DIR_NAME, GLOBAL_HOOK_FILENAME);
 
-  const nativeCommands = buildNativeHookCommandHeads(wrapperPath);
+  const nativeCommands = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
+    : buildNativeHookCommandHeads(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      );
 
   const writeResult = writeGrokHookFileIfChanged(hookFilePath, {
     command: nativeCommands.command,
@@ -229,7 +237,10 @@ async function installGrokPluginWsl(
   const linuxGrokDir = globalGrokDirOverride ?? `${staged.deploy.home}/${GLOBAL_GROK_DIR_NAME}`;
   const linuxHookFilePath = `${linuxGrokDir}/${GLOBAL_HOOK_DIR_NAME}/${GLOBAL_HOOK_FILENAME}`;
 
-  const command = buildWslHookCommandHead(resolvedNodePath, linuxForward);
+  const linuxHookBinary = await stageWslHookBinary(distro, stagingName, staged.linuxPluginDir);
+  const command = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : buildWslHookCommandHead(resolvedNodePath, linuxForward);
 
   const writeResult = await writeGrokHookFileIfChangedWsl(distro, linuxHookFilePath, { command });
   if (!writeResult.ok) {
@@ -322,9 +333,9 @@ export async function uninstallGrokPlugin(
  * user-authored entry.
  */
 const PORACODE_GROK_HOOK_RE =
-  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|poracode-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 const MANAGED_GROK_HOOK_RE =
-  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 
 function removeManagedHookFile(path: string): void {
   try {

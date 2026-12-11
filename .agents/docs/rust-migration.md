@@ -27,17 +27,21 @@ the [host owner lease](../../src/backend/ownership/hostOwnerLease.ts), the
   component of the supervisor runtime: only the supervisor admits agent
   spawns and delegates the OS operation, never a renderer or client. Scope and
   ownership must be enforced at the service performing the effect.
-- Provider adapters remain TypeScript plugin runtimes. Their provider-specific
-  parsing, launch policy, structured sessions, and capabilities stay behind
-  existing provider boundaries. The executor exposes provider-neutral OS
-  primitives, not provider-name branches. Presentation continues to choose a
-  real PTY for terminal threads and a structured runtime for GUI threads.
+- Provider runtimes are migrating out of Node under
+  [performance-plan.md](performance-plan.md): open-protocol and ACP providers
+  move to declarative manifests and Rust runtimes inside `hostd`, while
+  JavaScript-SDK-bound providers (the Cursor SDK worker, and Claude pending its
+  Phase 6 spike) run in an on-demand Node sidecar. The executor exposes
+  provider-neutral OS primitives, not provider-name branches. Presentation
+  continues to choose a real PTY for terminal threads and a structured runtime
+  for GUI threads.
 - React, web, and PWA clients remain TypeScript; native iOS and Android remain
-  independent clients of the remote contract. (Update: after #1593/#1594/#1596,
-  Rust `hostdb-writer` migrations + live `--serve` writes, `hostd`, and
-  `git-helper` `--exec-v1`/`--watch-v3` are now live.)
-  A Rust GPUI UI client is a distant possible end goal, not current work or a
-  dependency of the execution migration.
+  independent clients of the remote contract. (Current state: Rust
+  `hostdb-writer` handles migrations and two runtime-event `--serve` operations
+  while other writes still use `better-sqlite3`; `hostd` is packaged but not
+  yet launched in production; `git-helper` `--exec-v1`/`--watch-v3` is live.
+  Phases 3–5 of [performance-plan.md](performance-plan.md) complete the cutover.)
+  A Rust GPUI UI client is out of scope of the current refactor.
 
 ## Execution leases and recovery
 
@@ -172,9 +176,13 @@ for each host data root. The authority may use worker processes or connections,
 but they act under its custody, ordering, and shutdown barrier; a helper must
 not open the database as an independent writer or run competing migrations.
 The TypeScript registry in [migrations.ts](../../src/host/db/migrations.ts)
-remained authoritative through shadowing; after #1593/#1594/#1596, Rust
-`hostdb-writer` (migrations + live `--serve` writes) is now live under the
-single-owner fence. One owner decides schema version, transaction boundaries,
+remains the source of truth; a staged Rust `hostdb-writer` runs `--migrate`
+only when its `--hello` registry digest matches. `--serve` handles two
+runtime-event operations, while every other write still uses the in-process
+better-sqlite3 handle under the single-owner fence.
+`writerHandoffExecutor.ts` has no production importer yet; phase 3 of
+[performance-plan.md](performance-plan.md) owns the remaining storage
+authority handoff. One owner decides schema version, transaction boundaries,
 rollback class, and all store-format migrations.
 
 Production reads cannot migrate independently of write fencing: a Rust reader
@@ -276,8 +284,9 @@ capability or weaken the security boundary.
    and equivalent behavior or explicit refusal on each target.
 3. **MCP coverage.** Expand provider-neutral executor/relay capabilities only
    where protocol, transport, authorization, error, and lifecycle parity are
-   demonstrated. Keep provider adapters in TS and retain qualified fallbacks
-   for unsupported MCP modes and targets.
+   demonstrated. Provider runtime migration is now governed by
+   [performance-plan.md](performance-plan.md); unsupported MCP modes and
+   targets fail closed where no qualified fallback exists.
 4. **Storage shadowing.** Compare Rust projections against owner-supplied
    consistent snapshots, including old databases and crash/restart fixtures.
    During shadowing, TS remained the sole production reader authority, writer,
@@ -288,8 +297,11 @@ capability or weaken the security boundary.
    writer and migration registry under the quiesced single-owner protocol.
    Keep both desktop and standalone compositions and all client contracts
    working. Do not promote reads or individual writers around that fence.
-   (Live after #1593/#1594/#1596: Rust `hostdb-writer` migrations + `--serve`
-   writes, `hostd`, and `git-helper` `--exec-v1`/`--watch-v3`.)
+   (Current state after #1593/#1594/#1596: Rust `hostdb-writer` runs migrations
+   and two runtime-event `--serve` operations; every other write still uses the
+   in-process better-sqlite3 handle, `writerHandoffExecutor.ts` has no production
+   importer, and `hostd` is packaged but not launched. `git-helper`
+   `--exec-v1`/`--watch-v3` is live.)
 6. **Possible Rust UI, much later.** A GPUI client requires a separate proposal
    and client-coverage decision after the preceding work; it is not part of
    the near-term roadmap or a prerequisite for the other phases.

@@ -29,6 +29,8 @@ import {
   dbGetProject,
   dbGetThreads,
   dbGetThreadsPage,
+  dbGetThreadSortOrder,
+  dbGetTraySnapshot,
   dbMarkLiveThreadsInactive,
   dbSetState,
   dbUpdateProject,
@@ -856,6 +858,49 @@ describe("projectsThreads (real sqlite round-trip)", () => {
         .get("thread-oc2"),
     ).toEqual({ provider: "opencode", total: 15 });
     expect(dbGetState("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
+  });
+
+  describe("tray projection and single-row rank", () => {
+    it("returns only the tray fields and ranks one thread without hydrating the table", () => {
+      const first = testThread({
+        id: "tray-first",
+        title: "First",
+        status: "working",
+        worktreeBranch: "poracode/first",
+      });
+      const second = testThread({ id: "tray-second", title: "Second", status: "idle" });
+      dbUpsertThread(first, 2);
+      dbUpsertThread(second, 0);
+
+      expect(dbGetTraySnapshot()).toEqual({
+        projects: [expect.objectContaining({ id: "project-1" })],
+        threads: [
+          {
+            id: "tray-second",
+            projectId: "project-1",
+            title: "Second",
+            status: "idle",
+            updatedAt: second.updatedAt,
+            archived: false,
+            done: false,
+          },
+          {
+            id: "tray-first",
+            projectId: "project-1",
+            title: "First",
+            status: "working",
+            updatedAt: first.updatedAt,
+            archived: false,
+            done: false,
+            worktreeBranch: "poracode/first",
+          },
+        ],
+      });
+      expect(dbGetTraySnapshot().threads[0]).not.toHaveProperty("config");
+      expect(dbGetThreadSortOrder("tray-first")).toBe(1);
+      expect(dbGetThreadSortOrder("tray-second")).toBe(0);
+      expect(dbGetThreadSortOrder("missing")).toBeLessThan(0);
+    });
   });
 
   describe("project round trip", () => {

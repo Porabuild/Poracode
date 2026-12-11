@@ -100,7 +100,8 @@ export function nativeGitHelperBinaryPath(helpersDir?: string): string | undefin
 
 class GitNativeHelperDaemon {
   private child: ChildProcessByStdio<Writable, Readable, null> | null = null;
-  private stdoutBuffer = "";
+  /** Incomplete line fragments, newest last. Never joins until a line is whole. */
+  private stdoutChunks: string[] = [];
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private disabled = false;
@@ -137,7 +138,7 @@ class GitNativeHelperDaemon {
         windowsHide: true,
       });
       child.unref();
-      this.stdoutBuffer = "";
+      this.stdoutChunks.length = 0;
       this.child = child;
 
       child.stdout.setEncoding("utf8");
@@ -153,7 +154,7 @@ class GitNativeHelperDaemon {
       child.on("close", (code) => {
         const fatalProtocolExit = code === 2;
         this.child = null;
-        this.stdoutBuffer = "";
+        this.stdoutChunks.length = 0;
         this.failAll(
           new Error(`poracode-git-helper exited (code ${code ?? "null"})`),
           fatalProtocolExit,
@@ -167,39 +168,55 @@ class GitNativeHelperDaemon {
   }
 
   private handleStdoutChunk(chunk: string): void {
-    this.stdoutBuffer += chunk;
-    for (;;) {
-      const newlineIdx = this.stdoutBuffer.indexOf("\n");
-      if (newlineIdx === -1) break;
-      const rawLine = this.stdoutBuffer.slice(0, newlineIdx).trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIdx + 1);
-      if (!rawLine) continue;
-
-      let parsed: GitHelperResponse;
-      try {
-        parsed = JSON.parse(rawLine) as GitHelperResponse;
-      } catch {
-        continue;
-      }
-      if (parsed.protocolVersion !== GIT_HELPER_PROTOCOL_VERSION) {
-        this.failAll(
-          new Error(`Incompatible git-helper protocolVersion: ${parsed.protocolVersion}`),
-          true,
-        );
-        this.dispose();
-        return;
-      }
-      const entry = this.pending.get(parsed.id);
-      if (!entry) continue;
-      this.pending.delete(parsed.id);
-      clearTimeout(entry.timer);
-
-      if (parsed.ok) {
-        entry.resolve(parsed);
-      } else {
-        entry.reject(new Error(parsed.error ?? "poracode-git-helper request failed"));
-      }
+    // S3: scan only the new chunk and join a line once, when it is complete.
+    if (chunk.indexOf("\n") === -1) {
+      this.stdoutChunks.push(chunk);
+      return;
     }
+    let start = 0;
+    for (;;) {
+      const newlineIdx = chunk.indexOf("\n", start);
+      if (newlineIdx === -1) break;
+      const fragment = chunk.slice(start, newlineIdx);
+      const rawLine = (
+        this.stdoutChunks.length ? this.stdoutChunks.join("") + fragment : fragment
+      ).trim();
+      this.stdoutChunks.length = 0;
+      start = newlineIdx + 1;
+      if (!rawLine) continue;
+      if (!this.handleResponseLine(rawLine)) return;
+    }
+    const remainder = chunk.slice(start);
+    if (remainder.length > 0) this.stdoutChunks.push(remainder);
+  }
+
+  /** Returns false when the helper failed and its stream must stop. */
+  private handleResponseLine(rawLine: string): boolean {
+    let parsed: GitHelperResponse;
+    try {
+      parsed = JSON.parse(rawLine) as GitHelperResponse;
+    } catch {
+      return true;
+    }
+    if (parsed.protocolVersion !== GIT_HELPER_PROTOCOL_VERSION) {
+      this.failAll(
+        new Error(`Incompatible git-helper protocolVersion: ${parsed.protocolVersion}`),
+        true,
+      );
+      this.dispose();
+      return false;
+    }
+    const entry = this.pending.get(parsed.id);
+    if (!entry) return true;
+    this.pending.delete(parsed.id);
+    clearTimeout(entry.timer);
+
+    if (parsed.ok) {
+      entry.resolve(parsed);
+    } else {
+      entry.reject(new Error(parsed.error ?? "poracode-git-helper request failed"));
+    }
+    return true;
   }
 
   private failAll(error: Error, disablePermanently: boolean): void {
@@ -256,7 +273,7 @@ class GitNativeHelperDaemon {
   dispose(): void {
     const child = this.child;
     this.child = null;
-    this.stdoutBuffer = "";
+    this.stdoutChunks.length = 0;
     this.failAll(new Error("poracode-git-helper disposed"), false);
     if (child) {
       try {
@@ -324,7 +341,10 @@ export async function queryNativeGitStatusBatch(args: {
   }
 }
 
-const treeNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const treeNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
 
 export function isNativeGitHelperIdle(): boolean {
   return sharedDaemon?.instance.isIdle() === true;
@@ -431,6 +451,41 @@ export async function queryNativeSearchFiles(args: {
     const res = await pending;
     if (!res.fileEntries || typeof res.totalIndexed !== "number") return null;
     return { entries: res.fileEntries, totalIndexed: res.totalIndexed };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write one checkpoint commit through the helper's in-process libgit2 path.
+ * Returns `null` when the helper is unavailable or refuses the repository, so
+ * the caller can keep its TypeScript sequence (WSL uses the bridge instead).
+ */
+export async function queryNativeCheckpoint(args: {
+  rootPath: string;
+  refName: string;
+  message: string;
+  timeoutMs: number;
+}): Promise<{ commit: string; tree: string } | null> {
+  const daemon = getSharedDaemon();
+  if (!daemon) return null;
+  const pending = daemon.request(
+    {
+      protocolVersion: GIT_HELPER_PROTOCOL_VERSION,
+      id: daemon.nextRequestId(),
+      kind: "checkpoint",
+      rootPath: args.rootPath,
+      refName: args.refName,
+      message: args.message,
+      timeoutMs: args.timeoutMs,
+    },
+    args.timeoutMs,
+  );
+  if (!pending) return null;
+  try {
+    const res = await pending;
+    if (!res.commit || !res.tree) return null;
+    return { commit: res.commit, tree: res.tree };
   } catch {
     return null;
   }

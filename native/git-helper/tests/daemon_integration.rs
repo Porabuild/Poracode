@@ -51,7 +51,7 @@ fn git(cwd: &Path, args: &[&str]) {
 }
 
 #[test]
-fn hello_handshake_reports_protocol_v4() {
+fn hello_handshake_reports_protocol_v5() {
     let output = Command::new(bin_path())
         .arg("--hello")
         .output()
@@ -60,7 +60,7 @@ fn hello_handshake_reports_protocol_v4() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("valid hello JSON");
     assert_eq!(parsed["helper"], "poracode-git-helper");
-    assert_eq!(parsed["protocolVersion"], 4);
+    assert_eq!(parsed["protocolVersion"], GIT_HELPER_PROTOCOL_VERSION);
     assert!(parsed["helperVersion"].as_str().is_some());
 }
 
@@ -147,7 +147,7 @@ fn lists_directories_without_git_and_refuses_traversal() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     for (id, path) in ["", "dir2", "..", "dir2/../empty"].iter().enumerate() {
-        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":4,"id":id,"kind":"listTree","rootPath":fixture.path,"directoryPath":path,"timeoutMs":10_000})).expect("request");
+        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":5,"id":id,"kind":"listTree","rootPath":fixture.path,"directoryPath":path,"timeoutMs":10_000})).expect("request");
         stdin.flush().expect("flush");
         let mut line = String::new();
         stdout.read_line(&mut line).expect("line");
@@ -216,7 +216,7 @@ fn concurrent_tree_requests_keep_ids_and_child_presence_isolated() {
                 stdin,
                 "{}",
                 serde_json::json!({
-                    "protocolVersion": 4, "id": id, "kind": "listTree",
+                    "protocolVersion": 5, "id": id, "kind": "listTree",
                     "rootPath": root, "directoryPath": "", "timeoutMs": 10_000,
                 })
             )
@@ -369,7 +369,7 @@ fn native_status_succeeds_without_git_in_path() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     for detail in ["full", "summary"] {
-        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":4,"id":1,"kind":"statusBatch","paths":[repo],"detail":detail})).expect("write");
+        writeln!(stdin, "{}", serde_json::json!({"protocolVersion":5,"id":1,"kind":"statusBatch","paths":[repo],"detail":detail})).expect("write");
         stdin.flush().expect("flush");
         let mut line = String::new();
         stdout.read_line(&mut line).expect("response");
@@ -430,7 +430,7 @@ fn walk_lists_symlinks_as_files_without_traversing_targets() {
         .expect("spawn daemon");
     let mut stdin = child.stdin.take().expect("stdin");
     let request = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 1,
         "kind": "searchTree",
         "rootPath": root,
@@ -516,7 +516,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 1. Summary batch
     let summary_req = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 1,
         "kind": "statusBatch",
         "paths": paths,
@@ -540,7 +540,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 2. Full batch
     let full_req = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 2,
         "kind": "statusBatch",
         "paths": paths,
@@ -561,7 +561,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 3. searchTree (fuzzy + literal ranking)
     let search_tree_req = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 3,
         "kind": "searchTree",
         "rootPath": paths[0],
@@ -588,7 +588,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 
     // 4. searchFiles
     let search_files_req = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 4,
         "kind": "searchFiles",
         "rootPath": paths[0],
@@ -614,7 +614,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
     // rather than falsely reporting `isRepo: false`!
     fs::write(repo_b.join(".git/index"), b"corrupt-index-bytes").expect("corrupt index");
     let corrupt_req = serde_json::json!({
-        "protocolVersion": 4,
+        "protocolVersion": 5,
         "id": 6,
         "kind": "statusBatch",
         "paths": [paths[1], paths[2]],
@@ -730,4 +730,205 @@ fn invalidates_both_search_caches_by_root_and_globally() {
     assert_searches(&mut request, &b, "marker-new.txt");
     drop(stdin);
     assert!(child.wait().expect("exit").success());
+}
+
+fn git_stdout(cwd: &Path, args: &[&str], env: &[(&str, &Path)]) -> String {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(cwd);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("spawn git");
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).expect("utf8 git output")
+}
+
+#[test]
+fn checkpoint_writes_the_git_add_all_tree_without_git_subprocesses() {
+    let temp = TempDir::new("checkpoint");
+    let repo = temp.path.join("repo");
+    let empty_path = temp.path.join("empty-path");
+    fs::create_dir_all(&repo).expect("repo");
+    fs::create_dir_all(&empty_path).expect("empty path");
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Checkpoint Test"]);
+    git(&repo, &["config", "user.email", "checkpoint@example.test"]);
+    fs::write(repo.join("keep.txt"), "base\n").expect("keep");
+    fs::write(repo.join("delete.txt"), "gone\n").expect("delete");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    fs::write(repo.join("keep.txt"), "base\nchanged\n").expect("modify");
+    fs::remove_file(repo.join("delete.txt")).expect("remove");
+    fs::write(repo.join("new.txt"), "new\n").expect("new");
+    fs::write(repo.join(".gitignore"), "ignored/\n").expect("gitignore");
+    fs::create_dir_all(repo.join("ignored")).expect("ignored dir");
+    fs::write(repo.join("ignored/skip.txt"), "skip\n").expect("ignored file");
+    fs::create_dir_all(repo.join("nested/deep")).expect("nested");
+    fs::write(repo.join("nested/deep/file.txt"), "deep\n").expect("deep file");
+
+    // Expected tree: seed a temporary index from the real one and run the
+    // canonical `git add -A`, exactly like the TypeScript fallback.
+    let index_path = repo.join(".git/index");
+    let temp_index = temp.path.join("expected.index");
+    fs::copy(&index_path, &temp_index).expect("copy index");
+    let temp_index_env = [("GIT_INDEX_FILE", temp_index.as_path())];
+    git_stdout(&repo, &["add", "-A", "--", "."], &temp_index_env);
+    let expected_tree = git_stdout(&repo, &["write-tree"], &temp_index_env)
+        .trim()
+        .to_owned();
+    let head = git_stdout(&repo, &["rev-parse", "HEAD"], &[])
+        .trim()
+        .to_owned();
+    let staged_before = git_stdout(&repo, &["diff", "--cached", "--name-status"], &[]);
+
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PATH", &empty_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": "checkpoint",
+            "rootPath": repo,
+            "refName": "refs/poracode/checkpoints/thread/item",
+            "message": "Poracode checkpoint\n\n{\"threadId\":\"thread\"}\n",
+            "timeoutMs": 10_000,
+        })
+    )
+    .expect("request");
+    stdin.flush().expect("flush");
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("response");
+    let response: HelperResponse = serde_json::from_str(&line).expect("response JSON");
+    assert!(response.ok, "{response:?}");
+    assert_eq!(response.protocol_version, GIT_HELPER_PROTOCOL_VERSION);
+    assert_eq!(response.tree.as_deref(), Some(expected_tree.as_str()));
+    let commit = response.commit.expect("commit");
+
+    assert_eq!(
+        git_stdout(
+            &repo,
+            &["rev-parse", "refs/poracode/checkpoints/thread/item"],
+            &[]
+        )
+        .trim(),
+        commit
+    );
+    assert_eq!(
+        git_stdout(&repo, &["rev-parse", &format!("{commit}^")], &[]).trim(),
+        head
+    );
+    assert_eq!(
+        git_stdout(&repo, &["log", "-1", "--format=%B", &commit], &[]).trim(),
+        "Poracode checkpoint\n\n{\"threadId\":\"thread\"}"
+    );
+    // The real index and HEAD are untouched by the checkpoint.
+    assert_eq!(
+        git_stdout(&repo, &["diff", "--cached", "--name-status"], &[]),
+        staged_before
+    );
+    assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"], &[]).trim(), head);
+
+    drop(stdin);
+    assert!(child.wait().expect("exit").success());
+}
+
+#[test]
+fn checkpoint_uses_the_fallback_identity_without_configured_git_identity() {
+    let temp = TempDir::new("checkpoint-identity");
+    let repo = temp.path.join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("first.txt"), "first\n").expect("first");
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Setup",
+            "-c",
+            "user.email=setup@example.test",
+            "commit",
+            "-m",
+            "base",
+        ],
+    );
+    fs::write(repo.join("first.txt"), "changed\n").expect("changed");
+
+    let absent = temp.path.join("absent-config");
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("GIT_CONFIG_GLOBAL", &absent)
+        .env("GIT_CONFIG_SYSTEM", &absent)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .env_remove("EMAIL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": "checkpoint",
+            "rootPath": repo,
+            "refName": "refs/poracode/checkpoints/thread/identity",
+            "message": "Poracode checkpoint\n\n{}\n",
+            "timeoutMs": 10_000,
+        })
+    )
+    .expect("request");
+    stdin.flush().expect("flush");
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("response");
+    let response: HelperResponse = serde_json::from_str(&line).expect("response");
+    assert!(response.ok, "{response:?}");
+    let commit = response.commit.expect("commit");
+    assert_eq!(
+        git_stdout(&repo, &["log", "-1", "--format=%an <%ae>", &commit], &[],).trim(),
+        "Poracode <checkpoints@poracode.local>"
+    );
+    drop(stdin);
+    assert!(child.wait().expect("exit").success());
+}
+
+#[test]
+fn idle_serve_v3_exits_when_idle_and_retires_cleanly() {
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .env("PORACODE_GIT_HELPER_IDLE_EXIT_MS", "50")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("daemon");
+    // Keep stdin open: the daemon must retire on its idle deadline, not on EOF.
+    let stdin = child.stdin.take().expect("stdin");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let success = child.wait().expect("wait").success();
+        let _ = sender.send(success);
+    });
+    let success = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("idle daemon exit");
+    assert!(success);
+    drop(stdin);
+    let _ = waiter.join();
 }

@@ -14,16 +14,10 @@ interface PtyAssets {
   resourcesDirectory?: string;
 }
 
-function executorEnabled(): boolean {
-  if (process.platform === "win32") {
-    return process.env.PORACODE_CONTROLLED_WINDOWS_EXECD === "1";
-  }
-  if (process.platform === "darwin" || process.platform === "linux") {
-    // POSIX custody is on by default when a binary resolves; the explicit
-    // opt-out is PORACODE_CONTROLLED_POSIX_EXECD=0.
-    return process.env.PORACODE_CONTROLLED_POSIX_EXECD !== "0";
-  }
-  return false;
+function executorSupportedOnHost(): boolean {
+  return (
+    process.platform === "win32" || process.platform === "darwin" || process.platform === "linux"
+  );
 }
 
 function isFile(path: string): boolean {
@@ -56,14 +50,12 @@ function packagedExecdPath(target: string): string | undefined {
 }
 
 export function resolveSupervisorExecdPath(assets: PtyAssets = {}): string | undefined {
-  if (!executorEnabled()) return undefined;
-  for (const key of ["PORACODE_EXECD_BIN", "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH"]) {
-    const executorPath = process.env[key];
-    if (executorPath) {
-      const executable = resolve(executorPath);
-      if (isFile(executable)) return executable;
-      // Check the packaged/staged/dev artifacts before giving up.
-    }
+  if (!executorSupportedOnHost()) return undefined;
+  const executorOverride = process.env.PORACODE_EXECD_BIN;
+  if (executorOverride) {
+    const executable = resolve(executorOverride);
+    if (isFile(executable)) return executable;
+    // Check the packaged/staged/dev artifacts before giving up.
   }
   const target = execdTargetForHost();
   if (!target) return undefined;
@@ -130,8 +122,8 @@ export function createSupervisorPtyFactory(
     }
     throw new Error(
       process.platform === "win32"
-        ? "The controlled terminal executor is not configured for this runtime. Enable the executor (PORACODE_CONTROLLED_WINDOWS_EXECD=1) with a staged poracode-execd, or rebuild this runtime; no provider was started."
-        : "The controlled terminal executor is not configured for this runtime. POSIX custody is enabled by default when poracode-execd resolves (unset PORACODE_CONTROLLED_POSIX_EXECD=0), or rebuild this runtime; no provider was started.",
+        ? "The controlled terminal executor is not configured for this runtime. Stage a poracode-execd artifact or set PORACODE_EXECD_BIN, or rebuild this runtime; no provider was started."
+        : "The controlled terminal executor is not configured for this runtime. Build or stage a poracode-execd binary or set PORACODE_EXECD_BIN, or rebuild this runtime; no provider was started.",
     );
   };
 }

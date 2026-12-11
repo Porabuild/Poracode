@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveHostDbWriterBinary } from "./shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "./rustWriter";
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,

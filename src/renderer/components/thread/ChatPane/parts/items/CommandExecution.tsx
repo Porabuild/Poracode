@@ -16,7 +16,12 @@ import {
   type RuntimeChatItem,
 } from "@/renderer/state/slices/runtimeEventSlice";
 import { ChatItemAccordion } from "./ChatItemAccordion";
-import { CommandOutputViewport } from "./CommandOutputViewport";
+import {
+  boundedCommandOutputTail,
+  CommandOutputViewport,
+  MAX_COMMAND_OUTPUT_CHARS,
+} from "./CommandOutputViewport";
+import { readRetainedStreamTail } from "@/renderer/state/slices/runtimeStreamRetention";
 import { getCommandExecutionCollapsedHeader } from "./collapsedHeaderCache";
 import { type CommandIntentKind } from "./commandSummary";
 import { extractAcpResultText } from "./acpToolPayload";
@@ -47,9 +52,24 @@ export const CommandExecution = memo(function CommandExecution({
   const display = header?.display;
 
   const rawOutput = item.streams.command_output ?? "";
-  // Body-only — skip ANSI strip while collapsed.
-  const plainOutput = isExpanded ? stripAnsiPreservingLayout(rawOutput) : "";
-  const acpResultText = isExpanded && plainOutput.length === 0 ? extractAcpResultText(payload) : "";
+  // Body-only — skip ANSI strip while collapsed. Oversized streams are cut to
+  // a bounded tail before stripping so a streaming command never re-processes
+  // millions of units on every batch. A retained projection carries its tail
+  // separately, so read that instead of flattening the multi-megabyte ConsString.
+  const plainOutput = isExpanded
+    ? stripAnsiPreservingLayout(
+        item.streamRetention?.command_output
+          ? readRetainedStreamTail(
+              { text: rawOutput, retention: item.streamRetention.command_output },
+              MAX_COMMAND_OUTPUT_CHARS,
+            )
+          : boundedCommandOutputTail(rawOutput),
+      )
+    : "";
+  const acpResultText =
+    isExpanded && plainOutput.length === 0
+      ? boundedCommandOutputTail(extractAcpResultText(payload))
+      : "";
   const terminalBody = [
     displayCommandLine ? `$ ${displayCommandLine}` : "$ (command)",
     plainOutput.length > 0 ? plainOutput : acpResultText,

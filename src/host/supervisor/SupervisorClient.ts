@@ -662,27 +662,20 @@ export class SupervisorClient {
       env,
     });
 
-    const windowsExecutorEnabled = Object.entries(env).some(
-      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
-    );
-    // POSIX custody is enabled by default whenever the supervisor can resolve
-    // a poracode-execd binary, matching the ptyFactory gate; no
-    // PORACODE_EXECD_BIN opt-in is required. Explicit
-    // PORACODE_CONTROLLED_POSIX_EXECD=0 disables it, and an unresolvable
-    // binary must not journal a controlled launch the supervisor cannot run
-    // under custody.
-    const posixExecutorDisabled = Object.entries(env).some(
-      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_POSIX_EXECD" && value === "0",
-    );
-    const posixExecutorEnabled =
-      (process.platform === "darwin" || process.platform === "linux") &&
-      !posixExecutorDisabled &&
+    // Controlled terminal custody is unconditional on supported hosts: there is
+    // no rollout opt-in or opt-out. A host journals a controlled launch only
+    // when poracode-execd resolves, because an unresolvable executor must not
+    // journal a controlled launch the supervisor cannot run under custody.
+    const executorEnabled =
+      (process.platform === "win32" ||
+        process.platform === "darwin" ||
+        process.platform === "linux") &&
       Boolean(
         resolveSupervisorExecdPath({
           resourcesDirectory: dirname(this.options.wslHelpersDir),
         }),
       );
-    if (windowsExecutorEnabled || posixExecutorEnabled) this.executorEnabledChildren.add(child);
+    if (executorEnabled) this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
 
@@ -2162,9 +2155,9 @@ export class SupervisorClient {
       (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
         controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
     // POSIX controlled execd is enabled per-child at fork time (see launch):
-    // a darwin/linux host where resolveSupervisorExecdPath() finds a binary
-    // (unless PORACODE_CONTROLLED_POSIX_EXECD=0). Only then does the
-    // supervisor run the custody daemon, so only then is the launch journaled.
+    // a darwin/linux host where resolveSupervisorExecdPath() finds a binary.
+    // Only then does the supervisor run the custody daemon, so only then is
+    // the launch journaled.
     const posixControlledLaunch =
       controlledPreparedLaunch !== undefined &&
       process.platform !== "win32" &&

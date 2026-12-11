@@ -17,6 +17,12 @@ vi.mock("../agents/base", async (importActual) => {
   };
 });
 
+vi.mock("../agents/base/processRuntime", () => ({
+  resolveExecutablePathAsync: vi.fn<(command: string) => Promise<string | undefined>>(
+    async (command) => command,
+  ),
+}));
+
 import { invalidateExecutablePathCache } from "../agents/base";
 import {
   AgentStatusService,
@@ -187,6 +193,54 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     expect(second.fromCache).toBe(true);
     expect(detectInstall).toHaveBeenCalledTimes(1);
     expect(onStartupDetectionComplete).toHaveBeenCalledOnce();
+  });
+
+  it("re-runs startup detection on a warm binary so auth and capabilities refresh", async () => {
+    const executable = join(makeTempDir(), "codex");
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const firstDetect = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue({
+      ...makeStatus(),
+      authState: "missing",
+      version: "1.2.3",
+    });
+    const firstAdapter = makeAdapter("codex", "Codex", firstDetect);
+    (firstAdapter as { binary: string }).binary = executable;
+    const first = makeMultiAdapterService([firstAdapter]);
+    await first.service.getAgentStatuses({ wslDistros: [] });
+    await vi.waitFor(() => {
+      expect(existsSync(`${first.statusCachePath}.binaries.json`)).toBe(true);
+    });
+
+    const refreshedCapabilities: AgentStatus["capabilities"] = {
+      ...capabilities,
+      modelEfforts: { model: ["low", "high"] },
+    };
+    const secondDetect = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue({
+      ...makeStatus(),
+      authState: "authenticated",
+      capabilities: refreshedCapabilities,
+    });
+    const secondAdapter = makeAdapter("codex", "Codex", secondDetect);
+    (secondAdapter as { binary: string }).binary = executable;
+    const completed = vi.fn<NonNullable<AgentStatusServiceOptions["onStartupDetectionComplete"]>>();
+    const second = new AgentStatusService({
+      adapters: new Map([["codex", secondAdapter]]),
+      settingsPath: first.settingsPath,
+      statusCachePath: first.statusCachePath,
+      emit: vi.fn<(event: SupervisorEvent) => void>(),
+      onStartupDetectionComplete: completed,
+    });
+    await second.getAgentStatuses({ wslDistros: [] });
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    // The matching binary must not replay the previous accepted status: auth
+    // and catalog probes still run, and their fresh results win.
+    expect(secondDetect).toHaveBeenCalledOnce();
+    const accepted = second.getCachedNativeStatus("codex");
+    expect(accepted?.authState).toBe("authenticated");
+    expect(accepted?.capabilities.modelEfforts).toEqual({ model: ["low", "high"] });
+    // Only the version string may be reused when the fresh probe omits it.
+    expect(accepted?.version).toBe("1.2.3");
+    expect(second.getCachedVersion("codex")).toBe("1.2.3");
   });
 
   it.each(["startup", "update", "rediscover"])(
@@ -650,13 +704,19 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       platform: NodeJS.Platform,
       signals: { isDev?: string; devServerUrl?: string },
     ): void {
-      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      Object.defineProperty(process, "platform", {
+        value: platform,
+        configurable: true,
+      });
       vi.stubEnv("PORACODE_IS_DEV", signals.isDev ?? "");
       vi.stubEnv("VITE_DEV_SERVER_URL", signals.devServerUrl ?? "");
     }
 
     afterEach(() => {
-      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+      Object.defineProperty(process, "platform", {
+        value: originalPlatform,
+        configurable: true,
+      });
       vi.unstubAllEnvs();
     });
 

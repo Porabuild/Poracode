@@ -22,10 +22,14 @@ individual helpers.
   - startup time matters, or the work is CPU-bound;
   - the module already runs as its own process, so a native boundary adds
     nothing new.
-- **TypeScript stays** for renderer UI and React, provider adapters, and host,
-  backend, and supervisor services that own in-process state, stores, IPC, or
-  shared contracts. A native boundary there adds a process or a binding layer;
-  choose it only when a measurement shows it pays for itself.
+- **JavaScript/TypeScript stays** only for the closed list in
+  [performance-plan.md](performance-plan.md#stays-javascript-on-purpose): the
+  renderer UI, preload, and Electron main UI shell; the Cursor SDK worker (and
+  the Claude sidecar unless its Phase 6 spike ports it); vendor-loaded JS
+  plugins; Device Hub; the Chrome extension, `npx` shim, and TUI; and build,
+  test, and website code. Everything else — backend host, supervisor core,
+  open-protocol and ACP providers, server/CLI, relay, SSH/WSL runtimes, and
+  helpers — moves to Rust under `native/`.
 
 Measuring: on macOS, `footprint -p <pid>` reports `phys_footprint` (what the
 process costs) and `ps -o rss= -p <pid>` the resident size; on Linux, read
@@ -34,13 +38,15 @@ workload and again after an idle minute, because V8 heaps shrink late.
 
 ## Existing helpers
 
-| Crate                        | Binary                   | Role                                                                                             | Staged at                                    | Without a binary                                                                                             |
-| ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `native/computer-use-helper` | `poracode-computer-use`  | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`    | legacy foreground driver (Windows, macOS)                                                                    |
-| `native/mcp-relay`           | `poracode-mcp-relay`     | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, and tool-filter/schema proxy                       | `resources/wsl-helpers/mcp-relay/<target>/`  | MCP relay action fails closed; the app still launches                                                        |
-| `native/git-helper`          | `poracode-git-helper`    | local Git status/search/listing, command execution (`--exec-v1`), and scoped filesystem watching | `resources/wsl-helpers/git-helper/<target>/` | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed) |
-| `native/hostdb-writer`       | `poracode-hostdb-writer` | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`          | TypeScript migrations and synchronous writes remain the fallback                                             |
-| `native/hostd`               | `poracode-hostd`         | experimental standalone host daemon: auth/HTTP/WebSocket/static web plus embedded hostdb reads   | `resources/hostd/<target>/`                  | TypeScript host remains the control plane                                                                    |
+| Crate                        | Binary                   | Role                                                                                             | Staged at                                       | Without a binary                                                                                             |
+| ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `native/computer-use-helper` | `poracode-computer-use`  | `computer_use` backends ([computer-use.md](computer-use.md))                                     | `resources/computer-use-helper/<target>/`       | legacy foreground driver (Windows, macOS)                                                                    |
+| `native/mcp-relay`           | `poracode-mcp-relay`     | MCP HTTP/HTTPS/SSE relay, stdio cwd launcher, and tool-filter/schema proxy                       | `resources/wsl-helpers/mcp-relay/<target>/`     | MCP relay action fails closed; the app still launches                                                        |
+| `native/git-helper`          | `poracode-git-helper`    | local Git status/search/listing, command execution (`--exec-v1`), and scoped filesystem watching | `resources/wsl-helpers/git-helper/<target>/`    | status/search/listing/exec use TypeScript fallbacks; local filesystem watching is unavailable (fails closed) |
+| `native/poracode-hook`       | `poracode-hook`          | provider-neutral hook envelope forwarder: stdin JSONL to HTTP intent                             | `resources/wsl-helpers/hook/<target>/`          | provider hooks use the Node `forward.mjs` runtime                                                            |
+| `native/usage-scanner`       | `poracode-usage-scanner` | provider-neutral streaming JSONL usage and cost scanner (`--scan`)                               | `resources/wsl-helpers/usage-scanner/<target>/` | estimated cost falls back to the TypeScript scanner                                                          |
+| `native/hostdb-writer`       | `poracode-hostdb-writer` | SQLite migration engine and live runtime-event writer (`--migrate`, `--serve`)                   | `resources/hostdb-writer/<target>/`             | TypeScript migrations and synchronous writes remain the fallback                                             |
+| `native/hostd`               | `poracode-hostd`         | experimental standalone host daemon: auth/HTTP/WebSocket/static web plus embedded hostdb reads   | `resources/hostd/<target>/`                     | TypeScript host remains the control plane                                                                    |
 
 Targets are `darwin-universal` (lipo of x86_64 and aarch64), `win32-x64`,
 `win32-arm64`, `linux-x64`, and `linux-arm64` (static musl). The Linux x64 MCP

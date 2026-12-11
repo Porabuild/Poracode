@@ -48,7 +48,7 @@ describe("rich chat reveal cadence", () => {
     });
   }
 
-  it("bounds rich updates on a high-refresh display and flushes exact completion", () => {
+  it("bounds rich updates at ~18 Hz on a high-refresh display and flushes exact completion", () => {
     const start = "## Start\n";
     const target = start + "**🌍 bold** _italic_\n".repeat(300);
     const view = render(<SmoothItemMarkdown text={start} isStreaming />);
@@ -64,9 +64,14 @@ describe("rich chat reveal cadence", () => {
       if (text !== previous) emissions.push(now);
       previous = text;
     }
-    expect(emissions.length).toBe(60);
-    for (let i = 1; i < emissions.length; i += 1)
-      expect(emissions[i]! - emissions[i - 1]!).toBeCloseTo(1_000 / 60, 6);
+    // 1 s at the 55 ms reveal interval: within the plan's 15-20 Hz target.
+    expect(emissions.length).toBeGreaterThanOrEqual(15);
+    expect(emissions.length).toBeLessThanOrEqual(20);
+    for (let i = 1; i < emissions.length; i += 1) {
+      const gap = emissions[i]! - emissions[i - 1]!;
+      expect(gap).toBeGreaterThanOrEqual(45);
+      expect(gap).toBeLessThanOrEqual(60);
+    }
     expect(previous.length).toBeLessThan(target.length);
     view.rerender(<SmoothItemMarkdown text={target} isStreaming={false} />);
     expect(view.getByTestId("markdown").textContent).toBe(target);

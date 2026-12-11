@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,38 +19,76 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osMock.home };
 });
 
-const { scanClaudeCost } = await import("./usageCostScanner");
+const { clearClaudeCostScanMemo, claudeUsageCachePath, scanClaudeCost, usageScannerBinaryPath } =
+  await import("./usageCostScanner");
 
 const NOW = Date.now();
 
-function writeSessionLog(home: string): void {
-  const dir = join(home, ".claude", "projects", "proj1");
-  mkdirSync(dir, { recursive: true });
-  const line = JSON.stringify({
+function sessionLine(input: number, messageId = "msg-1", requestId = "req-1"): string {
+  return JSON.stringify({
     type: "assistant",
     timestamp: new Date(NOW - 60_000).toISOString(),
-    requestId: "req-1",
+    requestId,
     message: {
-      id: "msg-1",
+      id: messageId,
       model: "claude-sonnet-4-5",
-      usage: { input_tokens: 100, output_tokens: 50 },
+      usage: { input_tokens: input, output_tokens: 50 },
     },
   });
-  writeFileSync(join(dir, "session.jsonl"), `${line}\n`);
+}
+
+function writeSessionLog(home: string, content = `${sessionLine(100)}\n`): string {
+  const dir = join(home, ".claude", "projects", "proj1");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "session.jsonl");
+  writeFileSync(path, content);
+  return path;
+}
+
+interface CacheEntry {
+  path: string;
+  offset: number;
+  size: number;
+  perModelTokens: Record<string, { input: number }>;
+}
+
+function readCacheEntry(path: string): CacheEntry | undefined {
+  const cache = JSON.parse(readFileSync(claudeUsageCachePath(), "utf8")) as {
+    files?: CacheEntry[];
+  };
+  return cache.files?.find((entry) => entry.path === path);
 }
 
 let savedConfigDir: string | undefined;
+let savedDataDir: string | undefined;
+let savedScannerDisabled: string | undefined;
+let savedScannerBin: string | undefined;
 
 beforeEach(() => {
   osMock.home = mkdtempSync(join(tmpdir(), "lc-cost-"));
   savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  savedDataDir = process.env.PORACODE_DATA_DIR;
+  savedScannerDisabled = process.env.PORACODE_DISABLE_USAGE_SCANNER;
+  savedScannerBin = process.env.PORACODE_USAGE_SCANNER_BIN;
   delete process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.PORACODE_DISABLE_USAGE_SCANNER;
+  delete process.env.PORACODE_USAGE_SCANNER_BIN;
+  // Keep the native offset cache inside the isolated home, never the real app
+  // profile. resolvePoracodePaths() honors this absolute override.
+  process.env.PORACODE_DATA_DIR = join(osMock.home, "poracode-data");
+  clearClaudeCostScanMemo();
 });
 
 afterEach(() => {
   rmSync(osMock.home, { recursive: true, force: true });
   if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
   else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+  if (savedDataDir === undefined) delete process.env.PORACODE_DATA_DIR;
+  else process.env.PORACODE_DATA_DIR = savedDataDir;
+  if (savedScannerDisabled === undefined) delete process.env.PORACODE_DISABLE_USAGE_SCANNER;
+  else process.env.PORACODE_DISABLE_USAGE_SCANNER = savedScannerDisabled;
+  if (savedScannerBin === undefined) delete process.env.PORACODE_USAGE_SCANNER_BIN;
+  else process.env.PORACODE_USAGE_SCANNER_BIN = savedScannerBin;
 });
 
 describe("scanClaudeCost", () => {
@@ -65,5 +111,50 @@ describe("scanClaudeCost", () => {
   it("returns no estimate when there are no logs", async () => {
     const scan = await scanClaudeCost(NOW);
     expect(scan.estimate).toBeUndefined();
+  });
+
+  it("falls back to the TypeScript scanner when the native helper is disabled", async () => {
+    writeSessionLog(osMock.home);
+    process.env.PORACODE_DISABLE_USAGE_SCANNER = "1";
+    const scan = await scanClaudeCost(NOW);
+    expect(scan.estimate?.tokens.total).toBe(150);
+    expect(scan.scanner).toBeUndefined();
+  });
+});
+
+describe.skipIf(!usageScannerBinaryPath())("native usage scanner", () => {
+  it("streams logs and keeps the first record for a repeated dedup key", async () => {
+    const duplicate = sessionLine(999);
+    writeSessionLog(osMock.home, `${sessionLine(100)}\n${duplicate}\n`);
+    const scan = await scanClaudeCost(NOW);
+    expect(scan.estimate?.tokens.total).toBe(150);
+    expect(scan.scanner?.filesScanned).toBe(1);
+    expect(scan.scanner?.bytesRead).toBeGreaterThan(0);
+  });
+
+  it("reuses the offset cache and reads only appended bytes", async () => {
+    const first = sessionLine(100);
+    const path = writeSessionLog(osMock.home, `${first}\n`);
+    const cold = await scanClaudeCost(NOW);
+    expect(cold.estimate?.tokens.total).toBe(150);
+    const firstEntry = readCacheEntry(path);
+    expect(firstEntry?.offset).toBe(statSync(path).size);
+    expect(firstEntry?.size).toBe(statSync(path).size);
+
+    const appended = sessionLine(25, "msg-2", "req-2");
+    appendFileSync(path, `${appended}\n`);
+    clearClaudeCostScanMemo();
+    const warm = await scanClaudeCost(NOW);
+    expect(warm.estimate?.tokens.total).toBe(225);
+    expect(warm.scanner?.filesScanned).toBe(1);
+    expect(warm.scanner?.bytesRead).toBe(Buffer.byteLength(`${appended}\n`));
+    expect(readCacheEntry(path)?.offset).toBe(statSync(path).size);
+
+    clearClaudeCostScanMemo();
+    const unchanged = await scanClaudeCost(NOW);
+    expect(unchanged.estimate?.tokens.total).toBe(225);
+    expect(unchanged.scanner?.filesScanned).toBe(0);
+    expect(unchanged.scanner?.filesCached).toBe(1);
+    expect(unchanged.scanner?.bytesRead).toBe(0);
   });
 });

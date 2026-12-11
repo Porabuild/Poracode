@@ -60,7 +60,22 @@ describe("agent plugin asset discovery", () => {
     const sources = discoverAgentPluginSources(agentsDir);
 
     for (const source of sources) {
-      expect(source.assets).toEqual(["plugin.json", "forward.mjs"]);
+      expect(source.assets).toEqual(["plugin.json", "forward.mjs", "hook-spec.json"]);
+    }
+  });
+
+  it("keeps each hook-spec plugin version in sync with plugin.json", () => {
+    for (const kind of EXPECTED_PLUGIN_KINDS) {
+      const pluginDir = join(agentsDir, kind, "plugin");
+      const manifest = JSON.parse(readFileSync(join(pluginDir, "plugin.json"), "utf8")) as {
+        version: string;
+      };
+      const spec = JSON.parse(readFileSync(join(pluginDir, "hook-spec.json"), "utf8")) as {
+        agentKind: string;
+        pluginVersion: string;
+      };
+      expect(spec.agentKind).toBe(kind);
+      expect(spec.pluginVersion).toBe(manifest.version);
     }
   });
 

@@ -6,6 +6,7 @@
 //! onto a bounded Rust OS thread pool; WSL and missing-binary targets fall back
 //! to the TypeScript supervisor implementation.
 
+pub mod checkpoint;
 pub mod git_exec;
 pub mod parser;
 pub mod protocol;

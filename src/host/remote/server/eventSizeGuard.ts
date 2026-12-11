@@ -210,7 +210,13 @@ export function capBroadcastEvent<T extends RemoteBroadcastEvent>(
   const json = JSON.stringify(event);
   const bytes = json === undefined ? 0 : Buffer.byteLength(json, "utf8");
   if (bytes <= maxBytes) {
-    return { kind: "sendable", event, json: json ?? "null", bytes, omittedBytes: 0 };
+    return {
+      kind: "sendable",
+      event,
+      json: json ?? "null",
+      bytes,
+      omittedBytes: 0,
+    };
   }
 
   const candidates = collectCandidates(event);
@@ -239,7 +245,9 @@ export function capBroadcastEvent<T extends RemoteBroadcastEvent>(
     const fields = omit.get(slot);
     if (!fields || !payload || typeof payload !== "object" || Array.isArray(payload))
       return payload;
-    const next: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+    const next: Record<string, unknown> = {
+      ...(payload as Record<string, unknown>),
+    };
     for (const field of fields) {
       next[field] = remoteOmittedField(byteLength((payload as Record<string, unknown>)[field]));
     }
@@ -260,17 +268,44 @@ export function capBroadcastEvent<T extends RemoteBroadcastEvent>(
   };
 }
 
-/** Drops the oldest replay entries until both the count and byte limits hold. */
-export function trimEventBuffer(
+/**
+ * B7: running byte total per replay buffer. Push and trim update it instead of
+ * re-summing every retained event on each publish. The WeakMap keeps the
+ * accounting beside the array without changing its serialized shape, and a
+ * buffer cleared in place is detected when it is empty again.
+ */
+const eventBufferTotals = new WeakMap<
+  BufferedSupervisorEvent[],
+  { readonly total: number; readonly length: number }
+>();
+
+function eventBufferTotal(buffer: BufferedSupervisorEvent[]): number {
+  if (buffer.length === 0) return 0;
+  const known = eventBufferTotals.get(buffer);
+  if (known !== undefined && known.length === buffer.length) return known.total;
+  // A direct push/splice bypassed this module: rebuild the running total once.
+  let total = 0;
+  for (const entry of buffer) total += entry.bytes;
+  eventBufferTotals.set(buffer, { total, length: buffer.length });
+  return total;
+}
+
+/**
+ * Appends one entry and trims the oldest entries under the same count/byte
+ * caps, maintaining the running total (updated on push and shift).
+ */
+export function pushEventBufferEntry(
   buffer: BufferedSupervisorEvent[],
+  entry: BufferedSupervisorEvent,
   maxEntries: number,
   maxBytes: number,
 ): void {
+  let total = eventBufferTotal(buffer) + entry.bytes;
+  buffer.push(entry);
   if (buffer.length > maxEntries) {
-    buffer.splice(0, buffer.length - maxEntries);
+    const overflow = buffer.splice(0, buffer.length - maxEntries);
+    for (const dropped of overflow) total -= dropped.bytes;
   }
-  let total = 0;
-  for (const entry of buffer) total += entry.bytes;
   let dropped = 0;
   while (dropped < buffer.length && total > maxBytes) {
     total -= buffer[dropped]!.bytes;
@@ -278,6 +313,36 @@ export function trimEventBuffer(
   }
   // Never empty the buffer entirely on a single oversized entry: keeping the
   // newest one preserves the "client is current" fast path on reconnect.
-  if (dropped >= buffer.length) dropped = buffer.length - 1;
+  if (dropped >= buffer.length) {
+    total += buffer[dropped - 1]?.bytes ?? 0;
+    dropped = buffer.length - 1;
+  }
   if (dropped > 0) buffer.splice(0, dropped);
+  eventBufferTotals.set(buffer, { total, length: buffer.length });
+}
+
+/** Drops the oldest replay entries until both the count and byte limits hold. */
+export function trimEventBuffer(
+  buffer: BufferedSupervisorEvent[],
+  maxEntries: number,
+  maxBytes: number,
+): void {
+  let total = eventBufferTotal(buffer);
+  if (buffer.length > maxEntries) {
+    const overflow = buffer.splice(0, buffer.length - maxEntries);
+    for (const dropped of overflow) total -= dropped.bytes;
+  }
+  let dropped = 0;
+  while (dropped < buffer.length && total > maxBytes) {
+    total -= buffer[dropped]!.bytes;
+    dropped += 1;
+  }
+  // Never empty the buffer entirely on a single oversized entry: keeping the
+  // newest one preserves the "client is current" fast path on reconnect.
+  if (dropped >= buffer.length) {
+    total += buffer[dropped - 1]?.bytes ?? 0;
+    dropped = buffer.length - 1;
+  }
+  if (dropped > 0) buffer.splice(0, dropped);
+  eventBufferTotals.set(buffer, { total, length: buffer.length });
 }

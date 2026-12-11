@@ -8,7 +8,7 @@ import type { HostAdminCommand } from "@/shared/hostAdminProtocol";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
-import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { testThread } from "@/host/db/runtimeItems.testFixtures";
 import { cliCommandHelp } from "./cliHelp";
 import { parseSessionExportCli, runSessionExportCli } from "./cliSessionExport";

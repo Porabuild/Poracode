@@ -487,6 +487,123 @@ export const execdServiceReplySchema = z
   );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
 
+/**
+ * Opt-in length-prefixed binary framing mirroring `poracode-framing`.
+ * Wire layout: `[u32 BE payload_len][u8 frame_kind][payload]`, where the
+ * payload is UTF-8 JSON for `EXECD_FRAME_KIND_JSON` and
+ * `[u32 BE exec_id_len][exec_id][u64 BE from_byte][u64 BE to_byte][raw bytes]`
+ * for `EXECD_FRAME_KIND_PTY_OUTPUT`. The handshake stays newline-delimited;
+ * binary frames start after `connect-accept`. The executor opts in through
+ * `PORACODE_EXECD_BINARY_FRAMING=1`; NDJSON remains the fallback for older
+ * executors, and the host detects each reply's framing from its first byte.
+ */
+export const EXECD_BINARY_FRAME_HEADER_BYTES = 5;
+export const EXECD_FRAME_KIND_JSON = 0x01;
+export const EXECD_FRAME_KIND_PTY_OUTPUT = 0x02;
+const EXECD_PTY_OUTPUT_HEADER_BYTES = 4 + 8 + 8;
+
+export type ExecdBinaryFrame =
+  | { kind: "json"; payload: Uint8Array }
+  | {
+      kind: "pty-output";
+      executionGenerationId: string;
+      fromByte: number;
+      toByte: number;
+      data: Uint8Array;
+    };
+
+function binaryPayload(payloadLength: number): Buffer {
+  if (payloadLength > EXECD_FRAME_MAX_BYTES) throw new Error("Executor frame is too large.");
+  const frame = Buffer.alloc(EXECD_BINARY_FRAME_HEADER_BYTES + payloadLength);
+  frame.writeUInt32BE(payloadLength, 0);
+  return frame;
+}
+
+export function encodeExecdBinaryJsonFrame(payload: Uint8Array): Buffer {
+  const frame = binaryPayload(payload.byteLength);
+  frame[4] = EXECD_FRAME_KIND_JSON;
+  Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength).copy(
+    frame,
+    EXECD_BINARY_FRAME_HEADER_BYTES,
+  );
+  return frame;
+}
+
+export function encodeExecdBinaryPtyOutputFrame(
+  executionGenerationId: string,
+  fromByte: number,
+  toByte: number,
+  data: Uint8Array,
+): Buffer {
+  const id = Buffer.from(executionGenerationId, "utf8");
+  if (id.length === 0) throw new Error("Executor output identity is empty.");
+  if (
+    !Number.isSafeInteger(fromByte) ||
+    !Number.isSafeInteger(toByte) ||
+    fromByte < 0 ||
+    toByte < fromByte ||
+    toByte - fromByte !== data.byteLength
+  )
+    throw new Error("Executor output cursors differ from their data.");
+  const payload = EXECD_PTY_OUTPUT_HEADER_BYTES + id.length + data.byteLength;
+  const frame = binaryPayload(payload);
+  frame[4] = EXECD_FRAME_KIND_PTY_OUTPUT;
+  let offset = EXECD_BINARY_FRAME_HEADER_BYTES;
+  frame.writeUInt32BE(id.length, offset);
+  offset += 4;
+  id.copy(frame, offset);
+  offset += id.length;
+  frame.writeBigUInt64BE(BigInt(fromByte), offset);
+  frame.writeBigUInt64BE(BigInt(toByte), offset + 8);
+  offset += 16;
+  Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(frame, offset);
+  return frame;
+}
+
+/**
+ * Decode one complete binary frame. Payloads are views into `bytes`; nothing
+ * is copied, base64-decoded, or JSON-scanned.
+ */
+export function decodeExecdBinaryFrame(bytes: Uint8Array): ExecdBinaryFrame {
+  const frame = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (frame.length < EXECD_BINARY_FRAME_HEADER_BYTES)
+    throw new Error("Executor frame is incomplete.");
+  const payloadLength = frame.readUInt32BE(0);
+  if (payloadLength > EXECD_FRAME_MAX_BYTES) throw new Error("Executor frame is too large.");
+  if (frame.length !== EXECD_BINARY_FRAME_HEADER_BYTES + payloadLength)
+    throw new Error("Executor frame length differs.");
+  const payload = frame.subarray(EXECD_BINARY_FRAME_HEADER_BYTES);
+  switch (frame[4]) {
+    case EXECD_FRAME_KIND_JSON:
+      return { kind: "json", payload };
+    case EXECD_FRAME_KIND_PTY_OUTPUT: {
+      if (payload.length < EXECD_PTY_OUTPUT_HEADER_BYTES)
+        throw new Error("Executor output header is truncated.");
+      const idLength = payload.readUInt32BE(0);
+      const cursors = 4 + idLength;
+      const dataAt = cursors + 16;
+      if (payload.length < dataAt) throw new Error("Executor output header is truncated.");
+      const executionGenerationId = new TextDecoder("utf-8", { fatal: true }).decode(
+        payload.subarray(4, cursors),
+      );
+      if (executionGenerationId.length === 0) throw new Error("Executor output identity is empty.");
+      const fromByte = Number(payload.readBigUInt64BE(cursors));
+      const toByte = Number(payload.readBigUInt64BE(cursors + 8));
+      const data = payload.subarray(dataAt);
+      if (
+        !Number.isSafeInteger(fromByte) ||
+        !Number.isSafeInteger(toByte) ||
+        toByte < fromByte ||
+        toByte - fromByte !== data.length
+      )
+        throw new Error("Executor output cursors differ from their data.");
+      return { kind: "pty-output", executionGenerationId, fromByte, toByte, data };
+    }
+    default:
+      throw new Error("Executor frame kind is unknown.");
+  }
+}
+
 /** Host-only IPC; phases keep admission closed while the host records inventory. */
 export const EXECD_AUTHORITY_REQUEST = "execution-authority-v1";
 export const execdAuthoritySchema = z.strictObject({ rootId: z.uuid(), ...authority });

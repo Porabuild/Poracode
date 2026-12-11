@@ -7,9 +7,11 @@ mod security;
 mod transport;
 mod workers;
 
-use crate::protocol::{Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, v3};
+use crate::protocol::{
+    Action, Authority, Execution, Identity, Request, encode_control_frame, encode_output_frame,
+    framing, v3,
+};
 use crate::store::{Readoption, Store, StoreOpenError};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use execution::{Controller, Event, EventKind};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,16 +55,27 @@ fn queue(
     } else {
         None
     };
-    let mut bytes = identity.frame(kind, fields).to_string().into_bytes();
-    bytes.push(b'\n');
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(());
-    }
+    let bytes = encode_control_frame(identity, framing(), kind, fields)?;
     pending.push_back(if let Some(id) = completion {
         WriteItem::Completion(bytes, id)
     } else {
         WriteItem::Frame(bytes)
     });
+    Ok(())
+}
+fn queue_output(
+    pending: &mut VecDeque<WriteItem>,
+    identity: &Identity,
+    framing: crate::protocol::Framing,
+    execution: &Execution,
+    from: u64,
+    data: &[u8],
+) -> Result<(), ()> {
+    if pending.len() >= 16 {
+        return Err(());
+    }
+    let bytes = encode_output_frame(identity, framing, execution, from, data)?;
+    pending.push_back(WriteItem::Frame(bytes));
     Ok(())
 }
 fn stop_all(controllers: &HashMap<String, Controller>) {
@@ -1419,8 +1432,16 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 continue;
             }
             replay.position = from + data.len() as u64;
-            if queue(&mut pending, &identity, "output", merge(replay.execution.fields(),
-                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() {
+            if queue_output(
+                &mut pending,
+                &identity,
+                framing(),
+                &replay.execution,
+                from,
+                &data,
+            )
+            .is_err()
+            {
                 fatal = true;
                 ending = true;
                 stop_all(&controllers);
@@ -1500,7 +1521,18 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             }
                             controller.skip_before = None;
                         }
-                        if queue(&mut pending, &identity, "output", merge(id_fields, json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() { failed = true; }
+                        if queue_output(
+                            &mut pending,
+                            &identity,
+                            framing(),
+                            &controller.execution,
+                            from,
+                            &data,
+                        )
+                        .is_err()
+                        {
+                            failed = true;
+                        }
                     }
                 }
                 EventKind::Exited(code) => {
@@ -1733,6 +1765,49 @@ mod tests {
     impl Drop for CrashDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn binary_output_frames_carry_raw_bytes() {
+        use crate::protocol::{Framing, MAX_FRAME_BYTES};
+        use poracode_framing::{Frame, FrameLimit, decode_frame};
+
+        let identity = Identity::new(Uuid::new_v4().to_string()).unwrap();
+        let execution = Execution {
+            operation_id: Uuid::new_v4().to_string(),
+            operation_seq: 1,
+            generation_id: Uuid::new_v4().to_string(),
+            lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
+        };
+        let data = [0xff, 0x00, 0x1b, b'[', b'0', b'm'];
+        let mut pending = VecDeque::new();
+        queue_output(
+            &mut pending,
+            &identity,
+            Framing::Binary,
+            &execution,
+            9,
+            &data,
+        )
+        .unwrap();
+        let frame = match pending.pop_front().unwrap() {
+            WriteItem::Frame(frame) => frame,
+            _ => Vec::new(),
+        };
+        assert!(!frame.is_empty());
+        let (decoded, consumed) = decode_frame(FrameLimit::new(MAX_FRAME_BYTES), &frame)
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed, frame.len());
+        match decoded {
+            Frame::PtyOutput(output) => {
+                assert_eq!(output.exec_id, execution.generation_id);
+                assert_eq!((output.from_byte, output.to_byte), (9, 15));
+                assert_eq!(output.data, data);
+            }
+            Frame::Json(_) => assert_eq!(decoded.kind(), poracode_framing::FRAME_KIND_PTY_OUTPUT),
         }
     }
 

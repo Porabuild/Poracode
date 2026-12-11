@@ -152,7 +152,11 @@ export async function handleMemoryCommand(payload: MemoryCommandPayload): Promis
       dbDeleteMemoryEntry(command.id, now, true);
       return { ok: true };
     case "thread-mode":
-      dbSetMemoryThreadState({ threadId: command.threadId, mode: command.mode, updatedAt: now });
+      dbSetMemoryThreadState({
+        threadId: command.threadId,
+        mode: command.mode,
+        updatedAt: now,
+      });
       return { mode: command.mode };
     case "dream":
       return (dreamFlight ??= runDream(now, true).finally(() => {
@@ -173,7 +177,11 @@ export async function handleMemoryCommand(payload: MemoryCommandPayload): Promis
     case "sync-merge": {
       const settings = readMemorySettings();
       if (!settings.enabled || !settings.syncEnabled) {
-        return { synced: false, changed: false, state: { entries: [], tombstones: [] } };
+        return {
+          synced: false,
+          changed: false,
+          state: { entries: [], tombstones: [] },
+        };
       }
       const merged = mergeMemorySyncState(command.state, command.projectRepoKeys);
       return { synced: true, ...merged };
@@ -342,7 +350,11 @@ function decideSuggestion(
   const suggestion = dbGetMemorySuggestion(command.id);
   if (!suggestion) return { ok: false };
   if (command.decision === "dismiss") {
-    dbUpsertMemorySuggestion({ ...suggestion, status: "dismissed", updatedAt: now });
+    dbUpsertMemorySuggestion({
+      ...suggestion,
+      status: "dismissed",
+      updatedAt: now,
+    });
     return { ok: true };
   }
   const name = command.name ?? suggestion.name;
@@ -403,6 +415,42 @@ function alignSkillFrontmatter(body: string, name: string): string {
   });
 }
 
+/**
+ * B4: one capture pass runs synchronously between model await points. Bound how
+ * much pending transcript it can drain, so enabling Memory on an existing
+ * profile does not block one 20 s tick on every historical thread.
+ */
+const MAX_CAPTURE_PASS_ROWS = 500;
+const MAX_CAPTURE_PASS_BYTES = 2 * 1024 * 1024;
+
+interface TranscriptSlice {
+  items: ReturnType<typeof dbReadMemoryTranscript>;
+  bytes: number;
+}
+
+function transcriptItemBytes(item: TranscriptSlice["items"][number]): number {
+  return (item.payload?.length ?? 0) + (item.streamText?.length ?? 0) + 16;
+}
+
+/** Take at most the remaining row/byte budget, never splitting the pass cap. */
+function takeTranscriptSlice(
+  items: ReturnType<typeof dbReadMemoryTranscript>,
+  remainingRows: number,
+  remainingBytes: number,
+): TranscriptSlice | null {
+  if (items.length === 0 || remainingRows <= 0 || remainingBytes <= 0) return null;
+  const selected: TranscriptSlice["items"] = [];
+  let bytes = 0;
+  for (const item of items) {
+    if (selected.length >= remainingRows) break;
+    const size = transcriptItemBytes(item);
+    if (selected.length > 0 && bytes + size > remainingBytes) break;
+    selected.push(item);
+    bytes += size;
+  }
+  return selected.length > 0 ? { items: selected, bytes } : null;
+}
+
 let captureFlight: Promise<{ captured: number; spooled: number }> | null = null;
 
 export async function runMemoryCapturePass(
@@ -437,8 +485,11 @@ async function captureOnce(nowMs: number): Promise<{ captured: number; spooled: 
   const cutoffRaw = dbMemoryMeta("captureCutoffAt");
   const cutoffMs = cutoffRaw ? Date.parse(cutoffRaw) : Number.NaN;
   const maxBatch = modelCaller ? 5 : 25;
+  let passRows = 0;
+  let passBytes = 0;
   for (const threadId of dbListThreadsWithPendingMemoryItems()) {
     if (captured >= maxBatch) break;
+    if (passRows >= MAX_CAPTURE_PASS_ROWS || passBytes >= MAX_CAPTURE_PASS_BYTES) break;
     const thread = dbGetThread(threadId);
     if (!thread || thread.parentThreadId) continue;
     const state = dbGetMemoryThreadState(thread.id);
@@ -455,13 +506,20 @@ async function captureOnce(nowMs: number): Promise<{ captured: number; spooled: 
       const activityAt = Date.parse(thread.lastTurnEndedAt ?? thread.updatedAt);
       if (Number.isFinite(activityAt) && activityAt < cutoffMs) {
         const items = dbReadMemoryTranscript(thread.id, state.cursor);
-        if (items.length > 0) {
-          dbSetMemoryThreadState({
-            threadId: thread.id,
-            cursor: items[items.length - 1]!.position,
-            updatedAt: new Date(nowMs).toISOString(),
-          });
-        }
+        if (items.length === 0) continue;
+        const slice = takeTranscriptSlice(
+          items,
+          MAX_CAPTURE_PASS_ROWS - passRows,
+          MAX_CAPTURE_PASS_BYTES - passBytes,
+        );
+        if (!slice) break;
+        passRows += slice.items.length;
+        passBytes += slice.bytes;
+        dbSetMemoryThreadState({
+          threadId: thread.id,
+          cursor: slice.items[slice.items.length - 1]!.position,
+          updatedAt: new Date(nowMs).toISOString(),
+        });
         continue;
       }
     }
@@ -472,8 +530,16 @@ async function captureOnce(nowMs: number): Promise<{ captured: number; spooled: 
     if (settle === null && !thread.done && !thread.archived) continue;
     const items = dbReadMemoryTranscript(thread.id, state.cursor);
     if (items.length === 0) continue;
-    const text = transcriptFromItems(items);
-    const cursor = items[items.length - 1]!.position;
+    const slice = takeTranscriptSlice(
+      items,
+      MAX_CAPTURE_PASS_ROWS - passRows,
+      MAX_CAPTURE_PASS_BYTES - passBytes,
+    );
+    if (!slice) break;
+    passRows += slice.items.length;
+    passBytes += slice.bytes;
+    const text = transcriptFromItems(slice.items);
+    const cursor = slice.items[slice.items.length - 1]!.position;
     if (text.length < 8) {
       dbSetMemoryThreadState({
         threadId: thread.id,
@@ -483,7 +549,12 @@ async function captureOnce(nowMs: number): Promise<{ captured: number; spooled: 
       continue;
     }
     try {
-      await ingestText({ text, threadId: thread.id, projectId: thread.projectId, nowMs });
+      await ingestText({
+        text,
+        threadId: thread.id,
+        projectId: thread.projectId,
+        nowMs,
+      });
       dbSetMemoryThreadState({
         threadId: thread.id,
         cursor,

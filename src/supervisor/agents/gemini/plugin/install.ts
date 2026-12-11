@@ -15,7 +15,9 @@ import { buildGeminiMcpServers } from "../../userMcp";
 import type { AgentEnvContext, Awaitable } from "../../base";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCommandHeads,
+  buildWslHookBinaryCommandHead,
   buildWslHookCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
@@ -24,6 +26,7 @@ import {
   getNativeHookWrapperFilename,
   getNativePluginBaseDir,
   getWslPluginBaseDirs,
+  hasNativeHookCommand,
   isWslPluginContext,
   memoByCtx,
   readBundledPluginVersion,
@@ -34,7 +37,9 @@ import {
   removeStagedPluginDir,
   removeWslPath,
   resolveWslPluginBaseDirs,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   writeNativeHookWrapper,
   wslPathExists,
@@ -319,11 +324,15 @@ export async function installGeminiPlugin(
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
-  const nativeCommands = buildNativeHookCommandHeads(wrapperPath);
+  const nativeCommands = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
+    : buildNativeHookCommandHeads(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      );
   const mcpServers = buildGeminiMcpServers(ctx?.mcpServers ?? []);
   const settings = renderGeminiSettings({
     headExpression: nativeCommands.command,
@@ -359,7 +368,10 @@ async function installGeminiPluginWsl(
   const linuxPluginDir = staged.linuxPluginDir;
   const linuxSettingsPath = `${linuxPluginDir}/settings.json`;
   const linuxForwardPath = `${linuxPluginDir}/forward.mjs`;
-  const headExpression = buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
+  const linuxHookBinary = await stageWslHookBinary(distro, "gemini", linuxPluginDir);
+  const headExpression = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
 
   try {
     const mcpServers = buildGeminiMcpServers(servers);
@@ -423,10 +435,7 @@ async function verifyGeminiInstallAt(
   for (const asset of GEMINI_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (
-    target === "native" &&
-    !(await io.pathExists(io.joinPath(readableDir, getNativeHookWrapperFilename())))
-  ) {
+  if (target === "native" && !hasNativeHookCommand(readableDir)) {
     return { installed: false };
   }
   try {
@@ -446,7 +455,7 @@ async function verifyGeminiInstallAt(
  * node path) or the native shape (`poracode-hook.{sh,cmd,ps1}` wrapper).
  */
 const PORACODE_GEMINI_HOOK_RE =
-  /agent-plugins(?:[/\\]+)gemini(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)gemini(?:[/\\]+)(?:forward\.mjs|poracode-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 
 function hasGeminiHooks(hooks: Record<string, unknown> | undefined): boolean {
   if (!hooks) return false;

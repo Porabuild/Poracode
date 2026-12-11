@@ -12,7 +12,7 @@ import {
   capBroadcastEvent,
   DEFAULT_MAX_WEBSOCKET_OUTBOUND_BUFFER_BYTES,
   maxBroadcastEventBytes,
-  trimEventBuffer,
+  pushEventBufferEntry,
 } from "./server/eventSizeGuard";
 import { buildCursorTaggedTerminalOutput } from "./server/terminalCursorSync";
 import {
@@ -358,13 +358,17 @@ function publishAppliedSupervisorEventNow(
     });
     return;
   }
-  host.eventBuffer.push({
-    seq,
-    event: capped.event,
-    bytes: capped.bytes,
-    json: capped.json,
-  });
-  trimEventBuffer(host.eventBuffer, EVENT_BUFFER_LIMIT, EVENT_BUFFER_MAX_BYTES);
+  pushEventBufferEntry(
+    host.eventBuffer,
+    {
+      seq,
+      event: capped.event,
+      bytes: capped.bytes,
+      json: capped.json,
+    },
+    EVENT_BUFFER_LIMIT,
+    EVENT_BUFFER_MAX_BYTES,
+  );
   // Some events are tailored per connection: pull-request bodies go only to the
   // client reviewing that PR, and transcript content only to clients watching
   // that thread. Every client still receives an event for every seq — only the
@@ -450,13 +454,17 @@ function publishDesktopInternalEvent(
     }
     return;
   }
-  host.desktopEventBuffer.push({
-    seq,
-    event: capped.event,
-    bytes: capped.bytes,
-    json: capped.json,
-  });
-  trimEventBuffer(host.desktopEventBuffer, EVENT_BUFFER_LIMIT, EVENT_BUFFER_MAX_BYTES);
+  pushEventBufferEntry(
+    host.desktopEventBuffer,
+    {
+      seq,
+      event: capped.event,
+      bytes: capped.bytes,
+      json: capped.json,
+    },
+    EVENT_BUFFER_LIMIT,
+    EVENT_BUFFER_MAX_BYTES,
+  );
   const data = `{"type":"desktop-event","seq":${seq},"space":"ipc","event":${capped.json}}`;
   const dataBytes = Buffer.byteLength(data, "utf8");
   for (const client of host.desktopInternalClients) {
@@ -610,14 +618,18 @@ function publishCatalogChangedEvent(
     });
     return;
   }
-  host.eventBuffer.push({
-    seq,
-    event: signal.event,
-    bytes: signal.bytes,
-    json: signal.json,
-    catalogChange: "signal",
-  });
-  trimEventBuffer(host.eventBuffer, EVENT_BUFFER_LIMIT, EVENT_BUFFER_MAX_BYTES);
+  pushEventBufferEntry(
+    host.eventBuffer,
+    {
+      seq,
+      event: signal.event,
+      bytes: signal.bytes,
+      json: signal.json,
+      catalogChange: "signal",
+    },
+    EVENT_BUFFER_LIMIT,
+    EVENT_BUFFER_MAX_BYTES,
+  );
 
   const fullEvent: typeof event | null = event.projects === undefined ? null : event;
   let fullJson: string | null = null;

@@ -95,6 +95,12 @@ interface ReadyChunk {
   inputBytes: number;
 }
 
+/** Cached estimate plus the own-field fingerprint it was computed from. */
+interface CachedEventEstimate {
+  readonly bytes: number;
+  readonly fingerprint: readonly unknown[];
+}
+
 /** Ordered, bounded per-thread runtime queues with credit-aware delivery. */
 export class RuntimeEventBuffer {
   private readonly pending = new Map<string, PendingBatch>();
@@ -120,6 +126,16 @@ export class RuntimeEventBuffer {
   private readonly deferredOverflows: RuntimeEventBufferOverflow[] = [];
   private totalEvents = 0;
   private totalBytes = 0;
+  /**
+   * S6: one admission estimate per event object, reused for every later size
+   * check. Callers may mutate a queued event's payload in place between append
+   * and delivery (tests do, and so can an emit/capacity callback), so the
+   * estimate is only reused while a cheap fingerprint still matches. It covers
+   * primitives by value (a replaced delta string invalidates), objects by
+   * reference, and one nested level by field name plus string length, so an
+   * in-place `payload` edit also invalidates without any serialization.
+   */
+  private readonly eventByteEstimates = new WeakMap<object, CachedEventEstimate>();
 
   constructor(
     private readonly emit: (
@@ -173,8 +189,17 @@ export class RuntimeEventBuffer {
     this.withAdmissionTransaction(() => this.appendEvent(threadId, event, admitted));
   }
 
-  private appendEvent(threadId: string, event: RuntimeEvent, admitted: boolean): void {
+  private estimateEventBytes(event: RuntimeEvent): number {
+    const fingerprint = eventFingerprint(event);
+    const cached = this.eventByteEstimates.get(event);
+    if (cached && sameFingerprint(fingerprint, cached.fingerprint)) return cached.bytes;
     const bytes = estimateRuntimeEventBytes(event);
+    this.eventByteEstimates.set(event, { bytes, fingerprint });
+    return bytes;
+  }
+
+  private appendEvent(threadId: string, event: RuntimeEvent, admitted: boolean): void {
+    const bytes = this.estimateEventBytes(event);
     const splitBudget = Math.min(
       this.maxEnvelopeBytesPerThread,
       this.maxLiveEventBytes,
@@ -185,14 +210,10 @@ export class RuntimeEventBuffer {
       bytes > Math.min(this.maxLiveEventBytes, this.maxSingleEventBytes)
     ) {
       const fragments = splitContentDelta(event, splitBudget, bytes);
-      if (
-        fragments.length > 1 &&
-        fragments.every(
-          (fragment) => estimateRuntimeEventBytes(fragment) <= this.maxSingleEventBytes,
-        )
-      ) {
-        for (const fragment of fragments)
-          this.appendAccepted(threadId, fragment, estimateRuntimeEventBytes(fragment), admitted);
+      const fragmentBytes = fragments.map((fragment) => this.estimateEventBytes(fragment));
+      if (fragments.length > 1 && fragmentBytes.every((size) => size <= this.maxSingleEventBytes)) {
+        for (const [index, fragment] of fragments.entries())
+          this.appendAccepted(threadId, fragment, fragmentBytes[index]!, admitted);
         return;
       }
     }
@@ -362,7 +383,7 @@ export class RuntimeEventBuffer {
           candidates = [];
           packedBytes = 256;
           const envelope = this.makeEnvelope(chunks);
-          const bytes = estimateEnvelopeBytes(envelope);
+          const bytes = estimateEnvelopeBytes(envelope, (event) => this.estimateEventBytes(event));
           if (this.canonicalCapacity() < bytes) {
             // Capacity can change while selecting. Try each independent prefix.
             for (const chunk of chunks) {
@@ -396,8 +417,11 @@ export class RuntimeEventBuffer {
             if (this.pending.get(threadId) !== batch) continue;
             try {
               if (
-                this.emit(marker.event, { estimatedBytes: estimateEnvelopeBytes(marker.event) }) ===
-                false
+                this.emit(marker.event, {
+                  estimatedBytes: estimateEnvelopeBytes(marker.event, (event) =>
+                    this.estimateEventBytes(event),
+                  ),
+                }) === false
               )
                 blocked.add(threadId);
               else {
@@ -494,10 +518,11 @@ export class RuntimeEventBuffer {
     let inputBytes = 0;
     for (const event of batch.events) {
       if (selected.length >= markerLimit) break;
-      const size = estimateRuntimeEventBytes(event);
+      // The admission estimate rides beside the queued event; no re-serialize.
+      const size = batch.eventBytes[selected.length]!;
       if (selected.length && bytes + size > limit) break;
       if (!selected.length && size > available) return undefined;
-      inputBytes += batch.eventBytes[selected.length]!;
+      inputBytes += size;
       selected.push(event);
       bytes += size;
       if (bytes >= limit) break;
@@ -509,7 +534,7 @@ export class RuntimeEventBuffer {
       batch,
       events,
       count: selected.length,
-      bytes: events.reduce((n, event) => n + estimateRuntimeEventBytes(event), 0),
+      bytes: events.reduce((n, event) => n + this.estimateEventBytes(event), 0),
       fromSpool: false,
       inputBytes,
     };
@@ -531,7 +556,7 @@ export class RuntimeEventBuffer {
   private sendChunk(chunk: ReadyChunk): boolean {
     if (this.pending.get(chunk.threadId) !== chunk.batch) return false;
     const envelope = this.makeEnvelope([chunk]);
-    const bytes = estimateEnvelopeBytes(envelope);
+    const bytes = estimateEnvelopeBytes(envelope, (event) => this.estimateEventBytes(event));
     if (
       this.canonicalCapacity() < bytes ||
       this.emit(envelope, { estimatedBytes: bytes }) === false
@@ -643,10 +668,9 @@ export class RuntimeEventBuffer {
       batch.spool = new RuntimeEventSpool();
       while (batch.events.length) {
         const event = batch.events[0]!;
-        const bytes = estimateRuntimeEventBytes(event);
-        batch.spool.append(threadId, event, bytes);
-        batch.events.shift();
         const admittedBytes = batch.eventBytes.shift()!;
+        batch.spool.append(threadId, event, admittedBytes);
+        batch.events.shift();
         batch.bytes -= admittedBytes;
         this.totalEvents--;
         this.totalBytes -= admittedBytes;
@@ -654,7 +678,11 @@ export class RuntimeEventBuffer {
       this.waitingForCapacity.add(threadId);
     } catch (error) {
       if (batch.events.length && batch.spool?.records) {
-        batch.deferred = { events: batch.events, eventBytes: batch.eventBytes, bytes: batch.bytes };
+        batch.deferred = {
+          events: batch.events,
+          eventBytes: batch.eventBytes,
+          bytes: batch.bytes,
+        };
         batch.events = [];
         batch.eventBytes = [];
         batch.bytes = 0;
@@ -705,7 +733,44 @@ export class RuntimeEventBuffer {
   }
 }
 
-function estimateEnvelopeBytes(event: SupervisorEvent): number {
+/**
+ * Cheap change fingerprint for a cached byte estimate: field names, primitive
+ * values (strings by content), object references, and one nested level by field
+ * name plus string length. It never serializes, so unchanged events match in
+ * O(fields) while a replaced string or an in-place `payload` edit still force
+ * one fresh estimate.
+ */
+function eventFingerprint(event: RuntimeEvent): readonly unknown[] {
+  const fingerprint: unknown[] = [event.type];
+  for (const key of Object.keys(event)) {
+    const value = (event as Record<string, unknown>)[key];
+    fingerprint.push(key);
+    if (value !== null && typeof value === "object") {
+      fingerprint.push(value);
+      const nested = value as Record<string, unknown>;
+      for (const nestedKey of Object.keys(nested)) {
+        const nestedValue = nested[nestedKey];
+        fingerprint.push(
+          nestedKey,
+          typeof nestedValue === "string" ? nestedValue.length : nestedValue,
+        );
+      }
+    } else fingerprint.push(value);
+  }
+  return fingerprint;
+}
+
+function sameFingerprint(current: readonly unknown[], cached: readonly unknown[]): boolean {
+  if (current.length !== cached.length) return false;
+  for (let index = 0; index < current.length; index += 1)
+    if (!Object.is(current[index], cached[index])) return false;
+  return true;
+}
+
+function estimateEnvelopeBytes(
+  event: SupervisorEvent,
+  eventBytes: (event: RuntimeEvent) => number = estimateRuntimeEventBytes,
+): number {
   if (
     event.type === "thread-runtime-event" ||
     event.type === "thread-runtime-events" ||
@@ -718,7 +783,7 @@ function estimateEnvelopeBytes(event: SupervisorEvent): number {
           ? event.events
           : event.batches.flatMap((batch) => batch.events);
     let total = RUNTIME_EVENT_ENVELOPE_ESTIMATED_OVERHEAD_BYTES;
-    for (const runtimeEvent of events) total += estimateRuntimeEventBytes(runtimeEvent);
+    for (const runtimeEvent of events) total += eventBytes(runtimeEvent);
     return total;
   }
   try {

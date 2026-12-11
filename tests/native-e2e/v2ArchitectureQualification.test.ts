@@ -41,6 +41,8 @@ import {
   waitForVisiblePanes,
   type ProducerStartEvidence,
   type QualificationFixture,
+  type QualificationMemoryBudgets,
+  type QualificationRetentionScenarios,
 } from "./helpers/qualificationCell.ts";
 import {
   observerStatusEvidence,
@@ -137,6 +139,10 @@ const SNAPSHOT_REFRESH_INTERVAL_MS = 5_000;
 const SETTLE_MS = 10_000;
 /** Bounded deadline for the post-reload diagnostics handle. */
 const DIAGNOSTICS_ACTIVATION_TIMEOUT_MS = 90_000;
+/** Delay before the retention drivers run inside the measured steady window. */
+const RETENTION_SCENARIO_DELAY_MS = 30_000;
+/** Renderer V8 heap cadence for the growth budget (first/last sample window). */
+const RENDERER_HEAP_SAMPLE_INTERVAL_MS = 60_000;
 
 function writeJson(path: string, payload: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -186,6 +192,390 @@ function readRendererContinuity(cdp: ManagedCdpClient): Promise<RendererContinui
   );
 }
 
+interface LatencySummary {
+  readonly samples: number;
+  readonly p50Ms: number | null;
+  readonly p95Ms: number | null;
+  readonly maxMs: number | null;
+}
+
+/** Nearest-rank percentiles; null for an empty population (never a fake zero). */
+function summarizeLatencySamples(samples: readonly number[]): LatencySummary {
+  if (samples.length === 0) return { samples: 0, p50Ms: null, p95Ms: null, maxMs: null };
+  const sorted = [...samples].sort((left, right) => left - right);
+  const percentile = (fraction: number): number => {
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1));
+    return sorted[index]!;
+  };
+  return {
+    samples: sorted.length,
+    p50Ms: percentile(0.5),
+    p95Ms: percentile(0.95),
+    maxMs: sorted[sorted.length - 1]!,
+  };
+}
+
+interface RendererHeapSample {
+  readonly atMs: number;
+  readonly usedJSHeapSizeBytes: number | null;
+}
+
+/** Renderer V8 JS-heap usage; null when the browser does not expose `performance.memory`. */
+function readRendererHeapBytes(cdp: ManagedCdpClient): Promise<number | null> {
+  return cdp.evaluate<number | null>(
+    `(() => { const memory = performance.memory;` +
+      ` const bytes = memory && typeof memory.usedJSHeapSize === "number" ? memory.usedJSHeapSize : null;` +
+      ` return typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0 ? bytes : null; })()`,
+  );
+}
+
+interface MemoryBudgetMeasurements {
+  readonly rendererRssMb: number | null;
+  readonly rendererHeapGrowthMbPerMin: number | null;
+  readonly rendererHeapWindowMs: number | null;
+  readonly nodeHostsRssMb: number | null;
+  /** Aggregate ProcessMemorySampler evidence; it tracks the whole app tree, not roles. */
+  readonly processMemorySampler: {
+    readonly samples: number;
+    readonly peakOwnRssMb: number | null;
+    readonly peakTotalRssMb: number | null;
+  } | null;
+}
+
+interface MemoryBudgetVerdicts {
+  readonly configured: QualificationMemoryBudgets | null;
+  readonly measured: MemoryBudgetMeasurements;
+  readonly maxRendererRssMb: boolean | null;
+  readonly maxRendererHeapGrowthMbPerMin: boolean | null;
+  readonly maxNodeHostsRssMb: boolean | null;
+  readonly unmeasuredBudgets: readonly string[];
+  /** True only when every measured configured budget passes; null when none was measured. */
+  readonly passed: boolean | null;
+}
+
+/**
+ * Memory budget inputs. Renderer working set and Node host RSS come from the
+ * desktop-main `appMetrics` NDJSON merged by `summarizeNodePerfDirectory`;
+ * renderer heap growth is the first-to-last `performance.memory` sample inside
+ * the steady window. Missing measurements stay null and never pass a budget.
+ */
+function measureMemoryBudgetInputs(input: {
+  readonly nodePerf: ReturnType<typeof summarizeNodePerfDirectory>;
+  readonly heapSamples: readonly RendererHeapSample[];
+  readonly sampler: {
+    readonly samples: number;
+    readonly peakOwnRssKb: number | null;
+    readonly peakTotalRssKb: number | null;
+  } | null;
+}): MemoryBudgetMeasurements {
+  const chromium = input.nodePerf.find(
+    (role) => role.chromiumProcesses !== undefined,
+  )?.chromiumProcesses;
+  const renderer = chromium?.Tab ?? chromium?.renderer ?? null;
+  const rendererRssMb = renderer ? renderer.workingSetKiBMax / 1024 : null;
+  const nodeHostRoles = input.nodePerf.filter(
+    (role) => role.role === "backend" || role.role === "supervisor",
+  );
+  const nodeHostsRssMb = nodeHostRoles.some((role) => role.rssBytesMax !== null)
+    ? nodeHostRoles.reduce((sum, role) => sum + (role.rssBytesMax ?? 0), 0) / (1024 * 1024)
+    : null;
+  const heap = input.heapSamples.filter(
+    (sample): sample is RendererHeapSample & { usedJSHeapSizeBytes: number } =>
+      typeof sample.usedJSHeapSizeBytes === "number",
+  );
+  const first = heap[0];
+  const last = heap.at(-1);
+  const rendererHeapWindowMs =
+    first !== undefined && last !== undefined ? last.atMs - first.atMs : null;
+  const rendererHeapGrowthMbPerMin =
+    first !== undefined && last !== undefined && rendererHeapWindowMs !== null
+      ? rendererHeapWindowMs >= 1_000
+        ? (last.usedJSHeapSizeBytes - first.usedJSHeapSizeBytes) /
+          (1024 * 1024) /
+          (rendererHeapWindowMs / 60_000)
+        : null
+      : null;
+  return {
+    rendererRssMb,
+    rendererHeapGrowthMbPerMin,
+    rendererHeapWindowMs,
+    nodeHostsRssMb,
+    processMemorySampler: input.sampler
+      ? {
+          samples: input.sampler.samples,
+          peakOwnRssMb:
+            input.sampler.peakOwnRssKb === null ? null : input.sampler.peakOwnRssKb / 1024,
+          peakTotalRssMb:
+            input.sampler.peakTotalRssKb === null ? null : input.sampler.peakTotalRssKb / 1024,
+        }
+      : null,
+  };
+}
+
+function evaluateMemoryBudgets(
+  configured: QualificationMemoryBudgets | undefined,
+  measurements: MemoryBudgetMeasurements,
+): MemoryBudgetVerdicts {
+  const verdict = (budget: number | undefined, measured: number | null): boolean | null =>
+    budget === undefined || measured === null ? null : measured <= budget;
+  const renderer = verdict(configured?.maxRendererRssMb, measurements.rendererRssMb);
+  const heapGrowth = verdict(
+    configured?.maxRendererHeapGrowthMbPerMin,
+    measurements.rendererHeapGrowthMbPerMin,
+  );
+  const nodeHosts = verdict(configured?.maxNodeHostsRssMb, measurements.nodeHostsRssMb);
+  const unmeasuredBudgets = [
+    ...(configured?.maxRendererRssMb !== undefined && renderer === null
+      ? ["maxRendererRssMb"]
+      : []),
+    ...(configured?.maxRendererHeapGrowthMbPerMin !== undefined && heapGrowth === null
+      ? ["maxRendererHeapGrowthMbPerMin"]
+      : []),
+    ...(configured?.maxNodeHostsRssMb !== undefined && nodeHosts === null
+      ? ["maxNodeHostsRssMb"]
+      : []),
+  ];
+  const measuredVerdicts = [renderer, heapGrowth, nodeHosts].filter(
+    (value): value is boolean => value !== null,
+  );
+  return {
+    configured: configured ?? null,
+    measured: measurements,
+    maxRendererRssMb: renderer,
+    maxRendererHeapGrowthMbPerMin: heapGrowth,
+    maxNodeHostsRssMb: nodeHosts,
+    unmeasuredBudgets,
+    passed:
+      measuredVerdicts.length === 0 ? null : measuredVerdicts.every((value) => value === true),
+  };
+}
+
+// ── Bounded renderer-retention workloads (plan Phase 0.6) ─────────────────
+// R1 asks for a stream past its 4.26M-unit cap, so the driver appends 8,000
+// deltas of 600 units (4.8M units). R2 grows six background threads through
+// the production reducer. R3 keeps one sub-agent tool item running while 120
+// completed items accumulate. Every workload is fixed-size and runs once.
+const RUNTIME_STREAM_HEAD_UNITS = 256_000;
+const RUNTIME_STREAM_TAIL_UNITS = 4_000_000;
+const RUNTIME_STREAM_CAP_UNITS = RUNTIME_STREAM_HEAD_UNITS + RUNTIME_STREAM_TAIL_UNITS;
+const R1_DELTA_COUNT = 8_000;
+const R1_DELTA_UNITS = 600;
+const R2_THREAD_COUNT = 6;
+const R2_DELTAS_PER_THREAD = 500;
+const R2_DELTA_UNITS = 3_000;
+const R3_COMPLETED_ITEM_COUNT = 120;
+const R3_ITEM_TEXT_UNITS = 2_000;
+
+export type RetentionScenarioName = keyof QualificationRetentionScenarios;
+
+export interface RetentionScenarioResult {
+  readonly scenario: RetentionScenarioName;
+  readonly status: "completed" | "failed";
+  readonly startedAtMs: number;
+  readonly durationMs: number;
+  readonly metrics: Readonly<Record<string, unknown>>;
+  readonly error: string | null;
+}
+
+async function createRetentionScenarioThreads(input: {
+  readonly cdp: ManagedCdpClient;
+  readonly projectId: string;
+  readonly threadIds: readonly string[];
+  readonly titlePrefix: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  for (const [index, threadId] of input.threadIds.entries()) {
+    await input.cdp.invokeProcedure("dbUpsertThread", {
+      id: threadId,
+      projectId: input.projectId,
+      title: `${input.titlePrefix} ${String(index + 1).padStart(2, "0")}`,
+      agentKind: "codex",
+      config: { model: "v2q-retention-scenario" },
+      status: "inactive",
+      attention: "none",
+      canResumeWithConfig: false,
+      archived: false,
+      done: false,
+      starred: false,
+      presentationMode: "gui",
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+}
+
+/** R1: one command-output stream past the shared retention cap. */
+function runR1StreamPastCapDriver(cdp: ManagedCdpClient): Promise<Record<string, unknown>> {
+  return cdp.evaluate<Record<string, unknown>>(
+    `(() => {` +
+      ` const store = window.__poracodeDev?.stores?.app;` +
+      ` if (!store) throw new Error("no app store for the R1 driver");` +
+      ` const threadId = "v2q-r1-command";` +
+      ` const itemId = "v2q-r1-command-item";` +
+      ` const delta = "R1-command-output-".padEnd(${R1_DELTA_UNITS}, "x");` +
+      ` const events = [{ type: "item.started", threadId, itemId, itemType: "command_execution" }];` +
+      ` for (let index = 0; index < ${R1_DELTA_COUNT}; index += 1) {` +
+      `   events.push({ type: "content.delta", threadId, itemId, stream: "command_output", delta });` +
+      ` }` +
+      ` events.push({ type: "item.completed", threadId, itemId });` +
+      ` const startedAt = performance.now();` +
+      ` store.getState().applyRuntimeEvents(threadId, events);` +
+      ` const elapsedMs = performance.now() - startedAt;` +
+      ` const item = store.getState().runtimeItemsByIdByThread?.[threadId]?.[itemId] ?? null;` +
+      ` const stream = item?.streams?.command_output ?? "";` +
+      ` const inputUnits = delta.length * ${R1_DELTA_COUNT};` +
+      ` return { threadId, itemId, deltaCount: ${R1_DELTA_COUNT}, deltaUnits: delta.length,` +
+      `   inputUnits, capUnits: ${RUNTIME_STREAM_CAP_UNITS}, elapsedMs,` +
+      `   retainedUnits: stream.length,` +
+      `   elidedUnits: item?.streamRetention?.command_output?.elidedChars ?? null,` +
+      `   passedCap: inputUnits > ${RUNTIME_STREAM_CAP_UNITS},` +
+      `   retainedWithinCap: stream.length <= ${RUNTIME_STREAM_CAP_UNITS} + 256 };` +
+      `})()`,
+    { timeoutMs: 120_000 },
+  );
+}
+
+/** R2: six background/inactive threads grown through the production reducer. */
+async function runR2GrowingBackgroundThreadsDriver(input: {
+  readonly cdp: ManagedCdpClient;
+  readonly projectId: string;
+}): Promise<Record<string, unknown>> {
+  const threadIds = Array.from(
+    { length: R2_THREAD_COUNT },
+    (_, index) => `v2q-r2-bg-${String(index + 1).padStart(2, "0")}`,
+  );
+  await createRetentionScenarioThreads({
+    cdp: input.cdp,
+    projectId: input.projectId,
+    threadIds,
+    titlePrefix: "V2Q retention background thread",
+  });
+  return input.cdp.evaluate<Record<string, unknown>>(
+    `(() => {` +
+      ` const store = window.__poracodeDev?.stores?.app;` +
+      ` if (!store) throw new Error("no app store for the R2 driver");` +
+      ` const threadIds = ${JSON.stringify(threadIds)};` +
+      ` const chunk = "R2-growing-background-".padEnd(${R2_DELTA_UNITS}, "x");` +
+      ` const batches = threadIds.map((threadId, threadIndex) => {` +
+      `   const itemId = "v2q-r2-bg-item-" + String(threadIndex + 1);` +
+      `   const events = [{ type: "item.started", threadId, itemId, itemType: "assistant_message" }];` +
+      `   for (let index = 0; index < ${R2_DELTAS_PER_THREAD}; index += 1) {` +
+      `     events.push({ type: "content.delta", threadId, itemId, stream: "assistant_text", delta: chunk });` +
+      `   }` +
+      `   events.push({ type: "item.completed", threadId, itemId });` +
+      `   return { threadId, itemId, events };` +
+      ` });` +
+      ` const startedAt = performance.now();` +
+      ` store.getState().applyRuntimeEventBatches(batches);` +
+      ` const elapsedMs = performance.now() - startedAt;` +
+      ` const retainedUnitsByThread = {};` +
+      ` let totalRetainedUnits = 0;` +
+      ` for (const batch of batches) {` +
+      `   const item = store.getState().runtimeItemsByIdByThread?.[batch.threadId]?.[batch.itemId] ?? null;` +
+      `   const retained = (item?.streams?.assistant_text ?? "").length;` +
+      `   retainedUnitsByThread[batch.threadId] = retained;` +
+      `   totalRetainedUnits += retained;` +
+      ` }` +
+      ` return { threadIds, threadsGrown: threadIds.length,` +
+      `   deltaCountPerThread: ${R2_DELTAS_PER_THREAD}, deltaUnits: chunk.length,` +
+      `   inputUnitsPerThread: chunk.length * ${R2_DELTAS_PER_THREAD}, elapsedMs,` +
+      `   retainedUnitsByThread, totalRetainedUnits };` +
+      `})()`,
+    { timeoutMs: 120_000 },
+  );
+}
+
+/** R3: one running sub-agent item while completed items accumulate. */
+async function runR3LongRunningSubagentDriver(input: {
+  readonly cdp: ManagedCdpClient;
+  readonly projectId: string;
+}): Promise<Record<string, unknown>> {
+  const threadId = "v2q-r3-parent";
+  await createRetentionScenarioThreads({
+    cdp: input.cdp,
+    projectId: input.projectId,
+    threadIds: [threadId],
+    titlePrefix: "V2Q retention sub-agent thread",
+  });
+  return input.cdp.evaluate<Record<string, unknown>>(
+    `(() => {` +
+      ` const store = window.__poracodeDev?.stores?.app;` +
+      ` if (!store) throw new Error("no app store for the R3 driver");` +
+      ` const threadId = ${JSON.stringify(threadId)};` +
+      ` const subagentItemId = "v2q-r3-subagent";` +
+      ` const text = "R3-completed-item-".padEnd(${R3_ITEM_TEXT_UNITS}, "x");` +
+      ` const events = [{ type: "item.started", threadId, itemId: subagentItemId, itemType: "tool_call",` +
+      `   payload: { subagent: true, subAgentStatus: "running", title: "v2q long-running sub-agent" } }];` +
+      ` for (let index = 0; index < ${R3_COMPLETED_ITEM_COUNT}; index += 1) {` +
+      `   const itemId = "v2q-r3-completed-" + String(index + 1).padStart(3, "0");` +
+      `   events.push({ type: "item.started", threadId, itemId, itemType: "assistant_message" });` +
+      `   events.push({ type: "content.delta", threadId, itemId, stream: "assistant_text", delta: text });` +
+      `   events.push({ type: "item.completed", threadId, itemId });` +
+      ` }` +
+      ` const startedAt = performance.now();` +
+      ` store.getState().applyRuntimeEvents(threadId, events);` +
+      ` const elapsedMs = performance.now() - startedAt;` +
+      ` const items = store.getState().runtimeItemsByIdByThread?.[threadId] ?? {};` +
+      ` const ids = store.getState().runtimeItemIdsByThread?.[threadId] ?? [];` +
+      ` const completedItems = ids.filter((id) => id !== subagentItemId).length;` +
+      ` const subagent = items[subagentItemId] ?? null;` +
+      ` return { threadId, subagentItemId, completedItems, elapsedMs,` +
+      `   subagentState: subagent?.state ?? null,` +
+      `   subagentStillRunning: subagent !== null && subagent.state !== "completed",` +
+      `   accumulatedTextUnits: text.length * ${R3_COMPLETED_ITEM_COUNT} };` +
+      `})()`,
+    { timeoutMs: 120_000 },
+  );
+}
+
+async function runRetentionScenarioDrivers(input: {
+  readonly cdp: ManagedCdpClient;
+  readonly projectId: string;
+  readonly scenarios: QualificationRetentionScenarios;
+}): Promise<Record<string, RetentionScenarioResult>> {
+  const results: Record<string, RetentionScenarioResult> = {};
+  const run = async (
+    scenario: RetentionScenarioName,
+    driver: () => Promise<Record<string, unknown>>,
+  ): Promise<void> => {
+    const startedAtMs = Date.now();
+    try {
+      const metrics = await driver();
+      results[scenario] = {
+        scenario,
+        status: "completed",
+        startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        metrics,
+        error: null,
+      };
+    } catch (error) {
+      results[scenario] = {
+        scenario,
+        status: "failed",
+        startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        metrics: {},
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+  if (input.scenarios.r1StreamPastCap === true) {
+    await run("r1StreamPastCap", () => runR1StreamPastCapDriver(input.cdp));
+  }
+  if (input.scenarios.r2GrowingBackgroundThreads === true) {
+    await run("r2GrowingBackgroundThreads", () =>
+      runR2GrowingBackgroundThreadsDriver({ cdp: input.cdp, projectId: input.projectId }),
+    );
+  }
+  if (input.scenarios.r3LongRunningSubagent === true) {
+    await run("r3LongRunningSubagent", () =>
+      runR3LongRunningSubagentDriver({ cdp: input.cdp, projectId: input.projectId }),
+    );
+  }
+  return results;
+}
+
 let armRecord: ArmRecord | undefined;
 let session: ManagedAppSession | undefined;
 let cdp: ManagedCdpClient | undefined;
@@ -193,6 +583,12 @@ let fixture: QualificationFixture | undefined;
 let hostLoad: HostLoadSampler | undefined;
 let memory: ProcessMemorySampler | undefined;
 let cpu: ProcessCpuSampler | undefined;
+let coldStartMs: number | null = null;
+let structuredThreadStartMs: number | null = null;
+let rendererHeapSamples: RendererHeapSample[] = [];
+let nextRendererHeapSampleAt = 0;
+let retentionScenarioState: "pending" | "running" | "done" = "pending";
+let retentionScenarioResults: Record<string, RetentionScenarioResult> | undefined;
 let clients: ProfileClient[] = [];
 // Clients closed on purpose mid-cell (the reconnect probe's original socket).
 // They keep their metrics for the seq-gap gate but are never pinged again.
@@ -386,6 +782,8 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       launcherTimeoutSeconds: 900,
     });
     mark("sessionReady");
+    coldStartMs =
+      typeof timeline.launchStart === "number" ? Date.now() - Number(timeline.launchStart) : null;
     if (structured && session.mode !== "real") {
       throw new Error(
         `structured workload cell launched in ${session.mode} mode; the fixture requires the isolated real-mode profile`,
@@ -858,6 +1256,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       const steadyCdp = cdp;
       const evidenceDir = join(OUT_DIR, "evidence");
       const windowStartedAtMs = Date.now();
+      const fixtureProjectId = fixture.projectId;
       const clientsBefore = clients.map((client) => ({
         label: client.label,
         eventsReceived: client.metrics.eventsReceived,
@@ -881,6 +1280,13 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         `steady window must start with its declared renderer panes: ${JSON.stringify(rendererAtSteady)}`,
       ).toBe(true);
       mark("steadyStart");
+      rendererHeapSamples = [
+        {
+          atMs: Date.now(),
+          usedJSHeapSizeBytes: await readRendererHeapBytes(steadyCdp).catch(() => null),
+        },
+      ];
+      nextRendererHeapSampleAt = Date.now() + RENDERER_HEAP_SAMPLE_INTERVAL_MS;
 
       const legacyIndex = spec.legacyClient ? spec.clients - 1 : -1;
       const slowIndex = spec.slowClient
@@ -1256,6 +1662,30 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
             `renderer document or declared panes changed during steady load: ${JSON.stringify(rendererNow)}`,
           );
         }
+        if (
+          retentionScenarioState === "pending" &&
+          spec.retentionScenarios !== undefined &&
+          Date.now() - windowStartedAtMs >= RETENTION_SCENARIO_DELAY_MS
+        ) {
+          retentionScenarioState = "running";
+          try {
+            retentionScenarioResults = await runRetentionScenarioDrivers({
+              cdp: steadyCdp,
+              projectId: fixtureProjectId,
+              scenarios: spec.retentionScenarios,
+            });
+            writeJson(join(evidenceDir, "retention-scenarios.json"), retentionScenarioResults);
+          } finally {
+            retentionScenarioState = "done";
+          }
+        }
+        if (Date.now() >= nextRendererHeapSampleAt) {
+          nextRendererHeapSampleAt = Date.now() + RENDERER_HEAP_SAMPLE_INTERVAL_MS;
+          rendererHeapSamples.push({
+            atMs: Date.now(),
+            usedJSHeapSizeBytes: await readRendererHeapBytes(steadyCdp).catch(() => null),
+          });
+        }
         const client = clients[0];
         if (!client) return;
         const started = performance.now();
@@ -1265,6 +1695,10 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         refreshIndex += 1;
       });
       await slowResume;
+      rendererHeapSamples.push({
+        atMs: Date.now(),
+        usedJSHeapSizeBytes: await readRendererHeapBytes(steadyCdp).catch(() => null),
+      });
 
       // ── Rendered-evidence advance legs (while the providers are live) ────
       if (spec.terminalSurface === "panel" && terminalCommands) {
@@ -1912,6 +2346,34 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           : interestedLabels.every(
               (label) => (accounting.get(label)?.snapshot().offscreenBulkBytes ?? 0) === 0,
             );
+      structuredThreadStartMs =
+        typeof timeline.structuredLaunchIssued === "number" &&
+        typeof timeline.structuredWorking === "number"
+          ? Number(timeline.structuredWorking) - Number(timeline.structuredLaunchIssued)
+          : null;
+      const startup = {
+        coldStartMs,
+        coldStart: {
+          launchStartAtMs: timeline.launchStart ?? null,
+          sessionReadyAtMs: timeline.sessionReady ?? null,
+        },
+        threadStartLatenciesMs: {
+          ...summarizeLatencySamples(fixture.threadCreationLatenciesMs ?? []),
+          population: "thread-creation (fixture dbUpsertThread round trips)",
+          samplesMs: fixture.threadCreationLatenciesMs ?? [],
+        },
+        structuredThreadStartMs,
+      };
+      const nodePerfRoles = summarizeNodePerfDirectory(join(OUT_DIR, "perf"));
+      const memorySummary = memory?.summary() ?? null;
+      const memoryBudgetVerdicts = evaluateMemoryBudgets(
+        spec.memoryBudgets,
+        measureMemoryBudgetInputs({
+          nodePerf: nodePerfRoles,
+          heapSamples: rendererHeapSamples,
+          sampler: memorySummary,
+        }),
+      );
       const budgetVerdicts = {
         latencyPopulation: latencyPopulation.population,
         latencyIdleStatus: latencyPopulation.idleStatus,
@@ -1932,6 +2394,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         guiRuntimeDeltasExercised: structuredWorkloadSpec
           ? (structuredFrameEvidence?.total ?? 0) > 0
           : runtimeBulkEventsObserved > 0,
+        memory: memoryBudgetVerdicts,
       };
       const budgetGatePassed =
         !spec.assertBudgets ||
@@ -1939,15 +2402,19 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           budgetVerdicts.inputToPaintP95Under50Ms === true &&
           budgetVerdicts.inputToPaintP99Under100Ms === true &&
           budgetVerdicts.noRoutineTaskOver50Ms === true &&
-          (runtimeBulkEventsObserved === 0 || offscreenBulkZeroForInterestedClients === true));
+          (runtimeBulkEventsObserved === 0 || offscreenBulkZeroForInterestedClients === true) &&
+          (spec.memoryBudgets === undefined || memoryBudgetVerdicts.passed === true));
       expect(budgetGatePassed, `budget verdicts: ${JSON.stringify(budgetVerdicts)}`).toBe(true);
 
-      const memorySummary = memory?.summary() ?? null;
       const hostLoadSummary = hostLoad ? await hostLoad.summary() : null;
       const contamination = buildContaminationRecord(hostLoadSummary);
       const runManifest = {
         cell: spec,
         arm: armRecord,
+        startup: {
+          ...startup,
+          rendererHeapSamples,
+        },
         environment: {
           platform: platform(),
           release: release(),
@@ -2031,6 +2498,8 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           observerPreflight: preflightObserver,
           steadyWindow: steadyEvidence,
           protocol: protocolEvidence,
+          startup,
+          retentionScenarioResults: retentionScenarioResults ?? null,
           trustedInput: trustedInput
             ? {
                 options: trustedInput.options,
@@ -2065,7 +2534,8 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           },
           memory: memorySummary,
           processCpu: cpu?.summary() ?? null,
-          nodePerf: summarizeNodePerfDirectory(join(OUT_DIR, "perf")),
+          nodePerf: nodePerfRoles,
+          memoryBudgetVerdicts,
           budgetVerdicts,
           structuredWorkload: structuredWorkloadSpec
             ? {
@@ -2162,6 +2632,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           structuredStop: structuredWorkloadSpec ? join(evidenceDir, "structured-stop.json") : null,
           segmentedIdle: join(evidenceDir, "segmented-idle.json"),
           renderedSurfaces: join(evidenceDir, "rendered-surfaces.json"),
+          retentionScenarios: join(evidenceDir, "retention-scenarios.json"),
           terminalPanelOpen:
             spec.terminalSurface === "panel" ? join(evidenceDir, "terminal-panel-open.json") : null,
           terminalPanelAdvance:
@@ -2178,11 +2649,13 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       runManifestWritten = true;
       console.log(
         `[v2q:${spec.id}] producers=${String(spec.producers)} clients=${String(spec.clients)} ` +
-          `steady=${String(spec.durationMs)}ms inputToPaint.p95=${String(interactionDuration.p95Ms)}ms ` +
+          `steady=${String(spec.durationMs)}ms coldStart=${String(coldStartMs ?? "n/a")}ms ` +
+          `inputToPaint.p95=${String(interactionDuration.p95Ms)}ms ` +
           `eventTimings.idle=${String(protocolEvidence.idle?.eventTimings.samples ?? 0)} ` +
           `longTasks.blocked=${String(protocolEvidence.blocked?.longTasks.samples ?? 0)} ` +
           `longTasks.over200ms=${String(protocolEvidence.blocked?.longTasks.over200Ms ?? 0)} ` +
           `structuredGuiFrames=${String(structuredFrameEvidence?.total ?? 0)} ` +
+          `memoryBudgets.passed=${String(memoryBudgetVerdicts.passed)} ` +
           `offscreenBulk=${String(clientAccounting["v2q-c01"]?.offscreenBulkBytes ?? 0)}B -> ${manifestPath}`,
       );
 

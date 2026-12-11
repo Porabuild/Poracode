@@ -775,13 +775,13 @@ fn blocked_stored_thread_runtime(stored: Option<&StoredThread>) -> Option<Stored
     }
 }
 
-struct ThreadUpsertOptions {
-    runtime_owner: Option<String>,
-    write_thread_status_source: bool,
-    write_error_message: bool,
+pub(crate) struct ThreadUpsertOptions {
+    pub(crate) runtime_owner: Option<String>,
+    pub(crate) write_thread_status_source: bool,
+    pub(crate) write_error_message: bool,
 }
 
-fn run_thread_upsert(
+pub(crate) fn run_thread_upsert(
     conn: &Connection,
     thread_in: &Value,
     sort_order: i64,
@@ -2792,6 +2792,7 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "integrity_check" => op_integrity_check(conn, "integrity_check"),
         "quick_check" => op_integrity_check(conn, "quick_check"),
         "get_state" => op_get_state(conn, params),
+        "read_bounded_transcript" => crate::reader::op_read_bounded_transcript(conn, params),
         "set_state" => op_set_state(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
         "update_project" => op_update_project(conn, params),

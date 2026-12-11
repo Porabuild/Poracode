@@ -9,9 +9,10 @@ import type {
  * Must match `GIT_HELPER_PROTOCOL_VERSION` in `native/git-helper/src/protocol.rs`;
  * `scripts/prepare-git-helper.mjs` verifies `--hello` against this constant.
  */
-// v4 adds listTree. Older helpers fail closed and use the TypeScript fallback.
-// Launch modes remain --serve-v3 / --watch-v3; envelopes negotiate this version.
-export const GIT_HELPER_PROTOCOL_VERSION = 4;
+// v4 adds listTree; v5 adds the in-process checkpoint snapshot. Older helpers
+// fail closed and use the TypeScript fallback. Launch modes remain --serve-v3 /
+// --watch-v3; envelopes negotiate this version.
+export const GIT_HELPER_PROTOCOL_VERSION = 5;
 
 export const GIT_HELPER_BINARY_NAME = "poracode-git-helper";
 
@@ -20,7 +21,7 @@ export const GIT_HELPER_BINARY_NAME = "poracode-git-helper";
  * supports. Staging and runtime preflight reject anything older even when the
  * wire protocol matches, because behavior changes ship without a protocol bump.
  */
-export const GIT_HELPER_MINIMUM_HELPER_VERSION = "0.6.0";
+export const GIT_HELPER_MINIMUM_HELPER_VERSION = "0.7.0";
 
 export interface GitHelperHello {
   helper: string;
@@ -140,12 +141,27 @@ export interface GitHelperPingRequest {
   kind: "ping";
 }
 
+/**
+ * One in-process checkpoint snapshot: stage the whole worktree into the loaded
+ * index, write its tree, commit it to `refName`, and write nothing on disk.
+ */
+export interface GitHelperCheckpointRequest {
+  protocolVersion: typeof GIT_HELPER_PROTOCOL_VERSION;
+  id: number;
+  kind: "checkpoint";
+  rootPath: string;
+  refName: string;
+  message: string;
+  timeoutMs: number;
+}
+
 export type GitHelperRequest =
   | GitHelperStatusBatchRequest
   | GitHelperListTreeRequest
   | GitHelperSearchTreeRequest
   | GitHelperSearchFilesRequest
   | GitHelperInvalidateSearchRequest
+  | GitHelperCheckpointRequest
   | GitHelperPingRequest;
 
 export interface GitHelperResponse {
@@ -156,5 +172,7 @@ export interface GitHelperResponse {
   treeEntries?: ProjectTreeEntry[];
   fileEntries?: FileEntry[];
   totalIndexed?: number;
+  commit?: string;
+  tree?: string;
   error?: string;
 }

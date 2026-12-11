@@ -134,7 +134,7 @@ import {
   runRustWriterBatchSync,
   RustHostDbWriterClient,
   type RustWriterBatchOperation,
-} from "./rustWriter";
+} from "../rustWriter";
 import { runDualWriteParity, type WriteParityResult } from "./writeParityHarness";
 
 type SqliteDatabase = InstanceType<typeof Database>;

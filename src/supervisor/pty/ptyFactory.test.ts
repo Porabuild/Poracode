@@ -43,10 +43,7 @@ beforeEach(() => {
   Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
   Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
   vi.stubEnv("PORACODE_WSL_HELPERS_DIR", "");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", "");
   vi.stubEnv("PORACODE_EXECD_BIN", "");
-  vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "");
 });
 afterEach(() => {
   Object.defineProperty(process, "platform", originalPlatform);
@@ -201,26 +198,18 @@ it("refuses a controlled native Windows execution when the executor is not confi
   expect(execd).not.toHaveBeenCalled();
 });
 
-it("admits the explicit executor only with both opt-ins and samples each admission", () => {
+it("uses an explicit PORACODE_EXECD_BIN override for every admission", () => {
   const f = fixture();
-  stageExecd(f);
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
-  expect(() => f.factory("first", [], f.options, f.location, true)).toThrow("not configured");
-  expect(execd).not.toHaveBeenCalled();
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
+  f.factory("first", [], f.options, f.location, true);
   f.factory("second", ["arg"], f.options, f.location, true);
-  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
-    f.helperPath,
-  );
-  expect(execd).toHaveBeenCalledExactlyOnceWith("second", ["arg"], f.options, f.execution);
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
-  expect(() => f.factory("third", [], f.options, f.location, true)).toThrow("not configured");
+  expect(execd).toHaveBeenNthCalledWith(1, "first", [], f.options, f.execution);
+  expect(execd).toHaveBeenNthCalledWith(2, "second", ["arg"], f.options, f.execution);
 });
 
 it("refuses an executor without the supervisor-owned service and controlled identity", () => {
   const f = fixture();
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
   expect(() =>
     createSupervisorPtyFactory({ resourcesDirectory: f.resourcesDirectory })(
       "selected",
@@ -235,24 +224,12 @@ it("refuses an executor without the supervisor-owned service and controlled iden
   expect(execd).not.toHaveBeenCalled();
 });
 
-it.each([undefined, "", "0", "true", "1 "])(
-  "keeps staged execd off for opt-in value %j",
-  (value) => {
-    const f = fixture();
-    stageExecd(f);
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", value);
-    expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
-    expect(execd).not.toHaveBeenCalled();
-  },
-);
-
 it.each(["x64", "arm64"] as const)(
   "selects the validated staged execd for native Windows %s",
   (arch) => {
     const f = fixture();
     const staged = stageExecd(f, arch);
     Object.defineProperty(process, "arch", { configurable: true, value: arch });
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     vi.stubEnv("PORACODE_WSL_HELPERS_DIR", join(f.root, "wrong-resources", "wsl-helpers"));
     f.factory("selected", ["arg"], f.options, f.location, true);
     expect(execd).toHaveBeenCalledExactlyOnceWith("selected", ["arg"], f.options, f.execution);
@@ -267,7 +244,6 @@ it.each(["x64", "arm64"] as const)(
 it("uses the owner resource root inferred from the configured helpers directory", () => {
   const f = fixture();
   const staged = stageExecd(f);
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   vi.stubEnv("PORACODE_WSL_HELPERS_DIR", join(f.resourcesDirectory, "wsl-helpers"));
   createSupervisorPtyFactory({ bundleDirectory: f.bundleDirectory }, f.service)(
     "selected",
@@ -283,13 +259,12 @@ it("uses the owner resource root inferred from the configured helpers directory"
 });
 
 it.each(["missing", "directory", "empty"])(
-  "selects a staged execd when the explicit path is %s",
+  "selects a staged execd when the explicit binary override is %s",
   (kind) => {
     const f = fixture();
     const staged = stageExecd(f);
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     vi.stubEnv(
-      "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH",
+      "PORACODE_EXECD_BIN",
       kind === "missing" ? join(f.root, "missing.exe") : kind === "directory" ? f.root : "",
     );
     f.factory("selected", [], f.options, f.location, true);
@@ -315,7 +290,6 @@ it.each([
 ])("refuses admission for an invalid staged execd: %s", (kind) => {
   const f = fixture();
   const staged = stageExecd(f, kind === "missing target" ? "arm64" : "x64");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   switch (kind) {
     case "missing manifest":
       rmSync(staged.manifestPath);
@@ -391,17 +365,15 @@ it.each(["undeclared file", "partial publication", "corrupt other target"])(
       );
       writeFileSync(cross.executorPath, "corrupt");
     }
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
     expect(execd).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
   },
 );
 
-it("keeps controlled WSL refused even when the executor is explicitly enabled", () => {
+it("keeps controlled WSL refused with an executor configured", () => {
   const f = fixture();
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
   expect(() => f.factory("wsl.exe", [], f.options, f.location, true)).toThrow(
     "Linux-child retirement",
   );
@@ -426,7 +398,6 @@ it("keeps controlled WSL refused even when the executor is explicitly enabled", 
 it("refuses controlled WSL before selecting an available staged execd", () => {
   const f = fixture();
   stageExecd(f);
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   expect(() => f.factory("wsl.exe", [], f.options, f.location, true)).toThrow(
     "Linux-child retirement",
   );
@@ -435,23 +406,21 @@ it("refuses controlled WSL before selecting an available staged execd", () => {
   expect(spawn).not.toHaveBeenCalled();
 });
 
-it("admits an opted-in executor on native Windows arm64", () => {
+it("admits an executor on native Windows arm64", () => {
   const f = fixture();
   Object.defineProperty(process, "arch", { configurable: true, value: "arm64" });
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
   f.factory("selected", [], f.options, f.location, true);
   expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.execution);
   expect(native).not.toHaveBeenCalled();
 });
 
 it.each(["missing", "directory", "empty"])(
-  "falls back before effects for a %s executor path",
+  "falls back before effects for a %s executor binary override",
   (kind) => {
     const f = fixture();
-    vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     vi.stubEnv(
-      "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH",
+      "PORACODE_EXECD_BIN",
       kind === "missing" ? join(f.root, "missing.exe") : kind === "directory" ? f.root : "",
     );
     expect(() => f.factory("selected", [], f.options, f.location, true)).toThrow("not configured");
@@ -461,8 +430,7 @@ it.each(["missing", "directory", "empty"])(
 
 it("does not fall back when the selected executor constructor fails", () => {
   const f = fixture();
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
+  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
   execd.mockImplementationOnce(() => {
     throw new Error("executor failed");
   });
@@ -474,7 +442,6 @@ it("does not fall back when the selected executor constructor fails", () => {
 it("does not fall back when the staged executor constructor fails", () => {
   const f = fixture();
   stageExecd(f);
-  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   execd.mockImplementationOnce(() => {
     throw new Error("executor failed");
   });
@@ -565,19 +532,19 @@ it("uses execd by default for a controlled POSIX launch when the binary resolves
   expect(spawn).not.toHaveBeenCalled();
 });
 
-it("disables POSIX custody cleanly when PORACODE_CONTROLLED_POSIX_EXECD=0", () => {
+it("ignores the retired PORACODE_CONTROLLED_POSIX_EXECD opt-out", () => {
   const f = fixture();
   Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
   Object.defineProperty(process, "arch", { configurable: true, value: "x64" });
-  stagePosixExecd(f, "darwin", "x64");
+  const staged = stagePosixExecd(f, "darwin", "x64");
   vi.stubEnv("PORACODE_CONTROLLED_POSIX_EXECD", "0");
-  vi.stubEnv("PORACODE_EXECD_BIN", f.helperPath);
-  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBeUndefined();
-  expect(() =>
-    f.factory("selected-provider", [], f.options, { kind: "posix", path: f.root }, true),
-  ).toThrow("not configured");
+  vi.stubEnv("PORACODE_EXECD_BIN", "");
+  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
+    staged.executorPath,
+  );
+  f.factory("selected-provider", [], f.options, { kind: "posix", path: f.root }, true);
+  expect(execd).toHaveBeenCalledExactlyOnceWith("selected-provider", [], f.options, f.execution);
   expect(spawn).not.toHaveBeenCalled();
-  expect(execd).not.toHaveBeenCalled();
 });
 
 it("keeps uncontrolled POSIX launches on the direct spawn route", () => {

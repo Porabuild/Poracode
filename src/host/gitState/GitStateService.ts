@@ -222,16 +222,91 @@ export class GitStateService {
     const previous = this.interestsByOwner.get(ownerId);
     if (previous && this.interestsEqual(previous, interests)) return;
     this.interestsByOwner.set(ownerId, interests);
+    this.releaseUninterestedReviewBundles();
     this.schedulePollIfNeeded();
     void this.refreshInterests(interests, { fetchRemote: true });
   }
 
   clearInterests(ownerId: string): void {
     this.interestsByOwner.delete(ownerId);
+    this.releaseUninterestedReviewBundles();
     if (this.interestsByOwner.size === 0 && this.pollTimer) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+  }
+
+  private hasReviewBundleInterest(projectId: string, prNumber: number): boolean {
+    const key = pullRequestKey({
+      hostId: this.options.hostId,
+      projectId,
+      prNumber,
+    });
+    for (const interests of this.interestsByOwner.values()) {
+      for (const interest of interests) {
+        if (
+          interest.kind === "pull-request" &&
+          interest.includeReviewBundle === true &&
+          pullRequestKey({
+            hostId: this.options.hostId,
+            projectId: interest.projectId,
+            prNumber: interest.prNumber,
+          }) === key
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * B5: review bundles (diffs, files, threads) can be tens of megabytes and
+   * are fetched only for a client that declared `includeReviewBundle`. When the
+   * last such interest ends, drop the bundle fields and their freshness stamps
+   * from the snapshot while keeping the PR's core/details rows.
+   */
+  private releaseUninterestedReviewBundles(): void {
+    if (this.disposed) return;
+    const held = new Set<string>();
+    for (const interests of this.interestsByOwner.values()) {
+      for (const interest of interests) {
+        if (interest.kind === "pull-request" && interest.includeReviewBundle === true) {
+          held.add(
+            pullRequestKey({
+              hostId: this.options.hostId,
+              projectId: interest.projectId,
+              prNumber: interest.prNumber,
+            }),
+          );
+        }
+      }
+    }
+    const released: Record<string, PullRequestState> = {};
+    for (const [key, state] of Object.entries(this.snapshot.pullRequests)) {
+      if (held.has(key)) continue;
+      if (
+        state.files === undefined &&
+        state.diff === undefined &&
+        state.reviewThreads === undefined &&
+        state.freshness.files === undefined &&
+        state.freshness.diff === undefined &&
+        state.freshness.reviewThreads === undefined
+      )
+        continue;
+      released[key] = {
+        ...state,
+        files: undefined,
+        diff: undefined,
+        reviewThreads: undefined,
+        freshness: {
+          ...state.freshness,
+          files: undefined,
+          diff: undefined,
+          reviewThreads: undefined,
+        },
+      };
+    }
+    if (Object.keys(released).length > 0) this.publish({ pullRequests: released });
   }
 
   observeSupervisorEvent(event: SupervisorEvent): void {
@@ -688,6 +763,10 @@ export class GitStateService {
     };
     const key = pullRequestKey(ref);
     await this.dedupe(`pr-bundle:${key}`, async () => {
+      // A bundle fetched for a declared interest must not be published after
+      // that last interest disappears while the `gh` calls are in flight.
+      // Explicit callers (no interest at all) still receive their bundle.
+      const demandedByInterest = this.hasReviewBundleInterest(input.projectId, input.prNumber);
       if (input.branch) {
         await this.refreshPullRequestForBranch(input.projectId, input.branch);
       } else if (
@@ -741,6 +820,8 @@ export class GitStateService {
         details.value.pr.state !== "merged";
       const updateCore = details.value.pr && !coreChanged && !staleMergeRead;
       const updateDetails = !coreChanged && !staleMergeRead && existing.details === initialDetails;
+      const publishBundle =
+        !demandedByInterest || this.hasReviewBundleInterest(input.projectId, input.prNumber);
       const fetchedAt = this.timestamp();
       this.publish({
         pullRequests: {
@@ -748,17 +829,21 @@ export class GitStateService {
             ...existing,
             ...(updateCore ? { data: details.value.pr } : {}),
             ...(updateDetails ? { details: details.value.details } : {}),
-            files: files.value.files,
-            diff: diff.value.diff,
-            reviewThreads: reviews.value.threads,
-            freshness: {
-              ...existing.freshness,
-              ...(updateCore ? { core: fetchedAt } : {}),
-              ...(updateDetails ? { details: fetchedAt } : {}),
-              files: fetchedAt,
-              diff: fetchedAt,
-              reviewThreads: fetchedAt,
-            },
+            ...(publishBundle
+              ? {
+                  files: files.value.files,
+                  diff: diff.value.diff,
+                  reviewThreads: reviews.value.threads,
+                  freshness: {
+                    ...existing.freshness,
+                    ...(updateCore ? { core: fetchedAt } : {}),
+                    ...(updateDetails ? { details: fetchedAt } : {}),
+                    files: fetchedAt,
+                    diff: fetchedAt,
+                    reviewThreads: fetchedAt,
+                  },
+                }
+              : {}),
           },
         },
       });

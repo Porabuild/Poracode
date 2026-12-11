@@ -746,9 +746,22 @@ describe("XTermSurface", () => {
         terminalInstanceId: "test-generation",
       }),
     );
-    expect(instance.write).toHaveBeenCalledWith("hidden output", expect.any(Function));
+    act(() =>
+      emitEvent({
+        type: "thread-output",
+        threadId: "test-1",
+        data: " while hidden",
+        outputLength: 13,
+        terminalInstanceId: "test-generation",
+      }),
+    );
+    expect(instance.write).not.toHaveBeenCalled();
 
     rerender(<XTermSurface terminalId="test-1" visible />);
+    expect(instance.write).toHaveBeenCalledExactlyOnceWith(
+      "hidden output while hidden",
+      expect.any(Function),
+    );
     const renderers = instance.loadAddon.mock.calls
       .map(([addon]) => addon)
       .filter((addon): addon is WebglAddon => addon instanceof WebglAddon);
@@ -825,17 +838,17 @@ describe("XTermSurface", () => {
         terminalInstanceId: "test-generation",
       }),
     );
-    expect(first.write).toHaveBeenCalledExactlyOnceWith("hidden output", expect.any(Function));
+    expect(first.write).not.toHaveBeenCalled();
     act(() =>
       emitEvent({
         type: "thread-output",
         threadId,
         data: "queued hidden output",
-        outputLength: 33,
+        outputLength: 20,
         terminalInstanceId: "test-generation",
       }),
     );
-    expect(first.write).toHaveBeenCalledTimes(1);
+    expect(first.write).not.toHaveBeenCalled();
 
     await act(async () => {
       useAppStore.getState().openThread(threadId);
@@ -843,8 +856,7 @@ describe("XTermSurface", () => {
     await flushFrame();
     expect(terminal()).toBe(first);
     expect(first.write.mock.calls.map(([data]) => data)).toEqual([
-      "hidden output",
-      "queued hidden output",
+      "hidden outputqueued hidden output",
     ]);
     expect(first.open).not.toHaveBeenCalled();
     expect(

@@ -318,8 +318,13 @@ export class RuntimeWriteQueue {
    * dropped silently by the queue itself: the caller decides the producer
    * signal and diagnostic.
    */
-  enqueue(threadId: string, events: readonly RuntimeEvent[]): RuntimeEnqueueResult {
-    return this.enqueueWithEstimates(threadId, events);
+  enqueue(
+    threadId: string,
+    events: readonly RuntimeEvent[],
+    /** S6: producer-side estimates, aligned with `events`, to skip re-serializing. */
+    estimates?: readonly number[],
+  ): RuntimeEnqueueResult {
+    return this.enqueueWithEstimates(threadId, events, estimates);
   }
 
   private enqueueWithEstimates(

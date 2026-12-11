@@ -3,7 +3,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { assertSmokeDesktopUnlocked } from "./smoke-desktop-state.mjs";
-import { parseSmokeRunnerArgs, smokeRunnerHelp } from "./smoke-runner-cli.mjs";
+import {
+  parseSmokeRunnerArgs,
+  smokeRunnerHelp,
+  SMOKE_RENDERER_MODES,
+} from "./smoke-runner-cli.mjs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +40,9 @@ if (args.help) {
 }
 const scope = String(args.scope ?? "changed");
 const mode = String(args.mode ?? "mock");
+const rendererMode = String(args.rendererMode ?? SMOKE_RENDERER_MODES.development);
+const optimizedHelpers = args.optimizedHelpers === true;
+const rendererProd = rendererMode === SMOKE_RENDERER_MODES.production;
 // Slow cold transforms need a larger launch allowance without loosening scenario checks.
 const startupTimeoutSeconds = Number(args.startupTimeoutSeconds ?? 180);
 const launchOnly = args["launch-only"] === true;
@@ -130,7 +137,7 @@ try {
           await verifyReusableSmokeRuntime(existing.runtime, {
             root: existing.root,
             repoRoot,
-            rendererViteHMR: args.rendererViteHMR === true,
+            rendererMode,
           });
         console.log(
           `Debug session already ${health.status}; no second app was launched: ${existing.sessionFile}`,
@@ -218,7 +225,7 @@ try {
             PSModuleAnalysisCachePath: join(root, "powershell", "ModuleAnalysisCache"),
           };
     console.log(
-      `Preparing a session-owned development runtime (${args.rendererViteHMR === true ? "renderer Vite HMR enabled" : "frozen renderer"})…`,
+      `Preparing a session-owned ${rendererProd ? "production" : "development"} runtime (${rendererMode === SMOKE_RENDERER_MODES.hmr ? "renderer Vite HMR enabled" : `renderer ${rendererMode}`}${optimizedHelpers ? ", optimized helpers" : ""})…`,
     );
     if (stopRequested) break sessionLaunch;
     buildProcess = spawn(
@@ -228,7 +235,7 @@ try {
         repoRoot,
         root,
         sessionToken,
-        args.rendererViteHMR === true ? "hmr" : "snapshot",
+        rendererMode === SMOKE_RENDERER_MODES.hmr ? "hmr" : rendererProd ? "prod" : "snapshot",
       ],
       {
         cwd: repoRoot,
@@ -236,6 +243,8 @@ try {
           ...process.env,
           ...(launchOnly ? { VITE_PORACODE_SKIP_WELCOME: "1" } : {}),
           PORACODE_BUILD_TARGET: "electron",
+          PORACODE_SMOKE_RENDERER_MODE: rendererProd ? "prod" : "development",
+          PORACODE_SMOKE_OPTIMIZED_HELPERS: optimizedHelpers ? "1" : "0",
         },
         detached: process.platform !== "win32",
         windowsHide: process.platform === "win32",
@@ -266,7 +275,13 @@ try {
       ...(launchOnly ? { VITE_PORACODE_SKIP_WELCOME: "1" } : {}),
       ...identityEnv,
     };
-    rendererProcess = startSmokeRenderer({ repoRoot, runtime, env: appEnv, port: vitePort });
+    rendererProcess = startSmokeRenderer({
+      repoRoot,
+      runtime,
+      env: appEnv,
+      port: vitePort,
+      rendererProd,
+    });
     sessionManifest.rendererPid = rendererProcess.pid ?? null;
     await persistSession();
     await waitForSmokeRenderer(rendererProcess, appUrl, startupTimeoutSeconds * 1000);
@@ -275,6 +290,7 @@ try {
       ...appEnv,
       VITE_DEV_SERVER_URL: appUrl,
     });
+    const appLaunchStartedAt = Date.now();
     appProcess = spawn(launch.command, launch.args, launch.options);
     sessionManifest.appPid = appProcess.pid ?? null;
     await persistSession();
@@ -288,6 +304,9 @@ try {
 
     await waitForManagedApp(appProcess);
     if (stopRequested) break sessionLaunch;
+    sessionManifest.timings = {
+      appLaunchToReadyMs: Date.now() - appLaunchStartedAt,
+    };
     sessionManifest.state = "ready";
     await persistSession();
 

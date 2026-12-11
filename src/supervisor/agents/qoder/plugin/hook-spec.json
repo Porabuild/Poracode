@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "agentKind": "qoder",
+  "pluginVersion": "1.0.0",
+  "sessionId": ["session_id"],
+  "extra": [
+    { "from": "matcher", "to": "matcher", "maxLength": 500 },
+    { "from": "tool_name", "to": "tool", "maxLength": 500 },
+    { "from": "notification_type", "to": "notificationType", "maxLength": 500 },
+    { "from": "message", "to": "message", "maxLength": 500 }
+  ],
+  "rules": [
+    { "event": "SessionStart", "intent": "session.started" },
+    { "event": "UserPromptSubmit", "intent": "session.turn_started" },
+    { "event": "PermissionRequest", "intent": "session.needs_approval" },
+    { "event": "PostToolUse", "intent": "session.turn_started" },
+    { "event": "PostToolUseFailure", "intent": "session.turn_started" },
+    {
+      "event": "ElicitationResult",
+      "intent": "session.turn_finished",
+      "when": { "path": "action", "op": "in", "values": ["cancel", "decline"] }
+    },
+    {
+      "event": "Notification",
+      "intent": "session.needs_reply",
+      "when": { "path": "notification_type", "op": "equals", "value": "idle_prompt" }
+    },
+    { "event": "Stop", "intent": "session.turn_finished" },
+    { "event": "StopFailure", "intent": "session.turn_errored" }
+  ],
+  "stdout": {}
+}

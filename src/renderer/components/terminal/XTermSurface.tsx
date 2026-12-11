@@ -90,6 +90,25 @@ const TERMINAL_INTERNAL_SCROLLBAR_WIDTH = 0.01;
 const MAX_HYDRATION_BUFFER_CHARS = 1_000_000;
 /** Avoid an unbounded resnapshot loop when output permanently outruns parsing. */
 const MAX_HYDRATION_OVERFLOW_RESYNCS = 3;
+/**
+ * A hidden keep-alive surface queues its stream instead of parsing it. Retain
+ * only the newest tail: when it becomes visible again the recent screen is
+ * what matters, and a stale prefix is far cheaper than a hot hidden parser.
+ */
+const MAX_HIDDEN_OUTPUT_UNITS = 256 * 1024;
+
+interface HiddenOutputBuffer {
+  /** The xterm instance the bytes belong to; guards against id reuse. */
+  terminal: Terminal;
+  chunks: string[];
+  units: number;
+}
+
+/**
+ * Keyed by terminal id so output buffered by a hidden keep-alive surface
+ * survives the hidden-host → visible-pane remount handoff.
+ */
+const hiddenOutputBuffers = new Map<string, HiddenOutputBuffer>();
 
 // Terminal colors track the active theme by reading the same CSS custom
 // properties the rest of the app uses, so presets (Dracula, Nord, ...) apply to
@@ -250,6 +269,7 @@ export const XTermSurface = forwardRef<
   baseFontSizeRef.current = baseFontSize;
   const requestRefitRef = useRef<(() => void) | null>(null);
   const revealRef = useRef<(() => void) | null>(null);
+  const flushHiddenOutputRef = useRef<(() => void) | null>(null);
   const setRendererVisibleRef = useRef<((visible: boolean) => void) | null>(null);
   const previousVisibleRef = useRef(visible);
   const visibleRef = useRef(visible);
@@ -571,6 +591,33 @@ export const XTermSurface = forwardRef<
           finishHydration(token, false);
         });
     };
+    const clearHiddenOutput = () => {
+      hiddenOutputBuffers.delete(terminalId);
+    };
+    const bufferHiddenOutput = (data: string) => {
+      if (data.length === 0) return;
+      if (data.length >= MAX_HIDDEN_OUTPUT_UNITS) {
+        hiddenOutputBuffers.set(terminalId, {
+          terminal,
+          chunks: [data.slice(data.length - MAX_HIDDEN_OUTPUT_UNITS)],
+          units: MAX_HIDDEN_OUTPUT_UNITS,
+        });
+        return;
+      }
+      const existing = hiddenOutputBuffers.get(terminalId);
+      const buffer =
+        existing?.terminal === terminal ? existing : { terminal, chunks: [], units: 0 };
+      buffer.chunks.push(data);
+      buffer.units += data.length;
+      let dropped = 0;
+      // Evict whole older chunks so the retained tail stays bounded.
+      while (buffer.units > MAX_HIDDEN_OUTPUT_UNITS && dropped < buffer.chunks.length - 1) {
+        buffer.units -= buffer.chunks[dropped]!.length;
+        dropped += 1;
+      }
+      if (dropped > 0) buffer.chunks.splice(0, dropped);
+      hiddenOutputBuffers.set(terminalId, buffer);
+    };
     const resetForNewPty = () => {
       ptyEpoch += 1;
       inputBridge = readBridge();
@@ -591,6 +638,7 @@ export const XTermSurface = forwardRef<
       hydrationBlocked = false;
       hydrated = true;
       writeQueue.clear();
+      clearHiddenOutput();
       resetTerminal();
       if (!writeQueue.idle) {
         terminal.write("", () => {
@@ -1092,7 +1140,20 @@ export const XTermSurface = forwardRef<
       setWatchError(null);
       resetForNewPty();
     };
+    const flushHiddenOutput = () => {
+      const buffer = hiddenOutputBuffers.get(terminalId);
+      if (!buffer) return;
+      hiddenOutputBuffers.delete(terminalId);
+      if (buffer.terminal !== terminal || buffer.chunks.length === 0) return;
+      writeQueue.write(buffer.chunks.join(""));
+    };
+    flushHiddenOutputRef.current = flushHiddenOutput;
     const writeLiveOutput = (data: string) => {
+      if (!visibleRef.current) {
+        bufferHiddenOutput(data);
+        return;
+      }
+      if (hiddenOutputBuffers.has(terminalId)) flushHiddenOutput();
       const wasIdle = writeQueue.idle;
       if (writeQueue.write(data)) {
         if (wasIdle) liveOverflowResyncs = 0;
@@ -1169,6 +1230,7 @@ export const XTermSurface = forwardRef<
       hydrated = false;
       bufferedOutputDuringHydration = "";
       hydrationBufferOverflowed = false;
+      clearHiddenOutput();
       const pending =
         pendingGeneration?.generation === snapshot.generation ? pendingGeneration : null;
       pendingGeneration = null;
@@ -1315,8 +1377,16 @@ export const XTermSurface = forwardRef<
       doFit();
       initialHydrationStarted = true;
       if (resetBeforeInitialHydration || receivedFeedSnapshot) return;
-      if (!hydrated || (eventInterest && !eventInterest.continuous)) hydrateScrollback();
-      else if (visibleRef.current) forceAgentRepaint();
+      if (!hydrated || (eventInterest && !eventInterest.continuous)) {
+        // The authoritative replay covers anything buffered while hidden.
+        clearHiddenOutput();
+        hydrateScrollback();
+      } else if (visibleRef.current) {
+        // Bytes held by a hidden surface were never parsed; render them once
+        // before the repaint nudge.
+        flushHiddenOutput();
+        forceAgentRepaint();
+      }
     };
     if (eventInterest) void eventInterest.ready.then(initializeViewport);
     else initializeViewport();
@@ -1374,12 +1444,15 @@ export const XTermSurface = forwardRef<
         replayGate.dispose();
         writeQueue.dispose();
         terminal.dispose();
+        // No cached instance will consume this buffer.
+        hiddenOutputBuffers.delete(terminalId);
       }
       terminalRef.current = null;
       fitRef.current = null;
       searchRef.current = null;
       requestRefitRef.current = null;
       revealRef.current = null;
+      flushHiddenOutputRef.current = null;
       setRendererVisibleRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one lifecycle per terminal id; other presentation options are captured at init
@@ -1390,6 +1463,8 @@ export const XTermSurface = forwardRef<
     previousVisibleRef.current = visible;
     setRendererVisibleRef.current?.(visible);
     if (visible && !wasVisible) {
+      // Parse everything queued while hidden in one burst before repainting.
+      flushHiddenOutputRef.current?.();
       revealRef.current?.();
     }
   }, [visible]);

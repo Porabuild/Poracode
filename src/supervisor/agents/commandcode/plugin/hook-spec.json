@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "agentKind": "commandcode",
+  "pluginVersion": "1.0.1",
+  "eventSource": "hook_event_name",
+  "sessionId": ["session_id"],
+  "extra": [
+    { "from": "hook_event_name", "to": "hookEventName", "maxLength": 500 },
+    { "from": "tool_name", "to": "tool", "maxLength": 500 },
+    { "from": "permission_mode", "to": "permissionMode", "maxLength": 500 },
+    { "from": "tool_input.command", "to": "command", "maxLength": 500 }
+  ],
+  "rules": [
+    {
+      "events": ["PreToolUse", "PostToolUse"],
+      "intent": "session.turn_started"
+    },
+    { "event": "Stop", "intent": "session.turn_finished" }
+  ],
+  "stdout": {}
+}

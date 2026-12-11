@@ -4,7 +4,10 @@ import {
   MAX_TERMINAL_COLUMN_CHANGES,
   type TerminalColumnChange,
 } from "@/shared/terminalColumnHistory";
-import { TerminalScrollbackPersistence } from "./terminalScrollbackPersistence";
+import {
+  TerminalScrollbackPersistence,
+  type TerminalScrollbackAsyncWriter,
+} from "./terminalScrollbackPersistence";
 
 describe("TerminalScrollbackPersistence", () => {
   it("coalesces output and flushes it at terminal exit", () => {
@@ -495,5 +498,242 @@ describe("TerminalScrollbackPersistence column geometry", () => {
     expect(append).toHaveBeenLastCalledWith("thread-1", "new", 3, [
       { fromCursor: 0, columns: 100 },
     ]);
+  });
+});
+
+describe("TerminalScrollbackPersistence incremental byte accounting", () => {
+  function output(threadId: string, data: string, outputLength: number) {
+    return {
+      type: "thread-output",
+      threadId,
+      data,
+      outputLength,
+      terminalInstanceId: "gen",
+    } as const;
+  }
+
+  it("matches Buffer.byteLength without re-encoding the coalesced batch", () => {
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const persistence = new TerminalScrollbackPersistence({ append });
+    const chunks = ["a\ud83d", "\ude00b\ud83d", "\ude00c", "plain"];
+    let outputLength = 0;
+    for (const chunk of chunks) {
+      outputLength += chunk.length;
+      persistence.handle(output("thread-1", chunk, outputLength));
+    }
+    // Two surrogate pairs span chunk boundaries (3+3 bytes encoded separately
+    // but 4 together) and the last chunk is plain ASCII.
+    expect(persistence.getPendingBytes()).toBe(Buffer.byteLength(chunks.join(""), "utf8"));
+    persistence.flush();
+    expect(append).toHaveBeenCalledWith("thread-1", chunks.join(""), outputLength);
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+});
+
+describe("TerminalScrollbackPersistence async writer flush", () => {
+  type Op = { op: string; params: Record<string, unknown> };
+
+  class FakeAsyncWriter implements TerminalScrollbackAsyncWriter {
+    readonly calls: Op[] = [];
+    failures = 0;
+    hold = false;
+    private readonly gates: (() => void)[] = [];
+
+    executeOp<T>(op: string, params: Record<string, unknown>): Promise<T> {
+      this.calls.push({ op, params });
+      if (this.failures > 0) {
+        this.failures -= 1;
+        return Promise.reject(new Error("writer failed"));
+      }
+      if (!this.hold) return Promise.resolve(undefined as T);
+      return new Promise<T>((resolve) => {
+        this.gates.push(() => resolve(undefined as T));
+      });
+    }
+
+    release(): void {
+      this.hold = false;
+      for (const gate of this.gates.splice(0)) gate();
+    }
+  }
+
+  function output(threadId: string, data: string, outputLength: number, terminalColumns?: number) {
+    return {
+      type: "thread-output",
+      threadId,
+      data,
+      outputLength,
+      terminalInstanceId: "gen",
+      ...(terminalColumns === undefined ? {} : { terminalColumns }),
+    } as const;
+  }
+
+  const commit = {
+    executionGenerationId: "exec-1",
+    streamGenerationId: "stream-1",
+    scopeKey: "scope-1",
+    rootId: "root-1",
+    highWaterByte: 5,
+  };
+
+  it("posts appends, boundaries, and clears with the writer's exact params", async () => {
+    const writer = new FakeAsyncWriter();
+    const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      append: () => {
+        throw new Error("sync append must not run");
+      },
+      clear: () => {
+        throw new Error("sync clear must not run");
+      },
+      markBoundary: () => {
+        throw new Error("sync boundary must not run");
+      },
+      onStreamCommitted,
+      resolveAsyncWriter: () => writer,
+      flushIntervalMs: 60_000,
+    });
+
+    persistence.handle({
+      type: "thread-output",
+      threadId: "thread-1",
+      data: "hello",
+      outputLength: 5,
+      terminalInstanceId: "gen",
+      terminalColumns: 80,
+      streamCommit: commit,
+    });
+    persistence.flush();
+    await vi.waitFor(() =>
+      expect(writer.calls.map((call) => call.op)).toEqual(["append_thread_terminal_output"]),
+    );
+    expect(writer.calls[0]!.params).toEqual({
+      threadId: "thread-1",
+      data: "hello",
+      outputLength: 5,
+      columnChanges: [{ fromCursor: 0, columns: 80 }],
+      streamCommit: commit,
+    });
+    await vi.waitFor(() => expect(onStreamCommitted).toHaveBeenCalledWith("thread-1", commit));
+    expect(persistence.getPendingBytes()).toBe(0);
+
+    persistence.handle({
+      type: "thread-stream-generation",
+      threadId: "thread-1",
+      fromCursor: 5,
+      generation: "gen-2",
+    });
+    persistence.flush();
+    await vi.waitFor(() =>
+      expect(writer.calls.at(-1)).toEqual({
+        op: "mark_thread_terminal_generation",
+        params: { threadId: "thread-1", boundary: { fromCursor: 5, generation: "gen-2" } },
+      }),
+    );
+
+    persistence.handle({ type: "thread-reset", threadId: "thread-1" });
+    await vi.waitFor(() =>
+      expect(writer.calls.at(-1)).toEqual({
+        op: "clear_thread_terminal_scrollback",
+        params: { threadId: "thread-1" },
+      }),
+    );
+  });
+
+  it("uses the store path when no async writer is active", () => {
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      append,
+      resolveAsyncWriter: () => null,
+    });
+    persistence.handle(output("thread-1", "fallback", 8));
+    persistence.flush();
+    expect(append).toHaveBeenCalledWith("thread-1", "fallback", 8);
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+
+  it("retries a failed async append before newer output, never merged", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.failures = 1;
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      append,
+      resolveAsyncWriter: () => writer,
+      flushIntervalMs: 60_000,
+    });
+
+    persistence.handle(output("thread-1", "one", 3));
+    persistence.flush();
+    await vi.waitFor(() => expect(writer.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(3));
+    expect(append).not.toHaveBeenCalled();
+
+    persistence.handle(output("thread-1", "two", 6));
+    expect(persistence.getPendingBytes()).toBe(6);
+    persistence.flush();
+    await vi.waitFor(() => expect(writer.calls).toHaveLength(2));
+    expect(writer.calls[1]!.params).toMatchObject({ data: "one", outputLength: 3 });
+
+    persistence.flush();
+    await vi.waitFor(() => expect(writer.calls).toHaveLength(3));
+    expect(writer.calls[2]!.params).toMatchObject({ data: "two", outputLength: 6 });
+    await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(0));
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge a commit superseded while the append is in flight", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.hold = true;
+    const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      append: vi.fn<(threadId: string, data: string, outputLength: number) => void>(),
+      onStreamCommitted,
+      resolveAsyncWriter: () => writer,
+      flushIntervalMs: 60_000,
+    });
+
+    persistence.handle({
+      type: "thread-output",
+      threadId: "thread-1",
+      data: "old",
+      outputLength: 3,
+      terminalInstanceId: "gen",
+      streamCommit: commit,
+    });
+    persistence.flush();
+    await vi.waitFor(() => expect(writer.calls).toHaveLength(1));
+    persistence.handle({
+      type: "thread-output",
+      threadId: "thread-1",
+      data: "new",
+      outputLength: 4,
+      terminalInstanceId: "gen",
+      streamCommit: { ...commit, streamGenerationId: "stream-2", highWaterByte: 4 },
+    });
+    writer.release();
+    await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(3));
+    expect(onStreamCommitted).not.toHaveBeenCalled();
+
+    persistence.flush();
+    await vi.waitFor(() => expect(onStreamCommitted).toHaveBeenCalledTimes(1));
+    expect(onStreamCommitted).toHaveBeenCalledWith("thread-1", {
+      ...commit,
+      streamGenerationId: "stream-2",
+      highWaterByte: 4,
+    });
+  });
+
+  it("falls back to a store clear when the async clear fails", async () => {
+    const writer = new FakeAsyncWriter();
+    const clear = vi.fn<(threadId: string) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      append: vi.fn<(threadId: string, data: string, outputLength: number) => void>(),
+      clear,
+      resolveAsyncWriter: () => writer,
+    });
+    writer.failures = 1;
+    persistence.handle({ type: "thread-reset", threadId: "thread-1" });
+    await vi.waitFor(() => expect(writer.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(clear).toHaveBeenCalledWith("thread-1"));
   });
 });

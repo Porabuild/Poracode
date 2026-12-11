@@ -9,17 +9,51 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 import { startSmokeRenderer, waitForSmokeRenderer } from "./smoke-runtime-processes.mjs";
 import { stopOwnedProcess } from "./smoke-owned-process.mjs";
-import { buildSmokeRuntime, smokeRuntimeDependencyRoots } from "./smoke-runtime-build.mjs";
+import {
+  buildSmokeRuntime,
+  rendererViteBuildOptions,
+  smokeRuntimeDependencyRoots,
+} from "./smoke-runtime-build.mjs";
 import {
   prepareSmokeRuntime,
   removeSmokeRuntime,
   smokeElectronLaunch,
+  smokeRuntimeEnvironment,
   validateSmokeNativeDependencies,
   verifyReusableSmokeRuntime,
   verifySmokeRuntime,
 } from "./poracode-smoke-runtime.mjs";
 
 const execute = promisify(execFile);
+
+void test("production renderer mode builds minified PROD assets and the app env drops Vitest", () => {
+  const production = rendererViteBuildOptions({ appRoot: "/session/runtime", rendererProd: true });
+  assert.equal(production.mode, "production");
+  assert.equal(production.define["import.meta.env.DEV"], "false");
+  assert.equal(production.define["import.meta.env.PROD"], "true");
+  assert.equal(production.build.minify, true);
+
+  const development = rendererViteBuildOptions({
+    appRoot: "/session/runtime",
+    rendererProd: false,
+  });
+  assert.equal(development.mode, "development");
+  assert.equal(development.define["import.meta.env.DEV"], "true");
+  assert.equal(development.define["import.meta.env.PROD"], "false");
+  assert.equal(development.build.minify, false);
+
+  const env = smokeRuntimeEnvironment({
+    PATH: "/bin",
+    VITEST: "true",
+    VITEST_WORKER_ID: "3",
+    VITEST_POOL_ID: "2",
+    PORACODE_BASE_DIR: "/session/data",
+  });
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.PORACODE_BASE_DIR, "/session/data");
+  for (const key of ["VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID"])
+    assert.equal(env[key], undefined, `${key} must not reach a managed app`);
+});
 
 void test("the frozen renderer serves pinned assets without checkout tooling or dependencies", async () => {
   const root = await mkdtemp(join(tmpdir(), "poracode-frozen-renderer-"));
@@ -35,6 +69,10 @@ void test("the frozen renderer serves pinned assets without checkout tooling or 
     await cp(
       fileURLToPath(new URL("./smoke-runtime-files.mjs", import.meta.url)),
       join(root, ".agents/skills/interactive-testing/scripts/smoke-runtime-files.mjs"),
+    );
+    await cp(
+      fileURLToPath(new URL("./smoke-runner-cli.mjs", import.meta.url)),
+      join(root, ".agents/skills/interactive-testing/scripts/smoke-runner-cli.mjs"),
     );
     await writeFile(join(root, "dist/renderer/index.html"), "<html>frozen-A</html>");
     const reservation = createServer();
@@ -234,6 +272,14 @@ void test("CLI resources precede declarations and generated-worker resources fol
     );
     for (const name of [
       "prepare-wsl-helpers.mjs",
+      "prepare-git-helper.mjs",
+      "prepare-hook.mjs",
+      "prepare-usage-scanner.mjs",
+      "prepare-mcp-relay.mjs",
+      "prepare-execd.mjs",
+      "prepare-credstore.mjs",
+      "prepare-hostdb-writer.mjs",
+      "prepare-hostd.mjs",
       "prepare-agent-plugins.mjs",
       "prepare-computer-use-helper.mjs",
       "prepare-pty-job-owner.mjs",
@@ -246,6 +292,11 @@ void test("CLI resources precede declarations and generated-worker resources fol
         import path from "node:path";
         if(${JSON.stringify(name)}==="prepare-wsl-helpers.mjs")
           fs.readFileSync(path.join(process.cwd(),"dist","main","mcpProbeWorker.mjs"));
+        if(${JSON.stringify(name)}==="prepare-git-helper.mjs") {
+          const helper=path.join(process.cwd(),"resources","wsl-helpers","git-helper","darwin-universal","poracode-git-helper");
+          fs.mkdirSync(path.dirname(helper),{recursive:true});
+          fs.writeFileSync(helper,"staged");
+        }
         const file=path.join(process.cwd(),"resources","prepared.json");
         fs.mkdirSync(path.dirname(file),{recursive:true});
         const steps=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):[];
@@ -253,8 +304,45 @@ void test("CLI resources precede declarations and generated-worker resources fol
         fs.writeFileSync(file,JSON.stringify(steps));
       `,
       );
-    const result = await buildSmokeRuntime({ repoRoot, appRoot, rendererViteHMR: true });
+    const result = await buildSmokeRuntime({
+      repoRoot,
+      appRoot,
+      rendererViteHMR: true,
+      optimizedHelpers: false,
+    });
     assert.deepEqual(result.dependencies, ["electron"]);
+    const prepared = JSON.parse(
+      await readFile(join(appRoot, "resources", "prepared.json"), "utf8"),
+    );
+    for (const name of [
+      "prepare-wsl-helpers.mjs",
+      "prepare-git-helper.mjs",
+      "prepare-hook.mjs",
+      "prepare-usage-scanner.mjs",
+      "prepare-mcp-relay.mjs",
+      "prepare-execd.mjs",
+      "prepare-credstore.mjs",
+      "prepare-hostdb-writer.mjs",
+      "prepare-hostd.mjs",
+      "prepare-agent-plugins.mjs",
+      "prepare-computer-use-helper.mjs",
+    ])
+      assert.ok(prepared.includes(name), `${name} must be staged for a managed session`);
+    assert.equal(
+      await readFile(
+        join(
+          appRoot,
+          "resources",
+          "wsl-helpers",
+          "git-helper",
+          "darwin-universal",
+          "poracode-git-helper",
+        ),
+        "utf8",
+      ),
+      "staged",
+      "the Git helper must land in the managed app's wsl-helpers resources",
+    );
   } finally {
     process.chdir(originalCwd);
     await rm(temporary, { recursive: true, force: true });

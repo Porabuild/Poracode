@@ -16,11 +16,22 @@ export type AcpTerminalRecord = {
 // creates terminals without releasing them and leaks file descriptors.
 export const MAX_ACP_TERMINALS_PER_SESSION = 32;
 
+/**
+ * S5: when a terminal/create request omits `outputByteLimit`, retain at most
+ * this much trailing output instead of growing without bound for the session.
+ */
+export const DEFAULT_ACP_TERMINAL_OUTPUT_BYTE_LIMIT = 512 * 1024;
+
+export function effectiveTerminalOutputByteLimit(limit: number | undefined): number {
+  return limit === undefined ? DEFAULT_ACP_TERMINAL_OUTPUT_BYTE_LIMIT : limit;
+}
+
 export function truncateTerminalOutput(
   output: string,
-  limit: number | undefined,
+  requestedLimit: number | undefined,
 ): { output: string; truncated: boolean } {
-  if (limit === undefined || limit < 0 || Buffer.byteLength(output, "utf8") <= limit) {
+  const limit = effectiveTerminalOutputByteLimit(requestedLimit);
+  if (limit < 0 || Buffer.byteLength(output, "utf8") <= limit) {
     return { output, truncated: false };
   }
   let low = 0;
@@ -37,7 +48,10 @@ export function truncateTerminalOutput(
 }
 
 export function appendTerminalOutput(record: AcpTerminalRecord, chunk: string): void {
-  const next = truncateTerminalOutput(record.output + chunk, record.outputByteLimit);
+  const next = truncateTerminalOutput(
+    record.output + chunk,
+    effectiveTerminalOutputByteLimit(record.outputByteLimit),
+  );
   record.output = next.output;
   record.truncated = record.truncated || next.truncated;
 }

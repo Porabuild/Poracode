@@ -136,6 +136,32 @@ describe("lazy highlighter failures", () => {
     expect(highlightLoadedCode("{}", "json", "github-dark")).toEqual({ html: null });
   });
 
+  it("skips tokenization for bodies over the highlight size cap", async () => {
+    const codeToHtml = vi.fn<() => string>(() => "<pre></pre>");
+    const highlighter = {
+      codeToHtml,
+      getLoadedLanguages: () => ["json"],
+      loadLanguage: vi.fn<() => Promise<void>>(),
+    };
+    fixture.createHighlighterCore.mockResolvedValue(highlighter);
+    const { ensureLanguage, highlightLoadedCode, MAX_HIGHLIGHT_CHARS } =
+      await import("./shikiClient");
+    await expect(ensureLanguage("json")).resolves.toBe(true);
+    const oversized = "x".repeat(MAX_HIGHLIGHT_CHARS + 1);
+    expect(highlightLoadedCode(oversized, "json", "github-dark")).toEqual({ html: null });
+    expect(highlightLoadedCode(`${oversized}x`, "json", "github-dark")).toEqual({ html: null });
+    expect(codeToHtml).not.toHaveBeenCalled();
+  });
+
+  it("fingerprints code by content and length without retaining the source", async () => {
+    const { codeFingerprint } = await import("./shikiClient");
+    const source = "export const value = 1;";
+    expect(codeFingerprint(source)).toBe(codeFingerprint(source));
+    expect(codeFingerprint(source)).not.toBe(codeFingerprint("export const value = 2;"));
+    expect(codeFingerprint(source)).not.toBe(codeFingerprint(`${source} `));
+    expect(codeFingerprint(source)).not.toContain(source);
+  });
+
   it("retries failed grammar loads without replacing the shared highlighter", async () => {
     const highlighter = {
       getLoadedLanguages: () => [],

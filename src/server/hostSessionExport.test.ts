@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("node:fs", () => ({ existsSync: mocks.exists }));
-vi.mock("@/host/db/shadow/rustWriter", () => ({
+vi.mock("@/host/db/rustWriter", () => ({
   resolveHostDbWriterBinary: vi.fn<() => string>(() => "resolved-writer"),
   tryResolveHostDbWriterBinary: vi.fn<() => string | undefined>(() => undefined),
 }));

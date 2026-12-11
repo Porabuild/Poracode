@@ -91,6 +91,26 @@ describe("memory store", () => {
     expect(settled.captured).toBe(1);
   });
 
+  it("caps one capture pass at a bounded transcript slice", async () => {
+    dbUpsertThread(thread("thread-cap"), 0);
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
+    const insert = getSqlite().prepare(
+      `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+       VALUES ('thread-cap', ?, ?, 'user_message', 'completed', ?)`,
+    );
+    getSqlite().transaction(() => {
+      for (let index = 0; index < 600; index += 1) {
+        insert.run(`item-${index}`, index, JSON.stringify({ text: `Memory row ${index}` }));
+      }
+    })();
+    const report = await runMemoryCapturePass(Date.parse("2026-11-16T00:05:00.000Z"));
+    expect(report.captured).toBe(1);
+    // 500-row pass budget, not the whole 600-row backlog.
+    expect(dbGetMemoryThreadState("thread-cap").cursor).toBe(499);
+    await runMemoryCapturePass(Date.parse("2026-11-16T00:05:30.000Z"));
+    expect(dbGetMemoryThreadState("thread-cap").cursor).toBe(599);
+  });
+
   it("fast-tracks an explicit preference and injects it", async () => {
     dbUpsertThread(thread("thread-1"), 0);
     getSqlite()

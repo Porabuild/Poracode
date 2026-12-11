@@ -37,7 +37,7 @@ import { applyExternalSharedSettings } from "./state/sharedSettingsStore";
 import { invalidatePluginInventory } from "./state/pluginsStore";
 import { normalizeSharedSettings } from "@/shared/settings";
 import { useDevTerminalStore } from "./state/devTerminalStore";
-import { useThreadOutputStore } from "./state/threadOutputStore";
+import { retainsThreadOutput, useThreadOutputStore } from "./state/threadOutputStore";
 import { useProviderUsageStore } from "./state/providerUsageStore";
 import { useUpdateStore } from "./state/updateStore";
 import {
@@ -177,7 +177,14 @@ const uninstallSupervisorIntakeHooks = installSupervisorIntakeHooks({
 
 function installThreadOutputPruning(): () => void {
   const retainActiveOutputs = () => {
-    const threadIds = new Set(useAppStore.getState().threads.map((thread) => thread.id));
+    // Done and archived threads restore from the host transcript instead of
+    // keeping a 500k-unit renderer copy alive.
+    const threadIds = new Set(
+      useAppStore
+        .getState()
+        .threads.filter(retainsThreadOutput)
+        .map((thread) => thread.id),
+    );
     for (const tab of useDevTerminalStore.getState().tabs) {
       if (tab.runActionId) threadIds.add(tab.id);
     }

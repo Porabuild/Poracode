@@ -3,11 +3,9 @@
 //! semantics mirror the Windows runtime; only the transport (UDS instead of
 //! named pipes) and the process custody (process group instead of a job
 //! object) differ.
-use crate::protocol::{
-    Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, Start, v3,
-};
+use crate::protocol::{Action, Authority, Execution, Identity, Request, Start, v3};
 use crate::store::{Readoption, Store, StoreOpenError};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use poracode_terminal::{TextCursor, Utf8StreamDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -475,6 +473,10 @@ struct Retained {
     from: u64,
     to: u64,
     bytes: VecDeque<u8>,
+    // Streaming UTF-16 accounting for the appended byte stream. The decoder
+    // holds incomplete UTF-8 sequences across chunk boundaries, so its cursor
+    // maps raw byte offsets to the UTF-16 units a terminal consumer observes.
+    text: Utf8StreamDecoder,
 }
 
 impl Retained {
@@ -484,11 +486,13 @@ impl Retained {
             from: 0,
             to: 0,
             bytes: VecDeque::new(),
+            text: Utf8StreamDecoder::new(),
         }
     }
     fn append(&mut self, from: u64, data: &[u8]) -> Result<(), ()> {
         if from == self.to {
             self.bytes.extend(data.iter().copied());
+            self.text.push(data);
             self.to += data.len() as u64;
             Ok(())
         } else if from < self.to {
@@ -496,12 +500,20 @@ impl Retained {
             if skip < data.len() {
                 let rest = &data[skip..];
                 self.bytes.extend(rest.iter().copied());
+                self.text.push(rest);
                 self.to += rest.len() as u64;
             }
             Ok(())
         } else {
             Err(())
         }
+    }
+    /// Cursor over every byte appended to this record, in both raw bytes and
+    /// UTF-16 code units. Acknowledged leading bytes are drained from
+    /// `bytes` but stay counted by the cursor, matching terminal output
+    /// length semantics.
+    fn text_cursor(&self) -> TextCursor {
+        self.text.cursor()
     }
     fn acknowledge(&mut self, high_water: u64) {
         if high_water <= self.from {
@@ -719,11 +731,16 @@ impl Daemon {
     }
 
     fn send_frame(&mut self, kind: &str, fields: Value) -> Result<(), ()> {
-        let mut bytes = self.identity.frame(kind, fields).to_string().into_bytes();
-        bytes.push(b'\n');
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err(());
-        }
+        let bytes = crate::protocol::encode_control_frame(
+            &self.identity,
+            crate::protocol::framing(),
+            kind,
+            fields,
+        )?;
+        self.send_encoded(bytes)
+    }
+
+    fn send_encoded(&mut self, bytes: Vec<u8>) -> Result<(), ()> {
         let Some(connection) = &self.current else {
             return Err(());
         };
@@ -932,6 +949,10 @@ impl Daemon {
                 controller
                     .retained_len
                     .store(controller.retained.len() as u64, Ordering::Release);
+                debug_assert!(
+                    controller.retained.text_cursor().bytes.0 as u64 <= controller.retained.to,
+                    "UTF-16 cursor exceeded the retained PTY byte stream"
+                );
             }
         }
         if gap {
@@ -971,11 +992,16 @@ impl Daemon {
         if frame_data.is_empty() {
             return;
         }
-        let fields = merge(
-            controller.execution.fields(),
-            json!({"fromByte":frame_from,"toByte":frame_from + frame_data.len() as u64,"data":STANDARD.encode(&frame_data)}),
-        );
-        let _ = self.send_frame("output", fields);
+        let Ok(bytes) = crate::protocol::encode_output_frame(
+            &self.identity,
+            crate::protocol::framing(),
+            &controller.execution,
+            frame_from,
+            &frame_data,
+        ) else {
+            return;
+        };
+        let _ = self.send_encoded(bytes);
     }
 
     fn flush_exited(&mut self, generation: &str) {
@@ -1598,11 +1624,20 @@ impl Daemon {
                 continue;
             }
             replay.position = from + data.len() as u64;
-            let fields = merge(
-                replay.execution.fields(),
-                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(&data)}),
-            );
-            if self.send_frame("output", fields).is_err() {
+            let bytes = match crate::protocol::encode_output_frame(
+                &self.identity,
+                crate::protocol::framing(),
+                &replay.execution,
+                from,
+                &data,
+            ) {
+                Ok(bytes) => bytes,
+                Err(()) => {
+                    self.invalid_protocol();
+                    return;
+                }
+            };
+            if self.send_encoded(bytes).is_err() {
                 self.invalid_protocol();
                 return;
             }
@@ -2362,5 +2397,96 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("got:hello"));
         let (code, _) = wait_for_pid(spawned.pid as i32);
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn pty_output_binary_frames_deliver_raw_terminal_bytes() {
+        use crate::protocol::{Framing, MAX_FRAME_BYTES};
+        use poracode_framing::{Frame, FrameLimit, decode_frame};
+
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'A\\377\\033[0mB'".into()],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => output.extend_from_slice(&buffer[..n]),
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        assert!(
+            output.windows(2).any(|bytes| bytes == b"A\xff"),
+            "the PTY must deliver the raw non-UTF-8 byte"
+        );
+
+        let identity = Identity::new("3b241101-e2bb-4255-8caf-4136c566a962".to_owned()).unwrap();
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let frame = crate::protocol::encode_output_frame(
+            &identity,
+            Framing::Binary,
+            &execution,
+            7,
+            &output,
+        )
+        .unwrap();
+        let (decoded, consumed) = decode_frame(FrameLimit::new(MAX_FRAME_BYTES), &frame)
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed, frame.len());
+        match decoded {
+            Frame::PtyOutput(output_frame) => {
+                assert_eq!(output_frame.exec_id, execution.generation_id);
+                assert_eq!(output_frame.from_byte, 7);
+                assert_eq!(output_frame.to_byte, 7 + output.len() as u64);
+                assert_eq!(output_frame.data, output);
+            }
+            Frame::Json(_) => assert_eq!(decoded.kind(), poracode_framing::FRAME_KIND_PTY_OUTPUT),
+        }
+    }
+
+    #[test]
+    fn retained_output_tracks_utf16_cursor_across_split_multibyte_chunks() {
+        let mut retained = Retained::new();
+        // "a😀café" split inside the emoji and inside the final é. The emoji is
+        // one scalar but two UTF-16 code units; é is one unit over two bytes.
+        assert!(retained.append(0, b"a\xf0\x9f").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (3, 1));
+        assert!(
+            retained
+                .append(cursor.bytes.0 as u64, b"\x98\x80caf\xc3")
+                .is_ok()
+        );
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (9, 6));
+        assert!(retained.append(cursor.bytes.0 as u64, b"\xa9").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+        assert_eq!(retained.to, 10);
+        // A duplicate overlapping chunk advances neither cursor.
+        assert!(retained.append(0, b"a\xf0\x9f").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+        // Acknowledging leading bytes drains retention but never rewinds the
+        // UTF-16 output cursor, which is cumulative for the stream.
+        retained.acknowledge(4);
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
     }
 }

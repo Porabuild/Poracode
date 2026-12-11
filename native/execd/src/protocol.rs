@@ -1,8 +1,11 @@
 //! Closed, bounded executor protocol and durable identity types.
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
+use std::sync::atomic::{AtomicU8, Ordering};
 
+use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use poracode_framing::{FrameLimit, encode_json_frame, encode_pty_output_frame};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, json};
 use uuid::Uuid;
@@ -12,6 +15,107 @@ pub mod v3;
 pub const PROTOCOL_VERSION: u64 = 5;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const FRAME_LIMIT: FrameLimit = FrameLimit::new(MAX_FRAME_BYTES);
+
+/// Wire framing for executor replies. The executor process serves exactly one
+/// mode, chosen at startup, so the mode is process-wide rather than carried on
+/// every frame. Requests stay newline-delimited JSON in both modes; the
+/// handshake frames (`server-challenge`, `connect`, `connect-accept`) are
+/// always newline-delimited and binary framing begins after authentication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Framing {
+    Ndjson = 0,
+    Binary = 1,
+}
+
+static FRAMING: AtomicU8 = AtomicU8::new(Framing::Ndjson as u8);
+
+pub fn set_framing(framing: Framing) {
+    FRAMING.store(framing as u8, Ordering::Release);
+}
+
+pub fn framing() -> Framing {
+    if FRAMING.load(Ordering::Acquire) == Framing::Binary as u8 {
+        Framing::Binary
+    } else {
+        Framing::Ndjson
+    }
+}
+
+/// The opt-in switch is `PORACODE_EXECD_BINARY_FRAMING=1` (or `true`); every
+/// other value keeps the backward-compatible newline-delimited protocol.
+pub fn framing_value(value: Option<&str>) -> Framing {
+    match value {
+        Some(value) if value == "1" || value.eq_ignore_ascii_case("true") => Framing::Binary,
+        _ => Framing::Ndjson,
+    }
+}
+
+pub fn framing_from_env() -> Framing {
+    framing_value(
+        std::env::var("PORACODE_EXECD_BINARY_FRAMING")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Encode one control reply in the active framing. Newline framing keeps its
+/// historical bound, which includes the terminating newline.
+pub fn encode_control_frame(
+    identity: &Identity,
+    framing: Framing,
+    kind: &str,
+    fields: Value,
+) -> Result<Vec<u8>, ()> {
+    let frame = identity.frame(kind, fields);
+    match framing {
+        Framing::Ndjson => {
+            let mut bytes = frame.to_string().into_bytes();
+            bytes.push(b'\n');
+            if bytes.len() > MAX_FRAME_BYTES {
+                return Err(());
+            }
+            Ok(bytes)
+        }
+        Framing::Binary => {
+            encode_json_frame(FRAME_LIMIT, frame.to_string().as_bytes()).map_err(|_| ())
+        }
+    }
+}
+
+/// Encode one PTY output chunk. Binary framing carries the raw bytes; the
+/// newline path keeps its base64 JSON field for older clients.
+pub fn encode_output_frame(
+    identity: &Identity,
+    framing: Framing,
+    execution: &Execution,
+    from_byte: u64,
+    data: &[u8],
+) -> Result<Vec<u8>, ()> {
+    let length = u64::try_from(data.len()).map_err(|_| ())?;
+    let to_byte = from_byte.checked_add(length).ok_or(())?;
+    match framing {
+        Framing::Binary => encode_pty_output_frame(
+            FRAME_LIMIT,
+            &execution.generation_id,
+            from_byte,
+            to_byte,
+            data,
+        )
+        .map_err(|_| ()),
+        Framing::Ndjson => {
+            let mut fields = match execution.fields() {
+                Value::Object(fields) => fields,
+                _ => return Err(()),
+            };
+            fields.insert("fromByte".to_owned(), json!(from_byte));
+            fields.insert("toByte".to_owned(), json!(to_byte));
+            fields.insert("data".to_owned(), json!(STANDARD.encode(data)));
+            encode_control_frame(identity, framing, "output", Value::Object(fields))
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Identity {
     pub root_id: String,
@@ -321,7 +425,112 @@ pub fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use poracode_framing::{FRAME_KIND_JSON, FRAME_KIND_PTY_OUTPUT, Frame, decode_frame};
     use std::io::{BufReader, Cursor};
+
+    const ROOT: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
+    const GENERATION: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
+    const LEASE: &str = "3b241101-e2bb-4255-8caf-4136c566a964";
+    const STREAM: &str = "3b241101-e2bb-4255-8caf-4136c566a965";
+
+    fn execution() -> Execution {
+        Execution {
+            operation_id: GENERATION.to_owned(),
+            operation_seq: 3,
+            generation_id: GENERATION.to_owned(),
+            lease_id: LEASE.to_owned(),
+            stream_id: STREAM.to_owned(),
+        }
+    }
+
+    #[test]
+    fn control_frames_keep_ndjson_and_add_binary_framing() {
+        let identity = Identity::new(ROOT.to_owned()).unwrap();
+        let fields = json!({"remainingLeaseMs": 20000});
+        let frame = identity.frame("renewed", fields.clone());
+        let binary =
+            encode_control_frame(&identity, Framing::Binary, "renewed", fields.clone()).unwrap();
+        let decoded = decode_frame(FRAME_LIMIT, &binary).unwrap().unwrap();
+        assert_eq!(decoded.1, binary.len());
+        let Frame::Json(payload) = decoded.0 else {
+            assert_eq!(decoded.0.kind(), FRAME_KIND_JSON);
+            return;
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(payload).unwrap(),
+            frame,
+            "binary control payload is the same JSON object"
+        );
+        assert_ne!(payload.last(), Some(&b'\n'));
+
+        let ndjson = encode_control_frame(&identity, Framing::Ndjson, "renewed", fields).unwrap();
+        assert_eq!(ndjson.last(), Some(&b'\n'));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ndjson[..ndjson.len() - 1]).unwrap(),
+            frame
+        );
+    }
+
+    #[test]
+    fn output_frames_carry_raw_bytes_in_binary_and_base64_in_ndjson() {
+        let identity = Identity::new(ROOT.to_owned()).unwrap();
+        let execution = execution();
+        let data = [0xff, 0x00, 0x1b, b'[', b'3', b'2', b'm', 0xc3, 0xa9];
+        let binary =
+            encode_output_frame(&identity, Framing::Binary, &execution, 12, &data).unwrap();
+        let decoded = decode_frame(FRAME_LIMIT, &binary).unwrap().unwrap().0;
+        match decoded {
+            Frame::PtyOutput(output) => {
+                assert_eq!(output.exec_id, GENERATION);
+                assert_eq!((output.from_byte, output.to_byte), (12, 21));
+                assert_eq!(output.data, data);
+            }
+            Frame::Json(_) => assert_eq!(decoded.kind(), FRAME_KIND_PTY_OUTPUT),
+        }
+
+        let ndjson =
+            encode_output_frame(&identity, Framing::Ndjson, &execution, 12, &data).unwrap();
+        assert_eq!(ndjson.last(), Some(&b'\n'));
+        let frame: Value = serde_json::from_slice(&ndjson[..ndjson.len() - 1]).unwrap();
+        assert_eq!(frame["type"], "output");
+        assert_eq!(frame["executionGenerationId"], GENERATION);
+        assert_eq!(frame["fromByte"], 12);
+        assert_eq!(frame["toByte"], 21);
+        assert_eq!(frame["data"], STANDARD.encode(data));
+    }
+
+    #[test]
+    fn output_frames_are_bounded_in_either_framing() {
+        let identity = Identity::new(ROOT.to_owned()).unwrap();
+        let execution = execution();
+        let data = vec![b'x'; MAX_FRAME_BYTES];
+        assert_eq!(
+            encode_output_frame(&identity, Framing::Binary, &execution, 0, &data),
+            Err(())
+        );
+        assert_eq!(
+            encode_output_frame(&identity, Framing::Ndjson, &execution, 0, &data),
+            Err(())
+        );
+        // The binary payload also carries the id and cursor header.
+        let fits = vec![b'x'; MAX_FRAME_BYTES - 56];
+        assert!(encode_output_frame(&identity, Framing::Binary, &execution, 0, &fits).is_ok());
+        let overflows = vec![b'x'; MAX_FRAME_BYTES - 55];
+        assert_eq!(
+            encode_output_frame(&identity, Framing::Binary, &execution, 0, &overflows),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn framing_is_opt_in() {
+        assert_eq!(framing_value(None), Framing::Ndjson);
+        assert_eq!(framing_value(Some("0")), Framing::Ndjson);
+        assert_eq!(framing_value(Some("false")), Framing::Ndjson);
+        assert_eq!(framing_value(Some("1")), Framing::Binary);
+        assert_eq!(framing_value(Some("TRUE")), Framing::Binary);
+    }
+
     #[test]
     fn strict_v3_envelopes_and_nested_duplicates() {
         let root = "3b241101-e2bb-4255-8caf-4136c566a962";

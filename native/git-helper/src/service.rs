@@ -1,6 +1,6 @@
 //! Parallel multi-worktree Git status collection without Git subprocesses.
 
-mod attributes;
+pub(crate) mod attributes;
 mod config;
 mod remotes;
 mod status;
@@ -125,6 +125,22 @@ impl GitHelperService {
     /// Invalidate search indexes for one root, or all roots when absent.
     pub fn invalidate_search(&self, root_path: Option<&str>) {
         self.search_cache.invalidate(root_path);
+    }
+
+    /// Write one in-process checkpoint commit and update its internal ref.
+    pub fn checkpoint(
+        &self,
+        root_path: &str,
+        ref_name: &str,
+        message: &str,
+        timeout_ms: u64,
+    ) -> Result<crate::checkpoint::CheckpointOutcome, String> {
+        crate::checkpoint::create(&crate::checkpoint::CheckpointRequest {
+            root_path,
+            ref_name,
+            message,
+            timeout_ms,
+        })
     }
 
     /// Collect a bounded parallel batch. Transient repository failures are

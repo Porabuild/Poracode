@@ -7,6 +7,11 @@
 
 import { ipcMain, shell } from "electron";
 import type { Project, Thread } from "@/shared/contracts";
+import type {
+  DbTraySnapshot,
+  TrayProjectProjection,
+  TrayThreadProjection,
+} from "@/host/db/projectsThreads";
 import { IPC_EVENT_CHANNELS, IPC_WINDOW_CHANNELS } from "@/shared/ipc";
 import { closeLocalPort, listLocalPorts } from "@/host/localPorts";
 import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
@@ -269,18 +274,87 @@ function createNativeEventHandler(trayFeed: DesktopTrayFeed): (event: BackendNat
  * composition: nothing is awaited and no supervisor starts here. The caller
  * preloads shell state via {@link DesktopBackendHost.preloadShellState}.
  */
+/** M2: coalesce database-projection notifications instead of reloading per write. */
+const TRAY_REFRESH_DEBOUNCE_MS = 150;
+
 export function createDesktopBackendHost(deps: DesktopBackendHostDeps): DesktopBackendHost {
-  let trayProjects: Project[] = [];
-  let trayThreads: Thread[] = [];
+  // Tray rows are narrow SQL projections; the menu only reads these fields.
+  // The public feed keeps the full contract shape so `createTray` stays shared.
+  let trayProjects: TrayProjectProjection[] = [];
+  let trayThreads: TrayThreadProjection[] = [];
+  let trayRefreshFlight: Promise<void> | null = null;
+  let trayRefreshQueued = false;
+  let scheduledTrayRefresh: Promise<void> | null = null;
+  let loadedTrayOnce = false;
+
+  // `dbGetTraySnapshot` is a main→host-only database read (not a renderer IPC
+  // procedure), so the generic client caller's name union does not include it.
+  // The wire path is the same `call-database` operation.
+  const readTraySnapshot = (): Promise<DbTraySnapshot> =>
+    (
+      backendHost.callDatabase as unknown as (
+        name: "dbGetTraySnapshot",
+        payload: Record<string, never>,
+      ) => Promise<DbTraySnapshot>
+    )("dbGetTraySnapshot", {});
+
+  const runTrayRefresh = (): Promise<void> => {
+    if (trayRefreshFlight) {
+      // A write landed while the bounded query ran: refresh once more after it.
+      trayRefreshQueued = true;
+      return trayRefreshFlight;
+    }
+    trayRefreshFlight = (async () => {
+      do {
+        trayRefreshQueued = false;
+        const snapshot = await readTraySnapshot();
+        // The bounded snapshot already carries only the menu fields, so main
+        // retains no full project or thread rows.
+        trayProjects = snapshot.projects;
+        trayThreads = snapshot.threads;
+        desktopApp.tray?.refreshMenu();
+      } while (trayRefreshQueued);
+    })().finally(() => {
+      trayRefreshFlight = null;
+    });
+    return trayRefreshFlight;
+  };
+
   const trayFeed: DesktopTrayFeed = {
-    getProjects: () => trayProjects,
-    getThreads: () => trayThreads,
-    refresh: async () => {
-      [trayProjects, trayThreads] = await Promise.all([
-        backendHost.callDatabase("dbGetProjects", {}),
-        backendHost.callDatabase("dbGetThreads", {}),
-      ]);
-      desktopApp.tray?.refreshMenu();
+    getProjects: () => trayProjects as unknown as Project[],
+    getThreads: () => trayThreads as unknown as Thread[],
+    refresh: () => {
+      if (scheduledTrayRefresh) return scheduledTrayRefresh;
+      let resolveRefresh!: () => void;
+      let rejectRefresh!: (error: unknown) => void;
+      const scheduled = new Promise<void>((resolve, reject) => {
+        resolveRefresh = resolve;
+        rejectRefresh = reject;
+      });
+      scheduledTrayRefresh = scheduled;
+      const finish = (): void => {
+        if (scheduledTrayRefresh === scheduled) scheduledTrayRefresh = null;
+      };
+      const run = () => {
+        void runTrayRefresh().then(
+          () => {
+            finish();
+            resolveRefresh();
+          },
+          (error) => {
+            finish();
+            rejectRefresh(error);
+          },
+        );
+      };
+      // The first (tray-creation) load is immediate; updates are debounced.
+      if (!loadedTrayOnce) {
+        loadedTrayOnce = true;
+        run();
+      } else {
+        setTimeout(run, TRAY_REFRESH_DEBOUNCE_MS);
+      }
+      return scheduled;
     },
   };
   const handleBackendReset = (): void => {

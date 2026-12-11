@@ -5,6 +5,7 @@ import {
   dbGetProjectNotes,
   dbGetProjects,
   dbGetState,
+  dbGetTraySnapshot,
   dbGetThreadCompletedTurns,
   dbGetThreadContextUsage,
   dbGetThreadTokenUsage,
@@ -47,6 +48,11 @@ export async function callDatabaseRpc(call: BackendDatabaseCall): Promise<unknow
       return readDatabaseAsync("projects", [], dbGetProjects);
     case "dbGetThreads":
       return readDatabaseAsync("threads", [], dbGetThreads);
+    case "dbGetTraySnapshot":
+      // M2: the tray wants a narrow projection, not the full catalog. Its two
+      // indexed scans return only menu columns, so it stays on the owner
+      // connection instead of hydrating rows in a read worker.
+      return dbGetTraySnapshot();
     case "dbGetState":
       // A primary-key lookup on the owner connection, like `dbSetState`. The
       // read workers are for catalog and transcript queries; routing this one

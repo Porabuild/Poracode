@@ -15,6 +15,8 @@ const hoisted = vi.hoisted(() => ({
   listLocalPorts: vi.fn<typeof listLocalPorts>(),
   closeLocalPort: vi.fn<typeof closeLocalPort>(),
   openExternal: vi.fn<(url: string) => Promise<void>>(),
+  callDatabase: vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async () => []),
+  refreshMenu: vi.fn<() => void>(),
   readSharedSettingsFile: vi.fn<() => { notificationSound: boolean }>(() => ({
     notificationSound: true,
   })),
@@ -62,6 +64,7 @@ vi.mock("./sleepInhibitor", () => ({
 
 vi.mock("./backend/BackendHostClient", () => ({
   BackendHostClient: class {
+    callDatabase = hoisted.callDatabase;
     constructor(options: Record<string, unknown>) {
       hoisted.clientOptions = options;
     }
@@ -121,8 +124,8 @@ const PAYLOAD: RemoteThreadCommand = {
   worktreePath: "C:/repo/wt",
 };
 
-function createHost(): void {
-  createDesktopBackendHost({
+function createHost(): ReturnType<typeof createDesktopBackendHost> {
+  return createDesktopBackendHost({
     backendHostPath: "C:/poracode-backend-host-test/backendHost.cjs",
     initialize: vi.fn<() => void>() as never,
     getAutoUpdater: vi.fn<() => void>() as never,
@@ -188,6 +191,52 @@ it("opens URLs from live port rows and forwards the exact identity for close", a
     closed: false,
   });
   expect(hoisted.closeLocalPort).toHaveBeenCalledExactlyOnceWith(identity);
+});
+
+describe("tray feed", () => {
+  beforeEach(() => {
+    hoisted.callDatabase.mockReset().mockResolvedValue({ projects: [], threads: [] });
+    hoisted.refreshMenu.mockClear();
+  });
+
+  it("debounces refreshes onto one coalesced snapshot read", async () => {
+    vi.useFakeTimers();
+    try {
+      const snapshot = {
+        projects: [{ id: "p1", name: "Project" }],
+        threads: [
+          {
+            id: "t1",
+            projectId: "p1",
+            title: "Thread",
+            status: "idle" as const,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            archived: false,
+            done: false,
+            worktreeBranch: "poracode/t1",
+          },
+        ],
+      };
+      hoisted.callDatabase.mockResolvedValue(snapshot);
+      desktopApp.tray = { refreshMenu: hoisted.refreshMenu } as never;
+      const host = createHost();
+      await host.trayFeed.refresh();
+      expect(hoisted.callDatabase).toHaveBeenCalledExactlyOnceWith("dbGetTraySnapshot", {});
+      expect(host.trayFeed.getProjects()).toEqual(snapshot.projects);
+      expect(host.trayFeed.getThreads()).toEqual(snapshot.threads);
+
+      const first = host.trayFeed.refresh();
+      const second = host.trayFeed.refresh();
+      expect(hoisted.callDatabase).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(150);
+      await Promise.all([first, second]);
+      expect(hoisted.callDatabase).toHaveBeenCalledTimes(2);
+      expect(hoisted.refreshMenu).toHaveBeenCalledTimes(2);
+    } finally {
+      desktopApp.tray = null;
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("dispatch-thread-command", () => {
