@@ -82,6 +82,7 @@ try {
   await run("scripts/prepare-execd.mjs", ["--if-supported", "--host-only"]);
   await run("scripts/prepare-computer-use-helper.mjs", ["--host-only", "--dev"]);
   await run("scripts/prepare-mcp-relay.mjs", ["--host-only"]);
+  await run("scripts/prepare-chrome-native-host.mjs", ["--host-only", "--dev"]);
   await run("scripts/prepare-git-helper.mjs", ["--host-only"]);
   await run("scripts/prepare-hook.mjs", ["--host-only", "--dev"]);
   await run("scripts/prepare-usage-scanner.mjs", ["--host-only", "--dev"]);

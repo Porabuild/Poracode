@@ -54,6 +54,7 @@ async function fixture(t, holdAcquisition = false, failExecd = false) {
     "prepare-execd.mjs",
     "prepare-computer-use-helper.mjs",
     "prepare-mcp-relay.mjs",
+    "prepare-chrome-native-host.mjs",
     "prepare-git-helper.mjs",
     "prepare-hook.mjs",
     "prepare-usage-scanner.mjs",

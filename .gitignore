@@ -45,6 +45,7 @@ resources/wsl-helpers/git-helper/*
 resources/wsl-helpers/wslfs/*
 resources/wsl-helpers/wslexec/*
 resources/agent-plugins/
+resources/chrome-native-host/
 resources/computer-use-helper/
 resources/computer-use-helper-dev/
 resources/locked-computer-use/

@@ -12,6 +12,7 @@ pub mod helpers;
 pub mod http;
 pub mod ownership;
 pub mod static_web;
+pub mod supervisor_bridge;
 pub mod ws;
 
 use poracode_hello::Hello;

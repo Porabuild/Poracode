@@ -381,6 +381,19 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       if (detectRateLimitPrompt(text)) return "2";
       return null;
     },
+    // Declarative mirror of `detectAutoResponse` for executor-backed terminals:
+    // the rate-limit menu's selected option names the switch target on one
+    // line, so the per-line rule matches the same prompt Node detection sees.
+    terminalAutoResponseRules: [
+      {
+        id: "codex-rate-limit-switch",
+        response: "2",
+        priority: 0,
+        condition: "always",
+        kind: "regex",
+        pattern: "(?i)^\\W*1\\.\\s+Switch\\s+to\\s+\\S+",
+      },
+    ],
     initialSessionRefDiscoveryDelayMs: 1000,
     watchSessionRef(location, onChanged) {
       let stopped = false;

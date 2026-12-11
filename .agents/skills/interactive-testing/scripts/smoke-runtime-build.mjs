@@ -18,6 +18,7 @@ const REQUIRED_HELPER_SCRIPTS = [
   ["prepare-hook.mjs", "--host-only", "--dev"],
   ["prepare-usage-scanner.mjs", "--host-only", "--dev"],
   ["prepare-mcp-relay.mjs", "--host-only"],
+  ["prepare-chrome-native-host.mjs", "--host-only", "--dev"],
   ["prepare-execd.mjs", "--if-supported", "--host-only"],
   ["prepare-credstore.mjs", "--host-only"],
   ["prepare-hostdb-writer.mjs", "--host-only"],

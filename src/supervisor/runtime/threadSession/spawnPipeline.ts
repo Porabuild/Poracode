@@ -2012,6 +2012,14 @@ export class SpawnPipeline {
     // never a stale predecessor.
     const terminalSession: { current?: SessionRuntime } = {};
     const terminalRules: ExecutorTerminalCallbacks = {
+      // Provider-declared rule tables travel with the executor `start` frame;
+      // absent tables leave the request byte-identical to the hook-only path.
+      ...(input.adapter.terminalStatusRules?.length
+        ? { statusRules: [...input.adapter.terminalStatusRules] }
+        : {}),
+      ...(input.adapter.terminalAutoResponseRules?.length
+        ? { autoResponseRules: [...input.adapter.terminalAutoResponseRules] }
+        : {}),
       onOscEvent: (frame) => {
         const session = terminalSession.current;
         if (session) ctx.outputPipeline.handlePreExtractedOscEvents(session, [frame]);

@@ -102,6 +102,48 @@ export function createPiAdapter(): AgentAdapter {
       return /\bpi\b|\/\s+for\s+commands|ctrl-p\s+to\s+switch/i.test(text);
     },
     detectTerminalStatus: detectPiTerminalStatus,
+    // Declarative mirror of `detectPiTerminalStatus` for executor-backed
+    // terminals. Priorities preserve the Node function's first-match order
+    // (aborted/cancelled, error/failed, working, idle metrics) across lines.
+    terminalStatusRules: [
+      {
+        id: "pi-aborted",
+        status: "idle",
+        attention: "none",
+        priority: 40,
+        condition: "always",
+        kind: "regex",
+        pattern: "(?i)\\b(?:aborted|cancelled)\\b",
+        hints: { corroborated: true },
+      },
+      {
+        id: "pi-error",
+        status: "idle",
+        attention: "none",
+        priority: 30,
+        condition: "always",
+        kind: "regex",
+        pattern: "(?i)\\b(?:error|failed)\\b",
+      },
+      {
+        id: "pi-working",
+        status: "working",
+        attention: "none",
+        priority: 20,
+        condition: "always",
+        kind: "regex",
+        pattern: "(?i)esc\\s+to\\s+(?:abort|cancel)|ctrl-c\\s+to\\s+(?:abort|cancel)",
+      },
+      {
+        id: "pi-idle-metrics",
+        status: "idle",
+        attention: "none",
+        priority: 10,
+        condition: "always",
+        kind: "regex",
+        pattern: "(?i)\\b(?:tokens?|cost)\\b[^\\n]*(?:/|\\||\\$)",
+      },
+    ],
 
     buildOneShotCommand(model, effort, prompt, _location, fast, oneShotOptions) {
       const selection = resolveCheckedOneShotBuilderSelection(
