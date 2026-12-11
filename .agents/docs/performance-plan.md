@@ -655,6 +655,109 @@ Split only files that survive. Files that Phases 5 and 6 delete are not split.
 Phase 6 step 1 needs its MCP resolvers and launch steps separated to draw the
 provider boundary.
 
+## Execution status
+
+Ledger for branch `poracode/bright-yak-aa38674b`: 23 commits from
+`f09ea220ae` to `d217298827`. Hashes:
+`d86a37bbc1`, `d8c2736294`, `0c3a3fc646`, `553ce444fe`, `5dd4f19bd1`,
+`b4b690cc44`, `781daa4a45`, `3a234e75c9`, `85e7e54562`, `58add98a38`,
+`2fefe03e2a`, `7377b4dea9`, `ec5673852d`, `b031dfc73b`, `650ced50ba`,
+`017d46a539`, `1b9a174686`, `880139e376`, `f0c3e112da`, `a994080635`,
+`3b3a96f9e5`, `832db085c5`, `d217298827`.
+
+"Landed" means the crate, route, or fix is built, tested, and wired. It does
+not mean the phase exit is met: no legacy owner has been deleted, and `hostd`
+is not the owner. The last column names what the final flip still needs.
+
+| Phase | Landed on this branch                                                                                                                                                                                                                                                                 | Remaining before the Phase 8 deletion                                                                                                                                                   |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Rules and scope docs; 16 tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging and 10/10 deterministic mock gates; `dev-memory-report`; closure audit in CI.                                                           | None for Phase 0. The perf lane is the measurement gate used below.                                                                                                                     |
+| 1     | R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, and S3–S6 fixes; 18 UI monolith splits.                                                                                                                                             | R11 only if a trace shows cost. S6 misses its one-estimate budget by 0.04% in the full-scale lane.                                                                                      |
+| 2     | `poracode-hook`; `poracode-usage-scanner`; libgit2 checkpoint RPC; streaming transfer import; `git-helper` memory and idle-exit work.                                                                                                                                                 | TypeScript fallbacks still exist: seven `forward.mjs` files, the bounded usage scanner, and the transfer `parsePackagedItems` path. The exit deletion is not done.                      |
+| 3     | 30/30 database read routes through the Rust reader; all remaining write clusters (1 and 3–6) through the writer; bounded transcript reads (B3); `PORACODE_RUST_MIGRATE` retired.                                                                                                      | Node read workers still fall back; `src/host/db` still holds SQL and the better-sqlite3 write path; `hostdb-shadow` remains a parity comparator. The read-worker bundle is not deleted. |
+| 4     | `poracode-framing` binary PTY frames (default, NDJSON escape); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `PORACODE_CONTROLLED_*` flags gone.                                                                               | OSC extraction is still env opt-in (`PORACODE_EXECD_TERMINAL_OSC`); `PORACODE_EXECD_NDJSON` remains; one-copy terminal retention is not closed.                                         |
+| 5     | `hostd` auth, HTTP/WS, framed IPC, CRUD, hook ingress, memory/usage, sessions/revocation, attachments, supervisor proxy/registry, relay client, and `HostdClient` launcher.                                                                                                           | `hostd` is opt-in (`PORACODE_HOSTD_FRAMED_IPC=1` or an injected factory). The TypeScript host is still the sole owner; the lease/fence and the one fenced transfer are not done.        |
+| 6     | `poracode-supervisor` crate: ACP client, hook coordinator, event buffer, subagents, session registry, tool filter, skills scanner, workflow DAG; dispatcher resolving 10 Class 1 manifests, 7 Class 2 lanes, and 2 Class 3 sidecar providers; sidecar entry; `hostd` registry/routes. | The Node supervisor is still production. Structured processes are not under `execd` custody by default; the provider host split and `supervisor.cjs` deletion remain.                   |
+| 7     | `poracode-cli` (status, doctor, serve/relay delegation, backup, service); `poracode-relay`; Chrome native host; H5 renderer de-duplication; WSL helper staging.                                                                                                                       | Node CLI, relay, and Chrome native-host fallbacks remain. The standalone archive still bundles Node; SSH/WSL static runtimes, the Chrome cutover, and `src/server` deletion remain.     |
+| 8     | Not started. The Phase 0 closure audit passes (see below).                                                                                                                                                                                                                            | Everything above: flip, delete the legacy owners, remove `better-sqlite3`, rerun baselines, update docs, publish the comparison.                                                        |
+
+### Measured before/after
+
+Measured on 2026-12-11 on the same Apple M5 Pro / macOS 27.2, with a sequential
+full-scale run: `PORACODE_PERF_SCALE=full PORACODE_PERF_REPS=5 bunx vitest run
+--configLoader runner --config vitest.perf.config.ts src/perf/
+--no-file-parallelism`. Values are medians of five runs. "Before" is a
+same-run legacy path where the test rebuilds one; otherwise it is the
+2026-12-10 baseline in [Benchmarks](#benchmarks). 14 of 16 files passed.
+
+| ID  | Workload                          | Before                                  | After                                     | Change                                    |
+| --- | --------------------------------- | --------------------------------------- | ----------------------------------------- | ----------------------------------------- |
+| R1  | 2,000 × 256-unit deltas past cap  | 0.276 ms/delta Latin-1; 0.824 two-byte  | 0.000955 ms; 0.00297 ms                   | 289×; 277×                                |
+| R2  | 6 threads, 121.9 MB retained      | 19.4 KB estimate; 0 evicted             | 121.9 MB estimate; 3 evicted              | Estimate tracks retained bytes (1.00007×) |
+| R4  | 100 KiB and 1 MiB TypeScript      | 201 ms; 1,937 ms synchronous            | 0.017 ms; 0.009 ms plain fallback         | >12,000× at 100 KiB                       |
+| R6  | 256 KiB content delta             | 185 µs                                  | 2.37 µs                                   | 78×; 64 B is 0.373 → 0.429 µs             |
+| B2  | 50 MiB JSON, 9,677 items          | 99.1 ms; 6.87× peak RSS                 | 178.9 ms; 0.090× helper peak RSS          | 76× less RSS; 1.81× slower wall           |
+| B3  | 60 × 128 KiB, 600k-char budget    | 8.69 ms; 16.8 MB heap                   | 2.12 ms; 4.31 MB heap; 4 items returned   | 4.1× faster; 3.9× less heap               |
+| B6  | 10,000 threads, one status change | 26.63 ms/call                           | 0.161 ms/call                             | 165×                                      |
+| B7  | 4 KiB chunks                      | 0.038 ms append; 0.30 ms blocking flush | 0.128 ms append; 0.0068 ms flush          | Flush 44× faster; append 3.4× slower      |
+| S1  | 64 files, 58 MB JSONL             | 328 ms cold                             | 268 ms cold; 94 ms warm incremental       | 1.22× cold; 3.5× warm; +2.05 MiB heap     |
+| S2  | 80 × 64 KiB PTY frames            | 270 µs parse; 277 µs delivery           | 1.01 µs decode; 5.83 µs delivery          | 267×; 48×                                 |
+| S3  | 20 MiB line, 64 KiB chunks        | 510 ms                                  | 21.7 ms                                   | 23×                                       |
+| S6  | 1,000 × 4 KiB events              | 5 size serializations/event             | 1.0004 queue + 0.2 buffer estimates/event | Target ≤1 missed by 0.04%                 |
+| P1  | 30 × `PostToolUse`, 2 KiB         | 76.6 ms sh → node                       | 3.25 ms Rust hook                         | 24×                                       |
+| P2  | 200-file repository checkpoint    | 104.9 ms in 8 processes                 | 43.0 ms one helper request                | 2.4×; seeded path is 80.7 ms              |
+
+Two full-scale checks failed and are not hidden by the table:
+
+- **S6:** the queue estimator ran 1.0004 times per event, not ≤1. The excess is
+  two calls across 5,000 events; the buffer is 0.2/event.
+- **B7:** the Rust async scrollback append took 399–472 ms for 1,200 chunks
+  (200 ms budget); dispatch itself was 0.02 ms. The synchronous path above
+  passes.
+
+B2 is slower in wall time because the helper process starts per import; its win
+is memory. B7's per-chunk append is slower; its win is removing the blocking
+flush. R4's "after" is the size cap plus plain-text fallback, not a faster
+highlighter.
+
+### Closure audit
+
+`bun run closure:audit` reports:
+
+```text
+findings: 0 (0 allowlisted, 0 blocking)
+Closure audit passed.
+11/11 audit tests passed
+```
+
+`node scripts/rust-closure-audit.mjs --strict` reports the same
+`0 allowlisted, 0 blocking`. The audit covers crates without dependents,
+packaged binaries without launchers, retired rollout flags, test-only migration
+modules, and doc status drift. Passing it proves there is no unlisted gap; it
+does not prove the legacy owners are deleted.
+
+### Cutover gate before Phase 8
+
+1. **Flip ownership once.** Start `hostd` as owner from the Electron main
+   process and `poracode serve`; move the owner lease and data fence; run the
+   fenced quiesce, backup, integrity check, and refusal to restore over newer
+   writes; prove one writer across restart, reconnect, and two clients.
+2. **Delete the legacy owners.** Remove `src/host`, `src/backend`,
+   `src/supervisor`, `src/server`, the headless composition, the
+   `backendHost.cjs` and `supervisor.cjs` builds, the Node read workers, and
+   `better-sqlite3` from `package.json`.
+3. **Close the fallbacks.** Delete `forward.mjs`, the TypeScript usage scanner
+   and transfer parser, and the `PORACODE_EXECD_NDJSON`/terminal-OSC opt-ins;
+   make one-copy terminal retention the default.
+4. **Retire the Node supervisor.** Move structured processes to `execd`
+   custody by default and keep the Node sidecar only for Class 3 threads.
+5. **Close the edges.** Remove Node CLI, relay, Chrome, WSL, and SSH fallbacks;
+   ship no Node runtime in the standalone archive; keep one renderer copy.
+6. **Qualify, then delete.** Cross-platform CI and soak on macOS, Windows
+   x64/arm64, Linux x64/arm64, WSL, and SSH; managed desktop, standalone/web,
+   paired remote, and real provider runs; full mock smoke. Only then run Phase
+   8's baseline rerun, closure audit, and doc update.
+
 ## Risks
 
 - **Vendor churn.** Provider CLIs change monthly. TypeScript absorbs that today
