@@ -92,6 +92,7 @@ pub fn hello_payload() -> Value {
     };
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
+        "windows" => "win32",
         other => other,
     };
     serde_json::json!({

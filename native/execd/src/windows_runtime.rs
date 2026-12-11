@@ -832,12 +832,6 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             start,
                             rules: _,
                         } => {
-                            // Pipe custody is POSIX-only; never silently fall
-                            // back to a ConPTY when a caller asked for pipes.
-                            if start.mode != StartMode::Pty {
-                                invalid = true;
-                                continue;
-                            }
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
                             if current_connection
@@ -845,7 +839,9 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             {
                                 continue;
                             }
-                            if active.as_ref() != Some(&authority) {
+                            // Pipe custody is POSIX-only; never silently fall
+                            // back to a ConPTY when a caller asked for pipes.
+                            if start.mode != StartMode::Pty || active.as_ref() != Some(&authority) {
                                 invalid = true;
                             } else {
                                 let job = format!(

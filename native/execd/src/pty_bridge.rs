@@ -335,7 +335,10 @@ pub fn run() -> bool {
     }
     {
         let events = tx.clone();
+        let process_handle_raw = process_handle.0 as usize;
         thread::spawn(move || {
+            let process_handle =
+                windows::Win32::Foundation::HANDLE(process_handle_raw as *mut std::ffi::c_void);
             loop {
                 match process_exit(process_handle) {
                     Ok(Some(code)) => {

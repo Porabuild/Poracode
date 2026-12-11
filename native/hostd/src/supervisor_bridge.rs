@@ -148,8 +148,12 @@ impl Stream {
     }
 
     fn prepare(&self) {
-        if let Self::Tcp(stream) = self {
-            let _ = stream.set_nodelay(true);
+        match self {
+            Self::Tcp(stream) => {
+                let _ = stream.set_nodelay(true);
+            }
+            #[cfg(unix)]
+            Self::Unix(_) => {}
         }
     }
 

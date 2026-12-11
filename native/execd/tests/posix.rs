@@ -295,8 +295,22 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             .expect("renew fields")
             .clone(),
     );
+    let mut received = String::new();
+    let mut high_water: u64 = 0;
     fixture.send(renew);
-    assert_eq!(fixture.next()["type"], "renewed");
+    let renewed = loop {
+        let frame = fixture.next();
+        if frame["type"] == "output" {
+            let bytes = STANDARD
+                .decode(frame["data"].as_str().expect("output data"))
+                .expect("decode output");
+            received.push_str(&String::from_utf8_lossy(&bytes));
+            high_water = frame["toByte"].as_u64().expect("toByte");
+            continue;
+        }
+        break frame;
+    };
+    assert_eq!(renewed["type"], "renewed", "{renewed}");
 
     let mut input = identity.clone();
     input.as_object_mut().expect("input object").extend(
@@ -314,9 +328,6 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             .clone(),
     );
     fixture.send(resize);
-
-    let mut received = String::new();
-    let mut high_water: u64 = 0;
     let deadline = Instant::now() + Duration::from_secs(15);
     while !received.contains("got:hello") {
         assert!(Instant::now() < deadline, "output so far: {received}");
