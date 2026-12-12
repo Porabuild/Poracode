@@ -1482,6 +1482,12 @@ process.stdin.on("data", chunk => {
                 while !seen_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // On macOS the accepted socket inherits nonblocking mode.
+                            // The fixture reads complete HTTP lines and bodies.
+                            stream.set_nonblocking(false).unwrap();
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(5)))
+                                .unwrap();
                             handle_connection(
                                 &mut stream,
                                 handler,
@@ -1639,6 +1645,28 @@ process.stdin.on("data", chunk => {
             }
             _ => (404, Vec::new(), String::new()),
         }
+    }
+
+    #[test]
+    fn http_fixture_accepts_a_split_request() {
+        let server = TestHttpServer::start(http_success_handler);
+        let address = server
+            .url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix("/mcp")
+            .unwrap();
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(b"GET /mcp HTTP/1.1\r\n").unwrap();
+        // Allow the server to accept before the headers have all arrived.
+        std::thread::sleep(Duration::from_millis(50));
+        stream.write_all(b"Host: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 405 "));
     }
 
     #[test]
