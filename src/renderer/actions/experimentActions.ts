@@ -4,6 +4,7 @@ import type {
   AgentInstanceId,
   AgentStatus,
   CreateExperimentWorktreesResult,
+  Experiment,
   ExperimentCandidate,
   ExperimentCandidateRowUpdate,
   ExperimentCandidateThreadCreation,
@@ -104,7 +105,19 @@ function applyExperimentTitle(experimentId: string, title: string, fallbackTitle
     });
 }
 
-/** Confirm a sidebar rename and candidate group names before projecting it. */
+interface PendingExperimentRename {
+  readonly seq: number;
+  readonly baselineExperiment: Experiment;
+  readonly baselineGroupNames: ReadonlyMap<string, string | undefined>;
+}
+
+const pendingExperimentRenames = new Map<string, PendingExperimentRename>();
+
+/**
+ * Rename a managed experiment. The new title and candidate group names paint at
+ * once so the sidebar header never lags a host round-trip; overlapping renames
+ * preserve the original baseline and ignore superseded replies.
+ */
 export async function renameExperimentWithAuthority(
   experimentId: string,
   title: string,
@@ -112,6 +125,45 @@ export async function renameExperimentWithAuthority(
   const experiment = useExperimentStore.getState().experiments[experimentId];
   const trimmed = title.trim();
   if (!experiment || !trimmed || trimmed === experiment.title) return;
+  const candidateThreadIds = new Set(experiment.candidates.map((candidate) => candidate.threadId));
+  const isCandidateRow = (thread: { id: string; groupId?: string | undefined }) =>
+    thread.groupId === experimentId && candidateThreadIds.has(thread.id);
+  const existing = pendingExperimentRenames.get(experimentId);
+  const seq = (existing?.seq ?? 0) + 1;
+  const baselineExperiment = existing ? existing.baselineExperiment : experiment;
+  const baselineGroupNames =
+    existing?.baselineGroupNames ??
+    (() => {
+      const map = new Map<string, string | undefined>();
+      for (const thread of useAppStore.getState().threads) {
+        if (isCandidateRow(thread)) map.set(thread.id, thread.groupName);
+      }
+      return map;
+    })();
+  pendingExperimentRenames.set(experimentId, { seq, baselineExperiment, baselineGroupNames });
+
+  const optimistic = { ...experiment, title: trimmed };
+  useExperimentStore.getState().upsertExperiment(optimistic);
+  useAppStore.setState((state) => ({
+    threads: state.threads.map((thread) =>
+      isCandidateRow(thread) ? { ...thread, groupName: trimmed } : thread,
+    ),
+  }));
+  const rollback = () => {
+    if (pendingExperimentRenames.get(experimentId)?.seq !== seq) return;
+    pendingExperimentRenames.delete(experimentId);
+    if (useExperimentStore.getState().experiments[experimentId] === optimistic) {
+      useExperimentStore.getState().upsertExperiment(baselineExperiment);
+    }
+    useAppStore.setState((state) => ({
+      threads: state.threads.map((thread) => {
+        if (!baselineGroupNames.has(thread.id) || thread.groupName !== trimmed) return thread;
+        const { groupName: _painted, ...rest } = thread;
+        const previous = baselineGroupNames.get(thread.id);
+        return previous === undefined ? rest : { ...rest, groupName: previous };
+      }),
+    }));
+  };
   try {
     const confirmed = await commitManagedExperimentChange(experimentId, (record) => ({
       record: { ...record, title: trimmed, updatedAt: new Date().toISOString() },
@@ -120,17 +172,22 @@ export async function renameExperimentWithAuthority(
         groupName: trimmed,
       })),
     }));
-    if (confirmed) {
-      const candidateIds = new Set(confirmed.candidates.map((candidate) => candidate.threadId));
-      useAppStore.setState((state) => ({
-        threads: state.threads.map((thread) =>
-          thread.groupId === confirmed.id && candidateIds.has(thread.id)
-            ? { ...thread, groupName: confirmed.title }
-            : thread,
-        ),
-      }));
+    if (!confirmed) {
+      rollback();
+      return;
     }
+    if (pendingExperimentRenames.get(experimentId)?.seq !== seq) return;
+    pendingExperimentRenames.delete(experimentId);
+    const candidateIds = new Set(confirmed.candidates.map((candidate) => candidate.threadId));
+    useAppStore.setState((state) => ({
+      threads: state.threads.map((thread) =>
+        thread.groupId === confirmed.id && candidateIds.has(thread.id)
+          ? { ...thread, groupName: confirmed.title }
+          : thread,
+      ),
+    }));
   } catch (error) {
+    rollback();
     toast.danger(friendlyError(error));
   }
 }

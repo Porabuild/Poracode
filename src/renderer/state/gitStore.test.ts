@@ -597,6 +597,56 @@ describe("gitStore batch updates", () => {
     expect(byPath.get("b.ts")).toMatchObject({ insertions: 8, deletions: 0, staged: false });
   });
 
+  it("reverting a file drops only its unstaged row and keeps the staged one", () => {
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      staged: [{ path: "a.ts", status: "M", staged: true, insertions: 5, deletions: 1 }],
+      unstaged: [
+        { path: "a.ts", status: "M", staged: false, insertions: 2, deletions: 3 },
+        { path: "b.ts", status: "?", staged: false, insertions: 4, deletions: 0 },
+      ],
+    });
+
+    useGitStore.getState().optimisticRevertFile("p1", "a.ts", false);
+
+    const status = useGitStore.getState().statuses["p1"]!;
+    expect(status.staged).toEqual([
+      { path: "a.ts", status: "M", staged: true, insertions: 5, deletions: 1 },
+    ]);
+    expect(status.unstaged.map((f) => f.path)).toEqual(["b.ts"]);
+  });
+
+  it("reverting all clears unstaged rows in the worktree bucket and keeps staged ones", () => {
+    useGitStore.getState().setWorktreeStatus("/wt/a", {
+      ...baseStatus,
+      staged: [{ path: "a.ts", status: "A", staged: true, insertions: 5, deletions: 0 }],
+      unstaged: [
+        { path: "b.ts", status: "M", staged: false, insertions: 1, deletions: 1 },
+        { path: "c.ts", status: "?", staged: false, insertions: 9, deletions: 0 },
+      ],
+    });
+    const before = useGitStore.getState().statuses;
+
+    useGitStore.getState().optimisticRevertAll("/wt/a", true);
+
+    const status = useGitStore.getState().worktreeStatuses["/wt/a"]!;
+    expect(status.unstaged).toEqual([]);
+    expect(status.staged).toHaveLength(1);
+    expect(useGitStore.getState().statuses).toBe(before);
+  });
+
+  it("reverting a file with no unstaged row leaves state untouched", () => {
+    useGitStore.getState().setStatus("p1", {
+      ...baseStatus,
+      staged: [{ path: "a.ts", status: "M", staged: true, insertions: 1, deletions: 0 }],
+    });
+    const before = useGitStore.getState().statuses;
+
+    useGitStore.getState().optimisticRevertFile("p1", "a.ts", false);
+
+    expect(useGitStore.getState().statuses).toBe(before);
+  });
+
   it("batches PR updates without rewriting equal entries", () => {
     useGitStore.getState().setPrData("/wt/a", basePr);
     useGitStore

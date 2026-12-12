@@ -38,6 +38,7 @@ import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { useGitReviewRowPadX } from "./GitReviewSidebar/gitReviewPadXContext";
 import { useGitTouch } from "./GitReviewSidebar/gitTouchContext";
 import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagingStatus";
+import { revertChanges } from "./GitReviewSidebar/parts/revertChanges";
 import { DiffAnnotationView } from "./DiffAnnotationView";
 import { VirtualizedUnifiedDiff } from "./VirtualizedUnifiedDiff";
 
@@ -299,23 +300,15 @@ export function StackedFileCard(props: {
     setRevertOpen(true);
   }
 
-  async function handleRevert() {
-    await readBridge().gitRevert({ projectLocation: project.location, filePath: file.path });
-    if (storeKey) {
-      const status = await readBridge()
-        .getGitStatus({ projectLocation: project.location })
-        .catch(() => undefined);
-      if (status) {
-        const store = useGitStore.getState();
-        if (isWorktree) store.setWorktreeStatus(storeKey, status);
-        else store.setStatus(storeKey, status);
-      } else {
-        onRefresh();
-      }
-    } else {
-      onRefresh();
-    }
+  function handleRevert() {
     setRevertOpen(false);
+    void revertChanges({
+      projectLocation: project.location,
+      storeKey,
+      isWorktree: isWorktree ?? false,
+      filePath: file.path,
+      onRefresh,
+    });
   }
 
   function handleOpenInEditor() {
@@ -537,7 +530,7 @@ export function StackedFileCard(props: {
             </Trans>
           }
           confirmLabel={t`Revert`}
-          onConfirm={() => void handleRevert()}
+          onConfirm={handleRevert}
           onClose={() => setRevertOpen(false)}
         />
       )}

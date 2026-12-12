@@ -67,6 +67,25 @@ function scopeOnHost(connectionKey: string, project: Project): RemoteMcpSettings
   return { kind: "project", projectId: owner.remoteId };
 }
 
+type ServerOverlay = {
+  scope: "global" | "workspace";
+  serverId: string;
+  update: (server: McpServer) => McpServer;
+};
+
+function applyServerOverlays(lists: Lists, active: ReadonlyMap<symbol, ServerOverlay>): Lists {
+  let next = lists;
+  for (const overlay of active.values()) {
+    const rows = next[overlay.scope];
+    if (!rows?.some((row) => row.id === overlay.serverId)) continue;
+    next = {
+      ...next,
+      [overlay.scope]: rows.map((row) => (row.id === overlay.serverId ? overlay.update(row) : row)),
+    };
+  }
+  return next;
+}
+
 function ConnectedMcpServersManager({
   connectionKey,
   generation,
@@ -84,6 +103,10 @@ function ConnectedMcpServersManager({
   const [pendingSignIn, setPendingSignIn] = useState<PendingSignIn>();
   const [oauthBusy, setOauthBusy] = useState(false);
   const mutations = useRef(Promise.resolve());
+  // Last host-authoritative lists; optimistic overlays project on top of this base.
+  const baseLists = useRef<Lists | null>(null);
+  // Row edits shown before the host confirms; host lists replace rows beneath them until each settles.
+  const overlays = useRef(new Map<symbol, ServerOverlay>());
   const lifetime = useRef<AbortController | null>(null);
   const workspaceId = workspace ? remoteOwner(workspace)?.remoteId : undefined;
 
@@ -102,7 +125,8 @@ function ConnectedMcpServersManager({
           !controller.signal.aborted &&
           generation === currentRemoteServerGeneration(connectionKey)
         ) {
-          setState({ lists });
+          baseLists.current = lists;
+          setState({ lists: applyServerOverlays(lists, overlays.current) });
         }
       },
       (error: unknown) => {
@@ -241,6 +265,29 @@ function ConnectedMcpServersManager({
       setOauthBusy(false);
     }
   };
+  const overlayScope = (projectId: string | undefined): "global" | "workspace" | undefined =>
+    projectId === undefined ? "global" : projectId === workspace?.id ? "workspace" : undefined;
+
+  /** Shows a row edit immediately; the returned settle() ends it, undoing the edit if not committed. */
+  const optimisticUpdate = (
+    projectId: string | undefined,
+    serverId: string,
+    update: (server: McpServer) => McpServer,
+  ): ((committed: boolean) => void) => {
+    const scope = overlayScope(projectId);
+    if (!scope) return () => undefined;
+    const key = Symbol();
+    overlays.current.set(key, { scope, serverId, update });
+    if (baseLists.current)
+      setState({ lists: applyServerOverlays(baseLists.current, overlays.current) });
+    return (committed) => {
+      overlays.current.delete(key);
+      if (!committed && baseLists.current) {
+        setState({ lists: applyServerOverlays(baseLists.current, overlays.current) });
+      }
+    };
+  };
+
   const command = (intent: RemoteMcpSettingsCommand) => {
     const signal = lifetime.current?.signal;
     const next = mutations.current.then(async () => {
@@ -251,7 +298,11 @@ function ConnectedMcpServersManager({
         const rows = workspaceId
           ? await loadServers({ kind: "project", projectId: workspaceId })
           : undefined;
-        if (!signal.aborted) setState({ lists: { global, ...(rows ? { workspace: rows } : {}) } });
+        if (!signal.aborted) {
+          const authoritative = { global, ...(rows ? { workspace: rows } : {}) };
+          baseLists.current = authoritative;
+          setState({ lists: applyServerOverlays(authoritative, overlays.current) });
+        }
       } catch (error) {
         if (!signal.aborted) setState({ error: friendlyError(error) });
       }
@@ -336,6 +387,7 @@ function ConnectedMcpServersManager({
         }}
         importProjects={targets}
         remoteActions={{
+          optimisticUpdate,
           oauth: {
             authenticated: (projectId, serverId) =>
               authenticated[oauthScopeKey(resolveScope(projectId))]?.includes(serverId) ?? false,

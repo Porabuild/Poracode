@@ -580,10 +580,14 @@ function RemoteAccessAdvanced(props: {
   onPairingChanged: (info: RemoteAccessPairingInfo) => void;
 }) {
   const { t } = useLingui();
-  const tailscaleEnabled = useSharedSettings((state) => state.remoteAccessTailscaleHttps);
+  const savedTailscaleEnabled = useSharedSettings((state) => state.remoteAccessTailscaleHttps);
+  // The switch moves when pressed; the host's answer, which can take a network
+  // round trip on a remote client, only confirms it or puts the saved value back.
+  const [requestedTailscale, setRequestedTailscale] = useState<boolean | null>(null);
+  const tailscaleEnabled = requestedTailscale ?? savedTailscaleEnabled;
+  const isTogglingTailscale = requestedTailscale !== null;
   const advertisedUrl = useSharedSettings((state) => state.remoteAccessAdvertisedUrl);
   const [status, setStatus] = useState<RemoteAccessTailscaleStatus | null>(null);
-  const [isTogglingTailscale, setIsTogglingTailscale] = useState(false);
   const [isStartingTailscale, setIsStartingTailscale] = useState(false);
   const [urlDraft, setUrlDraft] = useState(advertisedUrl);
   const [isSavingUrl, setIsSavingUrl] = useState(false);
@@ -642,7 +646,7 @@ function RemoteAccessAdvanced(props: {
   const copyValue = useCopyValue();
 
   const toggleTailscale = async (enabled: boolean) => {
-    setIsTogglingTailscale(true);
+    setRequestedTailscale(enabled);
     try {
       const info = await readBridge().setRemoteAccessTailscaleHttps({ enabled });
       props.onPairingChanged(info);
@@ -658,7 +662,7 @@ function RemoteAccessAdvanced(props: {
         .then(setStatus)
         .catch(() => {});
     } finally {
-      setIsTogglingTailscale(false);
+      setRequestedTailscale(null);
     }
   };
 

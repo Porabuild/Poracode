@@ -9,6 +9,12 @@ import { useFileEditorStore, type FileEditorRootContext } from "@/renderer/state
 import { useProjectTreeStore } from "@/renderer/state/projectTreeStore";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
 import { resolveAbsolutePath } from "@/renderer/utils/resolveAbsolutePath";
+import {
+  getParentPath,
+  optimisticCreate,
+  optimisticMove,
+  optimisticRemove,
+} from "./projectTreeOptimistic";
 import { isMissingPathError, useProjectTreeReloads } from "./useProjectTreeReloads";
 
 export interface TreeDraftState {
@@ -137,68 +143,139 @@ export function useProjectTree(props: {
     );
   }
 
+  /** Reopens the inline input after a failed commit so the name can be corrected. */
+  function restoreDraft(draftToRestore: TreeDraftState, startGeneration: number) {
+    if (useProjectTreeStore.getState().generation !== startGeneration) return;
+    setDraft((current) => current ?? draftToRestore);
+  }
+
   async function handleCreateEntry(parentPath: string, type: "file" | "directory", name: string) {
     const trimmed = name.trim();
     if (!trimmed) return;
     const nextPath = parentPath ? `${parentPath}/${trimmed}` : trimmed;
-    await readBridge().createProjectEntry({
-      projectLocation: props.rootContext.projectLocation,
+    const previousDraft: TreeDraftState = { mode: "create", type, parentPath, value: trimmed };
+    const startGeneration = useProjectTreeStore.getState().generation;
+    invalidatePendingLoads();
+    setDraft(null);
+    const rollback = optimisticCreate({
+      name: trimmed,
       path: nextPath,
       type,
+      ...(type === "directory" ? { hasChildren: false } : {}),
     });
+    try {
+      await readBridge().createProjectEntry({
+        projectLocation: props.rootContext.projectLocation,
+        path: nextPath,
+        type,
+      });
+    } catch (error) {
+      rollback();
+      restoreDraft(previousDraft, startGeneration);
+      void reloadPaths([parentPath]);
+      throw error;
+    }
     invalidatePendingLoads();
     useFileEditorStore.getState().bumpRefreshToken();
-    setDraft(null);
     if (type === "file") {
       await handleSelectFile(nextPath);
       props.onPinFile?.(nextPath);
     }
   }
 
+  async function runOptimisticMove(params: {
+    from: string;
+    to: string;
+    reloadTargets: readonly string[];
+    commit: () => Promise<void>;
+    onRollback?: () => void;
+  }) {
+    const { from, to, reloadTargets, commit, onRollback } = params;
+    invalidatePendingLoads();
+    const rollbackTree = optimisticMove(from, to);
+    try {
+      await commit();
+    } catch (error) {
+      rollbackTree?.();
+      onRollback?.();
+      void reloadPaths([...reloadTargets]);
+      throw error;
+    }
+    invalidatePendingLoads();
+    // Remap open editor tabs and bump refreshToken only after the host confirms:
+    // an optimistic renamePath would overwrite an existing open buffer on EEXIST
+    // and start a 275ms reload timer before a slow remote rename finishes.
+    useFileEditorStore.getState().renamePath(from, to);
+  }
+
   async function handleRenameEntry(path: string, nextName: string) {
     const trimmed = nextName.trim();
     if (!trimmed) return;
-    const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const parentPath = getParentPath(path);
     const nextPath = parentPath ? `${parentPath}/${trimmed}` : trimmed;
-    await readBridge().renameProjectEntry({
-      projectLocation: props.rootContext.projectLocation,
-      path,
-      nextName: trimmed,
-    });
-    invalidatePendingLoads();
-    useFileEditorStore.getState().renamePath(path, nextPath);
+    const previousDraft = draft?.path === path ? draft : undefined;
+    const startGeneration = useProjectTreeStore.getState().generation;
     setDraft(null);
+    await runOptimisticMove({
+      from: path,
+      to: nextPath,
+      reloadTargets: [parentPath],
+      commit: () =>
+        readBridge().renameProjectEntry({
+          projectLocation: props.rootContext.projectLocation,
+          path,
+          nextName: trimmed,
+        }),
+      onRollback: () => {
+        if (previousDraft) restoreDraft({ ...previousDraft, value: trimmed }, startGeneration);
+      },
+    });
   }
 
   async function handleDeleteEntry(entry: ProjectTreeEntry) {
     if (!window.confirm(`Delete ${entry.path}?`)) return;
-    await readBridge()
-      .deleteProjectEntry({
-        projectLocation: props.rootContext.projectLocation,
-        path: entry.path,
-      })
-      .catch((error: unknown) => {
-        if (!isMissingPathError(error)) throw error;
-      });
+    const parentPath = getParentPath(entry.path);
     invalidatePendingLoads();
+    const rollback = optimisticRemove(entry.path);
+    try {
+      await readBridge()
+        .deleteProjectEntry({
+          projectLocation: props.rootContext.projectLocation,
+          path: entry.path,
+        })
+        .catch((error: unknown) => {
+          if (!isMissingPathError(error)) throw error;
+        });
+    } catch (error) {
+      rollback();
+      void reloadPaths([parentPath]);
+      throw error;
+    }
+    invalidatePendingLoads();
+    // Open tabs close only once the host confirms: a failed delete must not discard unsaved edits.
     useFileEditorStore.getState().removePath(entry.path);
     if (entry.type === "directory") {
       useProjectTreeStore.getState().setDirectoryEntries({ [entry.path]: [] });
     }
-    await reloadPaths([getParentPath(entry.path)]);
+    await reloadPaths([parentPath]);
   }
 
   async function handleMovePath(sourcePath: string, nextParentPath: string) {
-    await readBridge().moveProjectEntry({
-      projectLocation: props.rootContext.projectLocation,
-      path: sourcePath,
-      nextParentPath,
-    });
     const currentName = getBasename(sourcePath);
     if (!currentName) return;
     const nextPath = nextParentPath ? `${nextParentPath}/${currentName}` : currentName;
-    invalidatePendingLoads();
-    useFileEditorStore.getState().renamePath(sourcePath, nextPath);
+    const sourceParentPath = getParentPath(sourcePath);
+    await runOptimisticMove({
+      from: sourcePath,
+      to: nextPath,
+      reloadTargets: [sourceParentPath, nextParentPath],
+      commit: () =>
+        readBridge().moveProjectEntry({
+          projectLocation: props.rootContext.projectLocation,
+          path: sourcePath,
+          nextParentPath,
+        }),
+    });
   }
 
   function expandAncestors(path: string) {
@@ -343,8 +420,4 @@ export function useProjectTree(props: {
     handleRootAction,
     openSearchResult,
   };
-}
-
-function getParentPath(path: string): string {
-  return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 }
