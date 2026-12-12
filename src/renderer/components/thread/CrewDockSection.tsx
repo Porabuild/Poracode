@@ -448,7 +448,7 @@ export function CrewDockSection(props: {
                     ? "working"
                     : "active"
                 }
-                showProviderInMeta
+                subProviderInMeta
                 fallbackStatus={effectiveAgentStatus}
                 onEditToggle={() => {}}
                 onSelectionChange={rosterModel.onLeadChange}
@@ -475,7 +475,7 @@ export function CrewDockSection(props: {
                       isEdited={Boolean(saved && isRoleEdited(role, saved))}
                       isEditing={editingRoleId === role.id}
                       providerTone={roleIsRunning ? "working" : "active"}
-                      showProviderInMeta
+                      subProviderInMeta
                       fallbackStatus={statuses.find((s) => s.kind === role.selection.agentKind)}
                       extraTrailing={
                         hasRunning ? (
@@ -521,7 +521,7 @@ export function CrewDockSection(props: {
                     />
                   </div>
                   {ids.length > 0 ? (
-                    <div data-crew-role-runs={role.id} className="ml-[18px] min-w-0">
+                    <div data-crew-role-runs={role.id} className="ml-[10px] min-w-0">
                       {ids.map((id) => props.renderRun(id, true))}
                     </div>
                   ) : null}

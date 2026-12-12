@@ -400,8 +400,8 @@ export function ActiveSubAgentRow({
   /** Selection metadata is already shown by the containing crew member. */
   taskOnly?: boolean;
   /**
-   * Opt into the crew dock's aligned leading slot — an 8px spacer, then the
-   * delegated provider's icon — so "Other agents" runs line up with crew
+   * Opt into the crew dock's aligned leading slot — the delegated provider's
+   * icon — so "Other agents" runs line up with crew
    * member rows. Only the CrewDockSection renderRun path sets this; plain
    * right-panel Crossagents sections keep the legacy status glyph.
    */
@@ -490,7 +490,7 @@ export function ActiveSubAgentRow({
 
   const isRunning = item?.state !== "completed" || payload?.status === "running" || workflowIsLive;
   // Crew-dock "Other agents" rows reuse the crew member row's leading geometry —
-  // an 8px spacer, then the 14px icon slot — so runs align with crew rows
+  // the 14px icon slot after the row's 8px inset — so runs align with crew rows
   // instead of sitting under a fake indent. Only those opted-in rows resolve
   // the delegated provider's host status; every other row passes no location,
   // which keeps the hook unconditional while returning no statuses.
@@ -709,28 +709,21 @@ export function ActiveSubAgentRow({
       actionTitle={t`Remove from panel`}
       onAction={() => dismiss(threadId, itemId)}
     >
-      {crewRowLeading ? (
-        // One flex item so the row's gap-2/px-2 reproduce CrewMemberRow's
-        // 8px + 8px + 14px leading tracks exactly (text lands on the same x).
-        <span className="inline-flex shrink-0 items-center">
-          <span aria-hidden="true" className="w-2" />
-          {payload.crossagentProvider ? (
-            <span
-              role="img"
-              aria-label={iconStatusLabel}
-              className="inline-flex size-3.5 items-center justify-center"
-            >
-              <ProviderIcon
-                kind={payload.crossagentProvider}
-                tone={iconStatusTone}
-                className="size-3.5 shrink-0"
-                {...(providerIconSrc ? { icon: providerIconSrc } : {})}
-                {...(providerStatus ? { fallbackLabel: providerStatus.label } : {})}
-              />
-            </span>
-          ) : (
-            statusGlyph
-          )}
+      {crewRowLeading && payload.crossagentProvider ? (
+        // The row's px-2/gap-2 reproduce CrewMemberRow's 8px inset + 14px icon
+        // + 8px gap exactly, so the text lands on the same x.
+        <span
+          role="img"
+          aria-label={iconStatusLabel}
+          className="inline-flex size-3.5 shrink-0 items-center justify-center"
+        >
+          <ProviderIcon
+            kind={payload.crossagentProvider}
+            tone={iconStatusTone}
+            className="size-3.5 shrink-0"
+            {...(providerIconSrc ? { icon: providerIconSrc } : {})}
+            {...(providerStatus ? { fallbackLabel: providerStatus.label } : {})}
+          />
         </span>
       ) : (
         statusGlyph
