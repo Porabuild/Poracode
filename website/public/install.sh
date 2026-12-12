@@ -97,7 +97,10 @@ main() {
     [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
     arch="arm64"
   fi
+  # Ubuntu build hosts can also have the musl cross-toolchain installed.
+  # Check the active libc before falling back to loader detection.
   if [ "$platform" = linux ] &&
+    ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -q '^glibc ' &&
     { ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; }; then
     fail "musl-based Linux (such as Alpine) is not supported; use a glibc distribution or the container image"
   fi
