@@ -188,6 +188,20 @@ jobs:
           # the other native dep (better-sqlite3) is still verified.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
+      # Keep signing credentials out of Cargo. Publish signed bytes before
+      # tsdown, the SSH archive and desktop packaging share their hashes.
+      - name: Compile macOS execd slices
+        if: matrix.platform == 'mac'
+        run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd
+
+      - name: Sign macOS execd slices
+        if: matrix.platform == 'mac'
+        run: node scripts/sign-mac-execd.mjs
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
       - name: Build app
         run: bun run build
         shell: bash
@@ -367,6 +381,7 @@ jobs:
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PORACODE_PRESIGNED_EXECD: "1"
           # macOS Developer ID signing (base64-encoded .p12 + password).
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -436,6 +451,9 @@ jobs:
 
             main_executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
             expected_arch="$(lipo -archs "$main_executable")"
+            local execd="execd/darwin-${expected_arch/x86_64/x64}/execd-v1"
+            codesign --verify --strict "$app/Contents/Resources/$execd"
+            cmp "resources/$execd" "$app/Contents/Resources/$execd"
             if [[ "$expected_arch" == *arm64* ]]; then
               while IFS= read -r -d '' binary; do
                 binary_arches="$(lipo -archs "$binary" 2>/dev/null || true)"

@@ -310,3 +310,23 @@ void test("supports x64 and arm64 Linux targets including Omarchy/Arch pacman an
     ]);
   }
 });
+
+void test("presigned macOS packaging preserves only the signed execd bytes", () => {
+  const original = process.env.PORACODE_PRESIGNED_EXECD;
+  try {
+    delete process.env.PORACODE_PRESIGNED_EXECD;
+    assert.equal(parse(buildElectronBuilderConfig("branded", "mac")).mac.signIgnore, undefined);
+    process.env.PORACODE_PRESIGNED_EXECD = "1";
+    for (const kind of ["branded", "updater"]) {
+      const { signIgnore } = parse(buildElectronBuilderConfig(kind, "mac")).mac;
+      assert.equal(signIgnore.length, 1);
+      const pattern = new RegExp(signIgnore[0], "u");
+      assert.match("/Example.app/Contents/Resources/execd/darwin-arm64/execd-v1", pattern);
+      assert.match("/Example.app/Contents/Resources/execd/darwin-x64/execd-v1", pattern);
+      assert.doesNotMatch("/Example.app/Contents/Resources/execd/darwin-x64/other", pattern);
+    }
+  } finally {
+    if (original === undefined) delete process.env.PORACODE_PRESIGNED_EXECD;
+    else process.env.PORACODE_PRESIGNED_EXECD = original;
+  }
+});
