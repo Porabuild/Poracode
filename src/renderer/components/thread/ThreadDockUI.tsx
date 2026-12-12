@@ -422,11 +422,11 @@ export function ThreadDockCollapseButton({
 
 /**
  * Collapsed-by-default "Older" disclosure for settled agent rows kept in the
- * right-panel docks. The whole group sits in a recessed well; the collapsed
- * header matches the muted group-heading metrics used by the crew card's
- * "Other agents" label and carries a right-aligned failure whisper (icon +
- * count, announced in full by the button's accessible name). Expanded
- * children are the same row elements the active list renders.
+ * right-panel docks. The group shares the card's fill, set off by a hairline
+ * only; the collapsed header matches the muted group-heading metrics used by
+ * the crew card's "Other agents" label and carries a right-aligned failure
+ * whisper (icon + count, announced in full by the button's accessible name).
+ * Expanded children are the same row elements the active list renders.
  */
 export function ThreadDockOlderRows({
   count,
@@ -445,7 +445,7 @@ export function ThreadDockOlderRows({
   const [open, setOpen] = useState(false);
   const contentId = useId();
   return (
-    <div className="border-t border-[var(--hairline-soft)] bg-[var(--dock-older-well)]">
+    <div className="border-t border-[var(--hairline-soft)]">
       <button
         type="button"
         aria-expanded={open}

@@ -163,7 +163,7 @@ export function PrSection(props: {
               <button
                 type="button"
                 aria-label={t`Refresh`}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground disabled:opacity-50"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground disabled:opacity-50"
                 disabled={isRefreshingPr}
                 onClick={() => void onRefreshPr?.()}
               >
@@ -197,7 +197,7 @@ export function PrSection(props: {
               <button
                 type="button"
                 aria-label={t`Review PR`}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                 onClick={() =>
                   usePanelStore.getState().setPrReviewContext({
                     projectId,

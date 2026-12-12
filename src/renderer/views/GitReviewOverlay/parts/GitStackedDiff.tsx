@@ -330,7 +330,17 @@ export function StackedFileCard(props: {
 
   return (
     <>
-      <div className={`min-w-0 ${isExpanded ? "mx-1.5 my-1" : ""}`}>
+      {/* Expanded, the header and diff share one content surface (diff colors:
+          `.poracode-stacked-diff-card` in styles.css). Its fill is opaque, so
+          the sticky header (bg-inherit) hides the lines scrolling beneath it;
+          the header hover is layered as a background image for the same
+          reason. The card clips rather than hides overflow: `overflow: hidden`
+          would make it the header's sticky scroll container. */}
+      <div
+        className={`min-w-0 ${
+          isExpanded ? "content-surface poracode-stacked-diff-card mx-1.5 my-1 overflow-clip" : ""
+        }`}
+      >
         {/* File header */}
         <div
           role="button"
@@ -338,14 +348,14 @@ export function StackedFileCard(props: {
           draggable={!touch}
           className={`group flex cursor-pointer select-none items-center gap-1.5 transition-colors ${
             isExpanded
-              ? `sticky top-0 z-10 rounded-lg bg-[var(--right-panel-sheet-bg,var(--surface))] ${
+              ? `sticky top-0 z-10 bg-inherit ${
                   touch
                     ? "min-h-[2.75rem] px-2.5 py-2 text-sm"
-                    : "px-2 py-1.5 text-xs hover:bg-[var(--row-hover)]"
+                    : "px-2 py-1.5 text-xs hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
                 }`
               : touch
                 ? `min-h-[2.75rem] py-2 text-sm active:bg-content2 ${rowPadX}`
-                : `mx-1.5 rounded-lg px-2 py-1 text-xs hover:bg-[var(--row-hover)]`
+                : `mx-1.5 rounded-3xl px-2 py-1 text-xs hover:bg-[var(--row-hover)]`
           }`}
           onClick={() => onExpandedChange(!isExpanded)}
           {...longPressHandlers}
@@ -457,7 +467,7 @@ export function StackedFileCard(props: {
 
         {/* Diff content */}
         {isExpanded && (
-          <div className="overflow-hidden rounded-[8px] bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)]">
+          <div>
             {loading && (
               <div className="flex items-center justify-center py-6">
                 <PixelLoader size="md" />

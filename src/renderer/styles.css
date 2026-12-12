@@ -1525,7 +1525,6 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --dock-settled-meta: color-mix(in oklab, var(--muted) 55%, var(--foreground));
     --dock-settled-glyph: color-mix(in oklab, var(--muted) 62%, var(--foreground));
     --dock-settled-glyph-soft: color-mix(in oklab, var(--muted) 48%, var(--foreground));
-    --dock-older-well: color-mix(in oklab, var(--content-surface-fill) 94%, var(--background));
     /* Desaturated accent-foreground wash for prompt/mention/slash/attachment
        chips: separates cleanly over both plain canvas and raised composer /
        user-message surfaces without competing with violet/colored chip icons. */
@@ -1653,7 +1652,6 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --dock-settled-meta: #7e8290;
     --dock-settled-glyph: #8a8e9c;
     --dock-settled-glyph-soft: #757987;
-    --dock-older-well: #15151a;
   }
 
   * {
@@ -6819,6 +6817,20 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   --diff-add-content--: transparent;
   --diff-add-lineNumber--: transparent;
   --diff-add-content-highlight--: transparent;
+}
+
+/* Stacked diff card (docked git panel): the file header and its diff share one
+   content surface. Unchanged, expand, and hunk rows take that surface's fill
+   instead of the diff library's own page colors, so only add/delete highlights
+   stand out. The fill must stay opaque: the line-number gutter is sticky. */
+.poracode-stacked-diff-card .diff-tailwindcss-wrapper[data-theme] .diff-style-root {
+  --diff-plain-content--: var(--content-surface-fill);
+  --diff-plain-lineNumber--: var(--content-surface-fill);
+  --diff-expand-content--: var(--content-surface-fill);
+  --diff-expand-lineNumber--: var(--content-surface-fill);
+  --diff-hunk-content--: var(--content-surface-fill);
+  --diff-hunk-lineNumber--: var(--content-surface-fill);
+  --diff-empty-content--: var(--content-surface-fill);
 }
 
 /* Adaptive diff line-number gutter.
