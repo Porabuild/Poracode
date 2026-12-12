@@ -223,8 +223,7 @@ export function stagePtyJobOwners(resourceRoot, stageResources, targets) {
 function verifyExecdTargets(resourceRoot, targets) {
   const source = join(realpathSync.native(resourceRoot), "execd");
   const inventory = execdResource(source);
-  for (const target of targets.filter((value) => value.startsWith("win32-")))
-    readExecdArtifact(source, target);
+  for (const target of targets) readExecdArtifact(source, target);
   return inventory;
 }
 
@@ -233,7 +232,10 @@ export function stageExecdResources(resourceRoot, stageResources, targets) {
   for (const file of inventory.files) {
     const destination = join(stageResources, "execd", file.path);
     mkdirSync(dirname(destination), { recursive: true });
-    writeFileSync(destination, readFileSync(file.source), { flag: "wx" });
+    writeFileSync(destination, readFileSync(file.source), {
+      flag: "wx",
+      mode: file.path.endsWith("/execd-v1") ? 0o755 : 0o644,
+    });
   }
   execdResource(join(stageResources, "execd"));
   return inventory.files.map((file) => `resources/execd/${file.path}`);

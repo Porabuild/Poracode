@@ -1127,3 +1127,46 @@ void test("release workflows support partial --failed reruns and pin Rust setup"
   const pattern = new RegExp(`^${download.with.pattern.replace("*", ".*")}$`, "u");
   assert.match("poracode-server-artifact-qualified", pattern);
 });
+
+void test("release helpers are complete and signed before build manifests freeze", async () => {
+  const desktop = (await readWorkflow("_build.yml")).jobs.build.steps;
+  const names = desktop.map((step) => step.name);
+  const compile = names.indexOf("Compile macOS execd slices");
+  const sign = names.indexOf("Sign macOS execd slices");
+  assert.ok(compile >= 0 && compile < sign && sign < names.indexOf("Build app"));
+  assert.equal(desktop[compile].if, "matrix.platform == 'mac'");
+  assert.match(desktop[compile].run, /prepare-execd\.mjs --out-dir tmp\/release-execd/u);
+  assert.equal(desktop[sign].if, "matrix.platform == 'mac'");
+  assert.equal(desktop[sign].run, "node scripts/sign-mac-execd.mjs");
+  assert.equal(desktop[names.indexOf("Package macOS")].env.PORACODE_PRESIGNED_EXECD, "1");
+  const verify = desktop[names.indexOf("Verify macOS app bundles and updater ZIPs")].run;
+  assert.match(verify, /cmp "resources\/\$execd"/u);
+  const declaration = verify.split("\n").find((line) => line.trim().startsWith("local execd="));
+  assert.ok(declaration);
+  if (process.platform !== "win32") {
+    for (const [arch, dir] of [
+      ["x86_64", "x64"],
+      ["arm64", "arm64"],
+    ]) {
+      const actual = execFileSync(
+        "bash",
+        ["-ec", `check() { ${declaration}; echo "$execd"; }; check`],
+        { env: { ...process.env, expected_arch: arch }, encoding: "utf8" },
+      );
+      assert.equal(actual.trim(), `execd/darwin-${dir}/execd-v1`);
+    }
+  }
+  const server = (await readWorkflow("_server-artifact.yml")).jobs.build.steps;
+  const setup = server.find((step) => step.name === "Setup Rust for native helpers");
+  assert.match(setup.with.targets, /x86_64-apple-darwin/u);
+  assert.match(setup.with.targets, /aarch64-unknown-linux-gnu/u);
+  assert.match(
+    server.find((step) => step.name === "Install Linux helper build tools").run,
+    /gcc-aarch64-linux-gnu libc6-dev-arm64-cross/u,
+  );
+  const build = server.find((step) => step.name === "Build and assemble the server artifact");
+  assert.match(
+    build.run,
+    /CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc[\s\S]*bun run build:web/u,
+  );
+});

@@ -833,7 +833,7 @@ ${archListYaml("mac")}
   icon: build/icon${iconSuffix}.icns
   category: public.app-category.developer-tools
   artifactName: ${prefix}-\${version}-\${arch}.\${ext}
-  hardenedRuntime: true
+  hardenedRuntime: true${process.env.PORACODE_PRESIGNED_EXECD === "1" && platform === "mac" ? '\n  signIgnore: ["Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$"]' : ""}
   gatekeeperAssess: false
   extendInfo:
     NSMicrophoneUsageDescription: Poracode uses the microphone for local voice input in the composer.
