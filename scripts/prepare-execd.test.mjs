@@ -195,27 +195,13 @@ void test("handshakes the host, structurally checks the cross target, and remove
       return fakeCompiler(command, args, options);
     },
   });
-  assert.deepEqual(triples, [
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-  ]);
+  assert.deepEqual(triples, ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]);
   assert.equal(helloPaths.length, 1);
   assert(helloPaths[0].includes("x86_64-pc-windows-msvc"));
   assert.equal(manifest.formatVersion, 1);
   assert.equal(manifest.protocolVersion, 5);
   assert.equal(manifest.helperVersion, "0.5.0");
-  assert.deepEqual(Object.keys(manifest.targets), [
-    "win32-x64",
-    "win32-arm64",
-    "darwin-x64",
-    "darwin-arm64",
-    "linux-x64",
-    "linux-arm64",
-  ]);
+  assert.deepEqual(Object.keys(manifest.targets), ["win32-x64", "win32-arm64"]);
   for (const target of Object.keys(manifest.targets))
     assert.equal(
       readExecdArtifact(f.outDir, target).artifact.sha256,
@@ -223,19 +209,8 @@ void test("handshakes the host, structurally checks the cross target, and remove
     );
   assert.deepEqual(
     execdResource(f.outDir).files.map((file) => file.path),
-    [
-      "darwin-arm64/execd-v1",
-      "darwin-x64/execd-v1",
-      "linux-arm64/execd-v1",
-      "linux-x64/execd-v1",
-      "manifest.json",
-      "win32-arm64/execd-v1.exe",
-      "win32-x64/execd-v1.exe",
-    ],
+    ["manifest.json", "win32-arm64/execd-v1.exe", "win32-x64/execd-v1.exe"],
   );
-  if (process.platform !== "win32")
-    for (const target of ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"])
-      assert.equal(statSync(join(f.outDir, target, "execd-v1")).mode & 0o777, 0o755);
   assert(tempDirs.every((dir) => !existsSync(dir)));
 });
 

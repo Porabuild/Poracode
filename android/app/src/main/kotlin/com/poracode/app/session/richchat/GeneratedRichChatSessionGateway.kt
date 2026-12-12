@@ -11,7 +11,6 @@ import com.poracode.app.session.history.historyTail
 import com.poracode.app.session.history.historyTurns
 import com.poracode.app.transport.RemoteApiGateway
 import com.poracode.app.transport.RemoteBinaryResponse
-import com.poracode.app.transport.RemoteHistoryNoticeGateway
 import com.poracode.app.transport.richchat.AttachmentUploadBody
 import com.poracode.app.transport.richchat.BinaryRequestPlan
 import com.poracode.app.transport.richchat.ChunkedAttachmentChunkResult
@@ -489,16 +488,7 @@ class GeneratedRichChatSessionGateway(
         capability: RichChatCapability,
         mutation: Boolean,
         operation: suspend RichChatGatewayBundle.() -> T,
-    ): T {
-        if ((payload["threadId"] as? JsonPrimitive)?.content != threadId) {
-            throw RichChatGatewayException(400, "invalid_request", false)
-        }
-        return invocation.invoke(lease, capability, mutation, operation)
-    }
+    ): T = invocation.invokeThreadProcedure(lease, threadId, payload, capability, mutation, operation)
 
-    private fun RichChatGatewayBundle.noticeCore(): RemoteHistoryNoticeGateway =
-        core as? RemoteHistoryNoticeGateway
-            ?: throw RichChatGatewayException(501, "runtime_notice_transport", false)
-
-    private fun unavailable(code: String): Nothing = throw RichChatGatewayException(501, code, false)
+    private fun unavailable(code: String): Nothing = unavailableGateway(code)
 }

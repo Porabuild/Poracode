@@ -179,6 +179,39 @@ function pruneForeignComputerUseHelpers(resourcesDir, electronPlatformName, arch
   return removed;
 }
 
+// macOS ships thin arm64 and x64 .app bundles, while resources/execd stages
+// per-arch directories (`darwin-arm64`, `darwin-x64`). Prune foreign arch
+// slices before signing so an Apple-silicon bundle never ships an x86_64-only
+// Mach-O binary, and keep execd/manifest.json aligned with the remaining target.
+function pruneForeignDarwinExecd(resourcesDir, electronPlatformName, archName) {
+  if (electronPlatformName !== "darwin" && electronPlatformName !== "mas") return [];
+  if (archName !== "arm64" && archName !== "x64") return [];
+  const root = join(resourcesDir, "execd");
+  if (!existsSync(root)) return [];
+  const expected = `darwin-${archName}`;
+  const removed = [];
+  for (const entry of readdirSync(root)) {
+    if (entry === "manifest.json" || entry === expected) continue;
+    const foreignPath = join(root, entry);
+    rmSync(foreignPath, { recursive: true, force: true });
+    removed.push(foreignPath);
+  }
+  const manifestPath = join(root, "manifest.json");
+  if (removed.length > 0 && existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (
+      manifest &&
+      typeof manifest === "object" &&
+      manifest.targets &&
+      manifest.targets[expected]
+    ) {
+      manifest.targets = { [expected]: manifest.targets[expected] };
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    }
+  }
+  return removed;
+}
+
 function assertComputerUseHelper(resourcesDir, electronPlatformName, archName) {
   const root = join(resourcesDir, "computer-use-helper");
   const manifestPath = join(root, "manifest.json");
@@ -281,6 +314,14 @@ module.exports = async function afterPack(context) {
   );
   for (const path of removedHelpers) {
     console.log(`[afterPack] pruned foreign computer-use helper ${path}`);
+  }
+  const removedExecd = pruneForeignDarwinExecd(
+    resourcesDir,
+    context.electronPlatformName,
+    archName,
+  );
+  for (const path of removedExecd) {
+    console.log(`[afterPack] pruned foreign execd target ${path}`);
   }
   // Throws if a required native binary is missing or mis-packed, so a broken
   // app can never be packaged or published.

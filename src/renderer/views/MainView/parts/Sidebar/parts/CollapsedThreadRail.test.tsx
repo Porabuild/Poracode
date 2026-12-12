@@ -181,4 +181,19 @@ describe("CollapsedThreadRail", () => {
     expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button").filter((el) => el.tagName === "BUTTON")).toHaveLength(1);
   });
+
+  it("renders nothing when empty and caps slots directly when maxSlots is provided", () => {
+    useAppStore.setState({ threads: [] });
+    const { container, rerender } = render(<CollapsedThreadRail maxSlots={3} />);
+    expect(container.firstChild).toBeNull();
+
+    useAppStore.setState({
+      threads: [1, 2, 3, 4, 5].map((n) => makeThread(`thread-${n}`)),
+    });
+    rerender(<CollapsedThreadRail maxSlots={3} />);
+    expect(screen.getByRole("button", { name: "thread-1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "thread-2" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "thread-3" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More" })).toHaveTextContent("+3");
+  });
 });

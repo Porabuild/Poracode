@@ -1101,30 +1101,44 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   }
 }
 
-/* Agent-profile form tabs sit on the same field wash as the inputs in those
-   dialogs; HeroUI keeps the selected pill on its own --segment surface. */
-.tabs__list-container.agent-profile-tablist {
-  background-color: var(--field-background);
+/* Default (primary) HeroUI tabs match the 32px (h-8) control height used across
+   the app (3px track padding + 26px tab = 32px). Secondary underline tabs keep
+   their own 0-padding / 32px tab geometry. */
+.tabs:not(.tabs--secondary) > .tabs__list-container .tabs__list,
+.tabs:not(.tabs--secondary) > .tabs__list {
+  padding: 0.1875rem;
 }
 
-/* On the compact phone layout these dialogs fill the viewport, so stretch
-   their tab rails across the form instead of hugging the labels. HeroUI's
-   horizontal list is already `width: max-content; min-width: 100%` with each
-   tab at `width: 100%`, so the wider track divides into equal columns; labels
-   too long for their share keep the max-content row inside the scroller
-   instead of overflowing the modal. Desktop keeps the natural content width. */
-html[data-compact-layout] .tabs__list-container.agent-profile-tablist {
-  width: 100%;
+.tabs:not(.tabs--secondary) > :is(.tabs__list-container, .tabs__list) .tabs__tab {
+  height: 1.625rem;
 }
 
-/* HeroUI's desktop tab label is a step larger than the surrounding form
-   labels. Use the shared text-xs scale on desktop; the existing max-sm size
-   keeps compact labels at their smaller 10px without enlarging them. */
+/* HeroUI's desktop tab label is a step larger than surrounding controls. Use
+   the shared text-xs scale and tighter horizontal padding on desktop; max-sm
+   classes keep compact labels smaller. */
 @media (min-width: 40rem) {
-  .tabs__list-container.agent-profile-tablist .tabs__tab {
+  .tabs:not(.tabs--secondary) > :is(.tabs__list-container, .tabs__list) .tabs__tab {
+    padding-inline: 0.75rem;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
   }
+}
+
+/* Form tabs sit on the same field wash as the inputs in form dialogs;
+   HeroUI keeps the selected pill on its own --segment surface. */
+.tabs__list-container.form-tablist {
+  background-color: var(--field-background);
+}
+
+/* On the compact phone layout form dialogs fill the viewport, so stretch
+   body tab rails across the form instead of hugging the labels. HeroUI's
+   horizontal list is already `width: max-content; min-width: 100%` with each
+   tab at `width: 100%`, so the wider track divides into equal columns; labels
+   too long for their share keep the max-content row inside the scroller
+   instead of overflowing the modal. Desktop keeps the natural content width.
+   Inline header tab rails opt out via .form-tablist-inline. */
+html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-inline) {
+  width: 100%;
 }
 
 /* HeroUI sets `.tooltip__trigger { display: inline-block }`, which inherits
@@ -3128,10 +3142,12 @@ html[data-compact-layout] .poracode-compact-panel-button::after {
 /* Shared responsive menus use the same bottom-sheet DOM in every host. These
    rules used to ship only in the separate mobile bundle. Keeping the compact
    subset here lets Electron and Chrome switch presentation live. */
+/* Joins HeroUI's --z-index-overlay stacking level (100000) so portal mount order
+   decides stacking between bottom sheets, modals, alert dialogs, and popovers. */
 .m-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-index-overlay, 100000);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -4228,19 +4244,6 @@ html:is([data-platform="darwin"], [data-platform="win32"]) .poracode-floating-ch
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
 }
 
-.poracode-floating-chrome--clear {
-  --floating-chrome-backdrop: none;
-  -webkit-backdrop-filter: var(--floating-chrome-backdrop);
-  backdrop-filter: var(--floating-chrome-backdrop);
-}
-
-@media not (prefers-reduced-transparency: reduce) {
-  .poracode-floating-chrome--clear {
-    --floating-chrome-surface: color-mix(in oklab, var(--composer-surface) 25%, transparent);
-    --floating-chrome-backdrop: blur(3px);
-  }
-}
-
 .poracode-floating-chrome--active {
   background-color: var(--floating-chrome-active-surface);
 }
@@ -4410,13 +4413,13 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
   background: var(--window-header-background);
 }
 
-/* Hairline = panel border (full height/width). The handle is only a wide hit target with no
-   visible affordance; hover accent is the long shared border (see rules below). */
+/* Vertical resize handles reveal a centered neutral grab pill on hover, drag, or
+   keyboard focus-visible (matching the right panel; see rules below). */
 .poracode-resize-handle {
-  /* 2× default hit area; negative margins keep layout close to 1px hairline. */
+  /* 12px hit area centered on the seam; negative margins keep layout close to 1px hairline. */
   width: 12px;
-  margin-left: -8px;
-  margin-right: -4px;
+  margin-left: -6px;
+  margin-right: -6px;
   cursor: col-resize;
   position: relative;
   z-index: 20;
@@ -4448,7 +4451,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 
 :is(
   .poracode-resize-handle-overlay,
-  .poracode-resize-handle--right,
+  .poracode-resize-handle,
   .poracode-resize-handle-horizontal,
   .poracode-right-split-divider,
   .poracode-bottom-split-divider
@@ -4468,7 +4471,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 
 :is(
     .poracode-resize-handle-overlay,
-    .poracode-resize-handle--right,
+    .poracode-resize-handle,
     .poracode-resize-handle-horizontal,
     .poracode-right-split-divider,
     .poracode-bottom-split-divider
@@ -4476,7 +4479,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 html[data-keyboard-navigation]
   :is(
     .poracode-resize-handle-overlay,
-    .poracode-resize-handle--right,
+    .poracode-resize-handle,
     .poracode-resize-handle-horizontal,
     .poracode-right-split-divider,
     .poracode-bottom-split-divider
@@ -4501,7 +4504,7 @@ html[data-keyboard-navigation]
   margin-right: -11px;
 }
 
-.poracode-resize-handle--right::after {
+.poracode-resize-handle::after {
   left: 50%;
   width: 3px;
   height: 48px;
@@ -4509,7 +4512,7 @@ html[data-keyboard-navigation]
   background: color-mix(in oklab, var(--foreground) 26%, transparent);
 }
 
-:is(.poracode-resize-handle-overlay, .poracode-resize-handle--right)[data-dragging="true"]::after {
+:is(.poracode-resize-handle-overlay, .poracode-resize-handle)[data-dragging="true"]::after {
   background: color-mix(in oklab, var(--foreground) 50%, transparent);
 }
 
@@ -4517,7 +4520,7 @@ html[data-keyboard-navigation]
   height: 56px;
 }
 
-.poracode-resize-handle--right[data-dragging="true"]::after {
+.poracode-resize-handle[data-dragging="true"]::after {
   height: 62px;
 }
 
@@ -5368,7 +5371,7 @@ html[data-app-unfocused] .poracode-provider-icon--finished {
    later in the portal order than the surface below it, and the menu it belongs
    to is portaled later still, so the paint order is surface → backdrop → menu. */
 .poracode-menu-backdrop {
-  z-index: 100000;
+  z-index: var(--z-index-overlay, 100000);
 }
 
 /* Flat-list head row (project filter + new-thread control): when the row is

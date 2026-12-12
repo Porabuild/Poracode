@@ -1867,7 +1867,7 @@ mod tests {
         for (index, session) in sessions.iter().enumerate() {
             db.execute(
                 "UPDATE executions SET session_id=?1 WHERE operation_seq=?2",
-                rusqlite::params![session, index as u64 + 1],
+                rusqlite::params![session, index as i64 + 1],
             )
             .unwrap();
         }

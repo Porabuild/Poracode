@@ -17,11 +17,15 @@ import {
 import { RUNTIME_BUILD_SOURCE_HASH } from "../src/shared/runtimeBuildIdentity.ts";
 import { SSH_RUNTIME_ENTRY_CONFIG } from "../src/shared/sshRuntimeManifest.ts";
 import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "../src/shared/contracts/execd.ts";
 
 const taskRequire = createRequire(import.meta.url);
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "poracode-dev-runtime-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "poracode-dev-runtime-")));
   for (const path of [
     ...runtimeSourceRoots,
     "src/supervisor/agents/plugin/forward-runtime",
@@ -269,8 +273,8 @@ await test(
     await writeFile(join(stage, "win32-x64/execd-v1.exe"), bytes);
     const manifest = {
       formatVersion: 1,
-      protocolVersion: 3,
-      helperVersion: "0.3.0",
+      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+      helperVersion: EXECD_SERVICE_HELPER_VERSION,
       sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
       targets: {
         "win32-x64": {

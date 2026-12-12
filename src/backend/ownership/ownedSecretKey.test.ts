@@ -305,16 +305,19 @@ describe("owned credential mode and provenance", () => {
 describe("OS-native credential custody (real poracode-credstore binary)", () => {
   const thisDirectory = dirname(fileURLToPath(import.meta.url));
   const repoRoot = resolve(thisDirectory, "../../..");
-  const binaryPath = join(
-    repoRoot,
-    "native",
-    "target",
-    "debug",
-    process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
-  );
+  const binaryPath = process.env.PORACODE_CREDSTORE_BIN
+    ? resolve(process.env.PORACODE_CREDSTORE_BIN)
+    : join(
+        repoRoot,
+        "native",
+        "target",
+        "debug",
+        process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
+      );
   const vaultDirs: string[] = [];
 
   beforeAll(() => {
+    if (process.env.PORACODE_CREDSTORE_BIN && existsSync(binaryPath)) return;
     // Exercise the real compiled helper against an isolated vault.
     execFileSync("cargo", ["build", "-p", "poracode-credstore"], {
       cwd: join(repoRoot, "native"),

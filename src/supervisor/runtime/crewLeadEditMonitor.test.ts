@@ -133,6 +133,14 @@ function harness(options: HarnessOptions = {}) {
   };
 }
 
+/** Emits one edit per distinct project file, reaching the reminder threshold. */
+function emitThresholdEdits(h: ReturnType<typeof harness>, prefix = "e"): void {
+  const paths = ["/repo/src/a.ts", "/repo/src/b.ts", "/repo/src/c.ts"];
+  paths.forEach((path, index) => {
+    h.send(edit(`${prefix}${index + 1}`, { path }));
+  });
+}
+
 /** Lets queued microtasks and the steer promise settle. */
 async function settle(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await Promise.resolve();
@@ -143,7 +151,8 @@ afterEach(() => vi.restoreAllMocks());
 describe("CrewLeadEditMonitor mid-turn reminder", () => {
   it("steers one hidden reminder into the running turn", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     expect(h.steerContext).not.toHaveBeenCalled();
     await settle();
 
@@ -154,16 +163,17 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("sends a second reminder on a later edit, then keeps the flag at the cap", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(1);
-    h.send(edit("e2"));
+    h.send(edit("e4", { path: "/repo/src/d.ts" }));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
 
     // Edits past the cap wait for the next prompt, and flag only once.
-    h.send(edit("e3"), edit("e4"));
+    h.send(edit("e5", { path: "/repo/src/e.ts" }), edit("e6", { path: "/repo/src/f.ts" }));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBe(true);
@@ -179,12 +189,13 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
           accept = resolve;
         }),
     );
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(1);
 
     // The edit lands after the nudge was handed over but before it settles.
-    h.send(edit("e2"));
+    h.send(edit("e4", { path: "/repo/src/d.ts" }));
     expect(h.session.crewLeadEditedFiles).toBe(true);
 
     // The first delivery settles after the newer edit: it must leave the flag.
@@ -194,7 +205,7 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     expect(h.steerContext).toHaveBeenCalledTimes(1);
 
     // A later edit re-arms a reminder, and only its clean delivery clears it.
-    h.send(edit("e3"));
+    h.send(edit("e5", { path: "/repo/src/e.ts" }));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(2);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
@@ -202,9 +213,11 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("gives a new turn its own reminder", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h, "t1e");
     await settle();
-    h.send(turnCompleted("turn-1"), turnStarted("turn-2"), edit("e2"));
+    h.send(turnCompleted("turn-1"), turnStarted("turn-2"));
+    emitThresholdEdits(h, "t2e");
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(2);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
@@ -212,7 +225,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("keeps the next-turn reminder for a handle without steerContext", async () => {
     const h = harness({ capable: false });
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.steerContext).not.toHaveBeenCalled();
     expect(h.session.crewLeadEditedFiles).toBe(true);
@@ -220,13 +234,16 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("falls back to the next turn when the turn ended before the reminder was sent", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1"), turnCompleted("turn-1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
+    h.send(turnCompleted("turn-1"));
     await settle();
     expect(h.steerContext).not.toHaveBeenCalled();
     expect(h.session.crewLeadEditedFiles).toBe(true);
 
     const settled = harness();
-    settled.send(turnStarted("turn-1"), edit("e1"));
+    settled.send(turnStarted("turn-1"));
+    emitThresholdEdits(settled);
     settled.session.status = "idle";
     await settle();
     expect(settled.steerContext).not.toHaveBeenCalled();
@@ -236,21 +253,23 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
   it("never competes with the user's own steering", async () => {
     const admitting = harness();
     admitting.setPendingUserInput(true);
-    admitting.send(turnStarted("turn-1"), edit("e1"));
+    admitting.send(turnStarted("turn-1"));
+    emitThresholdEdits(admitting);
     await settle();
     expect(admitting.steerContext).not.toHaveBeenCalled();
     expect(admitting.session.crewLeadEditedFiles).toBe(true);
     // Once the user's input is admitted, a later edit still gets a reminder,
     // and it covers the earlier edit: no second one is needed.
     admitting.setPendingUserInput(false);
-    admitting.send(edit("e2"));
+    admitting.send(edit("e4", { path: "/repo/src/d.ts" }));
     await settle();
     expect(admitting.steerContext).toHaveBeenCalledTimes(1);
     expect(admitting.session.crewLeadEditedFiles).toBeUndefined();
 
     // Input that arrives between the edit and the send is rechecked too.
     const late = harness();
-    late.send(turnStarted("turn-1"), edit("e1"));
+    late.send(turnStarted("turn-1"));
+    emitThresholdEdits(late);
     late.setPendingUserInput(true);
     await settle();
     expect(late.steerContext).not.toHaveBeenCalled();
@@ -259,7 +278,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     const staged = harness({
       session: { pendingSteer: { id: "steer-1", stagedAt: 0, prompt: "wait", config: {} } },
     } as HarnessOptions);
-    staged.send(turnStarted("turn-1"), edit("e1"));
+    staged.send(turnStarted("turn-1"));
+    emitThresholdEdits(staged);
     await settle();
     expect(staged.steerContext).not.toHaveBeenCalled();
     expect(staged.session.crewLeadEditedFiles).toBe(true);
@@ -268,21 +288,22 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
   it("re-arms once after a refusal, then falls back to the next turn", async () => {
     const h = harness();
     h.steerContext.mockRejectedValue(new Error("no active turn"));
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(1);
     expect(h.session.crewLeadEditedFiles).toBe(true);
 
     // The refusal left the turn's second attempt to a later edit.
     h.session.crewLeadEditedFiles = undefined;
-    h.send(edit("e2"));
+    h.send(edit("e4", { path: "/repo/src/d.ts" }));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBe(true);
 
     // The cap is spent: the next edit only re-flags the next prompt.
     h.session.crewLeadEditedFiles = undefined;
-    h.send(edit("e3"));
+    h.send(edit("e5", { path: "/repo/src/e.ts" }));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(MAX_MIDTURN_REMINDERS_PER_TURN);
     expect(h.session.crewLeadEditedFiles).toBe(true);
@@ -290,7 +311,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("reports the accepted mid-turn reminder", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     const accepted = {
       threadId: "thread-1",
@@ -307,7 +329,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
   it("reports the refused mid-turn reminder", async () => {
     const h = harness();
     h.steerContext.mockRejectedValue(new Error("no active turn"));
-    h.send(turnStarted("turn-1"), edit("e1"));
+    h.send(turnStarted("turn-1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.reminders.map((event) => event.outcome)).toEqual(["midturn-send", "midturn-refused"]);
     expect(h.reminders[1]).toMatchObject({
@@ -334,7 +357,8 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
     // Unreachable crew: no reminder now and no stale one for the next prompt.
     const detached = harness({ session: { crossagentsMcpAttached: false } });
     for (const h of [noCrew, readOnly, detached]) {
-      h.send(turnStarted("turn-1"), edit("e1"));
+      h.send(turnStarted("turn-1"));
+      emitThresholdEdits(h);
       await settle();
       expect(h.steerContext).not.toHaveBeenCalled();
       expect(h.session.crewLeadEditedFiles).toBeUndefined();
@@ -343,9 +367,65 @@ describe("CrewLeadEditMonitor mid-turn reminder", () => {
 
   it("stays silent in plan mode", async () => {
     const h = harness({ config: { model: "m", crew, mode: "plan" } });
-    h.send(turnStarted("turn-1"), edit("plan", { path: "/repo/PLAN.md" }));
+    h.send(
+      turnStarted("turn-1"),
+      edit("plan1", { path: "/repo/PLAN.md" }),
+      edit("plan2", { path: "/repo/PLAN2.md" }),
+      edit("plan3", { path: "/repo/PLAN3.md" }),
+    );
     await settle();
     expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+  });
+
+  it("does not remind after editing only one or two distinct project files", async () => {
+    const one = harness();
+    one.send(turnStarted("turn-1"), edit("e1", { path: "/repo/src/a.ts" }));
+    await settle();
+    expect(one.steerContext).not.toHaveBeenCalled();
+    expect(one.session.crewLeadEditedFiles).toBeUndefined();
+
+    const two = harness();
+    two.send(
+      turnStarted("turn-1"),
+      edit("e1", { path: "/repo/src/a.ts" }),
+      edit("e2", { path: "/repo/src/b.ts" }),
+    );
+    await settle();
+    expect(two.steerContext).not.toHaveBeenCalled();
+    expect(two.session.crewLeadEditedFiles).toBeUndefined();
+  });
+
+  it("does not remind after repeatedly editing the same one or two project files", async () => {
+    const h = harness();
+    h.send(
+      turnStarted("turn-1"),
+      edit("e1", { path: "/repo/src/a.ts" }),
+      edit("e2", { path: "/repo/src/b.ts" }),
+      edit("e3", { path: "/repo/src/a.ts" }),
+      edit("e4", { path: "/repo/src/b.ts" }),
+      edit("e5", { path: "/repo/src/a.ts" }),
+    );
+    await settle();
+    expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+  });
+
+  it("reminds once a third distinct project file is edited", async () => {
+    const h = harness();
+    h.send(
+      turnStarted("turn-1"),
+      edit("e1", { path: "/repo/src/a.ts" }),
+      edit("e2", { path: "/repo/src/b.ts" }),
+    );
+    await settle();
+    expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+
+    h.send(edit("e3", { path: "/repo/src/c.ts" }));
+    await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
+    expect(h.steerContext).toHaveBeenCalledWith(reminder);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
   });
 });
@@ -365,24 +445,56 @@ describe("CrewLeadEditMonitor file edit paths", () => {
     expect(outside.session.crewLeadEditedFiles).toBeUndefined();
 
     const inside = harness();
-    inside.send(turnStarted("turn-1"), edit("relative", { path: "src/a.ts" }));
+    inside.send(
+      turnStarted("turn-1"),
+      edit("relative1", { path: "src/a.ts" }),
+      edit("relative2", { path: "src/b.ts" }),
+      edit("relative3", { path: "src/c.ts" }),
+    );
     await settle();
     expect(inside.steerContext).toHaveBeenCalledWith(reminder);
   });
 
+  it("counts relative and absolute spellings of the same file once", async () => {
+    const h = harness();
+    h.send(
+      turnStarted("turn-1"),
+      // "src/a.ts" and "/repo/src/a.ts" are one file; with src/b.ts that is
+      // 2 distinct files, below the 3-file threshold.
+      edit("e1", { path: "src/a.ts" }),
+      edit("e2", { path: "/repo/src/a.ts" }),
+      edit("e3", { path: "src/b.ts" }),
+    );
+    await settle();
+    expect(h.steerContext).not.toHaveBeenCalled();
+    expect(h.session.crewLeadEditedFiles).toBeUndefined();
+  });
+
   it("decides an edit without a path once a later update reports one", async () => {
     const h = harness();
-    h.send(turnStarted("turn-1"), edit("e1", { path: "" }), edit("e2", { path: "" }));
+    h.send(
+      turnStarted("turn-1"),
+      edit("e1", { path: "" }),
+      edit("e2", { path: "" }),
+      edit("e3", { path: "" }),
+      edit("e4", { path: "" }),
+    );
     h.send(progress("item.updated", "e1", "/elsewhere/a.ts"));
     await settle();
     expect(h.steerContext).not.toHaveBeenCalled();
 
+    // Inside-project paths decided later count toward the distinct-file threshold.
     h.send(progress("item.completed", "e2", "/repo/src/b.ts"));
+    h.send(progress("item.completed", "e3", "/repo/src/c.ts"));
+    await settle();
+    expect(h.steerContext).not.toHaveBeenCalled();
+    h.send(progress("item.completed", "e4", "/repo/src/a.ts"));
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(1);
     // e1 was already decided: its later updates no longer count.
-    h.send(progress("item.completed", "e1", "/repo/src/a.ts"));
+    h.send(progress("item.completed", "e1", "/repo/src/e.ts"));
     await settle();
+    expect(h.steerContext).toHaveBeenCalledTimes(1);
     expect(h.session.crewLeadEditedFiles).toBeUndefined();
   });
 });
@@ -551,7 +663,7 @@ describe("CrewLeadEditMonitor shell edits", () => {
     expect(reads).toHaveLength(2);
     reads[1]!(clean);
     await settle();
-    h.send(edit("e1"));
+    emitThresholdEdits(h);
     await settle();
     expect(h.steerContext).toHaveBeenCalledTimes(1);
 

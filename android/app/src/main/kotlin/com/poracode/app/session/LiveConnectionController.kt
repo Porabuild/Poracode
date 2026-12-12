@@ -435,41 +435,28 @@ class LiveConnectionController(
         onLiveSocketInstalled()
     }
 
-    /** Step 1 of background: close the lifecycle gate (no network cancel yet). */
     fun closeLifecycleGate() = recovery.closeLifecycleGate()
-
-    /** Must run synchronously at the start of every foreground recovery branch. */
     fun openLifecycleGate() = recovery.openLifecycleGate()
-
-    /** @see LiveForegroundRecovery.cancelAndSuspendForBackground */
-    fun cancelAndSuspendForBackground(): List<kotlinx.coroutines.Job> =
-        recovery.cancelAndSuspendForBackground()
-
+    fun cancelAndSuspendForBackground(): List<kotlinx.coroutines.Job> = recovery.cancelAndSuspendForBackground()
     fun onBackground() = recovery.onBackground()
+    fun onForeground(resyncEngine: ResyncEngine, refreshSnapshot: () -> Unit) =
+        recovery.onForeground(resyncEngine, refreshSnapshot)
+    fun ensureLiveSocketAfterAuthoritativeCommit() = recovery.ensureLiveSocketAfterAuthoritativeCommit()
 
-    /** @see LiveForegroundRecovery.onForeground */
-    fun onForeground(
-        resyncEngine: ResyncEngine,
-        refreshSnapshot: () -> Unit,
-    ) = recovery.onForeground(resyncEngine, refreshSnapshot)
-
-    /**
-     * After authoritative resync/foreground commit succeeds with no live socket
-     * (e.g. cold stored-session backgrounded mid-bootstrap), install exactly one.
-     */
-    fun ensureLiveSocketAfterAuthoritativeCommit() =
-        recovery.ensureLiveSocketAfterAuthoritativeCommit()
+    private fun advanceSnapshotCursor(snap: RemoteShellSnapshot, advanceGlobalCursor: Boolean) {
+        if (advanceGlobalCursor && webSocket == null && (lastSeenSeq ?: 0) == 0 && lastSeenEpoch == null) {
+            lastSeenEpoch = snap.snapshotEpoch
+        }
+        lastSeenSeq = ShellSnapshotMerger.nextGlobalCursor(lastSeenSeq, snap.snapshotSeq, advanceGlobalCursor)
+        if (advanceGlobalCursor) webSocket?.noteAuthoritativeSnapshot(snap.snapshotSeq)
+    }
 
     fun applyShellSnapshot(
         snap: RemoteShellSnapshot,
         advanceGlobalCursor: Boolean,
         recoveryAttemptSeq: Long? = null,
     ) {
-        if (advanceGlobalCursor && webSocket == null && (lastSeenSeq ?: 0) == 0 && lastSeenEpoch == null) {
-            lastSeenEpoch = snap.snapshotEpoch
-        }
-        lastSeenSeq = ShellSnapshotMerger.nextGlobalCursor(lastSeenSeq, snap.snapshotSeq, advanceGlobalCursor)
-        if (advanceGlobalCursor) webSocket?.noteAuthoritativeSnapshot(snap.snapshotSeq)
+        advanceSnapshotCursor(snap, advanceGlobalCursor)
         updateState { ShellSnapshotMerger.replace(it, snap, recoveryAttemptSeq) }
     }
 
@@ -484,11 +471,7 @@ class LiveConnectionController(
         recoveryAttemptSeq: Long? = null,
         pageStartedSeq: Long = 0L,
     ) {
-        if (advanceGlobalCursor && webSocket == null && (lastSeenSeq ?: 0) == 0 && lastSeenEpoch == null) {
-            lastSeenEpoch = snap.snapshotEpoch
-        }
-        lastSeenSeq = ShellSnapshotMerger.nextGlobalCursor(lastSeenSeq, snap.snapshotSeq, advanceGlobalCursor)
-        if (advanceGlobalCursor) webSocket?.noteAuthoritativeSnapshot(snap.snapshotSeq)
+        advanceSnapshotCursor(snap, advanceGlobalCursor)
         updateState { ShellSnapshotMerger.merge(it, snap, pageStartedSeq, recoveryAttemptSeq) }
     }
 

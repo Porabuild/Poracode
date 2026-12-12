@@ -128,6 +128,10 @@ export function buildReplayableEvent(
       };
     case "thread-reset":
       return { type, threadId };
+    case "thread-scrollback-resync":
+      return { type, threadId };
+    case "thread-stream-generation":
+      return { type, threadId, generation: "gen-fixture-001", fromCursor: 0 };
     case "thread-exited":
       return { type, threadId, exitCode: 0 };
     case "agent-status-updated":

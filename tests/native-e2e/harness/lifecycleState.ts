@@ -18,38 +18,10 @@ import {
   toolPresentationItems,
   updateToolPresentationItems,
 } from "./toolPresentationFixtures.ts";
-import {
-  applyFixtureApproval,
-  applyProviderSwitchHandoff,
-  applyStreamingToolActivity,
-  applyThreadCommand,
-  buildArchivedThreadPair,
-  buildCrewsThread,
-  buildImportedHistorySnapshot,
-  buildSideChatThread,
-  collectFollowUpRoutes,
-  createImportedThreadRecord,
-  createProviderHandoffRecord,
-  executeCheckpointRevert,
-  seedThreadForkSource,
-} from "./lifecycleThreadMutations.ts";
+import * as threadMutations from "./lifecycleThreadMutations.ts";
 
 import { buildTurnTimingStory } from "./timingFixtures.ts";
-import {
-  longFindReplyItem,
-  transcriptCodeItems,
-  transcriptCodeWrapItems,
-  transcriptCodeWrapLiveItems,
-  transcriptEditableFileItems,
-  transcriptFileItems,
-  transcriptHtmlVisualItems,
-  transcriptImageItems,
-  transcriptMcpAppItems,
-  transcriptPdfItems,
-  transcriptSourceLinkItems,
-  transcriptVideoItems,
-  transcriptWideTableItems,
-} from "./lifecycleTranscriptFixtures.ts";
+import * as transcriptFixtures from "./lifecycleTranscriptFixtures.ts";
 import { prepareDelegatedWatchItems } from "./delegatedWatchFixtures.ts";
 import {
   applyDesktopProjectActionsEdit,
@@ -142,7 +114,7 @@ export class LabLifecycleState {
   }
 
   prepareArchivedThreads(label: string): void {
-    const pair = buildArchivedThreadPair(this.thread, label);
+    const pair = threadMutations.buildArchivedThreadPair(this.thread, label);
     this.thread = pair.current;
     this.importedThreads.set(pair.olderId, pair.older);
   }
@@ -181,7 +153,7 @@ export class LabLifecycleState {
   }
 
   prepareLongFindReply(): void {
-    this.runtimeItems.push(longFindReplyItem());
+    this.runtimeItems.push(transcriptFixtures.longFindReplyItem());
   }
 
   prepareWorkflow(): void {
@@ -203,38 +175,38 @@ export class LabLifecycleState {
   }
 
   prepareTranscriptFile(): void {
-    this.setFinishedItems(transcriptFileItems());
+    this.setFinishedItems(transcriptFixtures.transcriptFileItems());
   }
   prepareTranscriptEditableFiles(): void {
-    this.setFinishedItems(transcriptEditableFileItems());
+    this.setFinishedItems(transcriptFixtures.transcriptEditableFileItems());
   }
   prepareTranscriptVideo(): void {
-    this.setFinishedItems(transcriptVideoItems());
+    this.setFinishedItems(transcriptFixtures.transcriptVideoItems());
   }
   prepareTranscriptPdf(): void {
-    this.setFinishedItems(transcriptPdfItems());
+    this.setFinishedItems(transcriptFixtures.transcriptPdfItems());
   }
   prepareTranscriptHtmlVisual(): void {
-    this.setFinishedItems(transcriptHtmlVisualItems());
+    this.setFinishedItems(transcriptFixtures.transcriptHtmlVisualItems());
   }
   prepareTranscriptMcpApp(): void {
-    this.setFinishedItems(transcriptMcpAppItems());
+    this.setFinishedItems(transcriptFixtures.transcriptMcpAppItems());
   }
   prepareThreadHistoryChanges(): void {
     this.threadHistoryChangesEnabled = true;
   }
   prepareTranscriptWideTable(): void {
-    this.setFinishedItems(transcriptWideTableItems());
+    this.setFinishedItems(transcriptFixtures.transcriptWideTableItems());
   }
   prepareTranscriptCode(): void {
-    this.setFinishedItems(transcriptCodeItems());
+    this.setFinishedItems(transcriptFixtures.transcriptCodeItems());
   }
   prepareTranscriptCodeWrap(): void {
-    this.setFinishedItems(transcriptCodeWrapItems());
+    this.setFinishedItems(transcriptFixtures.transcriptCodeWrapItems());
   }
   prepareTranscriptCodeWrapLive(): void {
     this.thread = { ...this.thread, status: "finished", attention: "none" };
-    this.runtimeItems = transcriptCodeWrapLiveItems();
+    this.runtimeItems = transcriptFixtures.transcriptCodeWrapLiveItems();
   }
 
   private setFinishedItems(items: Array<Record<string, unknown>>): void {
@@ -244,15 +216,15 @@ export class LabLifecycleState {
   }
 
   setFixtureApproval(event: Record<string, unknown>): void {
-    this.runtimeItems = applyFixtureApproval(event, this.thread, this.runtimeItems);
+    this.runtimeItems = threadMutations.applyFixtureApproval(event, this.thread, this.runtimeItems);
   }
 
   prepareTranscriptSourceLink(): void {
-    this.setFinishedItems(transcriptSourceLinkItems());
+    this.setFinishedItems(transcriptFixtures.transcriptSourceLinkItems());
   }
 
   prepareTranscriptImage(withGallery = false): void {
-    this.setFinishedItems(transcriptImageItems(withGallery));
+    this.setFinishedItems(transcriptFixtures.transcriptImageItems(withGallery));
   }
 
   prepareDelegatedWatch(): void {
@@ -276,17 +248,19 @@ export class LabLifecycleState {
     return updateToolPresentationItems(this.runtimeItems, FIXTURE_THREAD_ID);
   }
 
-  advanceToolActivity(checkpoint: Parameters<typeof applyStreamingToolActivity>[0]) {
-    return applyStreamingToolActivity(checkpoint, this.thread, this.runtimeItems);
+  advanceToolActivity(
+    checkpoint: Parameters<typeof threadMutations.applyStreamingToolActivity>[0],
+  ) {
+    return threadMutations.applyStreamingToolActivity(checkpoint, this.thread, this.runtimeItems);
   }
 
   prepareSideChat(): void {
     this.sideChats.enabled = true;
-    this.thread = buildSideChatThread(this.thread, this.runtimeItems);
+    this.thread = threadMutations.buildSideChatThread(this.thread, this.runtimeItems);
   }
 
   prepareCrews(): void {
-    this.thread = buildCrewsThread(this.thread);
+    this.thread = threadMutations.buildCrewsThread(this.thread);
   }
 
   appendSideChatParentUpdate(): Record<string, unknown> {
@@ -312,7 +286,7 @@ export class LabLifecycleState {
     if (side) return side;
     const imported = threadId ? this.importedThreads.get(threadId) : undefined;
     if (imported && threadId) {
-      return buildImportedHistorySnapshot(
+      return threadMutations.buildImportedHistorySnapshot(
         imported,
         threadId,
         this.importedPrompts.get(String(imported.id)) ?? "",
@@ -349,13 +323,13 @@ export class LabLifecycleState {
   prepareThreadForks(): void {
     if (this.threadForks.enabled) return;
     this.threadForks.enabled = true;
-    seedThreadForkSource(this.runtimeItems, this.completedTurns);
+    threadMutations.seedThreadForkSource(this.runtimeItems, this.completedTurns);
   }
 
   importSession(threadId: string, body: Record<string, unknown>): void {
     if (this.hasThread(threadId))
       throw new LabHttpError("thread_already_exists", "Thread already exists.", 409);
-    const created = createImportedThreadRecord(
+    const created = threadMutations.createImportedThreadRecord(
       threadId,
       body,
       this.thread,
@@ -369,7 +343,12 @@ export class LabLifecycleState {
   startProviderHandoff(threadId: string, body: Record<string, unknown>): void {
     if (this.hasThread(threadId))
       throw new LabHttpError("thread_already_exists", "Thread already exists.", 409);
-    const created = createProviderHandoffRecord(threadId, body, this.projects, FIXTURE_TIME);
+    const created = threadMutations.createProviderHandoffRecord(
+      threadId,
+      body,
+      this.projects,
+      FIXTURE_TIME,
+    );
     this.importedPrompts.set(threadId, created.prompt);
     this.importedThreads.set(threadId, created.thread);
   }
@@ -420,7 +399,7 @@ export class LabLifecycleState {
   start(body: Record<string, unknown>): Record<string, unknown> {
     const handoff = body.providerSwitch as Record<string, unknown> | undefined;
     if (handoff) {
-      this.thread = applyProviderSwitchHandoff(
+      this.thread = threadMutations.applyProviderSwitchHandoff(
         body,
         handoff,
         this.thread,
@@ -463,7 +442,7 @@ export class LabLifecycleState {
   }
 
   command(body: Record<string, unknown>): void {
-    this.thread = applyThreadCommand(this.thread, body);
+    this.thread = threadMutations.applyThreadCommand(this.thread, body);
   }
 
   setGoal(body: Record<string, unknown>): void {
@@ -486,7 +465,7 @@ export class LabLifecycleState {
   /** Deterministic compound-revert result (WS2): identical phase shape to the
    * production BackendHostCore result for one checkpoint revert. */
   checkpointRevert(itemId: string) {
-    const reverted = executeCheckpointRevert(this.runtimeItems, itemId);
+    const reverted = threadMutations.executeCheckpointRevert(this.runtimeItems, itemId);
     this.runtimeItems = reverted.runtimeItems;
     return reverted.result;
   }
@@ -502,6 +481,6 @@ export class LabLifecycleState {
   }
 
   takeFollowUps(evidenceRouteId: string): string[] {
-    return collectFollowUpRoutes(this.pendingFollowUps, evidenceRouteId);
+    return threadMutations.collectFollowUpRoutes(this.pendingFollowUps, evidenceRouteId);
   }
 }

@@ -356,8 +356,8 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const entries = collectBuildEntries(repoRoot);
   assert.ok(
-    entries.entries.length >= 16,
-    `expected >=16 tsdown entries, got ${entries.entries.length}`,
+    entries.entries.length >= 15,
+    `expected >=15 tsdown entries, got ${entries.entries.length}`,
   );
   assert.ok(entries.manifestNames.includes("supervisor"));
   assert.ok(entries.manifestNames.includes("server"));

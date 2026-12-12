@@ -39,7 +39,7 @@ export const CREW_TEMPLATE_DESCRIPTORS: readonly CrewTemplateDescriptor[] = [
     name: msg`Lead + Sidekick`,
     description: msg`The lead plans and reviews; a cheaper sidekick explores, builds and verifies.`,
     policy: "crew-only",
-    roles: [{ roleId: "sidekick" }],
+    roles: [{ roleId: "sidekick", parallel: 2 }],
   },
   {
     id: "ship",

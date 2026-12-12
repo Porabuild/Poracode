@@ -3,7 +3,7 @@
 //! The upgrade is validated and the single-use ticket consumed by the HTTP
 //! layer before this module runs; here we answer `101 Switching Protocols`
 //! with `Sec-WebSocket-Accept` computed by a small pure-Rust SHA-1 (no new
-//! crates), subscribe to the [`EventBus`](crate::events::EventBus), and send
+//! crates), subscribe to the [`EventBus`], and send
 //! `{"type":"ready","seq":N,"epoch":E}`. A reconnect declaring
 //! `afterSeq`/`epoch` then receives replayed `{"type":"event",...}` frames
 //! or one `resync-required`; live bus events are flushed between client

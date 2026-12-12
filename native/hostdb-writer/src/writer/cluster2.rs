@@ -390,8 +390,13 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
                      VALUES (?, ?, ?, ?)",
                 )
                 .map_err(sql_failed)?;
-            stmt.execute(params![head_id, seq, text.len(), utf16le_bytes(text)])
-                .map_err(sql_failed)?;
+            stmt.execute(params![
+                head_id,
+                seq,
+                text.len() as i64,
+                utf16le_bytes(text)
+            ])
+            .map_err(sql_failed)?;
         }
         if (text.len() as i64) < HEAD_BLOCK_CHARS {
             open_seq = Some(seq);

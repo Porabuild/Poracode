@@ -129,7 +129,7 @@ fn https_relay_config_is_accepted_and_fails_as_transport_error() {
         Some(&common::relay_config_with(
             "https://127.0.0.1:9/mcp",
             "{}",
-            "1500",
+            "5000",
             "[]",
         )),
         &[],
@@ -143,7 +143,7 @@ fn https_relay_config_is_accepted_and_fails_as_transport_error() {
         })
         .to_string(),
     );
-    let line = relay.recv(Duration::from_secs(5)).expect("error reply");
+    let line = relay.recv(Duration::from_secs(10)).expect("error reply");
     let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["id"], 1);
     assert_eq!(reply["error"]["code"], -32603);

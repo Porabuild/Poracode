@@ -27,7 +27,8 @@ if (!existsSync(manifestPath)) {
   ]);
   const install = spawnSync(invocation.command, invocation.args, {
     shell: invocation.shell,
-    stdio: "inherit",
+    // Keep stdout reserved for the requested Bun command on a cold install.
+    stdio: ["inherit", 2, 2],
   });
   if (install.error) throw install.error;
   if (install.status !== 0) process.exit(install.status ?? 1);

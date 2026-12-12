@@ -32,17 +32,20 @@ const keyC = Buffer.alloc(32, 9).toString("base64");
 
 const thisDirectory = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(thisDirectory, "../../..");
-const binaryPath = join(
-  repoRoot,
-  "native",
-  "target",
-  "debug",
-  process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
-);
+const binaryPath = process.env.PORACODE_CREDSTORE_BIN
+  ? resolve(process.env.PORACODE_CREDSTORE_BIN)
+  : join(
+      repoRoot,
+      "native",
+      "target",
+      "debug",
+      process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore",
+    );
 
 const vaultDirs: string[] = [];
 
 beforeAll(() => {
+  if (process.env.PORACODE_CREDSTORE_BIN && existsSync(binaryPath)) return;
   // Exercise the real compiled helper; an incremental Cargo build is a
   // no-op when `cargo test -p poracode-credstore` already built it.
   execFileSync("cargo", ["build", "-p", "poracode-credstore"], {

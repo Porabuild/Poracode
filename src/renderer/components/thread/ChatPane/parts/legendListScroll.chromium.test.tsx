@@ -240,8 +240,10 @@ describe("transcript history paging, reply space and hidden panes", () => {
       return found;
     });
 
+    await frames();
     await scrollReader(element, Math.floor(element.scrollHeight / 3));
     await frames();
+    expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
     const reader = firstVisibleRow(container, element);
     const readerId = reader.dataset.row!;
     const readerOffset = rowOffset(reader, element);
@@ -411,8 +413,10 @@ describe("transcript history paging, reply space and hidden panes", () => {
       return found;
     });
 
+    await frames();
     await scrollReader(element, Math.floor(element.scrollHeight / 3));
     await frames();
+    expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
     const reader = firstVisibleRow(container, element);
     const readerId = reader.dataset.row!;
     const readerOffset = rowOffset(reader, element);

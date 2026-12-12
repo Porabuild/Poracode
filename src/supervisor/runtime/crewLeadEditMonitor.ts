@@ -1,4 +1,6 @@
+import { posix, win32 } from "node:path";
 import type { ProjectLocation, RuntimeEvent } from "@/shared/contracts";
+import { parseWslUncPath } from "@/shared/wsl";
 import { crewLeadMidTurnNudgeText } from "@/supervisor/crossagentMcp/crewBrief";
 import type { DirtySetSnapshot } from "../git/dirtySetSnapshot";
 import {
@@ -45,6 +47,9 @@ export interface CrewLeadEditMonitorContext {
 /** Mid-turn nudges sent at most this many times per turn; later edits wait for the next prompt. */
 export const MAX_MIDTURN_REMINDERS_PER_TURN = 2;
 
+/** Distinct project files the lead must edit directly in a turn before a reminder: 1–2 file edits are targeted work, not delegation failures. */
+export const MIN_LEAD_EDITED_FILES_FOR_REMINDER = 3;
+
 /** The lead's turn in flight; a fresh record per turn, so an older turn's late work cannot touch it. */
 interface LeadTurn {
   readonly turnId: string;
@@ -59,6 +64,8 @@ interface LeadTurn {
   readonly openCommands: Set<string>;
   /** The lead's own file changes whose path is not known yet. */
   readonly pathlessEdits: Set<string>;
+  /** Distinct project files the lead edited directly this turn, by resolved absolute path. */
+  readonly editedProjectFiles: Set<string>;
   /** Sub-agent items (those with a `parentItemId`) started this turn and still open. */
   readonly openChildItems: Set<string>;
   /** Sub-agent items started this turn; only grows. */
@@ -71,8 +78,13 @@ interface LeadTurn {
  * crew. Watches the lead's own top-level items on sessions whose crew is
  * reachable and has a role that may edit, outside plan mode. A `file_change`
  * item counts once its path is known and lies inside the project (an empty
- * path is a tool misread as an edit); so does a worktree change after one of
- * the lead's commands (see `ShellEditTracker`). Items of sub-agents, whether
+ * path is a tool misread as an edit). Direct `file_change` edits wait for the
+ * threshold: they only remind once the lead has edited at least
+ * `MIN_LEAD_EDITED_FILES_FOR_REMINDER` distinct project files this turn, with
+ * relative and absolute spellings of one file resolved against the project
+ * root and counted once. Shell-detected worktree changes (see
+ * `ShellEditTracker`) trigger a reminder immediately, with no file-count
+ * threshold. Items of sub-agents, whether
  * provider-native or Crossagents members, never count as the lead's, and
  * while they run they rule worktree changes out.
  *
@@ -167,6 +179,7 @@ export class CrewLeadEditMonitor {
       remindersSent: 0,
       openCommands: new Set(),
       pathlessEdits: new Set(),
+      editedProjectFiles: new Set(),
       openChildItems: new Set(),
       childItemStarts: 0,
       shell: undefined,
@@ -219,7 +232,31 @@ export class CrewLeadEditMonitor {
   }
 
   private noteFileEdit(session: SessionRuntime, path: string): void {
-    if (isProjectFilePath(session.projectLocation, path)) this.noteLeadEdit(session);
+    if (!isProjectFilePath(session.projectLocation, path)) return;
+    const turn = this.turns.get(session);
+    if (!turn) {
+      this.noteLeadEdit(session);
+      return;
+    }
+    turn.editedProjectFiles.add(this.projectFileKey(session, path));
+    if (turn.editedProjectFiles.size < MIN_LEAD_EDITED_FILES_FOR_REMINDER) return;
+    this.noteLeadEdit(session);
+  }
+
+  /**
+   * Canonical key for a counted project file: relative paths resolve against
+   * the project root (mirroring `isProjectFilePath`), so "src/a.ts" and
+   * "/repo/src/a.ts" are the same file and count once.
+   */
+  private projectFileKey(session: SessionRuntime, rawPath: string): string {
+    const location = session.projectLocation;
+    const paths = location.kind === "windows" ? win32 : posix;
+    const root = location.kind === "wsl" ? location.linuxPath : location.path;
+    let path = rawPath.trim();
+    if (location.kind === "wsl" && path.startsWith("\\\\")) {
+      path = parseWslUncPath(path)?.linuxPath ?? path;
+    }
+    return paths.resolve(root, path);
   }
 
   private noteLeadEdit(session: SessionRuntime): void {

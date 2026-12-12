@@ -468,11 +468,11 @@ describe("CrossagentMcpIngress", () => {
       `${base}\n\n${crewMcpBriefText(binding, 4096 - base.length - 2)}\n\n${routingGuide}`,
     );
     expect(instructions.length).toBeLessThan(4096);
-    expect(instructions).toContain("give a review role the full diff");
+    expect(instructions).toContain("- Optional review with reviewer:");
     expect(instructions).toContain("- scout (Codebase explorer; no edits; up to 1 at once).");
     for (const role of binding.roles) expect(instructions).toContain(role.brief);
     expect(instructions).not.toContain(crewSetBriefText(binding));
-    expect(instructions).not.toContain("A helper turn costs a fraction of yours");
+    expect(instructions).not.toContain("How to use the crew:");
   });
 
   it("keeps critical instructions and a complete overflow notice for 64 short roles", async () => {
@@ -499,16 +499,14 @@ describe("CrossagentMcpIngress", () => {
     expect(overflow).not.toBeNull();
     expect(displayed.length + Number(overflow?.[1])).toBe(64);
     expect(instructions).toContain(
-      "Delegate implementation and verification to editing roles by default",
+      "- Delegate work spanning 3+ files, independent parallel slices (spawn_agent tasks=[...]), or broad search/tests to save lead tokens; stay in-loop for small 1–2 file fixes.",
     );
-    expect(instructions).toContain("Scope tasks and request proof");
-    expect(instructions).toContain("wait_for_agent instead of polling");
+    expect(instructions).toContain("Ask for changed files/lines and exact check results.");
+    expect(instructions).toContain("list_agents returns the current roles");
     // The reviewer role is the last of 64 and falls in the overflow, so the
-    // compact brief omits the reviewer gate rather than referencing a role the
+    // compact brief omits the optional review line rather than referencing a role the
     // lead cannot see; the overflow directive points at the roster tools.
-    expect(instructions.slice(0, 4096)).not.toContain(
-      "give a review role the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict.",
-    );
+    expect(instructions.slice(0, 4096)).not.toContain("Optional review with reviewer");
   });
 
   it("prioritizes full reviewer briefs over a 512-character routing guide", async () => {
@@ -536,9 +534,7 @@ describe("CrossagentMcpIngress", () => {
 
     expect(instructions.startsWith(`${base}\n\n`)).toBe(true);
     expect(instructions.length).toBeLessThanOrEqual(4096);
-    expect(instructions.slice(0, 4096)).toContain(
-      "give a review role the full diff, including merge-conflict resolutions and fix-up commits, and wait for its verdict.",
-    );
+    expect(instructions.slice(0, 4096)).toContain(`- Optional review with ${binding.roles[0]!.id}`);
     expect(instructions).toMatch(/^- \+\d+ more; call list_agents\.$/mu);
     expect(instructions).toContain(binding.roles[0]!.brief);
     expect(instructions).toContain("[Routing guide truncated.]");
@@ -586,7 +582,7 @@ describe("CrossagentMcpIngress", () => {
     const noBoundary = (await (await rpc("initialize")).json()).result.instructions as string;
     expect(noBoundary).toBe(`${initial}\n\n[Routing guide truncated.]`);
     expect(noBoundary.length).toBeLessThanOrEqual(4096);
-    expect(noBoundary.includes("give a review role the full diff")).toBe(withCrew);
+    expect(noBoundary.includes("- Optional review with reviewer:")).toBe(withCrew);
   });
 
   it("reserves a truncation notice when a large roster leaves no room for one", async () => {
@@ -633,7 +629,7 @@ describe("CrossagentMcpIngress", () => {
       roles: [{ id: "reviewer", label: "Reviewer", selection: { agentKind: "codex", model: "m" } }],
     });
     const changed = await (await rpc("initialize")).json();
-    expect(changed.result.instructions).toContain("give a review role the full diff");
+    expect(changed.result.instructions).toContain("- Optional review with reviewer:");
     expect(changed.result.instructions).toContain("- reviewer (Reviewer;");
     expect(changed.result.instructions).not.toContain("- builder (");
     const changedTools = await (await rpc("tools/list")).json();

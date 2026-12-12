@@ -42,6 +42,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
       rustHelper = true,
       mcpRelay = true,
       gitHelper = true,
+      hostServices = true,
     } = {},
   ) =>
     spawnSync(process.execPath, ["-e", script], {
@@ -54,12 +55,24 @@ void test("core qualification has an unconditional gate covering every CI job", 
         RUST_HELPER_REQUIRED: String(rustHelper),
         MCP_RELAY_REQUIRED: String(mcpRelay),
         GIT_HELPER_REQUIRED: String(gitHelper),
+        HOST_SERVICES_REQUIRED: String(hostServices),
       },
     }).status;
   assert.equal(evaluate(good), 0);
-  const skippedHelpers = { rustHelper: false, mcpRelay: false, gitHelper: false };
+  const skippedHelpers = {
+    rustHelper: false,
+    mcpRelay: false,
+    gitHelper: false,
+    hostServices: false,
+  };
   const skipped = { result: "skipped" };
-  const branchPush = { ...good, rust_helper: skipped, mcp_relay: skipped, git_helper: skipped };
+  const branchPush = {
+    ...good,
+    rust_helper: skipped,
+    mcp_relay: skipped,
+    git_helper: skipped,
+    host_services: skipped,
+  };
   assert.equal(evaluate(branchPush, skippedHelpers), 0);
   for (const result of ["skipped", "failure"]) {
     assert.equal(evaluate({ ...branchPush, typecheck: { result } }, skippedHelpers), 1);
@@ -73,7 +86,9 @@ void test("core qualification has an unconditional gate covering every CI job", 
     jobs.ci_gate.needs.map((name) => [
       name,
       {
-        result: ["test_perf", "rust_helper", "mcp_relay", "git_helper"].includes(name)
+        result: ["test_perf", "rust_helper", "mcp_relay", "git_helper", "host_services"].includes(
+          name,
+        )
           ? "skipped"
           : "success",
       },
@@ -87,6 +102,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
       rustHelper: false,
       mcpRelay: false,
       gitHelper: false,
+      hostServices: false,
     }),
     0,
   );
@@ -104,6 +120,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
       rustHelper: false,
       mcpRelay: false,
       gitHelper: false,
+      hostServices: false,
     }),
     0,
   );

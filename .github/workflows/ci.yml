@@ -78,6 +78,23 @@ jobs:
         if: ${{ needs.changes.outputs.core == 'true' }}
         run: bun run typecheck
 
+      - name: Install Linux helper build tools
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Setup Rust
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: web-build-ci
+
       - name: Build canonical web client
         if: ${{ needs.changes.outputs.core == 'true' }}
         run: bun run build:web
@@ -144,7 +161,7 @@ jobs:
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
       - name: Turbo and test runner regression tests
-        run: node --test scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs
+        run: node --test scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs
 
       # Native theme resources come from the PWA; edits without regeneration
       # must fail here. Needs Bun (set up above).
@@ -196,11 +213,18 @@ jobs:
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 \
-            -o "$RUNNER_TEMP/actionlint.tar.gz" \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" \
-            | sha256sum --check --strict
+          case "$(uname -m)" in
+            x86_64) arch=amd64; sha=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 ;;
+            aarch64) arch=arm64; sha=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 ;;
+            *) echo "Unsupported actionlint architecture" >&2; exit 1 ;;
+          esac
+          if [[ -n "${PORACODE_ACTIONLINT_ARCHIVE:-}" ]]; then
+            cp "$PORACODE_ACTIONLINT_ARCHIVE" "$RUNNER_TEMP/actionlint.tar.gz"
+          else
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+              "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_${arch}.tar.gz"
+          fi
+          echo "$sha  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
 
@@ -581,9 +605,55 @@ jobs:
           src/host/db/asyncWrites.lifecycle.test.ts
           src/backend/quiesce/writerQuiesce.test.ts
 
+  test_native_helpers:
+    name: Test native helpers
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: test-helpers-ci
+
+      - name: Build debug native helpers for unit tests
+        working-directory: native
+        run: >-
+          cargo build --locked
+          -p poracode-execd
+          -p poracode-git-helper
+          -p poracode-hostdb-writer
+          -p poracode-hostdb-shadow
+          -p poracode-credstore
+
+      - name: Upload debug native helpers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-test-native-helpers
+          path: |
+            native/target/debug/poracode-execd
+            native/target/debug/poracode-git-helper
+            native/target/debug/poracode-hostdb-writer
+            native/target/debug/poracode-hostdb-shadow
+            native/target/debug/poracode-credstore
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 1
+
   test_shard:
     name: Test shard (${{ matrix.shard }}/6)
-    needs: changes
+    needs: [changes, test_native_helpers]
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -613,6 +683,17 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Download debug native helpers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-test-native-helpers
+          path: native/target/debug
+
+      - name: Prepare debug native helpers
+        run: |
+          chmod +x native/target/debug/poracode-*
+          touch native/target/debug/poracode-*
+
       - name: Test shard
         # The generated Swift/Kotlin compiler fixture belongs to the scoped
         # native-contract lane. Keeping it here made renderer-only PRs spend
@@ -620,6 +701,7 @@ jobs:
         env:
           PORACODE_TEST_LANE: core
           PORACODE_TEST_PROJECTS: ${{ needs.changes.outputs.test_projects }}
+          PORACODE_CREDSTORE_BIN: ${{ github.workspace }}/native/target/debug/poracode-credstore
         run: bun run test --shard=${{ matrix.shard }}/6
 
   test_perf:
@@ -674,6 +756,7 @@ jobs:
         mcp_relay,
         git_helper,
         host_services,
+        test_native_helpers,
         test_shard,
         test_perf,
       ]
@@ -708,6 +791,7 @@ jobs:
           if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true") required.add("typecheck");
           if (process.env.CORE_REQUIRED === "true") {
             required.add("lint");
+            required.add("test_native_helpers");
             required.add("test_shard");
           }
           if (process.env.TEST_PERF_REQUIRED === "true") required.add("test_perf");

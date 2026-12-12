@@ -396,4 +396,11 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertNotNil(role)
     XCTAssertEqual(role?.noEdits, false)
   }
+
+  func testPairTemplateSidekickRunsTwoInParallel() {
+    let pair = CrewTemplates.all.first { $0.id == "pair" }
+    XCTAssertNotNil(pair)
+    XCTAssertEqual(pair?.roles.first?.id, "sidekick")
+    XCTAssertEqual(pair?.roles.first?.parallel, 2)
+  }
 }

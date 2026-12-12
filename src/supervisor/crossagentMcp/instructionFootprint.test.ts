@@ -93,7 +93,8 @@ it("keeps common crew rosters within a conservative initialize instruction footp
       expect(instructions.length).toBeLessThan(3584);
       expect(crewText.indexOf("crew_instructions")).toBeLessThan(500);
       expect(instructions).toContain("list_agents returns the current roles");
-      expect(instructions.includes("give a review role the full diff")).toBe(count > 1);
+      expect(instructions.includes("- Optional review with reviewer:")).toBe(count > 1);
+      expect(instructions).toContain("Delegate work spanning 3+ files");
     }
   }
 

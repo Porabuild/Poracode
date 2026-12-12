@@ -496,8 +496,19 @@ export class GitStateService {
             ? this.snapshot.targets[targetKey]?.status
             : undefined;
         const reusedStamp = reusable ? this.publishedStatusStamp.get(targetKey) : undefined;
-        const stamp = reusable ? undefined : this.beginStatusRead();
-        const status = reusable ?? (await this.options.executor.getGitStatus({ projectLocation }));
+        let stamp: number | undefined;
+        let status: GitStatusResult;
+        if (reusable) {
+          status = reusable;
+        } else {
+          const lane: LimiterLane = input.afterMutation ? "priority" : "background";
+          const loaded = await this.statusLimiter.run(lane, async () => {
+            stamp = this.beginStatusRead();
+            return this.options.executor.getGitStatus({ projectLocation });
+          });
+          if (!loaded || this.disposed) return;
+          status = loaded;
+        }
         if (this.disposed) return;
         const branch = input.branch ?? status.branch;
         const sourceInfo = branch

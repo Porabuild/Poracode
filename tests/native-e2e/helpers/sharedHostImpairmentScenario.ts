@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import type { RealHostHandle } from "../harness/realHost.ts";
 import type { HostLoadSampler } from "./hostLoadSampler.ts";
-import { ProfileClient } from "./concurrencyProfileClient.ts";
+import {
+  awaitDeliveredThrough,
+  ProfileClient,
+  type ReceivedEvent,
+} from "./concurrencyProfileClient.ts";
 import { BOUND_CURSOR_SYNC_RESENDS } from "./terminalWatchRecorder.ts";
 import { acquireDeviceCredential, closeProfileClients } from "./profileClientFactory.ts";
 import {
@@ -29,6 +33,15 @@ import { writeExperimentArtifact } from "./experimentArtifacts.ts";
 
 const TERMINAL_PAYLOAD_LINES = 24_000;
 const RENAMES_WHILE_REPLAYER_OFFLINE = 4;
+
+export async function collectReplayWindow(client: ProfileClient): Promise<ReceivedEvent[]> {
+  // Ready and replay can arrive in separate socket reads. Live frames can
+  // already follow the replay by the time the waiter resumes.
+  const cursor = client.metrics.readySeq;
+  assert(cursor !== null, "replay requires the ready cursor");
+  const delivered = await awaitDeliveredThrough(client, cursor, 20_000);
+  return delivered.filter((event) => event.seq <= cursor);
+}
 
 async function waitForTerminalText(
   client: ProfileClient,
@@ -240,15 +253,7 @@ export async function runImpairmentScenario(
         (replayer2.metrics.readySeq ?? 0) >= offlineCursor,
         "reconnecting device must resume at or beyond its offline cursor",
       );
-      const deadlineReplay = Date.now() + 20_000;
-      for (;;) {
-        if (replayer2.metrics.lastEventSeq !== null) break;
-        if (Date.now() > deadlineReplay) throw new Error("replayer never received events");
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-      const replayedEvents = replayer2
-        .receivedEvents()
-        .filter((event) => event.seq <= (replayer2.metrics.readySeq ?? 0));
+      const replayedEvents = await collectReplayWindow(replayer2);
       assert.strictEqual(
         replayer2.metrics.replayedEventCount,
         replayedEvents.length,

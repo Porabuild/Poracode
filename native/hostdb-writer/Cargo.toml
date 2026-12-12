@@ -19,7 +19,7 @@ path = "src/main.rs"
 base64 = "0.23"
 flate2 = "1"
 libc = "0.2"
-rusqlite = { version = "=0.37.0", features = ["bundled", "blob"] }
+rusqlite = { version = "0.41", features = ["bundled", "blob"] }
 # ECMAScript Number-to-String, so persisted JSON matches JSON.stringify bytes.
 ryu-js = "=1.0.4"
 serde = { version = "1", features = ["derive"] }

@@ -291,16 +291,7 @@ class RichTerminalController(
         // A transport's Suspended notification can arrive first. It does not
         // replace invalidating controller operations and arming a fresh watch.
         bumpGenerationAndEpoch()
-        mutableState.update {
-            it.copy(
-                lease = it.lease?.copy(generation = generation),
-                watching = false,
-                activeOperations = emptySet(),
-                failure = null,
-                needsAuthoritativeRefresh = it.lease != null,
-                connection = TerminalConnectionStatus(TerminalConnectionPhase.Suspended),
-            )
-        }
+        mutableState.update { RichTerminalWatchPolicy.suspended(it, generation) }
     }
 
     fun clearTerminal() {
@@ -317,14 +308,11 @@ class RichTerminalController(
             fromCursor < (current.cursor?.toCursor ?: 0L)
         ) return false
         bumpGenerationAndEpoch()
-        mutableState.value = current.copy(
-            lease = lease.copy(generation = generation),
-            watching = false,
-            activeOperations = emptySet(),
-            needsAuthoritativeRefresh = true,
-            connection = TerminalConnectionStatus(TerminalConnectionPhase.Connecting),
-            streamBoundaryRevision = current.streamBoundaryRevision + 1,
-            lastStreamBoundaryGeneration = streamGeneration,
+        mutableState.value = RichTerminalWatchPolicy.streamGenerationBoundary(
+            current,
+            lease,
+            generation,
+            streamGeneration,
         )
         return true
     }
@@ -344,23 +332,10 @@ class RichTerminalController(
      * baseline are rejected. No network side effect: the caller issues the rewatch.
      */
     fun discardCursorForFreshBaseline() {
-        val current = mutableState.value
-        val lease = current.lease ?: return
+        val lease = mutableState.value.lease ?: return
         bumpGenerationAndEpoch()
         mutableState.update { latest ->
-            if (latest.lease != lease) {
-                latest
-            } else {
-                latest.copy(
-                    lease = latest.lease?.copy(generation = generation),
-                    cursor = latest.cursor?.let { TerminalCursorState.watching(it.watchId) },
-                    needsAuthoritativeRefresh = false,
-                    processState = null,
-                    exitCode = null,
-                    dimensions = null,
-                    watchError = null,
-                )
-            }
+            if (latest.lease != lease) latest else RichTerminalWatchPolicy.discardedCursor(latest, generation)
         }
     }
 
@@ -376,18 +351,7 @@ class RichTerminalController(
         if (currentLease != lease || current.processState == TerminalProcessState.Exited) return false
         bumpGenerationAndEpoch()
         mutableState.update { latest ->
-            if (latest.lease != lease) {
-                latest
-            } else {
-                latest.copy(
-                    lease = latest.lease?.copy(generation = generation),
-                    processState = TerminalProcessState.Exited,
-                    exitCode = exitCode,
-                    // The exit bumps every epoch, so no in-flight operation can release
-                    // its own entry any more; none of them can still succeed.
-                    activeOperations = emptySet(),
-                )
-            }
+            if (latest.lease != lease) latest else RichTerminalWatchPolicy.hostExited(latest, generation, exitCode)
         }
         return true
     }

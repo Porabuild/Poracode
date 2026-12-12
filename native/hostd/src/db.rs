@@ -1214,11 +1214,7 @@ fn thread_turns_locked(conn: &Connection, thread_id: &str) -> Result<Vec<Value>,
 /// Blob values render as lowercase hex (the writer's convention).
 fn query_rows(conn: &Connection, sql: &str, params: &[&str]) -> Result<Vec<Value>, String> {
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let names: Vec<String> = stmt
-        .column_names()
-        .iter()
-        .map(|n| (*n).to_string())
-        .collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut rows = Vec::new();
     let row_iter = stmt
         .query(rusqlite::params_from_iter(params.iter()))

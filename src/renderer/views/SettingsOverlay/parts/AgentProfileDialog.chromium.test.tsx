@@ -78,7 +78,7 @@ function compositedColor(fgCss: string, bgCss: string) {
 }
 
 function railMetrics(tablist: HTMLElement) {
-  const rail = tablist.closest<HTMLElement>(".agent-profile-tablist");
+  const rail = tablist.closest<HTMLElement>(".form-tablist");
   expect(rail).not.toBeNull();
   const root = rail!.closest<HTMLElement>(".tabs");
   expect(root).not.toBeNull();
@@ -237,7 +237,7 @@ it.each(["light", "dark"] as const)(
         contrastRatio(color(getComputedStyle(model, "::placeholder").color), reference),
       ).toBeGreaterThanOrEqual(4.5);
 
-      const connectionRail = document.querySelector<HTMLElement>(".agent-profile-tablist")!;
+      const connectionRail = document.querySelector<HTMLElement>(".form-tablist")!;
       const connectionRailFill = paintedFill(connectionRail, surface);
       expect(connectionRailFill).toBe(reference);
       const selectedConnection = screen.getByRole("tab", { name: "Local Ollama" });
@@ -280,13 +280,13 @@ it.each(["light", "dark"] as const)(
       const server = screen.getByText("Ollama on the selected host");
       const serverFill = paintedFill(server, childSurface);
       expect(serverFill).toBe(childReference);
-      const sourceRail = child.querySelector<HTMLElement>(".agent-profile-tablist")!;
+      const sourceRail = child.querySelector<HTMLElement>(".form-tablist")!;
       const sourceRailFill = paintedFill(sourceRail, childSurface);
       expect(sourceRailFill).toBe(childReference);
 
       fireEvent.click(screen.getByRole("tab", { name: "File" }));
       const fileLocationList = await screen.findByRole("tablist", { name: "File location" });
-      const fileLocationRail = fileLocationList.closest<HTMLElement>(".agent-profile-tablist")!;
+      const fileLocationRail = fileLocationList.closest<HTMLElement>(".form-tablist")!;
       const fileLocationRailFill = paintedFill(fileLocationRail, childSurface);
       expect(fileLocationRailFill).toBe(childReference);
       expect(screen.getByRole("button", { name: "Choose file…" })).toBeVisible();

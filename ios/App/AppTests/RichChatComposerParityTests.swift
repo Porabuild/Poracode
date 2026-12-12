@@ -1453,7 +1453,7 @@ final class RichChatComposerParityTests: XCTestCase {
       support.contains("JSONDecoding.decode(ThreadConfig.self, from: data)"),
       "saved draft configs must restore the pinned execution environment")
     XCTAssertTrue(
-      support.contains("var configuration = ThreadLaunchConfiguration(config)"))
+      support.contains("ThreadLaunchConfiguration(config)"))
     XCTAssertEqual(
       support.components(
         separatedBy: "executionEnvironment: configuration.executionEnvironment"
@@ -1474,7 +1474,8 @@ final class RichChatComposerParityTests: XCTestCase {
     XCTAssertTrue(actionMenu.contains("prepareHandoff(.fork)"))
     XCTAssertTrue(actionMenu.contains("prepareHandoff(.move)"))
     XCTAssertTrue(handoff.contains("static func transcriptSummary("))
-    XCTAssertTrue(handoff.contains("excludedAgentKind: thread.agentKind"))
+    XCTAssertTrue(
+      handoff.contains("excludedAgentKind:") && handoff.contains("thread.agentKind"))
     XCTAssertTrue(composer.contains("launchSeed?.defaultPrompt"))
   }
 

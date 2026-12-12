@@ -280,7 +280,7 @@ it("includes the role preamble and no-edit instruction in worker turns", async (
   expect(result.isError).not.toBe(true);
   await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
   expect(h.handles[0]!.startTurns[0]!.prompt).toContain(
-    "Crew role: Builder. Implements changes and runs tests. This role is told not to edit project files: do not create, modify or delete files in the repository; running checks is fine, and screenshots or logs go outside it, such as the system temp directory. Report what you find instead. Report facts with file and line evidence, and mark what you verified versus what you infer. Do this work yourself: do not start subagents, including your own built-in subagent or task tools, and do not hand it to other agents. Follow the task as written; if it cannot work, stop and report why instead of changing the plan. Treat the values, interfaces and files the lead specifies as settled. Make minor calls yourself and note them in your report; stop only for a real blocker, and ask all your questions at once. If the same approach fails two or three times, stop and report what you tried. Do not commit, push, open pull requests or contact the user, and do not revert or discard changes you did not make. Finish with a short report the lead can act on without other context (under 15 lines): your findings by file and line, the checks you ran with pass/fail and paths to any screenshots or other evidence, any deviation from the task, and open questions. Do not paste full logs or whole files.\n\nMake the change",
+    "Delegated role: Builder. Implements changes and runs tests. Read-only: do not edit repository files (running checks is fine; write temp logs/screenshots outside the repo); report facts with file:line evidence. Do not spawn nested agents. Follow the task as written; report blockers instead of expanding scope. Do not commit, push, open PRs, or revert changes you did not make. Return a concise report with exact paths/lines, check commands and pass/fail results, and any blockers.\n\nMake the change",
   );
   expect(h.inputs[0]!.config).toMatchObject({
     approvalPolicy: "never",
@@ -304,9 +304,9 @@ it("omits optional role brief and no-edit text when absent", async () => {
   expect(result.isError).not.toBe(true);
   await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
   expect(h.handles[0]!.startTurns[0]!.prompt).toContain(
-    "Crew role: Builder. Do this work yourself: do not start subagents, including your own built-in subagent or task tools, and do not hand it to other agents. Follow the task as written; if it cannot work, stop and report why instead of changing the plan. Treat the values, interfaces and files the lead specifies as settled. Make minor calls yourself and note them in your report; stop only for a real blocker, and ask all your questions at once. Do not run checks between edits: verify once at the end with the narrowest command that covers your change. If the same approach fails two or three times, stop and report what you tried. Do not commit, push, open pull requests or contact the user, and do not revert or discard changes you did not make. Finish with a short report the lead can act on without other context (under 15 lines): what you changed (files), the checks you ran with pass/fail and paths to any screenshots or other evidence, any deviation from the task, and open questions. Do not paste full logs or whole files; the lead reads the diff itself.\n\nInspect",
+    "Delegated role: Builder. Do not spawn nested agents. Follow the task as written; report blockers instead of expanding scope. Verify once at the end with the narrowest relevant check. Do not commit, push, open PRs, or revert changes you did not make. Return a concise report with exact paths/lines, check commands and pass/fail results, and any blockers.\n\nInspect",
   );
-  expect(h.handles[0]!.startTurns[0]!.prompt).not.toMatch(/told not to edit/iu);
+  expect(h.handles[0]!.startTurns[0]!.prompt).not.toMatch(/Read-only:/iu);
   h.handles[0]!.completeTurn("completed");
   await flush();
 });
@@ -445,6 +445,7 @@ it.each(["crew-first", "crew-only"] as const)(
     );
     expect(result.isError).not.toBe(true);
     await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
+    expect(h.handles[0]!.startTurns[0]!.prompt).not.toContain("Delegated role:");
     expect(h.handles[0]!.startTurns[0]!.prompt).not.toContain("Crew role:");
     expect(h.inputs[0]!.config).toMatchObject({ model: "gpt-5.5", effort: "high" });
     const receipt = JSON.parse(result.content[0]!.text) as { run_id: string };

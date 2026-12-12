@@ -352,7 +352,7 @@ export function AgentProfileDialog(props: {
               selectedKey={connection}
               onSelectionChange={(key) => changeConnection(key as ConnectionChoice)}
             >
-              <Tabs.ListContainer className="agent-profile-tablist w-fit max-w-full self-start">
+              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
                 <Tabs.List aria-label={t`Connection`}>
                   {connectionOptions.map((option) => (
                     <Tabs.Tab

@@ -8,7 +8,7 @@ import type { AgentAdapter } from "@/supervisor/agents/base";
 import { SubagentSpawnError } from "./errors";
 import { buildUnrestrictedChildConfig, resolveSubagentExecution } from "./types";
 import type { SpawnAgentRequest, SpawnAgentSelection } from "./types";
-import { classifyModelTier, type ModelTier } from "@/shared/modelTier";
+import { classifyModelTier } from "@/shared/modelTier";
 import { compactResultPrompt } from "./compactResult";
 import { snapshotDispatchTrace, type DispatchTraceSnapshot } from "./dispatchTrace";
 
@@ -51,12 +51,39 @@ interface SpawnPlanDeps {
   ) => AgentCapability | null | undefined;
 }
 
-const WORKER_INSTRUCTIONS =
-  "You are a delegated worker. Complete only the assigned scope and report evidence to the coordinator. " +
-  "The coordinator owns scheduling and integration. Do not spawn nested agents or delegate through any tool " +
-  "unless this assignment explicitly permits it, even if a loaded workflow normally recommends delegation. " +
-  "Make routine decisions within the brief yourself. If a missing decision or ownership conflict blocks progress, " +
-  "return the specific blocker rather than expanding scope. Follow the assignment's verification and reporting requirements.";
+function ensureTerminalPeriod(value: string): string {
+  return /[.!?]$/.test(value) ? value : `${value}.`;
+}
+
+function buildWorkerPrompt(
+  prompt: string,
+  crewRole: SpawnAgentRequest["crewRole"],
+  modelId?: string,
+): string {
+  if (!crewRole) {
+    return (
+      "You are a delegated worker. Complete only the assigned scope, do not spawn nested agents, verify once with the narrowest relevant check, and return concise evidence (changed files or file:line findings, exact check commands/results, and any blockers)." +
+      `\n\n${prompt}`
+    );
+  }
+  const brief = crewRole.brief?.trim().replace(/\s+/g, " ");
+  const normalizedBrief = brief ? ensureTerminalPeriod(brief) : "";
+  const frontier = classifyModelTier(modelId ?? "", "") === "max-capability";
+  return (
+    `Delegated role: ${crewRole.label}.` +
+    (normalizedBrief ? ` ${normalizedBrief}` : "") +
+    (crewRole.noEdits
+      ? " Read-only: do not edit repository files (running checks is fine; write temp logs/screenshots outside the repo); report facts with file:line evidence."
+      : "") +
+    " Do not spawn nested agents." +
+    (frontier
+      ? " Flag flaws in the task before proceeding."
+      : " Follow the task as written; report blockers instead of expanding scope.") +
+    (crewRole.noEdits ? "" : " Verify once at the end with the narrowest relevant check.") +
+    " Do not commit, push, open PRs, or revert changes you did not make. Return a concise report with exact paths/lines, check commands and pass/fail results, and any blockers." +
+    `\n\n${prompt}`
+  );
+}
 
 /**
  * Validate and resolve a complete primary + fallback chain before any child is
@@ -83,9 +110,7 @@ export function prepareSubagentRun(
     }
   });
 
-  const workerPrompt = request.crewRole
-    ? `${WORKER_INSTRUCTIONS}\n\n${crewRolePreamble(request.crewRole, classifyModelTier(request.model ?? "", ""))}\n\n${prompt}`
-    : `${WORKER_INSTRUCTIONS}\n\n${prompt}`;
+  const workerPrompt = buildWorkerPrompt(prompt, request.crewRole, request.model);
   return {
     dispatchTrace: snapshotDispatchTrace(request, attempts, request.retryMode ?? "startup"),
     prompt: request.resultMode === "compact" ? compactResultPrompt(workerPrompt) : workerPrompt,
@@ -98,39 +123,6 @@ export function prepareSubagentRun(
     retryMode: request.retryMode ?? "startup",
     attempts,
   };
-}
-
-function crewRolePreamble(
-  role: NonNullable<SpawnAgentRequest["crewRole"]>,
-  tier: ModelTier,
-): string {
-  const brief = role.brief?.trim().replace(/\s+/g, " ");
-  const normalizedBrief = brief && !/[.!?]$/.test(brief) ? `${brief}.` : brief;
-  const reportSubject = role.noEdits
-    ? "your findings by file and line"
-    : "what you changed (files)";
-  const diffNote = role.noEdits ? "" : "; the lead reads the diff itself";
-  return (
-    `Crew role: ${role.label}.` +
-    (normalizedBrief ? ` ${normalizedBrief}` : "") +
-    // Checks and evidence capture stay allowed; only the repository is off limits.
-    (role.noEdits
-      ? " This role is told not to edit project files: do not create, modify or delete files in the repository; running checks is fine, and screenshots or logs go outside it, such as the system temp directory. Report what you find instead. Report facts with file and line evidence, and mark what you verified versus what you infer."
-      : "") +
-    " Do this work yourself: do not start subagents, including your own built-in subagent or task tools, and do not hand it to other agents." +
-    // Pushback helps when the helper is as strong as the lead; a smaller
-    // model second-guessing the plan costs more than it catches.
-    (tier === "max-capability"
-      ? " If the task looks wrong or incomplete, say so and suggest a fix before implementing."
-      : " Follow the task as written; if it cannot work, stop and report why instead of changing the plan.") +
-    " Treat the values, interfaces and files the lead specifies as settled. Make minor calls yourself and note them in your report; stop only for a real blocker, and ask all your questions at once." +
-    (role.noEdits
-      ? ""
-      : " Do not run checks between edits: verify once at the end with the narrowest command that covers your change.") +
-    " If the same approach fails two or three times, stop and report what you tried." +
-    " Do not commit, push, open pull requests or contact the user, and do not revert or discard changes you did not make." +
-    ` Finish with a short report the lead can act on without other context (under 15 lines): ${reportSubject}, the checks you ran with pass/fail and paths to any screenshots or other evidence, any deviation from the task, and open questions. Do not paste full logs or whole files${diffNote}.`
-  );
 }
 
 function resolveAttempt(

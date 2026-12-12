@@ -1,8 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Modal, Separator, Tooltip } from "@heroui/react";
-import { LightballTabs } from "@/renderer/components/common/LightballTabs";
+import { Modal, Separator, Tabs, Tooltip } from "@heroui/react";
 import { Copy, Info, Lock, LockOpen, Pencil, PencilOff, Plus, Trash2, Zap } from "lucide-react";
 import { Button } from "@/renderer/components/common/Button";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
@@ -465,21 +464,35 @@ function CrewEditorModal(props: {
                 }
               />
             </div>
-            <LightballTabs
-              tabs={[
-                { id: "crew-only", label: t`Crew only`, icon: <Lock className="size-3.5" /> },
-                {
-                  id: "crew-first",
-                  label: t`Crew first`,
-                  icon: <LockOpen className="size-3.5" />,
-                },
-              ]}
-              active={draft.policy}
-              onChange={(policy) => setDraft((current) => ({ ...current, policy }))}
-              ariaLabel={t`Crew policy`}
-              className="w-fit"
-              shape="rounded"
-            />
+            <Tabs
+              selectedKey={draft.policy}
+              onSelectionChange={(key) => {
+                if (key === "crew-only" || key === "crew-first") {
+                  setDraft((current) => ({ ...current, policy: key }));
+                }
+              }}
+            >
+              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+                <Tabs.List aria-label={t`Crew policy`}>
+                  <Tabs.Tab
+                    id="crew-only"
+                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                  >
+                    <Lock className="size-3.5 shrink-0" />
+                    <span>{t`Crew only`}</span>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab
+                    id="crew-first"
+                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                  >
+                    <LockOpen className="size-3.5 shrink-0" />
+                    <span>{t`Crew first`}</span>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs.ListContainer>
+            </Tabs>
             <ContentSurface className="overflow-hidden px-1.5 py-1">
               <CrewMemberRow
                 model={model}

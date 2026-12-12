@@ -2,7 +2,6 @@
 #![allow(clippy::expect_used)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
@@ -268,8 +267,6 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
     assert_eq!(inventory["type"], "inventory");
     assert_eq!(inventory["highestAdmittedOperationSeq"], 0);
 
-    let env: BTreeMap<String, String> = BTreeMap::new();
-    let _ = env;
     let generation = uuid_like(0x21);
     let identity = exec_fields(&generation, 1);
     let mut start = identity.clone();
@@ -288,6 +285,9 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
     let pid = started["pid"].as_u64().expect("pid");
     assert!(pid > 0);
 
+    let mut received = String::new();
+    let mut high_water: u64 = 0;
+
     let mut renew = identity.clone();
     renew.as_object_mut().expect("renew object").extend(
         json!({"v":5,"rootId":ROOT,"type":"renew"})
@@ -295,10 +295,13 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             .expect("renew fields")
             .clone(),
     );
-    let mut received = String::new();
-    let mut high_water: u64 = 0;
     fixture.send(renew);
-    let renewed = loop {
+    let renew_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            Instant::now() < renew_deadline,
+            "timed out waiting for renewed; output so far: {received}"
+        );
         let frame = fixture.next();
         if frame["type"] == "output" {
             let bytes = STANDARD
@@ -308,9 +311,9 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             high_water = frame["toByte"].as_u64().expect("toByte");
             continue;
         }
-        break frame;
-    };
-    assert_eq!(renewed["type"], "renewed", "{renewed}");
+        assert_eq!(frame["type"], "renewed", "{frame}");
+        break;
+    }
 
     let mut input = identity.clone();
     input.as_object_mut().expect("input object").extend(
@@ -328,6 +331,7 @@ fn serve_handshake_start_io_resize_inventory_close_and_shutdown() {
             .clone(),
     );
     fixture.send(resize);
+
     let deadline = Instant::now() + Duration::from_secs(15);
     while !received.contains("got:hello") {
         assert!(Instant::now() < deadline, "output so far: {received}");

@@ -8,11 +8,14 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { signMacExecd, verifySignature } from "./sign-mac-execd.mjs";
+import { stageExecdResources } from "./assemble-server-tarball.mjs";
 import {
   buildSshRuntimeArchive,
   hashRuntimeDirectory,
@@ -401,4 +404,80 @@ void test("hashRuntimeDirectory and runtimeDirectoryFiles mirror the runtime loa
     hashRuntimeDirectory(root),
     sha256("a.txt\0a\0nested/b.txt\0b\0nested/deep/c.txt\0c\0"),
   );
+});
+void test("macOS release signs both execd slices before freezing the SSH runtime", () => {
+  const fixture = writeFixture();
+  const staging = join(fixture.root, "unsigned");
+  const out = join(fixture.root, "execd");
+  const targets = {};
+  for (const target of ["darwin-x64", "darwin-arm64"]) {
+    const relativePath = target + "/execd-v1";
+    mkdirSync(join(staging, target), { recursive: true });
+    const bytes = Buffer.from(target);
+    writeFileSync(join(staging, relativePath), bytes, { mode: 0o755 });
+    targets[target] = { relativePath, bytes: bytes.length, sha256: sha256(bytes) };
+  }
+  const manifest = {
+    formatVersion: 1,
+    protocolVersion: 5,
+    helperVersion: "0.5.0",
+    sourceSha256: "a".repeat(64),
+    targets,
+  };
+  writeFileSync(join(staging, "manifest.json"), JSON.stringify(manifest));
+  const unsigned = runtimeResourceIdentity("execd", execdResource(staging).files);
+  assert.throws(
+    () =>
+      signMacExecd(staging, out, () => {
+        throw new Error("signing failed");
+      }),
+    /signing failed/u,
+  );
+  assert.equal(existsSync(out), false);
+  signMacExecd(staging, out, (path) =>
+    writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from("-signed")])),
+  );
+  const signed = runtimeResourceIdentity("execd", execdResource(out).files);
+  assert.notDeepEqual(signed, unsigned);
+  const server = join(fixture.root, "server");
+  assert.throws(
+    () => stageExecdResources(fixture.root, server, ["linux-arm64"]),
+    /No staged execd/u,
+  );
+  stageExecdResources(fixture.root, server, Object.keys(targets));
+  const serverRoot = join(server, "execd");
+  assert.deepEqual(runtimeResourceIdentity("execd", execdResource(serverRoot).files), signed);
+  if (process.platform !== "win32")
+    assert.ok(statSync(join(serverRoot, "darwin-arm64", "execd-v1")).mode & 0o111);
+  const path = join(fixture.mainBundleDir, "server.ssh-runtime-manifest.json");
+  const declaration = JSON.parse(readFileSync(path, "utf8"));
+  const options = {
+    ...fixture,
+    shrinkwrap: false,
+    rootPackage: { version: "2.0.0-fixture", dependencies: { "better-sqlite3": "13.0.3" } },
+  };
+  writeFileSync(path, JSON.stringify({ ...declaration, resources: [unsigned] }));
+  assert.throws(() => buildSshRuntimeArchive(options), /declaration differs: execd/u);
+  writeFileSync(path, JSON.stringify({ ...declaration, resources: [signed] }));
+  const archive = buildSshRuntimeArchive(options);
+  const destination = join(fixture.root, "unpacked");
+  mkdirSync(destination);
+  execFileSync("tar", ["-xzf", archive.archivePath, "-C", destination]);
+  const root = join(destination, "execd");
+  assert.deepEqual(runtimeResourceIdentity("execd", execdResource(root).files), signed);
+  for (const target of Object.keys(targets))
+    assert.equal(readFileSync(join(root, target, "execd-v1"), "utf8"), target + "-signed");
+});
+
+void test("macOS signing requires a timestamp, hardened runtime and the expected team", () => {
+  const lines = [
+    "Authority=Developer ID Application: Example (TEAM)",
+    "TeamIdentifier=TEAM",
+    "Timestamp=Dec 11, 2026",
+    "CodeDirectory flags=0x10000(runtime)",
+  ];
+  verifySignature(lines.join("\n"), "TEAM");
+  for (const item of lines)
+    assert.throws(() => verifySignature(lines.filter((line) => line !== item).join("\n"), "TEAM"));
+  assert.throws(() => verifySignature(lines.join("\n"), "OTHER"));
 });

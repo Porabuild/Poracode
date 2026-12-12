@@ -40,7 +40,28 @@ Run all four when asked to fix all checks, before marking a PR ready for review,
 bun run verify
 ```
 
-`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all`. Under `finalize`, which merges only after CI passes on the exact pushed head, CI's sharded `bun run test` replaces the local run: run `bun run checks --force` locally plus the focused tests (focused gate step 2). Every other flow runs `verify`.
+`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all` and `bun run verify:pr` (Chromium layout tests and the affected native foundation gate). Finalize also requires the local CI procedure below. A remote run cannot substitute for a local test.
+
+## Local CI before push
+
+Run `bun run ci:local list` from the assigned checkout with a current `origin/master`. Review the workflow commands before running them. The planner reads the PR workflows and uses their actual commands, environments and shard numbers. It conservatively expands every selected Rust matrix to all three OSes and always includes the production audit. Release-only device journeys and load tests are separate.
+
+1. Run `bun run verify`, fix failures and commit the reviewed changes locally. Run `bun run ci:local export`. Copy the resulting source archive and plan together to fresh isolated QA directories. Never run a plan supplied by another party. Install pinned dependencies as in the workflow, including `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js`, Chromium and Linux tools. Initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs only need the native directory, Node, the runner and Rust/MSVC. Hosted provisioning, caches and artifact transfers are external prerequisites.
+2. Run `bun run ci:local run` on the Mac and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. A focused, dirty or partial run alone cannot certify a push.
+3. Run `bun run ci:local check <results.json ...>` in the clean checkout with successful reports covering all OSes. Resolve every failure before pushing. Report runner architecture and toolchain differences. Collect fresh reports after any commit.
+
+### Windows QA in SwiftVM
+
+On the development Mac, use the dedicated standard account `PoracodeTest` in `Poracode Windows QA`. The desktop tests must run in the interactive session. The service account cannot exercise them. Use `swiftvm control "Poracode Windows QA" look` to check the screen. If signed out, select **PoracodeTest** and verify that its password field is focused. Use the macOS Keychain item named `SwiftVM Poracode Windows QA interactive tests` for that account only. Never log the value, store it in this repository, or enter it on another account.
+
+Use `swiftvm cp --user PoracodeTest` to transfer the reviewed export to a new guest directory. Extract `native` and `scripts/local-ci-runner.mjs` from the source archive and place `plan.json` beside them. Run the following as one argument to `swiftvm exec "Poracode Windows QA" --user PoracodeTest --timeout 7200 -- powershell.exe -NoProfile -NonInteractive -Command`, substituting the actual directory.
+
+```powershell
+$env:Path = "$HOME\.cargo\bin;$HOME\MinGit\cmd;C:\Program Files\LLVM\bin;C:\pqwb\tools\node;$env:Path"
+Set-Location C:\Temp\poracode-ci
+cmd.exe /d /c "call C:\PoracodeQaBuildTools\VC\Auxiliary\Build\vcvarsarm64.bat && node scripts/local-ci-runner.mjs plan.json"
+exit $LASTEXITCODE
+```
 
 Other worktrees may be verifying on the same machine. The full suite (`bun run test:all`) and executed Turbo tasks queue behind `scripts/heavy-run-gate.mjs` (2 concurrent heavy runs per repository); a "waiting for a free slot" message is expected, not a hang. Do not bypass the gate or launch the full suite another way to jump the queue.
 
@@ -48,6 +69,7 @@ Other worktrees may be verifying on the same machine. The full suite (`bun run t
 
 Add these when the change touches the matching area:
 
+- **Native foundation** (included in verify and finalize): `bun run verify:foundation --affected` uses CI’s native shared classification against `origin/master` including local edits. Omit `--affected` to force the PR job. It builds the production server and checks non-skipped smoke, observable effects and concurrency evidence. Report skipped and platform-only jobs separately.
 - **Renderer strings** (`src/renderer`): `bun run i18n:extract` reports 0 missing for every locale and every new `msgstr` is filled in all 12 non-English catalogs. See `.agents/docs/i18n.md`.
 - **Persisted state, caches, manifests, wire/IPC protocols, deployed helpers**: complete the audit in `.agents/docs/versioning.md` ("Required check for every change") and add the pre-upgrade regression test it calls for.
 - **Remote protocol contract** (`src/shared/remote/contract/`, `protocol/remote/v3/`): `bun run protocol:remote:v3:check`, then `bun run vitest run --config tests/native-e2e/vitest.config.ts operationMap.test.ts` (the operation-map hash lock).
@@ -70,7 +92,7 @@ Add these when the change touches the matching area:
 - Runtime dependencies: `bun run build:electron` plus the runtime-deps check in `scripts/build-desktop-artifact.mjs`.
 - Rust helper: `cargo fmt`, `clippy`, `test`, `doc`, `deny`.
 - TUI: `bun run tui:typecheck` and `bun run tui:test`.
-- Test shards: `bun run test` split 8 ways.
+- Test shards: `bun run test` split 6 ways.
 - Perf suites: `bun run test:perf:cli-hook` and `bun run test:perf:remote`.
 
 `.github/workflows/native-ci.yml` runs `bun run protocol:remote:v3:check`, the remote-v3 contract tests, and the Android and iOS builds when shared or native code changes.

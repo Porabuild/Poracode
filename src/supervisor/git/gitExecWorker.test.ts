@@ -157,7 +157,10 @@ describe.skipIf(process.platform === "win32")("gitExecWorkerClient helper recove
 
   it("ignores a killed helper's stale stdout before the next exec response", async () => {
     setGitExecWorkerPathForTests(
-      writeFakeHelper("oversized-once", join(artifactsDir, "oversized-marker")),
+      writeFakeHelper(
+        "oversized-once",
+        join(artifactsDir, `oversized-marker-${Math.random().toString(36).slice(2)}`),
+      ),
     );
     const oversized = execGitOnWorkerThread(fakeExecRequest({ timeout: 10_000 }));
     expect(oversized).not.toBeNull();

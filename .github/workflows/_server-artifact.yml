@@ -197,7 +197,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install --yes musl-tools; then
+            if sudo apt-get update && sudo apt-get install --yes musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross; then
               exit 0
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -214,6 +214,8 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
+          # Install the second architecture before tsdown freezes the resource inventory.
+          targets: ${{ matrix.name == 'darwin' && 'x86_64-apple-darwin' || matrix.name == 'linux' && 'aarch64-unknown-linux-gnu' || 'x86_64-pc-windows-msvc' }}
 
       - name: Cache native workspace build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -248,6 +250,10 @@ jobs:
           bun run codex-protocol:gen
           # prepare:web:ssh builds the Electron bundles and stages package assets
           # (including the agent plugins) before assembling the embedded SSH runtime.
+          if [ "$RUNNER_OS" = Linux ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          fi
           bun run build:web
           REQUIRE_ARGS=()
           TARGET_ARGS=()
