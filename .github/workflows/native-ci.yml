@@ -27,11 +27,18 @@ env:
 jobs:
   changes:
     name: Classify changes
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      tree: ${{ steps.scope.outputs.tree }}
       android: ${{ steps.scope.outputs.native_android }}
+      android_runtime: ${{ steps.scope.outputs.native_android_runtime }}
       ios: ${{ steps.scope.outputs.native_ios }}
+      ios_app_tests: ${{ steps.scope.outputs.native_ios_app_tests }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
       full: ${{ steps.scope.outputs.native_full }}
@@ -48,7 +55,9 @@ jobs:
         id: scope
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          CI_HEAD_SHA: ${{ github.sha }}
+          CI_WORKFLOW: native-ci
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
           CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
 
@@ -102,11 +111,18 @@ jobs:
         run: git diff --exit-code -- protocol/remote/v3/generated
 
   android:
-    name: Android Compose build and tests
+    name: Android Compose (${{ matrix.shard }})
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
+    # Lint can take six minutes after a cold Kotlin build. Run it independently
+    # so both checks have the full PR budget and report failures separately.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [build, lint]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Aim for ten minutes on PRs and leave room for cold caches and runner setup.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 30 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,19 +162,29 @@ jobs:
       - name: Test, assemble, and lint Android
         working-directory: android
         env:
-          FULL_QUALIFICATION: ${{ needs.changes.outputs.full }}
+          ANDROID_CHECK: ${{ matrix.shard }}
+          ANDROID_RUNTIME: ${{ needs.changes.outputs.android_runtime }}
         run: |
-          tasks=(testDebugUnitTest assembleDebug)
-          if [ "$FULL_QUALIFICATION" = "true" ]; then
-            tasks+=(lintDebug)
-          fi
-          ./gradlew "${tasks[@]}" --no-daemon --stacktrace
+          case "$ANDROID_CHECK" in
+            build)
+              tasks=(testDebugUnitTest assembleDebug)
+              # Emulator jobs build their own test APKs on fresh runners.
+              if [ "$ANDROID_RUNTIME" = "false" ]; then tasks+=(assembleDebugAndroidTest); fi
+              ;;
+            lint) tasks=(lintDebug) ;;
+            *) exit 1 ;;
+          esac
+          # Share one heap between Gradle and Kotlin. A cold Compose compile
+          # can exhaust the compiler's default 2 GB before lint even starts.
+          ./gradlew "${tasks[@]}" --no-daemon --stacktrace --max-workers=3 \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
 
       - name: Upload Android evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-native-ci-${{ github.run_attempt }}
+          name: android-native-ci-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/reports/tests/testDebugUnitTest/**
@@ -167,14 +193,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The standalone macOS packages compile shared shims outside the iOS AppTests target.
-  # Give AppTests their own job budget so a slow Swift build cannot consume it.
+  # The only iOS job on PRs. Parse the app and compile the isolated packages
+  # without building the Xcode project or booting a simulator.
   ios_swift_contracts:
-    name: iOS portable Swift contract suites
+    name: iOS Swift syntax and portable contracts
     needs: changes
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,6 +209,12 @@ jobs:
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
+
+      - name: Parse iOS Swift sources
+        shell: bash
+        run: |
+          find ios -name .build -prune -o -type f -name '*.swift' -print0 |
+            xargs -0 xcrun --sdk iphonesimulator swiftc -frontend -parse -swift-version 6 -target arm64-apple-ios17.0-simulator
 
       - name: Run portable Swift contract suites
         shell: bash
@@ -218,7 +250,7 @@ jobs:
   ios:
     name: iOS SwiftUI build and AppTests
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ needs.changes.outputs.ios_app_tests == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -257,8 +289,8 @@ jobs:
             com.apple.CoreSimulator.SimRuntime.iOS-26-5)"
           printf 'IOS_SIMULATOR_ID=%s\n' "$simulator_id" >> "$GITHUB_ENV"
           printf 'IOS_DESTINATION=platform=iOS Simulator,id=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          # Let the simulator finish booting while Xcode compiles the tests.
           xcrun simctl boot "$simulator_id"
-          xcrun simctl bootstatus "$simulator_id" -b
 
       - name: Build iOS tests for Simulator
         working-directory: ios/App
@@ -285,6 +317,7 @@ jobs:
       - name: Run AppTests
         working-directory: ios/App
         run: |
+          xcrun simctl bootstatus "$IOS_SIMULATOR_ID" -b
           xcodebuild test-without-building -quiet \
             -project App.xcodeproj \
             -scheme App \
@@ -523,7 +556,11 @@ jobs:
   android_api37_runtime:
     name: Android 17 emulator runtime
     needs: [changes, android]
-    if: ${{ needs.changes.outputs.android == 'true' && needs.changes.outputs.full == 'true' }}
+    # A matching PR may already have built both APKs. A skipped build must
+    # not suppress the independent runtime check on master.
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.android_runtime == 'true' &&
+          (needs.android.result == 'success' || (needs.changes.outputs.android == 'false' && needs.android.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -705,7 +742,11 @@ jobs:
   android_api34_runtime:
     name: Android 14 minimum-supported runtime
     needs: [changes, android]
-    if: ${{ needs.changes.outputs.android == 'true' && needs.changes.outputs.full == 'true' }}
+    # A matching PR may already have built both APKs. A skipped build must
+    # not suppress the independent runtime check on master.
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.android_runtime == 'true' &&
+          (needs.android.result == 'success' || (needs.changes.outputs.android == 'false' && needs.android.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -926,11 +967,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require native build evidence
+      # GitHub records this successful step on the PR gate. A master push can
+      # reuse it only for the same PR, base and complete checked-out tree.
+      - name: Require native build evidence ${{ github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) || github.sha }}
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           ANDROID_REQUIRED: ${{ needs.changes.outputs.android }}
+          ANDROID_RUNTIME_REQUIRED: ${{ needs.changes.outputs.android_runtime }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          IOS_APP_TESTS_REQUIRED: ${{ needs.changes.outputs.ios_app_tests }}
           IOS_UI_REQUIRED: ${{ needs.changes.outputs.ios_ui }}
           SERVER_INSTALL_REQUIRED: ${{ needs.changes.outputs.server_install }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contract }}
@@ -939,16 +984,16 @@ jobs:
         run: |
           node - <<'NODE'
           const jobs = JSON.parse(process.env.JOB_RESULTS);
-          for (const name of ["ANDROID_REQUIRED", "IOS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
+          for (const name of ["ANDROID_REQUIRED", "ANDROID_RUNTIME_REQUIRED", "IOS_REQUIRED", "IOS_APP_TESTS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
             if (!["true", "false"].includes(process.env[name])) throw new Error(`${name} change scope is missing`);
           }
           const expected = {
             changes: true,
             remote_v3_contract: process.env.CONTRACT_REQUIRED === "true",
             android: process.env.ANDROID_REQUIRED === "true",
-            android_api34_runtime: process.env.ANDROID_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
-            android_api37_runtime: process.env.ANDROID_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
-            ios: process.env.IOS_REQUIRED === "true",
+            android_api34_runtime: process.env.ANDROID_RUNTIME_REQUIRED === "true",
+            android_api37_runtime: process.env.ANDROID_RUNTIME_REQUIRED === "true",
+            ios: process.env.IOS_APP_TESTS_REQUIRED === "true",
             ios_swift_contracts: process.env.IOS_REQUIRED === "true",
             ios_ui: process.env.IOS_UI_REQUIRED === "true",
             native_e2e_foundation: process.env.SHARED_REQUIRED === "true",

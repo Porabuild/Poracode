@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { collectChanges } from "./test-local.mjs";
-import { classifyChanges } from "./ci-change-scope.mjs";
+import { pullRequestScope } from "./ci-change-scope.mjs";
 import { jobKey, runJobs } from "./local-ci-runner.mjs";
 
 const workflows = ["ci", "native-ci", "browser-layout", "dependency-audit"];
@@ -20,15 +20,10 @@ const setup = new Set([
   "Install JavaScript dependencies",
 ]);
 const infrastructure = new Set(["changes", "ci_gate", "native_gate"]);
-const releaseOnly = new Set([
-  "ios_ui",
-  "android_api37_runtime",
-  "android_api34_runtime",
-  "server_install_qualification",
-]);
+const deviceJobs = new Set(["ios_ui", "android_api37_runtime", "android_api34_runtime"]);
 
-export function plan(paths) {
-  const scope = classifyChanges(paths);
+export function plan(paths, hosted = []) {
+  const scope = pullRequestScope(paths);
   const flags = {
     core: scope.core,
     tui: scope.tui,
@@ -39,25 +34,42 @@ export function plan(paths) {
     host_services: scope.hostServices,
     contract: scope.nativeContract,
     shared: scope.nativeShared,
-    android: scope.nativeAndroid || scope.nativeShared,
-    ios: scope.nativeIos || scope.nativeShared,
-    full: false,
+    android: scope.nativeAndroid,
+    ios: scope.nativeIos,
+    ios_app_tests: false,
+    full: true,
     ios_ui: false,
-    server_install: false,
+    server_install: scope.nativeServerInstall,
+  };
+  const matrices = {
+    rust_helper: scope.rustHelperRunners,
+    mcp_relay: scope.mcpRelayRunners,
+    git_helper: scope.gitHelperRunners,
+    host_services: scope.hostServicesRunners,
   };
   const jobs = [];
   for (const workflow of workflows) {
     const doc = parse(readFileSync(`.github/workflows/${workflow}.yml`, "utf8"));
     for (const [id, job] of Object.entries(doc.jobs)) {
-      if (infrastructure.has(id)) continue;
-      if (releaseOnly.has(id)) {
-        if (!/outputs\.(?:ios_ui|full|server_install) == 'true'/u.test(job.if))
+      // The called Chromium workflow is compiled directly below.
+      if (infrastructure.has(id) || job.uses === "./.github/workflows/browser-layout.yml") continue;
+      if (deviceJobs.has(id)) {
+        if (!/outputs\.(?:ios_ui|android_runtime) == 'true'/u.test(job.if))
           throw new Error(`Review PR scope for ${id}`);
+        continue;
+      }
+      if (id === "server_install_qualification") {
+        if (flags.server_install) hosted.push(id);
         continue;
       }
       const matrix = job.strategy?.matrix;
       const systems = matrix?.os
-        ? ["Linux", "macOS", "Windows"]
+        ? matrices[id].map(
+            (runner) =>
+              ({ "ubuntu-latest": "Linux", "macos-latest": "macOS", "windows-latest": "Windows" })[
+                runner
+              ],
+          )
         : [{ "ubuntu-latest": "Linux", "macos-26": "macOS" }[job["runs-on"]]];
       for (const os of systems) {
         if (!os) throw new Error(`Unknown runner for ${id}`);
@@ -87,8 +99,9 @@ export function plan(paths) {
               const result = String(value)
                 .replaceAll("${{ matrix.shard }}", String(shard))
                 .replaceAll("${{ needs.changes.outputs.test_projects }}", scope.testProjects)
-                .replaceAll("${{ needs.changes.outputs.full }}", "false")
+                .replaceAll("${{ needs.changes.outputs.full }}", String(flags.full))
                 .replaceAll("${{ needs.changes.outputs.ios_ui }}", "false")
+                .replaceAll("${{ needs.changes.outputs.android_runtime }}", "false")
                 .replaceAll("${{ github.workspace }}", "@WORKSPACE@");
               if (result.includes("${{") || /\bsudo\b/u.test(result))
                 throw new Error(`Review step ${step.name}`);
@@ -139,7 +152,10 @@ function git(...args) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode = "list", ...filters] = process.argv.slice(2);
   const paths = collectChanges({ since: "origin/master" }).map(({ path }) => path);
-  const jobs = plan(paths);
+  const hosted = [];
+  const jobs = plan(paths, hosted);
+  if (hosted.length)
+    console.warn("Separate qualification required outside the local runner:", hosted.join(", "));
   const sha = git("status", "--porcelain") ? null : git("rev-parse", "HEAD");
   if (mode === "list") {
     for (const job of jobs) console.log(job.os, job.id, job.steps.length);
