@@ -56,6 +56,8 @@ const VIRTUALIZE_DIFF_LINE_THRESHOLD = 120;
 const COMPOSER_FILE_DRAG_TYPE = "application/poracode-composer-file";
 
 const MAX_DIFF_CACHE_ENTRIES = 32;
+/** Bound on retained UTF-16 text so 32 huge files cannot pin hundreds of MiB. */
+const MAX_DIFF_CACHE_BYTES = 16 * 1024 * 1024;
 type DiffBundleCacheEntry = {
   data: DiffBuildResult["data"];
   bundle: NonNullable<DiffBuildResult["bundle"]>;
@@ -65,6 +67,29 @@ type DiffBundleCacheEntry = {
   newContent: string | undefined;
 };
 const diffBundleCache = new Map<string, DiffBundleCacheEntry>();
+let diffBundleCacheBytes = 0;
+let mountedStackedFileCards = 0;
+
+/** Two-byte UTF-16 estimate of every string the entry retains. */
+function diffBundleCacheEntryBytes(entry: DiffBundleCacheEntry): number {
+  const dataChars =
+    (entry.data.newFile.content?.length ?? 0) +
+    entry.data.hunks.reduce((total, hunk) => total + hunk.length, 0);
+  return (
+    2 *
+    (entry.rawDiff.length +
+      (entry.oldContent?.length ?? 0) +
+      (entry.newContent?.length ?? 0) +
+      dataChars)
+  );
+}
+
+function deleteCachedDiffBundle(cacheKey: string): void {
+  const entry = diffBundleCache.get(cacheKey);
+  if (!entry) return;
+  diffBundleCache.delete(cacheKey);
+  diffBundleCacheBytes = Math.max(0, diffBundleCacheBytes - diffBundleCacheEntryBytes(entry));
+}
 
 function getCachedDiffBundle(cacheKey: string) {
   const entry = diffBundleCache.get(cacheKey);
@@ -76,12 +101,41 @@ function getCachedDiffBundle(cacheKey: string) {
 }
 
 function setCachedDiffBundle(cacheKey: string, entry: DiffBundleCacheEntry) {
-  if (diffBundleCache.has(cacheKey)) diffBundleCache.delete(cacheKey);
+  deleteCachedDiffBundle(cacheKey);
+  const bytes = diffBundleCacheEntryBytes(entry);
+  // A single oversized bundle must not evict the useful working set. It still
+  // renders; only cache reuse is declined.
+  if (bytes > MAX_DIFF_CACHE_BYTES) return;
   diffBundleCache.set(cacheKey, entry);
-  if (diffBundleCache.size > MAX_DIFF_CACHE_ENTRIES) {
+  diffBundleCacheBytes += bytes;
+  while (
+    diffBundleCache.size > MAX_DIFF_CACHE_ENTRIES ||
+    diffBundleCacheBytes > MAX_DIFF_CACHE_BYTES
+  ) {
     const oldestKey = diffBundleCache.keys().next().value;
-    if (oldestKey !== undefined) diffBundleCache.delete(oldestKey);
+    if (oldestKey === undefined) break;
+    deleteCachedDiffBundle(oldestKey);
   }
+}
+
+/** Drop every built bundle; the review overlay calls this when it closes. */
+export function clearDiffBundleCache(): void {
+  diffBundleCache.clear();
+  diffBundleCacheBytes = 0;
+}
+
+/**
+ * The cache stays warm across file-card remounts inside one review, then is
+ * released when the last card unmounts (the overlay closed or switched scope).
+ */
+function useDiffBundleCacheLifetime(): void {
+  useEffect(() => {
+    mountedStackedFileCards += 1;
+    return () => {
+      mountedStackedFileCards -= 1;
+      if (mountedStackedFileCards === 0) clearDiffBundleCache();
+    };
+  }, []);
 }
 
 function FileIcon(props: { path: string }) {
@@ -131,6 +185,7 @@ export function StackedFileCard(props: {
     onExpandedChange,
   } = props;
   const { t } = useLingui();
+  useDiffBundleCacheLifetime();
   const rowPadX = useGitReviewRowPadX();
   const touch = useGitTouch();
   const [actionsVisible, setActionsVisible] = useState(false);

@@ -615,7 +615,7 @@ fn https_filter_upstream_is_accepted_by_config() {
     let mut proc = RelayProcess::spawn(None, &[("PORACODE_MCP_FILTER_CONFIG", &cfg)]);
     let status = proc.wait_exit(TIMEOUT).expect("process exit");
     assert!(!status.success());
-    let stderr = proc.stderr().join("\n");
+    let stderr = proc.stderr();
     assert!(
         !stderr.contains("Unsupported MCP filter configuration"),
         "https config rejected: {stderr}"

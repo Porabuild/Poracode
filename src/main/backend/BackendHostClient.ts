@@ -37,6 +37,10 @@ import type {
   SupervisorProcedureName,
 } from "@/shared/ipc";
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import {
+  createNodeIpcTransport,
+  type FramedIpcChannel,
+} from "@/shared/ipc/transport/framedIpcTransport";
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
@@ -67,6 +71,12 @@ export interface BackendHostClientOptions {
   initialize: BackendHostInitializePayload;
   resolveExtraEnv(): Record<string, string>;
   assignPid?(pid: number): Promise<void>;
+  /**
+   * Override the main <-> backend channel for one launched child. Defaults to
+   * Node fork IPC (`createNodeIpcTransport`); a framed socket transport can be
+   * supplied when the backend runs behind a non-Node owner.
+   */
+  transportFactory?(child: ChildProcess): FramedIpcChannel<unknown, unknown>;
   reportError?(error: unknown, tags?: PoracodeDiagnosticTags): void;
   /** Override for tests so recovery timeouts do not need fake waiter timers. */
   initWaitTimeoutMs?: number;
@@ -117,6 +127,7 @@ function pipeChildStreamsToParent(child: ChildProcess): void {
 export class BackendHostClient {
   private child: ChildProcess | null = null;
   private sender: SupervisorIpcSender<BackendHostRequest> | null = null;
+  private transport: FramedIpcChannel<unknown, unknown> | null = null;
   private initializePromise: Promise<unknown> = Promise.reject(
     new Error("Backend host has not started."),
   );
@@ -201,14 +212,15 @@ export class BackendHostClient {
         Promise.resolve();
     }
 
+    const transport = (this.options.transportFactory ?? createNodeIpcTransport)(child);
     const sender = new SupervisorIpcSender<BackendHostRequest>({
       ...(this.options.queueDiagnostics ? { queueDiagnostics: this.options.queueDiagnostics } : {}),
       send: (message, callback) => {
-        if (this.child !== child || !child.connected) {
+        if (this.child !== child || !transport.isConnected) {
           callback(new Error("Backend-host IPC channel is disconnected."));
           return true;
         }
-        return child.send(message, callback);
+        return transport.send(message, callback);
       },
       onError: (error) => this.reportProcessError(error),
       onFatalError: (error) => {
@@ -220,12 +232,23 @@ export class BackendHostClient {
       },
     });
     this.sender = sender;
+    this.transport = transport;
 
-    child.on("message", (message: unknown) => {
+    transport.onMessage((message) => {
       // A replaced child can still emit in-flight messages; they must never
       // mutate the state of the current child.
       if (this.child !== child) return;
       this.handleMessage(message, child);
+    });
+    // An injected socket transport can close before the child process exits.
+    // Reject in-flight requests now instead of leaving callers parked until the
+    // request timeout; the child's own exit still owns respawn recovery. Let a
+    // simultaneous exit run first so its more specific error is reported.
+    transport.onClose((error) => {
+      queueMicrotask(() => {
+        if (this.child !== child) return;
+        this.rejectPendingRequests(error ?? new Error("Backend-host IPC channel closed."));
+      });
     });
     child.on("error", (error) => this.reportProcessError(error));
     child.on("exit", (code) => this.handleExit(child, code));
@@ -435,6 +458,8 @@ export class BackendHostClient {
     if (this.child !== child) return;
     this.child = null;
     this.sender = null;
+    this.transport?.close();
+    this.transport = null;
     this.initializationSucceeded = false;
     const error = new Error(`Backend host exited with code ${code ?? "unknown"}.`);
     this.rejectPendingRequests(error);
@@ -778,6 +803,8 @@ export class BackendHostClient {
       if (this.child === child) {
         this.child = null;
         this.sender = null;
+        this.transport?.close();
+        this.transport = null;
         this.rejectPendingRequests(new Error("Backend host disposed."));
       }
       // SIGTERM first, then a bounded SIGKILL: the backend host installs a

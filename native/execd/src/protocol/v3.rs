@@ -1,7 +1,8 @@
 //! Closed v3 provisioning, handshake and control messages.
 use super::{
-    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, Unique, Value, cursor, dimension,
-    positive, take_number, take_string, text_valid, uuid,
+    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, StartMode, StartRules, Unique,
+    Value, cursor, dimension, positive, take_number, take_start_rules, take_string, text_valid,
+    uuid,
 };
 use base64::Engine as _;
 
@@ -19,11 +20,12 @@ pub const CAPABILITIES: [&str; 9] = [
     "stream-writeback-v1",
 ];
 #[cfg(unix)]
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 10] = [
     "posix-pty-v1",
     "executor-inventory-v2",
     "epoch-barrier-v1",
     "process-group-custody-v1",
+    "pipe-custody-v1",
     "unix-socket-custody-v1",
     "mutual-hmac-v1",
     "lease-renewal-v1",
@@ -189,6 +191,19 @@ fn execution(f: &mut Map<String, Value>) -> Result<Execution, ()> {
     })
 }
 
+/// Optional `mode` on `start`; absent keeps the historical PTY launch.
+fn start_mode(fields: &mut Map<String, Value>) -> Result<StartMode, ()> {
+    match fields.remove("mode") {
+        None => Ok(StartMode::Pty),
+        Some(Value::String(mode)) => match mode.as_str() {
+            "pty" => Ok(StartMode::Pty),
+            "pipe" => Ok(StartMode::Pipe),
+            _ => Err(()),
+        },
+        Some(_) => Err(()),
+    }
+}
+
 pub enum Request {
     Open(Authority),
     Inventory(Authority),
@@ -198,6 +213,7 @@ pub enum Request {
         execution: Execution,
         scope: String,
         start: Start,
+        rules: StartRules,
     },
     Readopt {
         authority: Authority,
@@ -248,6 +264,8 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
                 serde_json::from_value(f.remove("env").ok_or(())?).map_err(|_| ())?;
             let cols = dimension(&mut f, "cols")?;
             let rows = dimension(&mut f, "rows")?;
+            let mode = start_mode(&mut f)?;
+            let rules = take_start_rules(&mut f)?;
             if execution.operation_id != execution.generation_id
                 || !text_valid(&scope, 200, true)
                 || !text_valid(&command, 32767, true)
@@ -271,7 +289,9 @@ pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
                     env,
                     cols,
                     rows,
+                    mode,
                 },
+                rules,
             }
         }
         "readopt" => {
@@ -425,6 +445,40 @@ mod tests {
             connect.transcript(challenge, &endpoint),
             expected.as_bytes()
         );
+    }
+
+    #[test]
+    fn start_mode_defaults_to_pty_and_accepts_an_explicit_pipe() {
+        fn start_frame(mode: Option<Value>) -> Value {
+            let mut frame = json!({"v":5,"rootId":ROOT,"type":"start",
+                "rootEpoch":11,"authorityInstanceId":INSTANCE,
+                "operationId":INSTANCE,"operationSeq":1,
+                "executionGenerationId":INSTANCE,"leaseId":ROOT,
+                "streamGenerationId":ROOT,"scopeKey":"scope",
+                "command":"/bin/sh","args":["-c","cat"],"cwd":"/tmp",
+                "env":{},"cols":80,"rows":24});
+            if let Some(mode) = mode {
+                frame["mode"] = mode;
+            }
+            frame
+        }
+        fn parsed_mode(frame: Value) -> Result<StartMode, ()> {
+            match parse(frame.to_string().as_bytes(), ROOT)? {
+                Request::Start { start, .. } => Ok(start.mode),
+                _ => Err(()),
+            }
+        }
+        assert_eq!(parsed_mode(start_frame(None)), Ok(StartMode::Pty));
+        assert_eq!(
+            parsed_mode(start_frame(Some(json!("pty")))),
+            Ok(StartMode::Pty)
+        );
+        assert_eq!(
+            parsed_mode(start_frame(Some(json!("pipe")))),
+            Ok(StartMode::Pipe)
+        );
+        assert_eq!(parsed_mode(start_frame(Some(json!("screen")))), Err(()));
+        assert_eq!(parsed_mode(start_frame(Some(json!(1)))), Err(()));
     }
 
     #[test]

@@ -94,8 +94,47 @@ function credStoreBinaryFileName(): string {
   return process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
 }
 
-function credStorePlatformDir(): string {
-  return process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
+function credStorePlatformDirs(): readonly string[] {
+  if (process.platform === "darwin") {
+    // macOS helpers stage as one universal binary; also accept the per-arch
+    // id so a hand-staged darwin-<arch> artifact resolves.
+    return ["darwin-universal", `darwin-${process.arch}`];
+  }
+  return [`${process.platform}-${process.arch}`];
+}
+
+/**
+ * Install roots that can carry a staged `resources/credstore` tree, matching
+ * `src/host/db/rustWriter.ts`: a standalone server runs `<root>/lib/server.cjs`
+ * (or `<prefix>/current/lib`), the source tree lives three ancestors below the
+ * repo root, and the bundled Node sits at `<root>/runtime/node`. `process.cwd()`
+ * stays first so a launch from the repo still prefers the checkout's staged
+ * artifact.
+ */
+function installRoots(): string[] {
+  const roots = new Set<string>([resolve()]);
+  const addAncestors = (start: string, depth: number): void => {
+    let current = resolve(start);
+    for (let index = 0; index <= depth; index += 1) {
+      roots.add(current);
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  };
+  addAncestors(thisDirectory, 4);
+  addAncestors(dirname(process.execPath), 2);
+  return [...roots];
+}
+
+function stagedResourceBinaryCandidates(fileName: string): string[] {
+  const candidates: string[] = [];
+  for (const root of installRoots()) {
+    for (const platformDir of credStorePlatformDirs()) {
+      candidates.push(join(root, "resources", "credstore", platformDir, fileName));
+    }
+  }
+  return candidates;
 }
 
 function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly string[] {
@@ -103,13 +142,17 @@ function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly stri
   const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
   if (explicit) candidates.push(resolve(explicit));
   const fileName = credStoreBinaryFileName();
-  const platformDir = credStorePlatformDir();
   if (typeof process.resourcesPath === "string" && process.resourcesPath.length > 0) {
-    candidates.push(join(process.resourcesPath, "credstore", platformDir, fileName));
+    for (const platformDir of credStorePlatformDirs()) {
+      candidates.push(join(process.resourcesPath, "credstore", platformDir, fileName));
+    }
   }
-  candidates.push(
-    resolve(thisDirectory, "../../..", "resources", "credstore", platformDir, fileName),
-  );
+  candidates.push(...stagedResourceBinaryCandidates(fileName));
+  for (const platformDir of credStorePlatformDirs()) {
+    candidates.push(
+      resolve(thisDirectory, "../../..", "resources", "credstore", platformDir, fileName),
+    );
+  }
   candidates.push(resolve(thisDirectory, "../../..", "native", "target", "debug", fileName));
   return candidates;
 }
@@ -117,8 +160,9 @@ function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly stri
 /**
  * Non-throwing helper-binary probe: returns the first existing candidate in
  * resolution order (explicit option, env override, packaged Electron
- * resource, repo-staged resource, Cargo debug build), or `undefined`. It
- * never builds anything — existence on disk is the whole search.
+ * resource, install-root staged resource, repo-staged resource, Cargo debug
+ * build), or `undefined`. It never builds anything — existence on disk is the
+ * whole search.
  */
 export function tryResolveCredStoreBinary(options: CredStoreCallOptions = {}): string | undefined {
   for (const candidate of credStoreBinaryCandidates(options)) {

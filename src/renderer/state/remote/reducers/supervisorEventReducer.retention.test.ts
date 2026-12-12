@@ -50,6 +50,9 @@ const { bridge } = vi.hoisted(() => ({
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => bridge }));
 const ITEM_UNITS = 256 * 1024;
 const TAIL_UNITS = 6 * 1024 * 1024;
+// Larger than the tail's remaining headroom after the completed rows, so a
+// protected live row cannot be absorbed into the bounded suffix.
+const LIVE_OVERFLOW_UNITS = 300_000;
 let nextThread = 0;
 const retained = new Set<string>();
 
@@ -212,13 +215,21 @@ describe.each<Delivery>(["foreground", "background", "immediate"])(
       expect(state.runtimeItemIdsByThread[threadId]).toContain("old-live");
       expect(state.runtimeItemIdsByThread[threadId]).toContain("old-goal");
       expect(state.runtimeRequestsByThread[threadId]).toMatchObject([{ requestId: "approval" }]);
-      // One protected old row retains its intervening suffix. Keeping that
-      // explicit exception avoids an unreadable gap between it and the tail.
-      expect(state.runtimeItemIdsByThread[threadId]).toEqual([
-        "old-live",
-        "old-goal",
-        ...Array.from({ length: 32 }, (_, index) => `done-${index}`),
-      ]);
+      // The live row and its goal control survive, but the completed rows
+      // between them and the 6 MiB tail are interior history and drop. Only
+      // the bounded, contiguous tail suffix remains.
+      const retainedIds = state.runtimeItemIdsByThread[threadId]!;
+      expect(retainedIds.slice(0, 2)).toEqual(["old-live", "old-goal"]);
+      expect(retainedIds).not.toContain("done-0");
+      const retainedTail = retainedIds.slice(2);
+      expect(retainedTail.length).toBeGreaterThan(1);
+      expect(retainedTail.length).toBeLessThan(32);
+      expect(retainedTail).toEqual(
+        Array.from(
+          { length: retainedTail.length },
+          (_, index) => `done-${32 - retainedTail.length + index}`,
+        ),
+      );
 
       deliver(
         threadId,
@@ -574,15 +585,22 @@ it("immediately reclaims live-pinned history within the 5s window when a turn co
         threadId: turnClosedThreadId,
         itemId: "interrupted-live",
         itemType: "assistant_message",
+        payload: {
+          role: "assistant",
+          content: [{ kind: "text", text: `live: ${"y".repeat(LIVE_OVERFLOW_UNITS)}` }],
+        },
       },
     ],
     "immediate",
   );
   grow(turnClosedThreadId, "immediate");
-  expect(useAppStore.getState().runtimeItemIdsByThread[turnClosedThreadId]).toContain(
-    "interrupted-live",
-  );
-  expect(retainedUnits(turnClosedThreadId)).toBeGreaterThan(TAIL_UNITS);
+  const liveTurnIds = useAppStore.getState().runtimeItemIdsByThread[turnClosedThreadId]!;
+  expect(liveTurnIds).toContain("interrupted-live");
+  // R3 keeps live rows past the bounded tail but drops completed interior
+  // rows, so an open live item no longer pins the whole completed suffix.
+  expect(liveTurnIds).not.toContain("done-0");
+  const liveTurnUnits = retainedUnits(turnClosedThreadId);
+  expect(liveTurnUnits).toBeGreaterThan(TAIL_UNITS);
 
   // Advance only 50ms (< 5_000ms gate) and close the turn without `item.completed`.
   vi.setSystemTime(Date.now() + 50);
@@ -601,6 +619,7 @@ it("immediately reclaims live-pinned history within the 5s window when a turn co
   expect(useAppStore.getState().runtimeItemIdsByThread[turnClosedThreadId]).not.toContain(
     "interrupted-live",
   );
+  expect(retainedUnits(turnClosedThreadId)).toBeLessThan(liveTurnUnits);
   expect(retainedUnits(turnClosedThreadId)).toBeLessThanOrEqual(TAIL_UNITS);
 
   // 2. `thread-exited` reconciles orphaned native sub-agents and reclaims history immediately.
@@ -613,16 +632,24 @@ it("immediately reclaims live-pinned history within the 5s window when a turn co
         threadId: exitedThreadId,
         itemId: "orphaned-subagent",
         itemType: "tool_call",
-        payload: { name: "Task", status: "running", isSubAgent: true },
+        payload: {
+          name: "Task",
+          status: "running",
+          isSubAgent: true,
+          args: { prompt: "z".repeat(LIVE_OVERFLOW_UNITS) },
+        },
       },
     ],
     "immediate",
   );
   grow(exitedThreadId, "immediate");
-  expect(useAppStore.getState().runtimeItemIdsByThread[exitedThreadId]).toContain(
-    "orphaned-subagent",
-  );
-  expect(retainedUnits(exitedThreadId)).toBeGreaterThan(TAIL_UNITS);
+  const liveExitIds = useAppStore.getState().runtimeItemIdsByThread[exitedThreadId]!;
+  expect(liveExitIds).toContain("orphaned-subagent");
+  // Same R3 contract: the live row survives past the bounded tail while its
+  // completed interior history drops, and the process exit reclaims it at once.
+  expect(liveExitIds).not.toContain("done-0");
+  const liveExitUnits = retainedUnits(exitedThreadId);
+  expect(liveExitUnits).toBeGreaterThan(TAIL_UNITS);
 
   vi.setSystemTime(Date.now() + 50);
   dispatchRemoteSupervisorEvent({
@@ -633,5 +660,6 @@ it("immediately reclaims live-pinned history within the 5s window when a turn co
   expect(useAppStore.getState().runtimeItemIdsByThread[exitedThreadId]).not.toContain(
     "orphaned-subagent",
   );
+  expect(retainedUnits(exitedThreadId)).toBeLessThan(liveExitUnits);
   expect(retainedUnits(exitedThreadId)).toBeLessThanOrEqual(TAIL_UNITS);
 });

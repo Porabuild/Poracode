@@ -3,7 +3,6 @@ import { open } from "node:fs/promises";
 import { get } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { isAbsolute, resolve } from "node:path";
-import sharp from "sharp";
 import { isRecord } from "@/shared/plugins/marketplaces";
 import { relativePolicyPath } from "./pathContainment";
 import { findPluginManifest } from "./packageCompatibility";
@@ -120,6 +119,10 @@ export async function loadPluginArtwork(
   root: string,
   declarations: string[],
 ): Promise<string | undefined> {
+  if (declarations.length === 0) return undefined;
+  // S4: `sharp` is a ~30 MB native module; load it only when a plugin actually
+  // has artwork to rasterize instead of at supervisor startup.
+  const { default: sharp } = await import("sharp");
   for (const declaration of declarations.slice(0, 3)) {
     try {
       const bytes = /^https:/iu.test(declaration)
@@ -136,7 +139,10 @@ export async function loadPluginArtwork(
       if (!svg && !raster) continue;
       if (svg && /<!|<image\b|<foreignObject\b|url\s*\(|(?:href|src)\s*=\s*["'](?!#)/iu.test(text))
         continue;
-      const png = await sharp(bytes, { limitInputPixels: 4_194_304, failOn: "warning" })
+      const png = await sharp(bytes, {
+        limitInputPixels: 4_194_304,
+        failOn: "warning",
+      })
         .resize(64, 64, { fit: "inside", withoutEnlargement: true })
         .png()
         .toBuffer();

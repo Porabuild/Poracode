@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolve } from "node:path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import sharp from "sharp";
 
 const electronMock = vi.hoisted(() => {
@@ -7,6 +9,9 @@ const electronMock = vi.hoisted(() => {
   return {
     app: {
       isPackaged: true,
+      version: "1.0.0",
+      getVersion: vi.fn<() => string>(() => "1.0.0"),
+      getPath: vi.fn<(name: string) => string>(() => ""),
       dock: { setIcon: vi.fn<(image: unknown) => void>() },
     },
     image,
@@ -21,21 +26,66 @@ vi.mock("electron", () => ({
 
 import { refreshMacDockIcon } from "./macDockIcon";
 
+const tempDirs: string[] = [];
+
+function freshUserData(): string {
+  const dir = mkdtempSync(join(tmpdir(), "poracode-dock-icon-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
 describe("refreshMacDockIcon", () => {
   beforeEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
     electronMock.app.isPackaged = true;
+    electronMock.app.version = "1.0.0";
+    electronMock.app.getVersion.mockImplementation(() => electronMock.app.version);
+    electronMock.app.getPath.mockImplementation(() => freshUserData());
     electronMock.image.isEmpty.mockReturnValue(false);
     electronMock.createFromPath.mockReturnValue(electronMock.image);
   });
 
   it("sets the packaged macOS Dock icon from app resources", () => {
-    refreshMacDockIcon("darwin", "/Applications/Poracode.app/Contents/Resources");
+    refreshMacDockIcon("darwin", "/Applications/Poracode.app/Contents/Resources", {
+      userDataPath: freshUserData(),
+      clearDelayMs: 86_400_000,
+    });
 
     expect(electronMock.createFromPath).toHaveBeenCalledWith(
       expect.stringMatching(/[\\/]app-icon\.png$/u),
     );
     expect(electronMock.app.dock.setIcon).toHaveBeenCalledWith(electronMock.image);
+  });
+
+  it("clears the Dock override so the pinned image buffer is released", () => {
+    vi.useFakeTimers();
+    const userDataPath = freshUserData();
+    refreshMacDockIcon("darwin", "/resources", {
+      userDataPath,
+      clearDelayMs: 5_000,
+    });
+
+    expect(electronMock.app.dock.setIcon).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(5_000);
+    expect(electronMock.app.dock.setIcon).toHaveBeenLastCalledWith(null);
+  });
+
+  it("skips the refresh once the current app version has already applied it", () => {
+    const userDataPath = freshUserData();
+    refreshMacDockIcon("darwin", "/resources", {
+      userDataPath,
+      appVersion: "2.0.0",
+      clearDelayMs: 86_400_000,
+    });
+    refreshMacDockIcon("darwin", "/resources", {
+      userDataPath,
+      appVersion: "2.0.0",
+      clearDelayMs: 86_400_000,
+    });
+
+    expect(electronMock.createFromPath).toHaveBeenCalledTimes(1);
+    expect(electronMock.app.dock.setIcon).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing outside packaged macOS apps", () => {
@@ -75,6 +125,15 @@ describe("refreshMacDockIcon", () => {
     }
 
     expect(info).toMatchObject({ width: 1024, height: 1024 });
-    expect({ minX, minY, maxX, maxY }).toEqual({ minX: 100, minY: 100, maxX: 923, maxY: 923 });
+    expect({ minX, minY, maxX, maxY }).toEqual({
+      minX: 100,
+      minY: 100,
+      maxX: 923,
+      maxY: 923,
+    });
   });
+});
+
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });

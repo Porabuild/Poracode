@@ -14,7 +14,7 @@ fn unsupported(message: &str) -> Error {
     Error::new(ErrorCode::Invalid, ErrorClass::Config, message)
 }
 
-pub(super) fn check(repo: &Repository, config: &Config, index: &Index) -> Result<(), Error> {
+pub(crate) fn check(repo: &Repository, config: &Config, index: &Index) -> Result<(), Error> {
     if std::env::var_os("GIT_ATTR_SOURCE").is_some() {
         return Err(unsupported(
             "Alternate Git attribute sources require fallback",

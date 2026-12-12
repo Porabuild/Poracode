@@ -80,6 +80,37 @@ export function readManagedSession(sessionFile: string): ManagedAppSession {
   };
 }
 
+/**
+ * Environment for the arm's smoke launcher.
+ *
+ * - `VITEST*` is stripped: the launcher and every process it spawns must run
+ *   the shipped path. `VITEST` makes the backend host skip the Rust database
+ *   writer and must never leak from the qualification runner.
+ * - `V2Q_RENDERER_PROD=1` / `V2Q_OPTIMIZED_HELPERS=1` (set by
+ *   `v2perf:qualify --prod`) select the production renderer build and
+ *   optimized Rust helpers through the launcher's `PORACODE_SMOKE_*` contract.
+ *   An explicit `PORACODE_SMOKE_*` override always wins.
+ */
+export function buildLauncherEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries({ ...baseEnv, ...overrides })) {
+    if (value !== undefined) env[key] = value;
+  }
+  delete env.VITEST;
+  delete env.VITEST_WORKER_ID;
+  delete env.VITEST_POOL_ID;
+  if (env.V2Q_RENDERER_PROD === "1" && env.PORACODE_SMOKE_RENDERER_MODE === undefined) {
+    env.PORACODE_SMOKE_RENDERER_MODE = "prod";
+  }
+  if (env.V2Q_OPTIMIZED_HELPERS === "1" && env.PORACODE_SMOKE_OPTIMIZED_HELPERS === undefined) {
+    env.PORACODE_SMOKE_OPTIMIZED_HELPERS = "1";
+  }
+  return env;
+}
+
 function runLauncher(input: {
   readonly armRoot: string;
   readonly args: readonly string[];
@@ -89,10 +120,7 @@ function runLauncher(input: {
   return new Promise((resolve, reject) => {
     // `undefined` values are dropped (Node skips them on spawn), so a caller
     // can explicitly clear an inherited variable for the child.
-    const env: NodeJS.ProcessEnv = {};
-    for (const [key, value] of Object.entries({ ...process.env, ...input.env })) {
-      if (value !== undefined) env[key] = value;
-    }
+    const env = buildLauncherEnv(process.env, input.env);
     const child = spawn(process.execPath, [managedLauncherPath(input.armRoot), ...input.args], {
       cwd: input.armRoot,
       env,

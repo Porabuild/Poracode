@@ -380,6 +380,8 @@ void test("host service source and preparation changes run only the host service
     "native/hostdb-writer/src/main.rs",
     "native/hostdb-writer/src/writer/cluster2.rs",
     "native/hostd/src/http.rs",
+    "native/usage-scanner/src/lib.rs",
+    "scripts/prepare-usage-scanner.mjs",
     "src/host/db/asyncWrites.ts",
     "src/host/db/shadow/rustWriter.ts",
     "src/host/db/shadow/slice5cParity.test.ts",

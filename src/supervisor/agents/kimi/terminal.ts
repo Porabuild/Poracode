@@ -1,3 +1,4 @@
+import type { ExecdStatusRuleSpec } from "@/shared/contracts/execd";
 import { detectTerminalStatusFromHints, type TerminalStatusHint } from "../base";
 
 // Kimi's docs do not publish TUI status markers, so these heuristics stay
@@ -77,3 +78,90 @@ const KIMI_FALLBACK_IDLE = [
 export function detectKimiTerminalStatus(text: string): TerminalStatusHint | null {
   return detectTerminalStatusFromHints(text, KIMI_STRONG, KIMI_FALLBACK_IDLE);
 }
+
+/**
+ * Declarative mirror of `detectKimiTerminalStatus` for executor-backed
+ * terminals. The trust prompt keeps its `needs_reply` status with
+ * `needs_approval` attention, and the idle fallback rows stay uncorroborated.
+ */
+export const KIMI_TERMINAL_STATUS_RULES: readonly ExecdStatusRuleSpec[] = [
+  {
+    id: "kimi-needs-reply-select",
+    status: "needs_reply",
+    attention: "needs_reply",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Enter to select|Choose an option",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-needs-reply-trust",
+    status: "needs_reply",
+    attention: "needs_approval",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Trust this folder\\?",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-needs-reply-cache",
+    status: "needs_reply",
+    attention: "needs_reply",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Cache expired|This session has been idle for",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-needs-approval",
+    status: "needs_approval",
+    attention: "needs_approval",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern:
+      "(?i)\\[y/n\\]|\\(y/N\\)|Allow\\s+.*\\?|Do you want to proceed|Continue\\?|Approve\\??",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-working-interrupt",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\besc to interrupt\\b|\\besc to cancel\\b",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-working-ellipsis",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\b(?:thinking|working)\\.{3}",
+    hints: { corroborated: true },
+  },
+  {
+    id: "kimi-idle-shortcuts",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\?\\s+for shortcuts|/\\s+for commands",
+  },
+  {
+    id: "kimi-idle-context",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\bcontext:\\s*\\d+(?:\\.\\d+)?%\\s*\\(",
+  },
+];

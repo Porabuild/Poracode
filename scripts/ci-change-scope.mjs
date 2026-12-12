@@ -19,7 +19,7 @@ const MCP_RELAY_PATH =
 const GIT_HELPER_PATH =
   /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/host\/remote\/server\/projectWatchLeases(?:\.http)?\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const HOST_SERVICES_PATH =
-  /^(?:native\/(?:hostdb-writer|hostd)\/|src\/host\/db\/|src\/backend\/quiesce\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/host\/db\/|src\/backend\/quiesce\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
 const NATIVE_CONTRACT_PATH =
   /^(?:protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IRRELEVANT_PATH =
@@ -229,7 +229,7 @@ function runnerMatrices(changed) {
     ]),
     mcpRelayRunners: helperRunners(changed, "mcp-relay"),
     gitHelperRunners: helperRunners(changed, "git-helper"),
-    hostServicesRunners: helperRunners(changed, ["hostdb-writer", "hostd"]),
+    hostServicesRunners: helperRunners(changed, ["hostdb-writer", "hostd", "usage-scanner"]),
   };
 }
 
