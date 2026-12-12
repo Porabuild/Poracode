@@ -61,7 +61,6 @@ import {
   ThreadDockList,
   ThreadDockOlderRows,
   ThreadDockSection,
-  ThreadDockSortableScope,
 } from "../../../ThreadDockUI";
 import { CrewDockSection } from "../../../CrewDockSection";
 import { parseWorkflowInfo } from "./workflowDisplay";
@@ -145,12 +144,27 @@ function useVisibleActiveAgents(threadId: string): {
   return { visibleIds, kinds };
 }
 
+function countAgentKinds(
+  ...kindLists: readonly (readonly ActiveAgentKind[])[]
+): Record<ActiveAgentKind, number> {
+  const counts: Record<ActiveAgentKind, number> = { subagent: 0, crossagent: 0, workflow: 0 };
+  for (const list of kindLists) {
+    for (const kind of list) counts[kind] += 1;
+  }
+  return counts;
+}
+
 /** Per-kind counts of the visible active agents — drives the mobile info chips. */
 export function useActiveAgentKindCounts(threadId: string): Record<ActiveAgentKind, number> {
   const { kinds } = useVisibleActiveAgents(threadId);
-  const counts: Record<ActiveAgentKind, number> = { subagent: 0, crossagent: 0, workflow: 0 };
-  for (const kind of kinds) counts[kind] += 1;
-  return counts;
+  return countAgentKinds(kinds);
+}
+
+/** Per-kind counts of visible active and settled agent rows in the right-panel docks. */
+export function useRightPanelAgentKindCounts(threadId: string): Record<ActiveAgentKind, number> {
+  const { kinds: activeKinds } = useVisibleActiveAgents(threadId);
+  const { kinds: olderKinds } = useVisibleTerminalAgents(threadId);
+  return countAgentKinds(activeKinds, olderKinds);
 }
 
 interface ActiveSubAgentTileProps {
@@ -221,49 +235,41 @@ export function ActiveSubAgentTile({
             olderKinds[itemIndex] === kind && failed ? count + 1 : count,
           0,
         );
-        const section =
-          kind === "crossagent" && showCrewDock && thread && crewBinding ? (
-            <CrewDockSection
-              key={kind}
-              threadId={threadId}
-              thread={thread}
-              binding={crewBinding}
-              runIds={sectionIds}
-              {...(sectionOlderIds.length > 0 ? { olderRunIds: sectionOlderIds } : {})}
-              olderFailedCount={sectionOlderFailedCount}
-              showPlacementToggle={showPlacementToggle && index === 0}
-              renderRun={(id, taskOnly) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement="right"
-                  taskOnly={taskOnly}
-                  alignWithCrewRows
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              )}
-            />
-          ) : (
-            <ActiveAgentSection
-              key={kind}
-              kind={kind}
-              threadId={threadId}
-              ids={sectionIds}
-              olderIds={sectionOlderIds}
-              olderFailedCount={sectionOlderFailedCount}
-              {...(crewBinding ? { crewBinding } : {})}
-              placement={placement}
-              showPlacementToggle={showPlacementToggle && index === 0}
-              {...(projectLocation ? { projectLocation } : {})}
-            />
-          );
-        return index > 0 ? (
-          <ThreadDockSortableScope key={kind} sortable={false}>
-            {section}
-          </ThreadDockSortableScope>
+        return kind === "crossagent" && showCrewDock && thread && crewBinding ? (
+          <CrewDockSection
+            key={kind}
+            threadId={threadId}
+            thread={thread}
+            binding={crewBinding}
+            runIds={sectionIds}
+            {...(sectionOlderIds.length > 0 ? { olderRunIds: sectionOlderIds } : {})}
+            olderFailedCount={sectionOlderFailedCount}
+            showPlacementToggle={showPlacementToggle && index === 0}
+            renderRun={(id, taskOnly) => (
+              <ActiveSubAgentRow
+                key={id}
+                threadId={threadId}
+                itemId={id}
+                placement="right"
+                taskOnly={taskOnly}
+                alignWithCrewRows
+                {...(projectLocation ? { projectLocation } : {})}
+              />
+            )}
+          />
         ) : (
-          section
+          <ActiveAgentSection
+            key={kind}
+            kind={kind}
+            threadId={threadId}
+            ids={sectionIds}
+            olderIds={sectionOlderIds}
+            olderFailedCount={sectionOlderFailedCount}
+            {...(crewBinding ? { crewBinding } : {})}
+            placement={placement}
+            showPlacementToggle={showPlacementToggle && index === 0}
+            {...(projectLocation ? { projectLocation } : {})}
+          />
         );
       })}
     </>

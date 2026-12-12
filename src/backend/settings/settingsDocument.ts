@@ -3,6 +3,8 @@ import {
   migrateSharedSettingsValues,
   sanitizeLegacyMcpServerUrls,
   sharedSettingsSchema,
+  stripSplitAgentThreadDocks,
+  threadDocksOrderRequiresV5,
   type SharedSettings,
 } from "@/shared/settings";
 import { savedCrewsExceedLegacyLimits } from "@/shared/crew";
@@ -27,9 +29,17 @@ import {
  * list, 6 roles, parallel 4). Older readers reject those crews, so the authority
  * writes V4 only then and V3 otherwise, which keeps downgrade working for every
  * other document.
+ * V5 marks documents whose `threadDocksOrder` places `crossagents` or
+ * `workflows` outside their default slots right after `agents`. Older readers
+ * reject those enum values as corrupt, so the authority stamps V5 only then and
+ * otherwise omits those two IDs when serializing `threadDocksOrder` to disk
+ * (re-inserted losslessly on read by `normalizeThreadDocksOrder`), keeping
+ * V3/V4 downgrades working for every other document.
  */
-export const SETTINGS_DOCUMENT_VERSION = 4 as const;
-/** The version every document that fits the pre-v16 crew limits is stamped with. */
+export const SETTINGS_DOCUMENT_VERSION = 5 as const;
+/** The version written when saved crews exceed pre-v16 limits but `threadDocksOrder` stays downgrade-safe. */
+export const SETTINGS_DOCUMENT_CREWS_VERSION = 4 as const;
+/** The version every document that fits the pre-v16 crew limits and default-adjacent agent dock order is stamped with. */
 export const SETTINGS_DOCUMENT_BASE_VERSION = 3 as const;
 export const SETTINGS_DOCUMENT_VERSION_KEY = "$poracodeSettingsVersion";
 
@@ -44,14 +54,37 @@ export class SettingsDocumentError extends Error {
   }
 }
 
-/** The lowest document version whose readers accept this document's saved crews. */
+/** The lowest document version whose readers accept this document's saved state. */
 export function settingsDocumentVersionFor(
   settings: SharedSettings,
-): typeof SETTINGS_DOCUMENT_BASE_VERSION | typeof SETTINGS_DOCUMENT_VERSION {
+):
+  | typeof SETTINGS_DOCUMENT_BASE_VERSION
+  | typeof SETTINGS_DOCUMENT_CREWS_VERSION
+  | typeof SETTINGS_DOCUMENT_VERSION {
+  if (threadDocksOrderRequiresV5(settings.threadDocksOrder)) {
+    return SETTINGS_DOCUMENT_VERSION;
+  }
   const exceeds = [settings.crews, ...Object.values(settings.wslCrews)].some(
     savedCrewsExceedLegacyLimits,
   );
-  return exceeds ? SETTINGS_DOCUMENT_VERSION : SETTINGS_DOCUMENT_BASE_VERSION;
+  return exceeds ? SETTINGS_DOCUMENT_CREWS_VERSION : SETTINGS_DOCUMENT_BASE_VERSION;
+}
+
+/**
+ * Serializes a settings document for disk, stripping split agent dock IDs
+ * (`crossagents`, `workflows`) whenever they sit in their default slots after
+ * `agents` so V3/V4 builds can read and rewrite the file without rejecting it.
+ */
+export function rawSettingsDocumentForDisk(document: SettingsDocument): Record<string, unknown> {
+  const version = settingsDocumentVersionFor(document.settings);
+  const raw: Record<string, unknown> = {
+    ...document.raw,
+    [SETTINGS_DOCUMENT_VERSION_KEY]: version,
+  };
+  if (version < SETTINGS_DOCUMENT_VERSION) {
+    raw.threadDocksOrder = stripSplitAgentThreadDocks(document.settings.threadDocksOrder);
+  }
+  return raw;
 }
 
 export interface SettingsDocument {
@@ -96,6 +129,7 @@ export function decodeSettingsDocument(raw: unknown): SettingsDocument {
     version !== 1 &&
     version !== 2 &&
     version !== SETTINGS_DOCUMENT_BASE_VERSION &&
+    version !== SETTINGS_DOCUMENT_CREWS_VERSION &&
     version !== SETTINGS_DOCUMENT_VERSION
   ) {
     throw new SettingsDocumentError(
