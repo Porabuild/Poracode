@@ -36,8 +36,9 @@ server advertises the PWA at port `3101` by default.
 
 - Node.js 26.13 or newer and the repository-pinned Bun preview for the remote
   host, contract generator, and foundation harness.
-- Xcode 26.6. It contains the iOS 26.5 SDK; there is no iOS 26.6 SDK. The app's
-  deployment target remains iOS 17.
+- Prefer Xcode 27.2 with its iOS 27.2 SDK for local builds and tests. Hosted CI
+  and releases use Xcode 26.6 with SDK 26.5, also supported locally. Install
+  the iOS 26.5 simulator runtime for AppTests. The deployment target stays iOS 17.
 - JDK 21 plus Android Studio / command-line tools with Android 17
   `platforms;android-37.0` and `build-tools;37.0.0`. The app's minimum SDK is
   API 34 (Android 14), the oldest release still covered by the monthly Android
@@ -100,13 +101,13 @@ entitlements. Alternatively, open `ios/App/App.xcodeproj`, select the `App`
 scheme and an iOS 26.5 simulator, then Run. The command-line test gate is:
 
 ```bash
-xcodebuild -version                         # Xcode 26.6
-xcrun --sdk iphonesimulator --show-sdk-version  # 26.5
+xcodebuild -version                         # Xcode 27.2 or 26.6
+xcrun --sdk iphonesimulator --show-sdk-version  # 27.2 or 26.5, respectively
 
 xcodebuild test \
   -project ios/App/App.xcodeproj \
   -scheme App \
-  -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+  -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' \
   -derivedDataPath .tmp/ios-app-derived-data \
   -resultBundlePath .tmp/ios-app-tests.xcresult \
   -parallel-testing-enabled NO

@@ -21,13 +21,13 @@ export function childEnvironment(env = process.env, additions = {}) {
   return result;
 }
 
-export function exactToolVersion(output, label, expected) {
-  const match = output.match(new RegExp(`${label}\\s+([0-9]+(?:\\.[0-9]+)*)`, "i"));
-  if (!match) throw new Error(`could not read the ${label} version`);
-  if (match[1] !== expected) {
-    throw new Error(`${label} ${expected} is required; found ${match[1]}`);
-  }
-  return match[1];
+export function assertIosToolchain(output, sdk, hosted = process.env.GITHUB_ACTIONS === "true") {
+  const xcode = /^Xcode (\S+)/mu.exec(output)?.[1];
+  if (!xcode) throw new Error("could not read the Xcode version");
+  if (!hosted && xcode === "27.2" && sdk === "27.2") return;
+  if (xcode === "26.6" && sdk === "26.5") return;
+  const expected = hosted ? "26.6/26.5" : "27.2/27.2 or 26.6/26.5";
+  throw new Error(`Expected Xcode/Simulator SDK ${expected}, found ${xcode}/${sdk || "unknown"}`);
 }
 
 export function javaMajorVersion(output) {

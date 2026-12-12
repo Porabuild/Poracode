@@ -7,8 +7,8 @@ import {
   androidInstallArguments,
   androidShellQuote,
   assertIosSimulatorSigning,
+  assertIosToolchain,
   childEnvironment,
-  exactToolVersion,
   graphicalAvdProcessId,
   iosSimulatorBuildArguments,
   javaMajorVersion,
@@ -27,8 +27,14 @@ import {
 
 await test("requires exact native toolchain versions", () => {
   assert.equal(APP_ID, "com.poracode.mobile");
-  assert.equal(exactToolVersion("Xcode 26.6\nBuild version 17G86", "Xcode", "26.6"), "26.6");
-  assert.throws(() => exactToolVersion("Xcode 26.5", "Xcode", "26.6"), /26\.6 is required/);
+  assertIosToolchain("Xcode 27.2\nBuild version 27B52", "27.2", false);
+  for (const hosted of [false, true]) {
+    assertIosToolchain("Xcode 26.6", "26.5", hosted);
+    assert.throws(() => assertIosToolchain("Xcode 27.2", "26.5", hosted), /Expected Xcode/);
+    assert.throws(() => assertIosToolchain("Xcode 26.6", "27.2", hosted), /Expected Xcode/);
+    assert.throws(() => assertIosToolchain("Xcode 26.5", "26.5", hosted), /Expected Xcode/);
+  }
+  assert.throws(() => assertIosToolchain("Xcode 27.2", "27.2", true), /26\.6\/26\.5/);
   assert.equal(javaMajorVersion('openjdk version "21.0.8" 2025-07-15'), 21);
   assert.equal(javaMajorVersion('java version "1.8.0_402"'), 8);
 });
