@@ -6,6 +6,7 @@ import {
 } from "@/shared/gitState";
 import { remoteProjectId } from "@/renderer/state/remoteProjection";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
+import { clearRemoteGitSummaries } from "./gitSummaries";
 import {
   areBranchListsEqual,
   areGitStatusesEqual,
@@ -100,6 +101,7 @@ export function syncRemoteGitStateSnapshot(
   const previousEpoch = epochs.get(desktopId);
   const restarted = epoch !== undefined && previousEpoch !== undefined && previousEpoch !== epoch;
   if (!restarted && current && snapshot.revision < current.revision) return;
+  if (restarted) clearRemoteGitSummaries(desktopId);
   if (epoch !== undefined) epochs.set(desktopId, epoch);
   snapshots.set(desktopId, snapshot);
   projectSnapshot(desktopId, snapshot, restarted ? undefined : current);
@@ -114,6 +116,7 @@ export function syncRemoteGitStatePatch(desktopId: string, patch: GitStatePatch)
 }
 
 export function clearRemoteGitState(desktopId?: string): void {
+  clearRemoteGitSummaries(desktopId);
   if (desktopId) {
     snapshots.delete(desktopId);
     epochs.delete(desktopId);
