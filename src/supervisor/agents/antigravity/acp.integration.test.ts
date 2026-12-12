@@ -663,4 +663,193 @@ describe("Antigravity official ACP runtime", () => {
       await session!.dispose();
     }
   }, 30_000);
+
+  it("keeps agent mode and Bypass Permissions intact across Orchestrator exit_plan_mode and enter_plan_mode", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-phase-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-pro-orchestrator-neon",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-orchestrator-phase",
+      projectLocation: projectLocation(),
+      config: {
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      const sessionId = await session!.openThread?.({
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      expect(sessionId).toBe("fake-session-1");
+
+      const internal = session as unknown as {
+        currentConfig: { mode?: string; approvalPolicy?: string };
+        handleSessionUpdate: (notification: unknown) => void;
+        handlePermissionRequest: (request: unknown) => Promise<unknown>;
+      };
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            {
+              id: "mode",
+              category: "mode",
+              type: "select",
+              currentValue: "default",
+              options: [
+                { value: "default", name: "Default" },
+                { value: "accept-edits", name: "Accept edits" },
+                { value: "auto", name: "Auto" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        },
+      });
+      expect(internal.currentConfig).toMatchObject({
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+
+      const turn = session!.startTurn?.("Implement change", {
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      await waitForFile(promptMarker);
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "phase-exit-1",
+          name: "exit_plan_mode",
+          title: "Run exit_plan_mode",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { plan: "# Plan\n1. Implement\n2. Verify" },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "phase-exit-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Plan mode is off." } }],
+        },
+      });
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "phase-enter-1",
+          name: "enter_plan_mode",
+          title: "Run enter_plan_mode",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { reason: "Plan review due" },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "phase-enter-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Plan mode is on." } }],
+        },
+      });
+
+      expect(internal.currentConfig).toMatchObject({
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      for (const [update] of sessionListener.onUpdate.mock.calls) {
+        const config = (update as { config?: { mode?: string } }).config;
+        expect(config?.mode).not.toBe("plan");
+      }
+
+      const decision = await internal.handlePermissionRequest({
+        sessionId: "fake-session-1",
+        toolCall: {
+          toolCallId: "perm-git-diff",
+          title: "git diff",
+          kind: "execute",
+          status: "pending",
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+        ],
+      });
+      expect(decision).toMatchObject({
+        outcome: { outcome: "selected", optionId: "allow_once" },
+      });
+
+      await session!.interruptTurn?.();
+      await turn;
+
+      const events = sessionListener.onRuntimeEvent.mock.calls.map(
+        ([event]) => event as Record<string, unknown>,
+      );
+      const startedToolCalls = events.filter(
+        (event) => event.type === "item.started" && event.itemType === "tool_call",
+      );
+      expect(startedToolCalls).toContainEqual(
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "tool_call",
+          payload: expect.objectContaining({
+            name: "plan_handoff",
+            title: "Plan handoff",
+            args: { plan: "# Plan\n1. Implement\n2. Verify" },
+          }),
+        }),
+      );
+      expect(startedToolCalls).toContainEqual(
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "tool_call",
+          payload: expect.objectContaining({
+            name: "plan_review",
+            title: "Plan review",
+            args: { reason: "Plan review due" },
+          }),
+        }),
+      );
+      for (const event of startedToolCalls) {
+        const name = (event.payload as { name?: string } | undefined)?.name;
+        expect(["exit_plan_mode", "ExitPlanMode", "enter_plan_mode"]).not.toContain(name);
+      }
+      expect(
+        events.some(
+          (event) =>
+            event.type === "request.opened" ||
+            (event.type === "session.attention" && event["attention"] === "needs_approval"),
+        ),
+      ).toBe(false);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
 });

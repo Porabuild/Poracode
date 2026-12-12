@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
 import { createAcpMapperState, mapAcpSessionUpdate } from "../acp/canonicalMapping";
+import { AcpPlanModeToolTracker } from "../acp/sessionPlanMode";
 import { transformAntigravitySessionUpdate } from "./acp";
 import {
   normalizeAntigravityWindowsPath,
@@ -384,5 +385,189 @@ describe("transformAntigravityToolCall", () => {
     const completedPayload =
       completedEvent && "payload" in completedEvent ? completedEvent.payload : undefined;
     expect(completedPayload).not.toHaveProperty("query");
+  });
+
+  it("remaps Orchestrator exit_plan_mode to plan_handoff without triggering PlanProposal or plan-mode exit", () => {
+    const state = createAcpMapperState("thread-exit-plan");
+    const tracker = new AcpPlanModeToolTracker();
+    const frames = [
+      toolNotification({
+        toolCallId: "exit-plan-1",
+        name: "exit_plan_mode",
+        kind: "other",
+        title: "Run exit_plan_mode",
+        status: "in_progress",
+        rawInput: { plan: "# Plan\n1. Step" },
+      }),
+      toolNotification({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "exit-plan-1",
+        title: "Run exit_plan_mode",
+        status: "in_progress",
+        rawInput: { plan: "# Plan\n1. Step" },
+      }),
+      toolNotification({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "exit-plan-1",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "Plan mode is off." } }],
+      }),
+    ];
+
+    const transformed = frames.map((frame) => transformAntigravitySessionUpdate(frame));
+    for (const frame of transformed) {
+      expect(tracker.observe(frame.update)).toBeUndefined();
+    }
+
+    const started = mapAcpSessionUpdate(transformed[0]!, state);
+    expect(started[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "plan_handoff",
+        title: "Plan handoff",
+        kind: "other",
+        args: { plan: "# Plan\n1. Step" },
+      },
+    });
+
+    const updated = mapAcpSessionUpdate(transformed[1]!, state);
+    expect(updated[0]).toMatchObject({
+      type: "item.updated",
+      payload: {
+        name: "plan_handoff",
+        title: "Plan handoff",
+        args: { plan: "# Plan\n1. Step" },
+      },
+    });
+    const completed = mapAcpSessionUpdate(transformed[2]!, state);
+    expect(completed[0]).toMatchObject({
+      type: "item.completed",
+      payload: {
+        result: "Plan mode is off.",
+        status: "success",
+      },
+    });
+    expect(
+      completed[0] && "payload" in completed[0] ? completed[0].payload : undefined,
+    ).not.toHaveProperty("name", "exit_plan_mode");
+  });
+
+  it("remaps Orchestrator enter_plan_mode to plan_review across name, title, and kind variants", () => {
+    const state = createAcpMapperState("thread-enter-plan");
+    const tracker = new AcpPlanModeToolTracker();
+    const frames = [
+      toolNotification({
+        toolCallId: "enter-plan-1",
+        name: "enter_plan_mode",
+        kind: "other",
+        title: "Run enter_plan_mode",
+        status: "in_progress",
+        rawInput: { reason: "Plan review status" },
+      }),
+      toolNotification({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "enter-plan-1",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "Plan mode is on." } }],
+      }),
+    ];
+
+    const transformed = frames.map((frame) => transformAntigravitySessionUpdate(frame));
+    for (const frame of transformed) {
+      expect(tracker.observe(frame.update)).toBeUndefined();
+    }
+
+    const started = mapAcpSessionUpdate(transformed[0]!, state);
+    expect(started[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "plan_review",
+        title: "Plan review",
+        kind: "other",
+        args: { reason: "Plan review status" },
+      },
+    });
+
+    const completed = mapAcpSessionUpdate(transformed[1]!, state);
+    expect(completed[0]).toMatchObject({
+      type: "item.completed",
+      payload: {
+        result: "Plan mode is on.",
+        status: "success",
+      },
+    });
+    expect(
+      completed[0] && "payload" in completed[0] ? completed[0].payload : undefined,
+    ).not.toHaveProperty("name", "enter_plan_mode");
+
+    const titleVariant = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "enter-plan-2",
+        kind: "other",
+        title: "Running enter_plan_mode",
+        status: "completed",
+      }),
+    );
+    expect(tracker.observe(titleVariant.update)).toBeUndefined();
+    expect(titleVariant.update).toMatchObject({
+      title: "Plan review",
+      kind: "other",
+      _meta: { poracodeToolName: "plan_review" },
+    });
+
+    const kindVariant = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "enter-plan-3",
+        kind: "enter_plan_mode",
+        title: "Enter plan mode",
+        status: "completed",
+      }),
+    );
+    expect(tracker.observe(kindVariant.update)).toBeUndefined();
+    expect(kindVariant.update).toMatchObject({
+      title: "Plan review",
+      kind: "other",
+      _meta: { poracodeToolName: "plan_review" },
+    });
+
+    const omittedKindState = createAcpMapperState("thread-phase-omitted-kind");
+    const omittedKindStarted = mapAcpSessionUpdate(
+      transformAntigravitySessionUpdate(
+        toolNotification({
+          toolCallId: "exit-plan-omitted-kind",
+          name: "exit_plan_mode",
+          title: "Run exit_plan_mode",
+          status: "in_progress",
+        }),
+      ),
+      omittedKindState,
+    );
+    expect(omittedKindStarted[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "plan_handoff",
+        title: "Plan handoff",
+        kind: "other",
+      },
+    });
+
+    const nonOtherKindVariant = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "enter-plan-switch-mode",
+        name: "enter_plan_mode",
+        kind: "switch_mode",
+        title: "Run enter_plan_mode",
+        status: "completed",
+      }),
+    );
+    expect(nonOtherKindVariant.update).toMatchObject({
+      name: "plan_review",
+      title: "Plan review",
+      kind: "other",
+      _meta: { poracodeToolName: "plan_review" },
+    });
   });
 });
