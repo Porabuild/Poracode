@@ -449,12 +449,13 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
         `#!/bin/sh
 case "$*" in
   'pull /data/local/tmp/poracode-background-task-details.png '*) if [ "$FAILURE_STAGE" = screenshot ]; then printf 'not-a-png' > "$3"; else printf '\\211PNG\\r\\n\\032\\n' > "$3"; fi;;
-  'install -r '*) if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/installed";;
-  'uninstall com.poracode.mobile') test -f "$RUNNER_TEMP/android-api37-launch.txt" || exit 10; if [ "$FAILURE_STAGE" = uninstall ]; then exit 11; fi; rm "$RUNNER_TEMP/installed";;
+  'install '*) test "$ANDROID_SERIAL" = emulator-5554 || exit 13; if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/installed";;
+  '-s emulator-5554 uninstall com.poracode.mobile') test -f "$RUNNER_TEMP/android-api37-launch.txt" || exit 10; if [ "$FAILURE_STAGE" = uninstall ]; then exit 11; fi; rm "$RUNNER_TEMP/installed";;
   'logcat -d -t '*) if [ "$FAILURE_STAGE" = instrumentation-logcat ]; then echo fixture-logcat-error >&2; exit 8; fi; echo fixture-logcat;;
   'logcat -d '*) echo fixture-logcat;;
   'shell getprop sys.boot_completed') echo 1;;
-  'get-serialno') echo emulator-5554;;
+  'get-serialno') if [ "$FAILURE_STAGE" = physical ]; then echo phone; else echo emulator-5554; fi;;
+  'shell pm list packages -u') echo package:android; if [ "$FAILURE_STAGE" = existing ]; then echo package:com.poracode.mobile; fi;;
   'shell getprop ro.build.version.release') echo 17;;
   'shell getprop ro.build.version.sdk') echo 37;;
   'shell getprop ro.build.version.codename') echo REL;;
@@ -515,6 +516,8 @@ if (process.argv[2] === 'assembleDebug') {
     for (const [failureStage, expectedStatus] of [
       ["none", 0],
       ["build", 5],
+      ["physical", 1],
+      ["existing", 1],
       ["install", 6],
       ["uninstall", 11],
       ["harness", 1],
@@ -563,7 +566,13 @@ if (process.argv[2] === 'assembleDebug') {
           assert.equal(logcat, "fixture-logcat\nfixture-logcat-error\n");
         }
       }
-      if (["build", "install", "uninstall"].includes(failureStage)) {
+      if (["build", "physical", "existing", "install", "uninstall"].includes(failureStage)) {
+        if (failureStage === "physical" || failureStage === "existing") {
+          await assert.rejects(readFile(join(evidence, "installed")), { code: "ENOENT" });
+          await assert.rejects(readFile(join(evidence, "android-api37-launch.txt")), {
+            code: "ENOENT",
+          });
+        }
         await assert.rejects(readFile(join(evidence, "harness.json")), { code: "ENOENT" });
         await assert.rejects(readFile(join(evidence, "instrumentation.json")), { code: "ENOENT" });
         await assert.rejects(readFile(join(evidence, "summary")), { code: "ENOENT" });
