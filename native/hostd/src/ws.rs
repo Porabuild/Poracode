@@ -741,6 +741,10 @@ mod tests {
 
     struct TestPair {
         client: TcpStream,
+        // A protocol error can leave unread bytes on the server. On Windows,
+        // closing the last handle then resets the connection before the client
+        // can read the Close frame. Keep it alive through the frame assertion.
+        _server_guard: TcpStream,
         handle: Option<std::thread::JoinHandle<()>>,
         active: Arc<AtomicU64>,
         shutdown: Arc<AtomicBool>,
@@ -807,6 +811,7 @@ mod tests {
         let active = Arc::new(AtomicU64::new(0));
         let active_thread = Arc::clone(&active);
         let _ = server.set_nodelay(true);
+        let server_guard = server.try_clone().expect("retain test server socket");
         let bus_thread = Arc::clone(&bus);
         let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
         let revocations_thread = Arc::clone(&revocations);
@@ -832,6 +837,7 @@ mod tests {
         });
         let mut pair = TestPair {
             client,
+            _server_guard: server_guard,
             handle: Some(handle),
             active,
             shutdown,

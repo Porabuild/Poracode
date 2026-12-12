@@ -451,11 +451,10 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   assert.equal(execdDeny.run, "cargo deny check");
   assert.equal(foundations.if, undefined);
   assert.equal(foundationLint.if, undefined);
-  assert.deepEqual(ci.jobs.rust_helper.strategy.matrix.os, [
-    "ubuntu-latest",
-    "windows-latest",
-    "macos-latest",
-  ]);
+  assert.equal(
+    ci.jobs.rust_helper.strategy.matrix.os,
+    "${{ fromJSON(needs.changes.outputs.rust_helper_runners) }}",
+  );
   assert.equal(
     ci.jobs.rust_helper.steps.find((step) => step.name === "Check formatting").run,
     "cargo fmt --all -- --check",

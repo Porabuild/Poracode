@@ -16,6 +16,7 @@ trap cleanup EXIT
 cd "$(dirname "${BASH_SOURCE[0]}")/../android"
 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed | tr -d "\r")" != "1" ]; do sleep 5; done'
 test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+[[ "$(adb get-serialno)" == emulator-* ]]
 test "$(adb shell getprop ro.build.version.release | tr -d '\r')" = "17"
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "37"
 test "$(adb shell getprop ro.build.version.codename | tr -d '\r')" = "REL"
@@ -76,6 +77,11 @@ if grep -A3 -F "FATAL EXCEPTION" "$RUNNER_TEMP/android-api37-logcat.txt" | grep 
   echo "Poracode crashed during Android 17 launch." >&2
   exit 1
 fi
+
+# The launch smoke preinstalls a debug APK. connectedDebugAndroidTest
+# repackages and installs its own APK, potentially with a fresh debug key.
+# Start instrumentation from a clean install on this disposable emulator.
+adb uninstall com.poracode.mobile
 
 sources=()
 while IFS= read -r -d '' source; do
