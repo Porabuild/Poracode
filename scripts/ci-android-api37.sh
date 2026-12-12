@@ -16,7 +16,6 @@ trap cleanup EXIT
 cd "$(dirname "${BASH_SOURCE[0]}")/../android"
 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed | tr -d "\r")" != "1" ]; do sleep 5; done'
 test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
-[[ "$(adb get-serialno)" == emulator-* ]]
 test "$(adb shell getprop ro.build.version.release | tr -d '\r')" = "17"
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "37"
 test "$(adb shell getprop ro.build.version.codename | tr -d '\r')" = "REL"
@@ -37,7 +36,20 @@ for attempt in $(seq 1 60); do
 done
 
 adb shell df -h /data
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+# The cold-launch install is temporary. Only use a clean emulator, and
+# pin subsequent adb calls to the same device through cleanup.
+serial="$(adb get-serialno)"
+if ! [[ "$serial" =~ ^emulator-[0-9]+$ ]]; then
+  echo "::error::Android 17 CI requires a disposable emulator." >&2
+  exit 1
+fi
+export ANDROID_SERIAL="$serial"
+packages="$(adb shell pm list packages -u | tr -d '\r')"
+if ! grep -Fxq 'package:android' <<<"$packages" || grep -Fxq 'package:com.poracode.mobile' <<<"$packages"; then
+  echo "::error::Expected a fresh emulator without a Poracode installation." >&2
+  exit 1
+fi
+adb install app/build/outputs/apk/debug/app-debug.apk
 adb shell dumpsys package com.poracode.mobile | grep -F 'minSdk=34'
 adb shell dumpsys package com.poracode.mobile | grep -F 'targetSdk=37'
 adb logcat -c
@@ -78,10 +90,9 @@ if grep -A3 -F "FATAL EXCEPTION" "$RUNNER_TEMP/android-api37-logcat.txt" | grep 
   exit 1
 fi
 
-# The launch smoke preinstalls a debug APK. connectedDebugAndroidTest
-# repackages and installs its own APK, potentially with a fresh debug key.
-# Start instrumentation from a clean install on this disposable emulator.
-adb uninstall com.poracode.mobile
+# connectedDebugAndroidTest installs its own APK pair and can re-sign
+# them. Never ask it to update the separately signed cold-launch build.
+adb -s "$serial" uninstall com.poracode.mobile
 
 sources=()
 while IFS= read -r -d '' source; do
