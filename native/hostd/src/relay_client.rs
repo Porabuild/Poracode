@@ -294,9 +294,11 @@ impl RelayHostClient {
         if self.pump.is_none() {
             return;
         }
-        self.shutdown.store(true, Ordering::SeqCst);
         {
+            // The pump shuts down this socket on exit. Hold the writer before
+            // signalling it so it cannot close the socket ahead of our frame.
             let mut stream = lock(&self.writer);
+            self.shutdown.store(true, Ordering::SeqCst);
             let _ = write_masked_frame(
                 &mut stream,
                 OP_CLOSE,
