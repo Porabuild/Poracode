@@ -400,7 +400,13 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
         `#!/bin/sh
 case "$*" in
   'pull /data/local/tmp/poracode-background-task-details.png '*) if [ "$FAILURE_STAGE" = screenshot ]; then printf 'not-a-png' > "$3"; else printf '\\211PNG\\r\\n\\032\\n' > "$3"; fi;;
-  'install -r '*) if [ "$FAILURE_STAGE" = install ]; then exit 6; fi;;
+  'get-serialno') if [ "$FAILURE_STAGE" = physical ]; then echo phone; else echo emulator-5554; fi;;
+  'shell pm list packages -u') echo package:android; if [ "$FAILURE_STAGE" = existing ]; then echo package:com.poracode.mobile; fi;;
+  'install '*) if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/smoke-installed";;
+  '-s emulator-5554 uninstall com.poracode.mobile')
+    if [ "$FAILURE_STAGE" = uninstall ]; then exit 8; fi
+    test -f "$RUNNER_TEMP/launched" || exit 9
+    rm "$RUNNER_TEMP/smoke-installed";;
   'logcat -d -t '*) if [ "$FAILURE_STAGE" = instrumentation-logcat ]; then echo fixture-logcat-error >&2; exit 8; fi; echo fixture-logcat;;
   'logcat -d '*) echo fixture-logcat;;
   'shell getprop sys.boot_completed') echo 1;;
@@ -410,7 +416,7 @@ case "$*" in
   'shell pm path '*) echo 'package:/data/app/android.apk';;
   'shell am get-current-user') echo 0;;
   'shell dumpsys package '*) echo 'minSdk=34 targetSdk=37';;
-  'shell am start '*) echo 'Status: ok';;
+  'shell am start '*) touch "$RUNNER_TEMP/launched"; echo 'Status: ok';;
   'shell pidof '*) echo 1234;;
   'shell dumpsys activity activities'*) echo 'mResumedActivity=ComponentInfo{com.poracode.app.MainActivity}'};;
 esac
@@ -454,6 +460,10 @@ if (process.argv[2] === 'assembleDebug') {
     cwd: process.cwd(), args: process.argv.slice(2),
     harnessStopped: fs.existsSync(root + '/harness-stopped'),
   }));
+  if (fs.existsSync(root + '/smoke-installed')) {
+    console.error('INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match');
+    process.exit(10);
+  }
   if (process.env.FAILURE_STAGE.startsWith('instrumentation')) process.exit(7);
 }
 `,
@@ -463,7 +473,10 @@ if (process.argv[2] === 'assembleDebug') {
     for (const [failureStage, expectedStatus] of [
       ["none", 0],
       ["build", 5],
+      ["physical", 1],
+      ["existing", 1],
       ["install", 6],
+      ["uninstall", 8],
       ["harness", 1],
       ["instrumentation", 7],
       ["instrumentation-logcat", 7],
@@ -510,7 +523,10 @@ if (process.argv[2] === 'assembleDebug') {
           assert.equal(logcat, "fixture-logcat\nfixture-logcat-error\n");
         }
       }
-      if (failureStage === "build" || failureStage === "install") {
+      if (["build", "physical", "existing", "install", "uninstall"].includes(failureStage)) {
+        if (failureStage !== "uninstall") {
+          await assert.rejects(readFile(join(evidence, "launched")), { code: "ENOENT" });
+        }
         await assert.rejects(readFile(join(evidence, "harness.json")), { code: "ENOENT" });
         await assert.rejects(readFile(join(evidence, "instrumentation.json")), { code: "ENOENT" });
         await assert.rejects(readFile(join(evidence, "summary")), { code: "ENOENT" });
