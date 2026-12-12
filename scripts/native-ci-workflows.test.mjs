@@ -275,14 +275,26 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
     "${{ github.event_name == 'pull_request' && 10 || 30 }}",
   );
   assert.equal(androidBuild.env.ANDROID_RUNTIME, "${{ needs.changes.outputs.android_runtime }}");
-  for (const runtime of ["true", "false"]) {
+  assert.equal(androidBuild.env.ANDROID_CHECK, "${{ matrix.shard }}");
+  assert.deepEqual(workflow.jobs.android.strategy.matrix.shard, ["build", "lint"]);
+  const upload = workflow.jobs.android.steps.find(
+    (item) => item.name === "Upload Android evidence",
+  );
+  assert.ok(upload.with.name.includes("${{ matrix.shard }}"));
+  for (const [check, runtime, expected] of [
+    ["build", "false", "testDebugUnitTest assembleDebug assembleDebugAndroidTest"],
+    ["build", "true", "testDebugUnitTest assembleDebug"],
+    ["lint", "false", "lintDebug"],
+    ["lint", "true", "lintDebug"],
+  ]) {
     const result = spawnSync("bash", ["-ec", androidBuild.run.replace("./gradlew ", "echo ")], {
-      env: { ...process.env, ANDROID_RUNTIME: runtime },
+      env: { ...process.env, ANDROID_RUNTIME: runtime, ANDROID_CHECK: check },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /testDebugUnitTest assembleDebug lintDebug/u);
-    assert.equal(result.stdout.includes("assembleDebugAndroidTest"), runtime === "false");
+    assert.equal(result.stdout.split(" --no-daemon")[0], expected);
+    assert.match(result.stdout, /-Pkotlin\.compiler\.execution\.strategy=in-process/u);
+    assert.match(result.stdout, /-Dorg\.gradle\.jvmargs=-Xmx4096m/u);
   }
   const iosBuild = workflow.jobs.ios.steps.find(
     (item) => item.name === "Build iOS tests for Simulator",

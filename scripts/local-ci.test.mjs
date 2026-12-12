@@ -10,11 +10,13 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
   const android = jobs.filter((job) => job.id.startsWith("android"));
   assert.deepEqual(
     android.map((job) => job.id),
-    ["android"],
+    ["android-build", "android-lint"],
   );
-  assert.match(android[0].steps.at(-1).cmd, /testDebugUnitTest assembleDebug lintDebug/u);
-  assert.equal(android[0].steps.at(-1).env.ANDROID_RUNTIME, "false");
-  assert.match(android[0].steps.at(-1).cmd, /assembleDebugAndroidTest/u);
+  for (const job of android) {
+    const step = job.steps.at(-1);
+    assert.equal(step.env.ANDROID_RUNTIME, "false");
+    assert.equal(step.env.ANDROID_CHECK, job.id.slice("android-".length));
+  }
   assert.equal(jobs.filter((job) => job.id.startsWith("test_shard-")).length, 6);
   const shard = jobs.find((job) => job.id === "test_shard-6").steps.at(-1);
   assert.equal(shard.cmd, "bun run test --shard=6/6");
