@@ -5,6 +5,8 @@ import {
   mapAcpSessionUpdate,
   closeOpenTurnItems,
 } from "../acp/canonicalMapping";
+import { PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY } from "../acp/canonicalMapping/subagents";
+import { hasFlashNativeCommandOutput } from "./acpBackgroundLaunch";
 import {
   createAntigravityTaskNotificationExtension,
   extractTaskNotifications,
@@ -1541,5 +1543,363 @@ describe("3.8 Flash WaitMsBeforeAsync launch", () => {
     expect([...readAntigravityTaskNotificationState(state).backgroundTasks.keys()]).toEqual([
       FLASH_TASK_ID,
     ]);
+  });
+});
+
+describe("Antigravity daemon, schedule, and WaitMsBeforeAsync overflow tasks", () => {
+  it("tracks IsDaemon commands across turn close and drains on completion", () => {
+    const state = mapperState("t-daemon");
+    const startEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "daemon-tc-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {
+          CommandLine: "node server.mjs",
+          IsDaemon: true,
+          WaitMsBeforeAsync: 500,
+          toolSummary: "Start dev server daemon",
+        },
+      } as SessionNotification["update"]),
+      state,
+    );
+
+    expect(startEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: [
+            expect.objectContaining({
+              taskId: "daemon-tc-1",
+              kind: "command",
+              category: "command",
+              description: "Start dev server daemon",
+              command: "node server.mjs",
+              startedAt: expect.any(Number),
+            }),
+          ],
+        }),
+      ]),
+    );
+
+    // Turning over a held/idle boundary must keep the daemon detached in the dock.
+    const turnCloseEvents = closeOpenTurnItems(state);
+    expect(turnCloseEvents.some((e) => e.type === "item.completed")).toBe(false);
+    expect(readAntigravityTaskNotificationState(state).backgroundTasks.has("daemon-tc-1")).toBe(
+      true,
+    );
+
+    const finishEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "daemon-tc-1",
+        status: "completed",
+        rawOutput: { output: "stopped", exit_code: 0 },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(finishEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "background_tasks.changed", tasks: [] }),
+      ]),
+    );
+    expect(readAntigravityTaskNotificationState(state).backgroundTasks.size).toBe(0);
+  });
+
+  it("tracks schedule timers and crons as monitor tasks and drains on completion", () => {
+    const state = mapperState("t-schedule");
+    const timerEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "sched-timer-1",
+        name: "schedule",
+        title: "Run schedule",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { DurationSeconds: 120, Prompt: "Check PR #1618 CI" },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(timerEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: [
+            expect.objectContaining({
+              taskId: "sched-timer-1",
+              kind: "other",
+              category: "monitor",
+              description: "Timer (2m): Check PR #1618 CI",
+              startedAt: expect.any(Number),
+            }),
+          ],
+        }),
+      ]),
+    );
+
+    const cronEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "sched-cron-1",
+        name: "schedule",
+        title: "schedule",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { CronExpression: "*/5 * * * *", Prompt: "Poll nightly" },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(cronEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: expect.arrayContaining([
+            expect.objectContaining({ taskId: "sched-timer-1", category: "monitor" }),
+            expect.objectContaining({
+              taskId: "sched-cron-1",
+              kind: "other",
+              category: "monitor",
+              description: "Cron (*/5 * * * *): Poll nightly",
+            }),
+          ]),
+        }),
+      ]),
+    );
+
+    // Must remain live across closeOpenTurnItems (e.g. background-wait hold).
+    closeOpenTurnItems(state);
+    expect(readAntigravityTaskNotificationState(state).backgroundTasks.size).toBe(2);
+
+    const finishTimer = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "sched-timer-1",
+        status: "completed",
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(finishTimer).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: [expect.objectContaining({ taskId: "sched-cron-1" })],
+        }),
+      ]),
+    );
+
+    const finishCron = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "sched-cron-1",
+        status: "completed",
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(finishCron).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "background_tasks.changed", tasks: [] }),
+      ]),
+    );
+  });
+
+  it("does not flash fast synchronous WaitMsBeforeAsync commands in the dock", () => {
+    const state = mapperState("t-fast-sync");
+    const startEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "sync-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {
+          CommandLine: "git status",
+          WaitMsBeforeAsync: 5000,
+          toolSummary: "Git status check",
+        },
+      } as SessionNotification["update"]),
+      state,
+    );
+    const finishEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "sync-1",
+        status: "completed",
+        rawOutput: { output: "nothing to commit", exit_code: 0 },
+      } as SessionNotification["update"]),
+      state,
+    );
+
+    expect(
+      [...startEvents, ...finishEvents].some((e) => e.type === "background_tasks.changed"),
+    ).toBe(false);
+    expect(readAntigravityTaskNotificationState(state).pendingAsyncCommands.size).toBe(0);
+    expect(readAntigravityTaskNotificationState(state).backgroundTasks.size).toBe(0);
+  });
+
+  it("promotes WaitMsBeforeAsync overflow on parent model activity, ignores subagent updates, and drains on finish", () => {
+    const state = mapperState("t-overflow");
+    const startEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "async-tc-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {
+          CommandLine: "bun run verify",
+          WaitMsBeforeAsync: 5000,
+          toolSummary: "Run full verification gate",
+        },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(startEvents.some((e) => e.type === "background_tasks.changed")).toBe(false);
+
+    // Subagent activity must never promote a pending parent command.
+    const subagentThought = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "child thinking" },
+        _meta: { [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: "sub-1" },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(subagentThought.some((e) => e.type === "background_tasks.changed")).toBe(false);
+
+    // Parent usage_update with used=0 does not promote either; positive parent thought promotes it.
+    const zeroUsage = mapAcpSessionUpdate(
+      note({ sessionUpdate: "usage_update", used: 0, size: 1000 } as SessionNotification["update"]),
+      state,
+    );
+    expect(zeroUsage.some((e) => e.type === "background_tasks.changed")).toBe(false);
+
+    const promoteEvents = mapAcpSessionUpdate(agentChunk("Waiting for verify..."), state);
+    expect(promoteEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: [
+            expect.objectContaining({
+              taskId: "async-tc-1",
+              kind: "command",
+              category: "command",
+              description: "Run full verification gate",
+              command: "bun run verify",
+            }),
+          ],
+        }),
+      ]),
+    );
+    expect(state.toolCallItems.get("async-tc-1")?.detached).toBe(true);
+
+    const finishEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "async-tc-1",
+        status: "failed",
+        rawOutput: { output: "failed", exit_code: 1 },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(finishEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "background_tasks.changed", tasks: [] }),
+      ]),
+    );
+  });
+
+  it("promotes detached WaitMsBeforeAsync command at flushTurnBoundary when background wait holds the turn", () => {
+    const state = mapperState("t-hold-promote");
+    mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "hold-tc-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {
+          CommandLine: "node worker.js",
+          WaitMsBeforeAsync: 500,
+          toolSummary: "Run worker",
+        },
+      } as SessionNotification["update"]),
+      state,
+    );
+    const live = state.toolCallItems.get("hold-tc-1");
+    expect(live).toBeDefined();
+    live!.detached = true;
+
+    const closeEvents = closeOpenTurnItems(state);
+    expect(closeEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "background_tasks.changed",
+          tasks: [
+            expect.objectContaining({
+              taskId: "hold-tc-1",
+              kind: "command",
+              category: "command",
+              description: "Run worker",
+              command: "node worker.js",
+            }),
+          ],
+        }),
+      ]),
+    );
+  });
+
+  it("does not flash approval-pending calls and drains them if declined", () => {
+    const state = mapperState("t-pending-gate");
+    const openPending = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "pending-1",
+        name: "run_command",
+        kind: "execute",
+        status: "pending",
+        rawInput: {
+          CommandLine: "node server.js",
+          IsDaemon: true,
+          toolSummary: "Start server",
+        },
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(openPending.some((e) => e.type === "background_tasks.changed")).toBe(false);
+
+    const declined = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "pending-1",
+        status: "failed",
+      } as SessionNotification["update"]),
+      state,
+    );
+    expect(declined.some((e) => e.type === "background_tasks.changed")).toBe(false);
+    expect(readAntigravityTaskNotificationState(state).backgroundTasks.size).toBe(0);
+  });
+
+  it("handles object rawOutput background launch receipts without misclassifying normal output", () => {
+    const receiptRawOutput = {
+      output:
+        "Tool is running as a background task with task id: 1b6be1d1-d8c8-4985-9fbb-73b509de6ec0/task-596",
+    };
+    expect(hasFlashNativeCommandOutput(receiptRawOutput)).toBe(false);
+    expect(hasFlashNativeCommandOutput({ output: "background check ok" })).toBe(true);
+    expect(extractBackgroundTaskId(receiptRawOutput)).toBe(
+      "1b6be1d1-d8c8-4985-9fbb-73b509de6ec0/task-596",
+    );
+
+    const raw = note({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-obj-receipt",
+      kind: "execute",
+      status: "completed",
+      rawOutput: receiptRawOutput,
+    } as SessionNotification["update"]);
+    const transformed = transformAntigravityBackgroundToolCall(raw);
+    expect((transformed.update as { status?: string }).status).toBe("in_progress");
   });
 });

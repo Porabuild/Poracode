@@ -179,13 +179,9 @@ describe("Antigravity official ACP runtime", () => {
         baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
       });
       expect(session).toBeDefined();
-      expect((session as unknown as { behavior: unknown }).behavior).toEqual({
-        ...ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-        // The built-in `agy acp` server reports real context-window occupancy
-        // in its prompt usage (live-verified on agy 1.5.18), so the runtime
-        // overrides the base constant's `promptUsageReportsContext` to true.
-        promptUsageReportsContext: true,
-      });
+      expect((session as unknown as { behavior: unknown }).behavior).toEqual(
+        ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+      );
       session!.setListener(listener());
 
       try {
@@ -390,7 +386,7 @@ describe("Antigravity official ACP runtime", () => {
     }
   });
 
-  it("reports UsageUpdate and prompt usage as context occupancy and records per-call spend", async () => {
+  it("keeps UsageUpdate as context occupancy and records PromptResponse.usage as per-call spend", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-4-hydrogen",
@@ -443,32 +439,11 @@ describe("Antigravity official ACP runtime", () => {
       );
       const contextEvents = events.filter((event) => event.type === "context.updated");
       expect(contextEvents.map((event) => event.usage)).toEqual([
-        // The usage_update notification is pure occupancy against the 1 MiB window.
+        // Only usage_update reports true context occupancy against the 1 MiB window.
+        // result.usage sums tokens across every step in the turn and must never
+        // overwrite the thread's Context window gauge.
         { usedTokens: 195_000, maxTokens: 1_000_000 },
-        // `promptUsageReportsContext` is true for the built-in server: the
-        // prompt response usage is real context occupancy too, so it lands as
-        // a second context event per turn carrying the token breakdown (the
-        // response itself reports no window size). Zero cache-write rows are
-        // dropped from the breakdown.
-        {
-          usedTokens: 2_930_395,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 891_788 },
-            { id: "output", label: "Output", tokens: 21_813 },
-            { id: "reasoning", label: "Reasoning", tokens: 8_704 },
-            { id: "cache-read", label: "Cache read", tokens: 2_016_794 },
-          ],
-        },
         { usedTokens: 210_000, maxTokens: 1_000_000 },
-        {
-          usedTokens: 210_000,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 12_000 },
-            { id: "output", label: "Output", tokens: 500 },
-            { id: "reasoning", label: "Reasoning", tokens: 100 },
-            { id: "cache-read", label: "Cache read", tokens: 197_500 },
-          ],
-        },
       ]);
 
       const spentEvents = events.filter((event) => event.type === "usage.spent");
@@ -848,6 +823,166 @@ describe("Antigravity official ACP runtime", () => {
             (event.type === "session.attention" && event["attention"] === "needs_approval"),
         ),
       ).toBe(false);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("tracks daemon, schedule, and overflow WaitMsBeforeAsync background tasks and drains on completion", async () => {
+    const adapter = createAntigravityAcpRuntime(acpInstance({ FAKE_MODELS: "gemini-4-neon" }))!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-bg-tasks",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-4-neon" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({ model: "gemini-4-neon" });
+
+      const internal = session as unknown as {
+        handleSessionUpdate(n: unknown): void;
+      };
+
+      const startTurn = (
+        session as unknown as {
+          startTurn: (p: string, c: { model: string }) => Promise<void>;
+        }
+      ).startTurn("launch daemon, schedule timer, and overflow async command", {
+        model: "gemini-4-neon",
+      });
+
+      await vi.waitFor(() => {
+        const events = sessionListener.onRuntimeEvent.mock.calls.map(
+          ([e]) => e as { type?: string },
+        );
+        expect(events.some((e) => e.type === "turn.started")).toBe(true);
+      });
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "daemon-1",
+          name: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {
+            CommandLine: "bun run dev:server",
+            IsDaemon: true,
+            WaitMsBeforeAsync: 500,
+            toolSummary: "Start dev server daemon",
+          },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "schedule-1",
+          name: "schedule",
+          title: "Run schedule",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            DurationSeconds: 120,
+            Prompt: "Check CI status",
+          },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "async-1",
+          name: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {
+            CommandLine: "bun run verify",
+            WaitMsBeforeAsync: 5000,
+            toolSummary: "Run verification suite",
+          },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([
+        expect.objectContaining({
+          taskId: "daemon-1",
+          kind: "command",
+          category: "command",
+          description: "Start dev server daemon",
+          command: "bun run dev:server",
+        }),
+        expect.objectContaining({
+          taskId: "schedule-1",
+          kind: "other",
+          category: "monitor",
+          description: "Timer (2m): Check CI status",
+        }),
+      ]);
+
+      // Model resumes while async-1 is still in_progress -> overflows to dock.
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Waiting on background verification." },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([
+        expect.objectContaining({ taskId: "daemon-1", category: "command" }),
+        expect.objectContaining({ taskId: "schedule-1", category: "monitor" }),
+        expect.objectContaining({
+          taskId: "async-1",
+          kind: "command",
+          category: "command",
+          description: "Run verification suite",
+          command: "bun run verify",
+        }),
+      ]);
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "schedule-1",
+          status: "completed",
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "async-1",
+          status: "failed",
+          rawOutput: { output: "failed", exit_code: 1 },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "daemon-1",
+          status: "completed",
+          rawOutput: { output: "stopped", exit_code: 0 },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([]);
+
+      await session!.interruptTurn?.();
+      await startTurn;
+
+      const bgEvents = sessionListener.onRuntimeEvent.mock.calls
+        .map(([event]) => event as { type?: string; tasks?: unknown[] })
+        .filter((event) => event.type === "background_tasks.changed");
+      expect(bgEvents.at(-1)?.tasks).toEqual([]);
     } finally {
       await session!.dispose();
     }
