@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { acquireServerUpgradeLock, readProcessIdentity } from "./serverUpgradeLock";
 import { migrateLegacyService } from "./cliInstallMigration";
 import { readCliInstallMigration } from "./cliInstallMigrationJournal";
 import {
@@ -116,15 +117,40 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
       await expect(migrateLegacyService(input)).rejects.toThrow(/Stop the existing service with/u);
       expect(actions).toEqual(["status"]);
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
+      // Retry with caller-owned locks as in cliLegacyMigrationCli. This process
+      // keeps its creation time across retries, so query PowerShell only once.
+      const processIdentity = readProcessIdentity(process.pid);
+      expect(processIdentity).toMatch(/^win32:\d+$/u);
+      const retry = async () => {
+        const migrationLock = acquireServerUpgradeLock({
+          prefix: join(prefix, ".legacy-migration"),
+          releaseId: "legacy-install",
+          processIdentity,
+        });
+        try {
+          const targetLock = acquireServerUpgradeLock({
+            prefix,
+            releaseId: "old",
+            processIdentity,
+          });
+          try {
+            return await migrateLegacyService({ ...input, migrationLock, targetLock });
+          } finally {
+            targetLock.release();
+          }
+        } finally {
+          migrationLock.release();
+        }
+      };
       running = false;
       interrupt = true;
-      await expect(migrateLegacyService(input)).rejects.toThrow(/interrupted before retirement/u);
+      await expect(retry()).rejects.toThrow(/interrupted before retirement/u);
       expect(readCliInstallMigration(prefix, "profile")?.phase).toBe("prepared");
       running = true;
-      await expect(migrateLegacyService(input)).rejects.toThrow(/Stop the existing service with/u);
+      await expect(retry()).rejects.toThrow(/Stop the existing service with/u);
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
       running = false;
-      await migrateLegacyService(input);
+      await retry();
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(nightly);
       expect(actions).toEqual([
         "status",

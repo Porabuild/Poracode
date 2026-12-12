@@ -680,18 +680,19 @@ it.each(["legacy", "binary"] as const)(
       f.send({ op: "binary", bytes: bytes.toString("base64") });
     }
     expect(result).toMatchObject({ leaseId: request.newLeaseId, highestInputSeq: 1 });
-    type ReplayBuffer = { bytes: number; frames: { toByte: number }[] };
+    type ReplayBuffer = { bytes: number; frames: unknown[] };
     const pending = (next as unknown as { pendingAdoptions: Map<string, ReplayBuffer> })
       .pendingAdoptions;
     await vi.waitFor(
-      () =>
-        expect(pending.get(row.executionGenerationId)?.frames.at(-1)?.toByte).toBe(
-          retainedData.length,
-        ),
+      () => {
+        const adoption = pending.get(row.executionGenerationId);
+        expect(adoption?.bytes).toBeGreaterThan(framing === "legacy" ? 5 * 1024 * 1024 : 0);
+        expect(adoption?.frames.at(-1)).toMatchObject({
+          ...(framing === "legacy" ? { type: "output" } : { kind: "pty-output" }),
+          toByte: Buffer.byteLength(retainedData),
+        });
+      },
       { timeout: 5_000 },
-    );
-    expect(pending.get(row.executionGenerationId)?.bytes).toBeGreaterThan(
-      framing === "legacy" ? 5 * 1024 * 1024 : 0,
     );
     const recovered = next.adoption(row.executionGenerationId);
     const pty = next.attachPty(
@@ -2254,7 +2255,8 @@ it.runIf(realExecutor !== undefined)(
       expect(snapshot).toMatchObject({
         generation: streamGenerationId,
         processState: "running",
-        data: expect.stringContaining("Terminal reconnected; output may be missing"),
+        // The renderer displays the localized reconnect warning at this boundary.
+        generationBoundaries: [{ fromCursor: 0, generation: streamGenerationId }],
       });
       const heartbeat = join(directory, "heartbeat");
       const previousHeartbeat = statSync(heartbeat).size;
