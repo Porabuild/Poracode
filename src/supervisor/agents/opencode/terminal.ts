@@ -1,3 +1,4 @@
+import type { ExecdStatusRuleSpec } from "@/shared/contracts/execd";
 import type { OscNotification } from "@/shared/osc";
 import {
   brailleSpinnerOscTitleHint,
@@ -81,3 +82,60 @@ export function detectOpenCodeTerminalStatus(text: string): TerminalStatusHint |
   if (!best) return null;
   return { status: best.status, attention: best.attention, corroborated: Boolean(best.strong) };
 }
+
+/**
+ * Declarative mirror of `detectOpenCodeTerminalStatus` for executor-backed
+ * terminals. Priorities preserve the Node hint table's strong-over-weak rule,
+ * and `corroborated` mirrors the Node hint's `strong` flag.
+ */
+export const OPENCODE_TERMINAL_STATUS_RULES: readonly ExecdStatusRuleSpec[] = [
+  {
+    id: "opencode-needs-approval",
+    status: "needs_approval",
+    attention: "needs_approval",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\[y/n\\]|\\(y/N\\)|\\(Y/n\\)|Allow\\s+.*\\?|Approve\\s+.*\\?",
+    hints: { corroborated: true },
+  },
+  {
+    id: "opencode-working",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)esc\\s*(?:to\\s+)?(?:interrupt|cancel|stop)",
+    hints: { corroborated: true },
+  },
+  {
+    id: "opencode-idle-completion",
+    status: "idle",
+    attention: "none",
+    priority: 20,
+    condition: "always",
+    kind: "regex",
+    pattern: "·\\s*\\d+(?:\\.\\d+)?(?:ms|s|m)\\s*·\\s*\\d+(?:\\.\\d+)?\\s*tok/s",
+    hints: { corroborated: true },
+  },
+  {
+    id: "opencode-idle-keybinds",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\btab\\s*agents|\\bctrl\\+p\\s*commands",
+    hints: { corroborated: true },
+  },
+  {
+    id: "opencode-idle-placeholder",
+    status: "idle",
+    attention: "none",
+    priority: 5,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Type a message|Type your message|Send a message",
+  },
+];

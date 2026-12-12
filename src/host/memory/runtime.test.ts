@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
@@ -20,6 +20,33 @@ import {
 } from "./runtime";
 import { defaultMemorySettings } from "@/shared/memory";
 import type { Thread } from "@/shared/contracts";
+
+const asyncWriter = vi.hoisted(() => {
+  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>();
+  const state: {
+    current: {
+      readonly isReady: true;
+      readonly executeOp: typeof executeOp;
+    } | null;
+  } = { current: null };
+  return { executeOp, state };
+});
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  return {
+    ...actual,
+    getAsyncDatabaseWrites: () => asyncWriter.state.current,
+    tryExecuteAsyncDatabaseOp: async (op: string, params: Record<string, unknown>) => {
+      const writer = asyncWriter.state.current;
+      if (!writer) return { routed: false } as const;
+      return {
+        routed: true,
+        result: await writer.executeOp(op, params),
+      } as const;
+    },
+  };
+});
 
 const launchMemoryInstructions = (threadId: string | undefined, projectId: string | undefined) =>
   prepareLaunchMemory(threadId, projectId)?.instructions;
@@ -55,9 +82,15 @@ describe("memory store", () => {
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+    asyncWriter.executeOp.mockReset();
+    asyncWriter.executeOp.mockResolvedValue(null);
+    asyncWriter.state.current = null;
     dir = mkdtempSync(join(tmpdir(), "poracode-memory-"));
     initDatabase(template.copyInto(dir));
-    setMemorySettingsReader(() => ({ ...defaultMemorySettings, enabled: true }));
+    setMemorySettingsReader(() => ({
+      ...defaultMemorySettings,
+      enabled: true,
+    }));
     setMemoryRepoKeyReader(undefined);
     installMemoryDeleteHook();
     dbUpsertProject(
@@ -72,6 +105,7 @@ describe("memory store", () => {
   });
 
   afterEach(() => {
+    asyncWriter.state.current = null;
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -91,6 +125,26 @@ describe("memory store", () => {
     expect(settled.captured).toBe(1);
   });
 
+  it("caps one capture pass at a bounded transcript slice", async () => {
+    dbUpsertThread(thread("thread-cap"), 0);
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
+    const insert = getSqlite().prepare(
+      `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+       VALUES ('thread-cap', ?, ?, 'user_message', 'completed', ?)`,
+    );
+    getSqlite().transaction(() => {
+      for (let index = 0; index < 600; index += 1) {
+        insert.run(`item-${index}`, index, JSON.stringify({ text: `Memory row ${index}` }));
+      }
+    })();
+    const report = await runMemoryCapturePass(Date.parse("2026-11-16T00:05:00.000Z"));
+    expect(report.captured).toBe(1);
+    // 500-row pass budget, not the whole 600-row backlog.
+    expect(dbGetMemoryThreadState("thread-cap").cursor).toBe(499);
+    await runMemoryCapturePass(Date.parse("2026-11-16T00:05:30.000Z"));
+    expect(dbGetMemoryThreadState("thread-cap").cursor).toBe(599);
+  });
+
   it("fast-tracks an explicit preference and injects it", async () => {
     dbUpsertThread(thread("thread-1"), 0);
     getSqlite()
@@ -104,7 +158,10 @@ describe("memory store", () => {
     expect(report.captured).toBe(1);
     const listed = await handleMemoryCommand({ action: "list" });
     expect(listed).toEqual([
-      expect.objectContaining({ summary: "Always use bun", lockedByUser: false }),
+      expect.objectContaining({
+        summary: "Always use bun",
+        lockedByUser: false,
+      }),
     ]);
     expect(launchMemoryInstructions("thread-1", "project-1")).toContain("Always use bun");
   });
@@ -120,10 +177,14 @@ describe("memory store", () => {
     const { dbDeleteThread } = await import("@/host/db/projectsThreads");
     dbDeleteThread("thread-2");
     expect(getSqlite().prepare("SELECT text FROM memory_capture_spool").all()).toEqual([
-      expect.objectContaining({ text: expect.stringContaining("Never mock sqlite") }),
+      expect.objectContaining({
+        text: expect.stringContaining("Never mock sqlite"),
+      }),
     ]);
     await runMemoryCapturePass();
-    const listed = (await handleMemoryCommand({ action: "list" })) as Array<{ summary: string }>;
+    const listed = (await handleMemoryCommand({ action: "list" })) as Array<{
+      summary: string;
+    }>;
     expect(listed.some((entry) => entry.summary.includes("Never mock sqlite"))).toBe(true);
   });
 
@@ -218,9 +279,11 @@ describe("memory store", () => {
       expect(repeatedResult).toEqual(result);
       expect(calls).toEqual(["dream"]);
       expect(
-        ((await handleMemoryCommand({ action: "list" })) as Array<{ summary: string }>).some(
-          (item) => item.summary === "Keep PR summaries concise",
-        ),
+        (
+          (await handleMemoryCommand({ action: "list" })) as Array<{
+            summary: string;
+          }>
+        ).some((item) => item.summary === "Keep PR summaries concise"),
       ).toBe(true);
       expect(await handleMemoryCommand({ action: "suggestions" })).toHaveLength(1);
       await handleMemoryCommand({ action: "undo", runId: result.runId });
@@ -229,6 +292,55 @@ describe("memory store", () => {
     } finally {
       setMemoryModelCaller(undefined);
     }
+  });
+
+  it("shares one in-flight undo per dream run", async () => {
+    const { dbInsertMemoryDreamRun, dbUpsertMemoryEntry } = await import("@/host/db/memoryStore");
+    dbUpsertMemoryEntry({
+      id: "created-race",
+      scope: "global",
+      projectId: null,
+      category: "feedback",
+      summary: "Race-safe undo",
+      body: "Race-safe undo",
+      confidence: 0.75,
+      polarity: "positive",
+      quote: null,
+      lockedByUser: false,
+      pinned: false,
+      archived: false,
+      usageCount: 0,
+      lastUsedAt: null,
+      createdAt: "2026-11-16T00:00:00.000Z",
+      updatedAt: "2026-11-16T00:00:00.000Z",
+      source: "learned",
+    });
+    dbInsertMemoryDreamRun({
+      id: "run-race",
+      startedAt: "2026-11-16T00:00:00.000Z",
+      finishedAt: "2026-11-16T01:00:00.000Z",
+      report: "Promoted 1",
+      undo: JSON.stringify({
+        createdIds: ["created-race"],
+        restore: [],
+        suggestionIds: [],
+        candidateIds: [],
+      }),
+      undone: false,
+    });
+    asyncWriter.state.current = { isReady: true, executeOp: asyncWriter.executeOp };
+    asyncWriter.executeOp.mockImplementation(async () => null);
+
+    const [first, second] = await Promise.all([
+      handleMemoryCommand({ action: "undo", runId: "run-race" }),
+      handleMemoryCommand({ action: "undo", runId: "run-race" }),
+    ]);
+
+    expect(first).toEqual({ ok: true });
+    expect(second).toEqual({ ok: true });
+    const ops = asyncWriter.executeOp.mock.calls.map(([op]) => op);
+    expect(ops.filter((op) => op === "delete_memory_entry")).toHaveLength(1);
+    expect(ops.filter((op) => op === "mark_memory_dream_undone")).toHaveLength(1);
   });
 
   it("isolates project memories from other projects and home threads", async () => {
@@ -286,7 +398,9 @@ describe("memory store", () => {
     await expect(search({ query: "concise" }, context)).resolves.toEqual({
       entries: [expect.objectContaining({ scope: "global" })],
     });
-    await expect(search({ query: "ledger" }, context)).resolves.toEqual({ entries: [] });
+    await expect(search({ query: "ledger" }, context)).resolves.toEqual({
+      entries: [],
+    });
   });
 
   it("rejects a Dream observation that pairs a project with another project's repository", async () => {
@@ -508,7 +622,9 @@ describe("memory store", () => {
 
     const report = await runMemoryCapturePass(Date.parse("2026-11-17T00:05:00.000Z"));
     expect(report.captured).toBe(1);
-    const listed = (await handleMemoryCommand({ action: "list" })) as Array<{ summary: string }>;
+    const listed = (await handleMemoryCommand({ action: "list" })) as Array<{
+      summary: string;
+    }>;
     expect(listed.map((entry) => entry.summary)).toEqual(["Always use fresh rules"]);
   });
 
@@ -578,7 +694,9 @@ describe("memory store", () => {
           }),
         );
       getSqlite().transaction(() => {
-        writeItemStreams(getSqlite(), "thread-stream", "a1", { assistant_text: "OK_CLEAN" });
+        writeItemStreams(getSqlite(), "thread-stream", "a1", {
+          assistant_text: "OK_CLEAN",
+        });
       })();
 
       await runMemoryCapturePass(Date.parse("2026-11-16T00:05:00.000Z"));
@@ -671,13 +789,17 @@ describe("memory store", () => {
         lastDreamRunId?: string | null;
       };
       expect(status.lastDreamRunId).toBe(result.runId);
-      const afterDream = (await handleMemoryCommand({ action: "list" })) as Array<{
+      const afterDream = (await handleMemoryCommand({
+        action: "list",
+      })) as Array<{
         summary: string;
       }>;
       expect(afterDream.map((entry) => entry.summary)).toEqual(["Staging runs on port 4180"]);
 
       await handleMemoryCommand({ action: "undo", runId: result.runId });
-      const afterUndo = (await handleMemoryCommand({ action: "list" })) as Array<{ id: string }>;
+      const afterUndo = (await handleMemoryCommand({
+        action: "list",
+      })) as Array<{ id: string }>;
       expect(afterUndo.map((entry) => entry.id).sort()).toEqual(["bloated-1", "dup-2"]);
     } finally {
       setMemoryModelCaller(undefined);
@@ -728,13 +850,17 @@ describe("memory store", () => {
         pendingCandidates: number;
       };
       expect(statusAfter.pendingCandidates).toBe(0);
-      const entries = (await handleMemoryCommand({ action: "list" })) as Array<{ summary: string }>;
+      const entries = (await handleMemoryCommand({ action: "list" })) as Array<{
+        summary: string;
+      }>;
       expect(entries.map((entry) => entry.summary)).toEqual([
         "Consolidated preference across variants",
       ]);
 
       await handleMemoryCommand({ action: "undo", runId: result.runId });
-      const statusUndone = (await handleMemoryCommand({ action: "status" })) as {
+      const statusUndone = (await handleMemoryCommand({
+        action: "status",
+      })) as {
         pendingCandidates: number;
       };
       expect(statusUndone.pendingCandidates).toBe(4);
@@ -769,8 +895,11 @@ describe("memory store", () => {
       await expect(handleMemoryCommand({ action: "dream" })).rejects.toThrow("provider timed out");
       expect(dbMemoryMeta("lastDreamAt")).toBeNull();
       expect(
-        ((await handleMemoryCommand({ action: "status" })) as { pendingCandidates: number })
-          .pendingCandidates,
+        (
+          (await handleMemoryCommand({ action: "status" })) as {
+            pendingCandidates: number;
+          }
+        ).pendingCandidates,
       ).toBe(1);
 
       setMemoryModelCaller({
@@ -815,7 +944,9 @@ describe("memory store", () => {
       },
     });
     try {
-      const result = (await handleMemoryCommand({ action: "dream" })) as { report: string };
+      const result = (await handleMemoryCommand({ action: "dream" })) as {
+        report: string;
+      };
       expect(capturedPrompt).toContain("entry-35");
       expect(result.report).toContain("Retired 1");
     } finally {
@@ -857,12 +988,122 @@ describe("memory store", () => {
       expect(retried.captured).toBe(1);
       expect(dbGetMemoryThreadState("thread-retry").cursor).toBe(0);
       expect(
-        ((await handleMemoryCommand({ action: "list" })) as Array<{ summary: string }>).some(
-          (entry) => entry.summary.includes("Always use strict mode"),
-        ),
+        (
+          (await handleMemoryCommand({ action: "list" })) as Array<{
+            summary: string;
+          }>
+        ).some((entry) => entry.summary.includes("Always use strict mode")),
       ).toBe(true);
     } finally {
       setMemoryModelCaller(undefined);
     }
+  });
+
+  it("routes eligible Cluster 3 writes through the Rust writer when it is ready", async () => {
+    asyncWriter.state.current = {
+      isReady: true,
+      executeOp: asyncWriter.executeOp,
+    };
+    try {
+      await handleMemoryCommand({
+        action: "save",
+        entry: {
+          scope: "global",
+          category: "feedback",
+          summary: "Route through writer",
+          body: "Route through writer",
+          polarity: "positive",
+          pinned: false,
+        },
+      });
+      const saveCall = asyncWriter.executeOp.mock.calls.find(
+        ([op]) => op === "upsert_memory_entry",
+      );
+      expect(saveCall?.[1]).toEqual({
+        entry: expect.objectContaining({
+          summary: "Route through writer",
+          lockedByUser: true,
+          source: "user",
+          archived: false,
+          usageCount: 0,
+          createdAt: expect.any(String),
+          updatedAt: expect.any(String),
+        }),
+      });
+      const savedParams = saveCall?.[1] as { entry: { id: string } } | undefined;
+      if (!savedParams) throw new Error("expected an upsert_memory_entry writer call");
+      const savedId = savedParams.entry.id;
+
+      await handleMemoryCommand({ action: "delete", id: savedId });
+      expect(asyncWriter.executeOp).toHaveBeenCalledWith("delete_memory_entry", {
+        id: savedId,
+        deletedAt: expect.any(String),
+        recordTombstone: true,
+      });
+
+      await handleMemoryCommand({
+        action: "thread-mode",
+        threadId: "thread-writer",
+        mode: "incognito",
+      });
+      expect(asyncWriter.executeOp).toHaveBeenCalledWith("set_memory_thread_state", {
+        threadId: "thread-writer",
+        mode: "incognito",
+        updatedAt: expect.any(String),
+      });
+
+      await handleMemoryCommand({ action: "dream" });
+      expect(asyncWriter.executeOp).toHaveBeenCalledWith("insert_memory_dream_run", {
+        run: expect.objectContaining({
+          startedAt: expect.any(String),
+          undone: false,
+        }),
+      });
+      expect(asyncWriter.executeOp).toHaveBeenCalledWith("set_memory_meta", {
+        key: "lastDreamAt",
+        value: expect.any(String),
+      });
+      // The fake writer performs no SQL; the sync store must not have received
+      // these writes while the writer owns them.
+      expect(getSqlite().prepare("SELECT count(*) AS n FROM memory_entries").get()).toEqual({
+        n: 0,
+      });
+    } finally {
+      asyncWriter.state.current = null;
+    }
+  });
+
+  it("routes capture spool cleanup through the writer", async () => {
+    asyncWriter.state.current = {
+      isReady: true,
+      executeOp: asyncWriter.executeOp,
+    };
+    try {
+      getSqlite()
+        .prepare(
+          `INSERT INTO memory_capture_spool (id, thread_id, project_id, text, created_at)
+           VALUES ('spool-1', 'thread-capture', NULL, 'user: Always use bun', '2026-11-16T00:00:00.000Z')`,
+        )
+        .run();
+      const report = await runMemoryCapturePass(Date.parse("2026-11-16T00:05:00.000Z"));
+      expect(report.spooled).toBe(1);
+      expect(asyncWriter.executeOp).toHaveBeenCalledWith("delete_memory_spool", {
+        id: "spool-1",
+      });
+    } finally {
+      asyncWriter.state.current = null;
+    }
+  });
+
+  it("falls back to the synchronous memory store when no writer is active", async () => {
+    asyncWriter.state.current = null;
+    const { dbGetMemoryThreadState } = await import("@/host/db/memoryStore");
+    await handleMemoryCommand({
+      action: "thread-mode",
+      threadId: "thread-sync",
+      mode: "recall",
+    });
+    expect(asyncWriter.executeOp).not.toHaveBeenCalled();
+    expect(dbGetMemoryThreadState("thread-sync").mode).toBe("recall");
   });
 });

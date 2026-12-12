@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HOST_RESOURCE_BUSY_CODE,
   HOST_RESOURCE_POLICY_UNAVAILABLE_CODE,
@@ -23,7 +23,12 @@ import {
 class FakeResponse {
   statusCode = 200;
   readonly headers = new Map<string, string>();
+  readonly req: { method: string; url: string } | undefined;
   private readonly chunks: string[] = [];
+
+  constructor(request?: { method: string; url: string }) {
+    this.req = request;
+  }
 
   setHeader(name: string, value: string): void {
     this.headers.set(name.toLowerCase(), value);
@@ -38,12 +43,14 @@ class FakeResponse {
   }
 
   get json(): { error: { code: string; message: string } } {
-    return JSON.parse(this.chunks.join("")) as { error: { code: string; message: string } };
+    return JSON.parse(this.chunks.join("")) as {
+      error: { code: string; message: string };
+    };
   }
 }
 
-function write(error: unknown) {
-  const res = new FakeResponse();
+function write(error: unknown, request?: { method: string; url: string }) {
+  const res = new FakeResponse(request);
   writeError(res as unknown as ServerResponse, error);
   return { status: res.statusCode, headers: res.headers, body: res.json };
 }
@@ -90,12 +97,34 @@ describe("writeError host-resource-admission mapping", () => {
     });
   });
 
+  it("logs the method, path, and error stack for an unexpected 500", () => {
+    const error = new Error("handoff unconfirmed");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = write(error, {
+        method: "POST",
+        url: "/api/threads/t1/dispatch",
+      });
+      expect(result.status).toBe(500);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `[remote] POST /api/threads/t1/dispatch failed with HTTP 500: ${error.message}`,
+        ),
+      );
+      expect(log.mock.calls[0]?.[0]).toContain(error.stack);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("never maps an unrelated error carrying a code property", () => {
     const result = write(Object.assign(new Error("handoff unconfirmed"), { code: "other_code" }));
     expect(result).toEqual({
       status: 500,
       headers: new Map([["content-type", "application/json; charset=utf-8"]]),
-      body: { error: { code: "internal_error", message: "Internal server error." } },
+      body: {
+        error: { code: "internal_error", message: "Internal server error." },
+      },
     });
   });
 

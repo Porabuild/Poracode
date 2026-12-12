@@ -30,6 +30,7 @@ import {
   resolveAntigravityWatchPaths,
 } from "./session";
 import {
+  ANTIGRAVITY_TERMINAL_STATUS_RULES,
   detectAntigravityTerminalStatus,
   syncAntigravityConfigFromTerminalState,
 } from "./terminal";
@@ -346,6 +347,7 @@ export function createAntigravityAdapter(): AgentAdapter {
     detectTerminalStatus(text) {
       return detectAntigravityTerminalStatus(text, stateForLocation().terminalCapabilities);
     },
+    terminalStatusRules: ANTIGRAVITY_TERMINAL_STATUS_RULES,
     syncConfigFromTerminalState(input) {
       return syncAntigravityConfigFromTerminalState(input, stateForLocation().terminalCapabilities);
     },

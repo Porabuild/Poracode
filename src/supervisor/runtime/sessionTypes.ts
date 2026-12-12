@@ -248,6 +248,13 @@ export interface SessionRuntime {
       }
     | undefined;
   workingSilenceTimer?: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Bounded in-memory copy of this terminal's output for scrollback/snapshot
+   * reads. Legacy PTYs retain the full 200 KB tail; executor-backed streams
+   * retain only a short status/prompt tail because the durable transcript
+   * lives in Rust (see `EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS`). Released on
+   * close/dispose.
+   */
   outputTranscript?: TranscriptBuffer | undefined;
   generationBoundaries?: TerminalGenerationBoundary[] | undefined;
   /**

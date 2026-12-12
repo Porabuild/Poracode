@@ -257,6 +257,17 @@ describe("ThreadDocksPanel cards", () => {
         expect(getComputedStyle(mediaBody).paddingLeft).toBe("10px");
         expect(getComputedStyle(mediaBody).paddingTop).toBe("10px");
 
+        // The media strip bleeds to both card edges (no side gap clips scrolled
+        // tiles) while the first tile keeps the body's resting inset.
+        const mediaStrip = within(mediaRegion).getByRole("list", { name: "Thread media" });
+        const mediaBodyRect = mediaBody.getBoundingClientRect();
+        const mediaStripRect = mediaStrip.getBoundingClientRect();
+        expect(mediaStripRect.left).toBe(mediaBodyRect.left);
+        expect(mediaStripRect.right).toBe(mediaBodyRect.right);
+        expect(mediaStrip.clientWidth).toBe(mediaBody.clientWidth);
+        const firstTile = within(mediaStrip).getAllByRole("listitem")[0]!;
+        expect(firstTile.getBoundingClientRect().left - mediaBodyRect.left).toBe(10);
+
         // Active goal icon inherits the theme foreground (not hardcoded white in light mode).
         const goalTarget = container.querySelector<SVGElement>(".poracode-goal-active-icon svg")!;
         expect(getComputedStyle(goalTarget).color).toBe(

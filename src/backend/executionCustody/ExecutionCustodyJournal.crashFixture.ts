@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { ExecutionCustodyJournal, type FaultPoint } from "./ExecutionCustodyJournal";
 
 const [path, effectPath, markerPath, faultPoint] = process.argv.slice(2);
@@ -18,7 +18,11 @@ function durableWrite(file: string, value: string): void {
 
 function park(point: string): void {
   if (faultPoint !== point) return;
-  durableWrite(markerPath!, point);
+  // The parent kills us as soon as this marker appears. Publish the completed
+  // write atomically so it can never observe a newly created, empty file.
+  const pending = markerPath + ".pending";
+  durableWrite(pending, point);
+  renameSync(pending, markerPath!);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 }
 

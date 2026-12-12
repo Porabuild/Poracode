@@ -234,14 +234,20 @@ credentials remain separate from provider logins.
   exactly as documented below. The launcher also exports `PORACODE_APP_VERSION`
   for the pinned artifact version.
 
-Publication status: both release workflows dispatch `publish-npm.yml` once their
-GitHub release is public and wait for that run (npm allows up to 10 trusted
-publishers per package; one dispatched workflow keeps a single
-trusted-publisher entry to audit plus a manual entry point for publishing an
-earlier release); it publishes the exact qualified package under `latest` (stable) or `nightly`
-(`npx poracode@nightly`), never a prerelease under `latest`, and only when the
-repository variable `NPM_PUBLISH_ENABLED` is `true` and the trusted publisher is
-configured; see §10. Until then, use §2.1 or the artifact install in §3.
+From a checkout with current tags, run
+`node scripts/resolve-release-version.mjs --check-stable` to check the next
+stable version and its entry in `website/public/changelog.json`. Append an
+explicit version to check an override. This is the same read-only check the
+stable workflow runs before building. Nightly only resolves the base version.
+
+Before making a release public, both workflows compare every draft upload
+against the local SHA-256 checksums, including the checksum file itself.
+With `NPM_PUBLISH_ENABLED=true` and the trusted publisher configured (see §10),
+they then dispatch `publish-npm.yml` for the qualified launcher. Stable uses
+`latest` and nightly uses `nightly`. The parent job waits for the public npm
+tag, verifies the downloaded package's SHA-512 integrity, and compares its
+runtime manifest with the GitHub release. If propagation times out, rerun the
+parent npm job to recheck the successful publisher's result.
 
 ### 2.3 Desktop-bundled entry
 
