@@ -47,12 +47,21 @@ jobs:
         id: stores
         env:
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CHROME_READY: ${{ secrets.CHROME_WEBSTORE_CLIENT_ID != '' && secrets.CHROME_WEBSTORE_CLIENT_SECRET != '' && secrets.CHROME_WEBSTORE_REFRESH_TOKEN != '' && secrets.CHROME_WEBSTORE_PUBLISHER_ID != '' }}
           EDGE_ADDONS_PRODUCT_ID: ${{ secrets.EDGE_ADDONS_PRODUCT_ID }}
+          EDGE_READY: ${{ secrets.EDGE_ADDONS_CLIENT_ID != '' && secrets.EDGE_ADDONS_API_KEY != '' }}
         run: |
+          set -euo pipefail
           chrome=false
           edge=false
-          [ -n "$CHROME_EXTENSION_ID" ] && chrome=true
-          [ -n "$EDGE_ADDONS_PRODUCT_ID" ] && edge=true
+          if [ -n "$CHROME_EXTENSION_ID" ]; then
+            [ "$CHROME_READY" = true ] || { echo "::error::Chrome Web Store credentials are incomplete."; exit 1; }
+            chrome=true
+          fi
+          if [ -n "$EDGE_ADDONS_PRODUCT_ID" ]; then
+            [ "$EDGE_READY" = true ] || { echo "::error::Edge Add-ons credentials are incomplete."; exit 1; }
+            edge=true
+          fi
           echo "chrome=$chrome" >> "$GITHUB_OUTPUT"
           echo "edge=$edge" >> "$GITHUB_OUTPUT"
           echo "Chrome Web Store: $chrome; Microsoft Edge Add-ons: $edge"
@@ -88,18 +97,16 @@ jobs:
 
       - name: Resolve version
         id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          INPUT_VERSION="${{ inputs.version }}"
-          MANIFEST_VERSION=$(node -p "require('./chrome-extension/manifest.json').version")
-          if [ -z "$INPUT_VERSION" ]; then
-            VERSION="$MANIFEST_VERSION"
-            echo "Using manifest.json version: $VERSION"
-          else
-            VERSION="$INPUT_VERSION"
-            echo "Using workflow input version: $VERSION"
+          set -euo pipefail
+          VERSION="$INPUT_VERSION"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(node -p "require('./chrome-extension/manifest.json').version")
           fi
-          if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::Chrome extension release version must be X.Y.Z, got '$VERSION'."
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Chrome extension release version must be X.Y.Z."
             exit 1
           fi
           TAG="chrome-extension-v$VERSION"
@@ -159,8 +166,7 @@ jobs:
       - name: Push commit and tag
         if: ${{ !inputs.dry_run }}
         run: |
-          git push origin HEAD
-          git push origin "${{ steps.resolve.outputs.tag }}"
+          git push --atomic origin HEAD "refs/tags/${{ steps.resolve.outputs.tag }}"
 
   # ── Step 2: Package the exact tagged extension ───────────────────
   package:

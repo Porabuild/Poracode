@@ -26,7 +26,7 @@ on:
         required: true
         type: string
       source_ref:
-        description: "Release source commit"
+        description: "Full source SHA used to build the release"
         required: true
         type: string
       dist_tag:
@@ -60,6 +60,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          DIST_TAG: ${{ inputs.dist_tag }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -82,10 +83,10 @@ jobs:
             return 1
           }
           WORKFLOW_PATH=$(retry gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN_ID" --jq .path)
-          case "$WORKFLOW_PATH" in
-            .github/workflows/release.yml | .github/workflows/release-nightly.yml) ;;
+          case "$WORKFLOW_PATH:$DIST_TAG" in
+            .github/workflows/release.yml:latest | .github/workflows/release-nightly.yml:nightly) ;;
             *)
-              echo "::error::run $SOURCE_RUN_ID is $WORKFLOW_PATH, not a release workflow"
+              echo "::error::Source workflow does not match the requested npm channel."
               exit 1
               ;;
           esac
@@ -101,7 +102,26 @@ jobs:
       - name: Checkout the release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_ref }}
+          # The public tag pins the launcher code even for manual retries.
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the release source commit
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Stable can tag unchanged HEAD. Otherwise the version bump is
+          # the only commit between the build source and the release tag.
+          if [[ "$SOURCE_REF" != "$(git rev-parse HEAD)" ]]; then
+            parent=$(git rev-parse HEAD^)
+            [[ "$SOURCE_REF" = "$parent" ]] || { echo "::error::Release source SHA mismatch"; exit 1; }
+            git diff --exit-code --quiet "$parent" HEAD -- . \
+              ':!package.json' ':!packages/poracode-cli/package.json' ':!packages/poracode-cli/runtime-manifest.json' ||
+              { echo "::error::Unexpected source changes in the version commit"; exit 1; }
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
