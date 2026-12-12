@@ -10,7 +10,7 @@ use std::thread;
 #[cfg(windows)]
 use std::time::Duration;
 
-use crate::protocol::Start;
+use crate::protocol::{Start, StartMode};
 
 enum BridgeEvent {
     Data(Vec<u8>),
@@ -74,6 +74,7 @@ fn parse_start(line: &str) -> Option<Start> {
         env,
         cols,
         rows,
+        mode: StartMode::Pty,
     })
 }
 

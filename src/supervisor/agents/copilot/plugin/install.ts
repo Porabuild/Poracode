@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { getCachedWslHomeDirectory, type AgentEnvContext } from "../../base";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCommandHeads,
+  buildWslHookBinaryCommandHead,
   buildWslHookCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
@@ -21,7 +23,9 @@ import {
   removeStagedPluginDir,
   removeWslPath,
   resolvePluginVerificationIo,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   verifyStagedPluginAt,
   writeNativeHookWrapper,
@@ -201,14 +205,18 @@ export async function installCopilotPlugin(
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
   const globalCopilotDir = options?.globalCopilotDirOverride ?? nativeGlobalCopilotDir();
   const hookFilePath = join(globalCopilotDir, GLOBAL_HOOK_DIR_NAME, GLOBAL_HOOK_FILENAME);
 
-  const nativeCommands = buildNativeHookCommandHeads(wrapperPath);
+  const nativeCommands = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
+    : buildNativeHookCommandHeads(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      );
 
   const writeResult = writeCopilotHookFileIfChanged(hookFilePath, {
     bashCommand: nativeCommands.bashCommand,
@@ -252,7 +260,10 @@ async function installCopilotPluginWsl(
   const linuxCopilotDir = globalCopilotDirOverride ?? `${staged.deploy.home}/.copilot`;
   const linuxHookFilePath = `${linuxCopilotDir}/${GLOBAL_HOOK_DIR_NAME}/${GLOBAL_HOOK_FILENAME}`;
 
-  const bashCommand = buildWslHookCommandHead(resolvedNodePath, linuxForward);
+  const linuxHookBinary = await stageWslHookBinary(distro, "copilot", staged.linuxPluginDir);
+  const bashCommand = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : buildWslHookCommandHead(resolvedNodePath, linuxForward);
 
   const writeResult = await writeCopilotHookFileIfChangedWsl(distro, linuxHookFilePath, {
     bashCommand,

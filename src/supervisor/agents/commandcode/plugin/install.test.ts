@@ -37,7 +37,9 @@ describe("mergeCommandCodeSettings", () => {
 
   it("preserves the user's own non-Poracode hooks", () => {
     const existing = {
-      hooks: { Stop: [{ hooks: [{ type: "command", command: "my-own-hook.sh" }] }] },
+      hooks: {
+        Stop: [{ hooks: [{ type: "command", command: "my-own-hook.sh" }] }],
+      },
     };
     const cmds = commandsFor(mergeCommandCodeSettings(existing, HEAD), "Stop");
     expect(cmds).toContain("my-own-hook.sh");
@@ -59,6 +61,31 @@ describe("mergeCommandCodeSettings", () => {
       expect(commandsFor(migrated, ev)).toEqual([`${HEAD} ${ev}`]);
     }
   });
+
+  it("replaces staged native hook binary entries (bare and .exe)", () => {
+    const existing = {
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: "'/old/.poracode/agent-plugins/commandcode/poracode-hook' Stop",
+              },
+              {
+                type: "command",
+                command: "'/old/.poracode/agent-plugins/commandcode/poracode-hook.exe' Stop",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const migrated = mergeCommandCodeSettings(existing, HEAD);
+    for (const ev of EVENTS) {
+      expect(commandsFor(migrated, ev)).toEqual([`${HEAD} ${ev}`]);
+    }
+  });
 });
 
 describe("removeCommandCodeHooks", () => {
@@ -66,7 +93,9 @@ describe("removeCommandCodeHooks", () => {
     const installed = mergeCommandCodeSettings(
       {
         model: "kimi",
-        hooks: { Stop: [{ hooks: [{ type: "command", command: "my-own-hook.sh" }] }] },
+        hooks: {
+          Stop: [{ hooks: [{ type: "command", command: "my-own-hook.sh" }] }],
+        },
       },
       HEAD,
     );
@@ -80,6 +109,28 @@ describe("removeCommandCodeHooks", () => {
 
   it("drops the hooks key entirely when nothing else remains", () => {
     const removed = removeCommandCodeHooks(mergeCommandCodeSettings({}, HEAD));
+    expect(removed.hooks).toBeUndefined();
+  });
+
+  it("removes staged native hook binary entries (bare and .exe)", () => {
+    const removed = removeCommandCodeHooks({
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: "'/old/.poracode/agent-plugins/commandcode/poracode-hook' Stop",
+              },
+              {
+                type: "command",
+                command: "'/old/.poracode/agent-plugins/commandcode/poracode-hook.exe' Stop",
+              },
+            ],
+          },
+        ],
+      },
+    });
     expect(removed.hooks).toBeUndefined();
   });
 });

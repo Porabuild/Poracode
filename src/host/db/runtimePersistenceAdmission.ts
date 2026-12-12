@@ -1,5 +1,6 @@
 import type { RuntimeEvent } from "@/shared/contracts";
 import { runtimePayloadOriginEventBytes } from "@/shared/runtimePayloadOriginProtocol";
+import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import type { RuntimeEnqueueResult, RuntimeWriteQueue } from "./runtimeWriteQueue";
 import type {
   RuntimeAdmissionCost,
@@ -88,9 +89,16 @@ export class RuntimePersistenceAdmission {
    * obligation) so a restart cannot serve a shorter transcript as complete.
    */
   admit(threadId: string, events: readonly RuntimeEvent[]): RuntimeAdmission {
+    // S6: estimate the batch once here and hand the same numbers to the write
+    // queue, which would otherwise re-serialize every accepted event. The
+    // estimate only runs on the acceptance path; refusals keep their existing
+    // (slightly smaller) evidence estimate.
     return (
       this.checkAdmission(threadId, events) ??
-      this.finishAdmission(threadId, this.queue.enqueue(threadId, events))
+      this.finishAdmission(
+        threadId,
+        this.queue.enqueue(threadId, events, events.map(estimateRuntimeEventBytes)),
+      )
     );
   }
 

@@ -100,6 +100,82 @@ export function dbGetThreads(): Thread[] {
   return rows.map(rowToThread);
 }
 
+/** The only project fields the desktop tray menu reads. */
+export type TrayProjectProjection = Pick<Project, "id" | "name">;
+/** The only thread fields the desktop tray menu reads. */
+export type TrayThreadProjection = Pick<
+  Thread,
+  "id" | "projectId" | "title" | "status" | "updatedAt" | "archived" | "done" | "worktreeBranch"
+>;
+
+export interface DbTraySnapshot {
+  projects: TrayProjectProjection[];
+  threads: TrayThreadProjection[];
+}
+
+/**
+ * M2: one bounded projection for the desktop tray. `dbGetProjects` +
+ * `dbGetThreads` hydrate every column and settings blob on every database
+ * notification; the menu only reads two project fields and eight thread
+ * fields, so the tray refresh asks for exactly those.
+ */
+export function dbGetTraySnapshot(): DbTraySnapshot {
+  const sqlite = getSqlite();
+  const projects = sqlite
+    .prepare("SELECT id, name FROM projects ORDER BY sort_order ASC, rowid ASC")
+    .all() as Array<Pick<ProjectRow, "id" | "name">>;
+  const threads = sqlite
+    .prepare(
+      `SELECT id, project_id, title, status, updated_at, archived, done, worktree_branch
+       FROM threads ORDER BY sort_order ASC, rowid ASC`,
+    )
+    .all() as Array<
+    Pick<
+      ThreadRow,
+      | "id"
+      | "project_id"
+      | "title"
+      | "status"
+      | "updated_at"
+      | "archived"
+      | "done"
+      | "worktree_branch"
+    >
+  >;
+  return {
+    projects: projects.map((row) => ({ id: row.id, name: row.name })),
+    threads: threads.map((row) => ({
+      id: row.id,
+      projectId: row.project_id,
+      title: row.title,
+      status: row.status as Thread["status"],
+      updatedAt: row.updated_at,
+      archived: row.archived === 1,
+      done: row.done === 1,
+      ...(row.worktree_branch ? { worktreeBranch: row.worktree_branch } : {}),
+    })),
+  };
+}
+
+/**
+ * B6: the rank `sortOrderForThread(dbGetThreads(), id)` would compute, without
+ * decoding every thread row. Kept as a rank (not the stored `sort_order`
+ * value) so status persistence keeps writing the same number it always has.
+ */
+export function dbGetThreadSortOrder(threadId: string): number {
+  const row = getSqlite()
+    .prepare(
+      `SELECT (
+         SELECT COUNT(*) FROM threads o
+         WHERE o.sort_order < t.sort_order
+            OR (o.sort_order = t.sort_order AND o.rowid < t.rowid)
+       ) AS rank
+       FROM threads t WHERE t.id = ?`,
+    )
+    .get(threadId) as { rank: number } | undefined;
+  return row === undefined ? -Date.now() : row.rank;
+}
+
 /** Id-only live-thread read for ownership checks (never full row hydration). */
 export function dbListThreadIds(): string[] {
   return (getSqlite().prepare("SELECT id FROM threads").all() as { id: string }[]).map(
@@ -150,7 +226,10 @@ export function decodeDbThreadPageCursor(cursor: string): DbThreadPageCursor {
   ) {
     throw new Error("Malformed thread page cursor.");
   }
-  return { sortOrder: (decoded as { s: number }).s, id: (decoded as { i: string }).i };
+  return {
+    sortOrder: (decoded as { s: number }).s,
+    id: (decoded as { i: string }).i,
+  };
 }
 
 export interface DbThreadListPage {
@@ -439,8 +518,10 @@ export function dbUpdateThreadMetadata(
       if (!current) return null;
       const next = update(current);
       sqlite
-        .prepare(`UPDATE threads SET title = ?, done = ?, done_at = ?, starred = ?,
-      archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`)
+        .prepare(
+          `UPDATE threads SET title = ?, done = ?, done_at = ?, starred = ?,
+      archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+        )
         .run(
           next.title,
           next.done ? 1 : 0,

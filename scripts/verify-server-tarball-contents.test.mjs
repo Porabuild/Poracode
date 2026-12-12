@@ -40,6 +40,8 @@ void test("tarball verification follows host and cross-target overlay manifest p
       mkdir(join(stage, "renderer"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-arm64"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-x64"), { recursive: true }),
+      mkdir(join(stage, "resources", "credstore", "darwin-universal"), { recursive: true }),
+      mkdir(join(stage, "resources", "hostdb-writer", "darwin-universal"), { recursive: true }),
       mkdir(join(overlay, "better-sqlite3"), { recursive: true }),
     ]);
     await Promise.all([
@@ -50,6 +52,16 @@ void test("tarball verification follows host and cross-target overlay manifest p
       writeFile(join(stage, "resources", "execd", "manifest.json"), "{}"),
       writeFile(join(stage, "resources", "execd", "darwin-arm64", "execd-v1"), "host"),
       writeFile(join(stage, "resources", "execd", "darwin-x64", "execd-v1"), "cross"),
+      writeFile(join(stage, "resources", "credstore", "manifest.json"), "{}"),
+      writeFile(
+        join(stage, "resources", "credstore", "darwin-universal", "poracode-credstore"),
+        "universal",
+      ),
+      writeFile(join(stage, "resources", "hostdb-writer", "manifest.json"), "{}"),
+      writeFile(
+        join(stage, "resources", "hostdb-writer", "darwin-universal", "poracode-hostdb-writer"),
+        "universal",
+      ),
       writeFile(
         join(overlay, "better-sqlite3", "overlay.json"),
         JSON.stringify({
@@ -81,6 +93,23 @@ void test("tarball verification follows host and cross-target overlay manifest p
         }),
       /native-overlay\/better_sqlite3\.node/u,
     );
+
+    // Missing host helpers must fail the release gate, not ship a server that
+    // silently falls back to TypeScript migrations and file custody.
+    await writeFile(join(overlay, "better_sqlite3.node"), "host");
+    await rm(
+      join(stage, "resources", "hostdb-writer", "darwin-universal", "poracode-hostdb-writer"),
+    );
+    await execFileAsync("tar", ["-czf", tarball, "-C", stage, "."]);
+    assert.throws(
+      () =>
+        verifyServerTarballContents({
+          tarball,
+          overlayRoot: overlay,
+          targets: ["darwin-arm64"],
+        }),
+      /resources\/hostdb-writer\/darwin-universal\/poracode-hostdb-writer/u,
+    );
   } finally {
     assert.equal(dirname(await realpath(root)), await realpath(tmpdir()));
     await rm(root, { recursive: true, force: true });
@@ -107,6 +136,10 @@ void test("required members include nested Windows overlay names as /-separated 
       "resources/pty-job-owner/win32-x64/pty-job-owner-v1.exe",
       "resources/execd/manifest.json",
       "resources/execd/win32-x64/execd-v1.exe",
+      "resources/credstore/manifest.json",
+      "resources/credstore/win32-x64/poracode-credstore.exe",
+      "resources/hostdb-writer/manifest.json",
+      "resources/hostdb-writer/win32-x64/poracode-hostdb-writer.exe",
     ]) {
       assert.ok(required.includes(member), `${member} must be required`);
     }

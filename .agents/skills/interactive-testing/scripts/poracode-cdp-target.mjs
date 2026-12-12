@@ -1,3 +1,5 @@
+import { normalizeSmokeRendererModeEnv } from "./smoke-runner-cli.mjs";
+
 export function parseCdpPort(value) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -14,8 +16,14 @@ export function normalizeCdpAppUrl(value) {
   return url.href;
 }
 
-export async function inspectCdpWindowTargets({ port, appUrl, windowKind = "main" }) {
+export async function inspectCdpWindowTargets({
+  port,
+  appUrl,
+  windowKind = "main",
+  allowWithoutDevBridge,
+}) {
   const normalizedAppUrl = normalizeCdpAppUrl(appUrl);
+  const devBridgeOptional = resolveAllowWithoutDevBridge(allowWithoutDevBridge);
   const versionResponse = await fetch(`http://127.0.0.1:${parseCdpPort(port)}/json/version`);
   if (!versionResponse.ok) {
     throw notCdpError(`port ${port} returned HTTP ${versionResponse.status} for /json/version`);
@@ -49,7 +57,8 @@ export async function inspectCdpWindowTargets({ port, appUrl, windowKind = "main
     try {
       const state = await inspectTarget(target);
       candidateStates.push({ targetId: target.id, title: target.title, ...state });
-      if (isCdpWindowReady(state, windowKind)) ready.push(target);
+      if (isCdpWindowReady(state, windowKind, { allowWithoutDevBridge: devBridgeOptional }))
+        ready.push(target);
     } catch (error) {
       candidateStates.push({
         targetId: target.id,
@@ -61,16 +70,29 @@ export async function inspectCdpWindowTargets({ port, appUrl, windowKind = "main
   return { targets, pageTargets, candidates, candidateStates, ready };
 }
 
-export function isCdpWindowReady(state, windowKind) {
+export function isCdpWindowReady(state, windowKind, { allowWithoutDevBridge = false } = {}) {
   return Boolean(
     state.windowKind === windowKind &&
     state.readyState !== "loading" &&
     state.rootChildren > 0 &&
     state.bodyTextLength > 0 &&
-    state.devBridge &&
+    (state.devBridge || allowWithoutDevBridge) &&
     !state.viteError &&
     !state.crashScreen,
   );
+}
+
+/**
+ * Production renderer builds omit `window.__poracodeDev`, so an explicit
+ * production session (or the launch flag) may treat the rendered app root as
+ * ready without the DEV bridge. Development sessions still require it.
+ */
+export function resolveAllowWithoutDevBridge(
+  allowWithoutDevBridge,
+  envMode = process.env.PORACODE_SMOKE_RENDERER_MODE,
+) {
+  if (allowWithoutDevBridge === true) return true;
+  return normalizeSmokeRendererModeEnv(envMode) === "production";
 }
 
 async function inspectTarget(target) {

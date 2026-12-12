@@ -74,7 +74,7 @@ import {
 import { appLocalPortsResultSchema } from "@/shared/contracts/appLocalPorts";
 import { appProviderLoginResultSchema } from "@/shared/contracts/appProviderAuth";
 import { runDesktopAppExperiment } from "./desktopAppExperiment";
-import { tryResolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 
 export interface BackendDesktopServicesOptions {
   initialize: BackendHostInitializePayload;

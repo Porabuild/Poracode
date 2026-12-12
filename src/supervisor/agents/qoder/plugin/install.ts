@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import type { AgentEnvContext } from "../../base";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCommandHeads,
+  buildWslHookBinaryCommandHead,
   buildWslHookCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
@@ -13,6 +15,7 @@ import {
   getNativeHookWrapperFilename,
   getNativePluginBaseDir,
   getWslPluginBaseDirs,
+  hasNativeHookCommand,
   isWslPluginContext,
   memoByCtx,
   readBundledPluginVersion,
@@ -20,7 +23,9 @@ import {
   readPluginManifestWith,
   removeStagedPluginDir,
   resolvePluginVerificationIo,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   writeNativeHookWrapper,
   type PluginManifest,
@@ -171,12 +176,16 @@ export async function installQoderPlugin(
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
   const settingsPath = join(pluginDir, "settings.json");
-  const nativeCommands = buildNativeHookCommandHeads(wrapperPath);
+  const nativeCommands = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath)
+    : buildNativeHookCommandHeads(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      );
   const settings = renderQoderSettings(nativeCommands.command);
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
 
@@ -205,7 +214,10 @@ async function installQoderPluginWsl(
   const linuxPluginDir = staged.linuxPluginDir;
   const linuxSettingsPath = `${linuxPluginDir}/settings.json`;
   const linuxForwardPath = `${linuxPluginDir}/forward.mjs`;
-  const headExpression = buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
+  const linuxHookBinary = await stageWslHookBinary(distro, "qoder", linuxPluginDir);
+  const headExpression = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : buildWslHookCommandHead(resolvedNodePath, linuxForwardPath);
 
   try {
     const settings = renderQoderSettings(headExpression);
@@ -269,10 +281,7 @@ async function verifyQoderInstallAt(
   for (const asset of QODER_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (
-    target === "native" &&
-    !(await io.pathExists(io.joinPath(readableDir, getNativeHookWrapperFilename())))
-  ) {
+  if (target === "native" && !hasNativeHookCommand(readableDir)) {
     return { installed: false };
   }
   try {

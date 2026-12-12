@@ -11,14 +11,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callNativeHost as callHost } from "./chromeNativeHost.fixture";
 import {
   chromeNativeHostDir,
   chromeNativeHostEnabled,
+  launcherFileName,
   registerChromeNativeHost,
   removeChromeBridgeEntry,
   renderChromeNativeHostLauncher,
+  tryResolveChromeNativeHostBinary,
   writeChromeBridgeEntry,
 } from "./chromeNativeHost";
 import { CHROME_NATIVE_HOST_NAME } from "@/shared/chromeSidebarProtocol";
@@ -27,13 +29,22 @@ const ID = "nebjdbpljbmgchnecchddbiondbcdbbd";
 const ORIGIN = `chrome-extension://${ID}/`;
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
 });
+
+const MISSING_BINARY_OVERRIDE = join(tmpdir(), "poracode-chrome-native-host-missing-override");
 
 function tempHome() {
   const root = mkdtempSync(join(tmpdir(), "poracode-native-host-"));
   roots.push(root);
   return root;
+}
+
+function tempNativeHostBinary() {
+  const path = join(tempHome(), "poracode-chrome-native-host");
+  writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
+  return path;
 }
 
 const nodeRuntime = { path: process.execPath, electron: false };
@@ -66,7 +77,28 @@ describe("chrome native host enablement", () => {
   );
 });
 
+describe("chrome native host binary resolution", () => {
+  it("returns an existing PORACODE_CHROME_NATIVE_HOST_BIN override", () => {
+    const binary = tempNativeHostBinary();
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", binary);
+
+    expect(tryResolveChromeNativeHostBinary()).toBe(binary);
+  });
+
+  it("returns undefined when the override does not exist instead of falling through", () => {
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", MISSING_BINARY_OVERRIDE);
+
+    expect(tryResolveChromeNativeHostBinary()).toBeUndefined();
+  });
+});
+
 describe("chrome native host registration", () => {
+  beforeEach(() => {
+    // Keep the manifest path deterministic when this checkout has a staged
+    // binary: the fallback path still exercises the no-binary branch.
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", MISSING_BINARY_OVERRIDE);
+  });
+
   it("registers only installed browsers on macOS with a pinned allowed_origins manifest", async () => {
     const home = tempHome();
     const chrome = join(home, "Library", "Application Support", "Google", "Chrome");
@@ -96,6 +128,32 @@ describe("chrome native host registration", () => {
     const posix = process.platform !== "win32";
     expect(posix ? statSync(hostDir).mode & 0o777 : 0o700).toBe(0o700);
     expect(posix ? statSync(join(hostDir, "native-host.sh")).mode & 0o777 : 0o700).toBe(0o700);
+  });
+
+  it("points the manifest at a staged Rust binary and falls back to the Node launcher", async () => {
+    const home = tempHome();
+    const chrome = join(home, "Library", "Application Support", "Google", "Chrome");
+    mkdirSync(chrome, { recursive: true });
+    const hostDir = chromeNativeHostDir(home);
+    const manifestPath = join(chrome, "NativeMessagingHosts", `${CHROME_NATIVE_HOST_NAME}.json`);
+    const options = {
+      hostDir,
+      homeDir: home,
+      platform: "darwin" as const,
+      env: {},
+      runtime: nodeRuntime,
+      extensionIds: [ID],
+    };
+    const binary = tempNativeHostBinary();
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", binary);
+    await registerChromeNativeHost(options);
+    expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(binary);
+
+    vi.stubEnv("PORACODE_CHROME_NATIVE_HOST_BIN", MISSING_BINARY_OVERRIDE);
+    await registerChromeNativeHost(options);
+    expect(JSON.parse(readFileSync(manifestPath, "utf8")).path).toBe(
+      join(hostDir, launcherFileName("darwin")),
+    );
   });
 
   it.skipIf(process.platform === "win32")(

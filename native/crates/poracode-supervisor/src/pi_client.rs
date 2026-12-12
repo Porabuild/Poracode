@@ -1,0 +1,768 @@
+//! Pi `--mode rpc` JSONL client (performance-plan Phase 6.5).
+//!
+//! Pi speaks newline-delimited JSON over stdio: commands are written to its
+//! stdin (`{"type":"prompt",...}`), and command responses plus asynchronous
+//! events stream back on stdout. This client owns request/response correlation
+//! and normalizes the event types the supervisor needs (`message_update`,
+//! `tool_execution_start`, `tool_execution_end`, `agent_end`). It works over
+//! any [`Read`]/[`Write`] pair and uses only `serde`, `serde_json`, and `std`.
+//!
+//! A command may carry an `id`; Pi answers it with
+//! `{"type":"response","id":...,"success":bool,"data":...,"error":...}`.
+//! Events that this client does not model still reach the callback as
+//! [`PiEvent::Other`] so a newer Pi build cannot abort a turn.
+
+use std::fmt;
+use std::io::{self, BufReader, Read, Write};
+
+use serde_json::{Value, json};
+
+/// One normalized `message_update` notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiMessageUpdate {
+    /// The normalized `assistantMessageEvent` payload.
+    pub assistant_message_event: PiAssistantMessageEvent,
+    /// The raw event object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// The assistant message event carried by `message_update`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PiAssistantMessageEvent {
+    /// A chunk of visible assistant text.
+    TextDelta {
+        /// Text appended to the message.
+        delta: String,
+    },
+    /// A chunk of assistant reasoning.
+    ThinkingDelta {
+        /// Reasoning text appended to the message.
+        delta: String,
+    },
+    /// The model request failed.
+    Error {
+        /// Human-readable provider error.
+        message: String,
+        /// The raw nested error object.
+        raw: Value,
+    },
+    /// An assistant event type this client does not model yet.
+    Other {
+        /// Assistant event type.
+        event_type: String,
+        /// The raw assistant event object.
+        raw: Value,
+    },
+}
+
+/// One `tool_execution_start` notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiToolExecutionStart {
+    /// Pi tool-call id used to correlate the end event.
+    pub tool_call_id: String,
+    /// Tool name, for example `bash` or `mcp__server__tool`.
+    pub tool_name: String,
+    /// Tool arguments, when reported.
+    pub args: Option<Value>,
+    /// The raw event object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// One `tool_execution_end` notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiToolExecutionEnd {
+    /// Pi tool-call id.
+    pub tool_call_id: String,
+    /// Tool name.
+    pub tool_name: String,
+    /// Tool result, when reported.
+    pub result: Option<Value>,
+    /// Whether Pi marked the tool result as an error.
+    pub is_error: bool,
+    /// The raw event object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// The `agent_end` notification that settles a prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiAgentEnd {
+    /// Messages reported for the run, when present.
+    pub messages: Option<Value>,
+    /// Whether Pi will retry the agent run.
+    pub will_retry: bool,
+    /// The raw event object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// One parsed Pi RPC event.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PiEvent {
+    /// `message_update`.
+    MessageUpdate(PiMessageUpdate),
+    /// `tool_execution_start`.
+    ToolExecutionStart(PiToolExecutionStart),
+    /// `tool_execution_end`.
+    ToolExecutionEnd(PiToolExecutionEnd),
+    /// `agent_end`.
+    AgentEnd(PiAgentEnd),
+    /// An event type this client does not model yet.
+    Other {
+        /// Pi event type.
+        event_type: String,
+        /// Raw event object.
+        raw: Value,
+    },
+}
+
+/// Why a Pi RPC call failed.
+#[derive(Debug)]
+pub enum PiClientError {
+    /// The transport failed.
+    Io(io::Error),
+    /// A line on the stream was not valid JSON.
+    MalformedJson {
+        /// The offending line.
+        line: String,
+        /// JSON parser message.
+        message: String,
+    },
+    /// The JSON was valid but not the event the protocol requires.
+    InvalidMessage(String),
+    /// Pi answered a command with `success: false`.
+    Rejected {
+        /// Provider error message.
+        message: String,
+        /// Optional structured data from the response.
+        data: Option<Value>,
+    },
+    /// The stream ended before the prompted run settled.
+    Closed,
+}
+
+impl fmt::Display for PiClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Pi RPC transport error: {error}"),
+            Self::MalformedJson { message, .. } => {
+                write!(f, "malformed Pi JSONL line: {message}")
+            }
+            Self::InvalidMessage(message) => write!(f, "invalid Pi RPC message: {message}"),
+            Self::Rejected { message, .. } => write!(f, "Pi rejected the command: {message}"),
+            Self::Closed => write!(f, "Pi closed the RPC stream"),
+        }
+    }
+}
+
+impl std::error::Error for PiClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for PiClientError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A blocking Pi RPC client over a [`Read`]/[`Write`] pair.
+///
+/// Reads are line-framed. [`Self::prompt`] correlates Pi's command response
+/// and streams events to its callback until `agent_end`; [`Self::next_event`]
+/// reads a single event for callers that want to own the settle loop.
+pub struct PiClient<R, W> {
+    reader: BufReader<R>,
+    writer: W,
+    next_id: u64,
+}
+
+impl<R: Read, W: Write> PiClient<R, W> {
+    /// Build a client over Pi's stdout/stdin (or any test pipe).
+    pub fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+            next_id: 1,
+        }
+    }
+
+    /// The writer side, for tests and diagnostics.
+    pub fn writer(&self) -> &W {
+        &self.writer
+    }
+
+    /// Send one prompt and stream its events to `on_event` until the
+    /// `agent_end` notification arrives.
+    ///
+    /// Pi acknowledges the prompt with a correlated `response`; a rejected
+    /// prompt returns [`PiClientError::Rejected`] without settling a run.
+    pub fn prompt(
+        &mut self,
+        message: &str,
+        on_event: &mut dyn FnMut(&PiEvent),
+    ) -> Result<PiAgentEnd, PiClientError> {
+        if message.trim().is_empty() {
+            return Err(invalid("prompt message must not be empty"));
+        }
+        let request_id = self.reserve_id()?.to_string();
+        self.send_message(&json!({
+            "id": &request_id,
+            "type": "prompt",
+            "message": message,
+            "source": "rpc"
+        }))?;
+
+        loop {
+            let raw = self.read_message()?;
+            if raw.get("type").and_then(Value::as_str) == Some("response")
+                && raw.get("id").and_then(Value::as_str) == Some(request_id.as_str())
+            {
+                if raw.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(PiClientError::Rejected {
+                        message: raw
+                            .get("error")
+                            .map(value_to_string)
+                            .filter(|message| !message.is_empty())
+                            .unwrap_or_else(|| "unknown Pi error".to_owned()),
+                        data: raw.get("data").cloned(),
+                    });
+                }
+                continue;
+            }
+            let event = parse_event(&raw)?;
+            on_event(&event);
+            if let PiEvent::AgentEnd(agent_end) = event {
+                return Ok(agent_end);
+            }
+        }
+    }
+
+    /// Send the `abort` command without waiting for a correlated response.
+    ///
+    /// Pi settles the interrupted run by emitting `agent_end`; keep reading
+    /// with [`Self::next_event`] or an active [`Self::prompt`] call.
+    pub fn abort(&mut self) -> Result<(), PiClientError> {
+        self.send_message(&json!({ "type": "abort" }))
+    }
+
+    /// Read and parse the next event.
+    ///
+    /// Returns `None` when Pi closes the stream. A correlated command response
+    /// with no active request is a protocol error: [`Self::prompt`] consumes
+    /// its own response before streaming events.
+    pub fn next_event(&mut self) -> Result<Option<PiEvent>, PiClientError> {
+        let raw = match self.read_message() {
+            Ok(raw) => raw,
+            Err(PiClientError::Closed) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if raw.get("type").and_then(Value::as_str) == Some("response") {
+            return Err(invalid(
+                "unexpected Pi command response with no pending request",
+            ));
+        }
+        parse_event(&raw).map(Some)
+    }
+
+    fn read_message(&mut self) -> Result<Value, PiClientError> {
+        crate::json_lines::read_message(&mut self.reader, PiClientError::Closed, |line, message| {
+            PiClientError::MalformedJson { line, message }
+        })
+    }
+
+    fn reserve_id(&mut self) -> Result<u64, PiClientError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("Pi RPC command id overflow"))?;
+        Ok(id)
+    }
+
+    fn send_message(&mut self, message: &Value) -> Result<(), PiClientError> {
+        serde_json::to_writer(&mut self.writer, message)
+            .map_err(|error| invalid(format!("could not encode Pi RPC message: {error}")))?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        Ok(())
+    }
+}
+
+fn parse_event(raw: &Value) -> Result<PiEvent, PiClientError> {
+    let object = raw
+        .as_object()
+        .ok_or_else(|| invalid("Pi RPC message must be an object"))?;
+    let event_type = object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Pi RPC message is missing a string type"))?;
+    match event_type {
+        "message_update" => Ok(PiEvent::MessageUpdate(parse_message_update(raw)?)),
+        "tool_execution_start" => Ok(PiEvent::ToolExecutionStart(parse_tool_start(raw)?)),
+        "tool_execution_end" => Ok(PiEvent::ToolExecutionEnd(parse_tool_end(raw)?)),
+        "agent_end" => Ok(PiEvent::AgentEnd(PiAgentEnd {
+            messages: raw.get("messages").cloned(),
+            will_retry: raw
+                .get("willRetry")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            raw: raw.clone(),
+        })),
+        _ => Ok(PiEvent::Other {
+            event_type: event_type.to_owned(),
+            raw: raw.clone(),
+        }),
+    }
+}
+
+fn parse_message_update(raw: &Value) -> Result<PiMessageUpdate, PiClientError> {
+    let update = raw
+        .get("assistantMessageEvent")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("message_update is missing the assistantMessageEvent object"))?;
+    let event_type = update
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("assistantMessageEvent is missing a string type"))?;
+    let assistant_message_event = match event_type {
+        "text_delta" => PiAssistantMessageEvent::TextDelta {
+            delta: required_string(raw, "assistantMessageEvent.delta")?,
+        },
+        "thinking_delta" => PiAssistantMessageEvent::ThinkingDelta {
+            delta: required_string(raw, "assistantMessageEvent.delta")?,
+        },
+        "error" => {
+            let error = raw
+                .get("assistantMessageEvent")
+                .and_then(|event| event.get("error"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let message = error
+                .get("errorMessage")
+                .or_else(|| error.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Pi model request failed")
+                .to_owned();
+            PiAssistantMessageEvent::Error {
+                message,
+                raw: error,
+            }
+        }
+        _ => PiAssistantMessageEvent::Other {
+            event_type: event_type.to_owned(),
+            raw: raw
+                .get("assistantMessageEvent")
+                .cloned()
+                .unwrap_or(Value::Null),
+        },
+    };
+    Ok(PiMessageUpdate {
+        assistant_message_event,
+        raw: raw.clone(),
+    })
+}
+
+fn parse_tool_start(raw: &Value) -> Result<PiToolExecutionStart, PiClientError> {
+    Ok(PiToolExecutionStart {
+        tool_call_id: required_string(raw, "toolCallId")?,
+        tool_name: required_string(raw, "toolName")?,
+        args: raw.get("args").cloned(),
+        raw: raw.clone(),
+    })
+}
+
+fn parse_tool_end(raw: &Value) -> Result<PiToolExecutionEnd, PiClientError> {
+    Ok(PiToolExecutionEnd {
+        tool_call_id: required_string(raw, "toolCallId")?,
+        tool_name: required_string(raw, "toolName")?,
+        result: raw.get("result").cloned(),
+        is_error: raw.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        raw: raw.clone(),
+    })
+}
+
+fn required_string(value: &Value, field: &str) -> Result<String, PiClientError> {
+    let mut cursor = value;
+    for segment in field.split('.') {
+        cursor = cursor
+            .get(segment)
+            .ok_or_else(|| invalid(format!("Pi event is missing a string {field}")))?;
+    }
+    let text = cursor
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| invalid(format!("Pi event is missing a string {field}")))?;
+    Ok(text.to_owned())
+}
+
+fn value_to_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> PiClientError {
+    PiClientError::InvalidMessage(message.into())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn scripted(lines: &[Value]) -> PiClient<Cursor<Vec<u8>>, Vec<u8>> {
+        let mut input = Vec::new();
+        for line in lines {
+            input.extend_from_slice(line.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        PiClient::new(Cursor::new(input), Vec::new())
+    }
+
+    fn client_with_raw_input(input: &str) -> PiClient<Cursor<Vec<u8>>, Vec<u8>> {
+        PiClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    fn written_messages(writer: &[u8]) -> Vec<Value> {
+        writer
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).expect("written JSON"))
+            .collect()
+    }
+
+    fn event(event_type: &str, fields: Value) -> Value {
+        let mut object = json!({ "type": event_type });
+        if let Some(fields) = fields.as_object() {
+            for (key, value) in fields {
+                object[key] = value.clone();
+            }
+        }
+        object
+    }
+
+    fn prompt_response(id: u64, success: bool, error: Option<&str>) -> Value {
+        let mut response = json!({
+            "type": "response",
+            "id": format!("{id}"),
+            "command": "prompt",
+            "success": success
+        });
+        if let Some(error) = error {
+            response["error"] = json!(error);
+        }
+        response
+    }
+
+    #[test]
+    fn prompt_streams_text_thinking_tools_and_agent_end() {
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event(
+                "message_update",
+                json!({ "assistantMessageEvent": { "type": "text_delta", "delta": "Hel" } }),
+            ),
+            event(
+                "message_update",
+                json!({ "assistantMessageEvent": { "type": "text_delta", "delta": "lo" } }),
+            ),
+            event(
+                "message_update",
+                json!({ "assistantMessageEvent": { "type": "thinking_delta", "delta": "hmm" } }),
+            ),
+            event(
+                "tool_execution_start",
+                json!({ "toolCallId": "call-1", "toolName": "bash", "args": { "command": "ls" } }),
+            ),
+            event(
+                "tool_execution_end",
+                json!({
+                    "toolCallId": "call-1",
+                    "toolName": "bash",
+                    "result": { "content": [{ "type": "text", "text": "file.txt" }] },
+                    "isError": false
+                }),
+            ),
+            event(
+                "agent_end",
+                json!({ "messages": [{ "role": "assistant" }], "willRetry": false }),
+            ),
+        ]);
+        let mut seen = Vec::new();
+
+        let outcome = client
+            .prompt("List the files", &mut |event| seen.push(event.clone()))
+            .expect("prompt");
+
+        assert_eq!(outcome.messages, Some(json!([{ "role": "assistant" }])));
+        assert!(!outcome.will_retry);
+        assert_eq!(seen.len(), 6);
+        assert_eq!(
+            seen[0],
+            PiEvent::MessageUpdate(PiMessageUpdate {
+                assistant_message_event: PiAssistantMessageEvent::TextDelta {
+                    delta: "Hel".to_owned()
+                },
+                raw: json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": { "type": "text_delta", "delta": "Hel" }
+                }),
+            })
+        );
+        assert!(matches!(
+            &seen[1],
+            PiEvent::MessageUpdate(PiMessageUpdate {
+                assistant_message_event: PiAssistantMessageEvent::TextDelta { delta },
+                ..
+            }) if delta == "lo"
+        ));
+        assert!(matches!(
+            &seen[2],
+            PiEvent::MessageUpdate(PiMessageUpdate {
+                assistant_message_event: PiAssistantMessageEvent::ThinkingDelta { delta },
+                ..
+            }) if delta == "hmm"
+        ));
+        assert!(matches!(
+            &seen[3],
+            PiEvent::ToolExecutionStart(PiToolExecutionStart {
+                tool_call_id,
+                tool_name,
+                args: Some(args),
+                ..
+            }) if tool_call_id == "call-1" && tool_name == "bash" && args["command"] == "ls"
+        ));
+        assert!(matches!(
+            &seen[4],
+            PiEvent::ToolExecutionEnd(PiToolExecutionEnd {
+                tool_call_id,
+                tool_name,
+                result: Some(result),
+                is_error: false,
+                ..
+            }) if tool_call_id == "call-1"
+                && tool_name == "bash"
+                && result["content"][0]["text"] == "file.txt"
+        ));
+        assert!(matches!(seen[5], PiEvent::AgentEnd(_)));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["id"], "1");
+        assert_eq!(messages[0]["type"], "prompt");
+        assert_eq!(messages[0]["message"], "List the files");
+        assert_eq!(messages[0]["source"], "rpc");
+    }
+
+    #[test]
+    fn prompt_reports_a_rejected_prompt() {
+        let mut client = scripted(&[prompt_response(1, false, Some("model is unavailable"))]);
+        match client.prompt("Ping", &mut |_| {}) {
+            Err(PiClientError::Rejected { message, data }) => {
+                assert_eq!(message, "model is unavailable");
+                assert!(data.is_none());
+            }
+            other => panic!("expected a rejected prompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prompt_maps_assistant_error_events() {
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event(
+                "message_update",
+                json!({
+                    "assistantMessageEvent": {
+                        "type": "error",
+                        "error": { "errorMessage": "OAuth refresh failed" }
+                    }
+                }),
+            ),
+            event("agent_end", json!({ "willRetry": true })),
+        ]);
+        let mut seen = Vec::new();
+
+        let outcome = client
+            .prompt("Ping", &mut |event| seen.push(event.clone()))
+            .expect("prompt");
+
+        assert!(outcome.will_retry);
+        assert!(matches!(
+            &seen[0],
+            PiEvent::MessageUpdate(PiMessageUpdate {
+                assistant_message_event: PiAssistantMessageEvent::Error { message, .. },
+                ..
+            }) if message == "OAuth refresh failed"
+        ));
+    }
+
+    #[test]
+    fn prompt_keeps_unknown_events_and_assistant_variants() {
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event("compaction_start", json!({})),
+            event(
+                "message_update",
+                json!({ "assistantMessageEvent": { "type": "tool_call_delta", "delta": "x" } }),
+            ),
+            event("agent_end", json!({})),
+        ]);
+        let mut seen = Vec::new();
+
+        client
+            .prompt("Ping", &mut |event| seen.push(event.clone()))
+            .expect("prompt");
+
+        assert_eq!(
+            seen[0],
+            PiEvent::Other {
+                event_type: "compaction_start".to_owned(),
+                raw: json!({ "type": "compaction_start" }),
+            }
+        );
+        assert!(matches!(
+            &seen[1],
+            PiEvent::MessageUpdate(PiMessageUpdate {
+                assistant_message_event: PiAssistantMessageEvent::Other {
+                    event_type,
+                    ..
+                },
+                ..
+            }) if event_type == "tool_call_delta"
+        ));
+    }
+
+    #[test]
+    fn abort_writes_the_abort_command_without_an_id() {
+        let mut client = scripted(&[]);
+        client.abort().expect("abort");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages, vec![json!({ "type": "abort" })]);
+    }
+
+    #[test]
+    fn abort_rejects_nothing_on_an_empty_stream() {
+        let mut client = scripted(&[]);
+        client.abort().expect("abort");
+        assert!(client.next_event().expect("closed stream").is_none());
+    }
+
+    #[test]
+    fn next_event_returns_events_until_the_stream_closes() {
+        let mut client = scripted(&[
+            event("agent_start", json!({})),
+            event("agent_settled", json!({ "aborted": false })),
+        ]);
+
+        assert_eq!(
+            client.next_event().expect("agent_start"),
+            Some(PiEvent::Other {
+                event_type: "agent_start".to_owned(),
+                raw: json!({ "type": "agent_start" }),
+            })
+        );
+        assert!(matches!(
+            client.next_event().expect("agent_settled"),
+            Some(PiEvent::Other { event_type, .. }) if event_type == "agent_settled"
+        ));
+        assert!(client.next_event().expect("closed stream").is_none());
+    }
+
+    #[test]
+    fn next_event_rejects_an_uncorrelated_response() {
+        let mut client = scripted(&[prompt_response(1, true, None)]);
+        match client.next_event() {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("response"), "{message}");
+            }
+            other => panic!("expected an uncorrelated-response rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_events_require_call_ids_and_names() {
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event(
+                "tool_execution_start",
+                json!({ "toolName": "bash", "args": {} }),
+            ),
+        ]);
+        match client.prompt("Ping", &mut |_| {}) {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("toolCallId"), "{message}");
+            }
+            other => panic!("expected a missing-tool-call-id rejection, got {other:?}"),
+        }
+
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event(
+                "tool_execution_end",
+                json!({ "toolCallId": "call-1", "result": {} }),
+            ),
+        ]);
+        match client.prompt("Ping", &mut |_| {}) {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("toolName"), "{message}");
+            }
+            other => panic!("expected a missing-tool-name rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prompt_rejects_an_empty_message_without_writing() {
+        let mut client = scripted(&[]);
+        match client.prompt("   ", &mut |_| {}) {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("message"), "{message}");
+            }
+            other => panic!("expected an empty-message rejection, got {other:?}"),
+        }
+        assert!(written_messages(client.writer()).is_empty());
+    }
+
+    #[test]
+    fn malformed_json_lines_are_reported_with_the_offending_line() {
+        let mut client = client_with_raw_input("not json\n");
+        match client.next_event() {
+            Err(PiClientError::MalformedJson { line, .. }) => assert_eq!(line, "not json"),
+            other => panic!("expected a malformed JSON error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_envelopes_are_protocol_errors() {
+        let mut client = client_with_raw_input("{\"type\":5}\n");
+        match client.next_event() {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("type"), "{message}");
+            }
+            other => panic!("expected an invalid-type error, got {other:?}"),
+        }
+
+        let mut client = client_with_raw_input("{\"type\":\"message_update\"}\n");
+        match client.next_event() {
+            Err(PiClientError::InvalidMessage(message)) => {
+                assert!(message.contains("assistantMessageEvent"), "{message}");
+            }
+            other => panic!("expected a missing-assistant-event error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_closed_stream_is_reported_before_agent_end() {
+        let mut client = scripted(&[]);
+        assert!(matches!(
+            client.prompt("Ping", &mut |_| {}),
+            Err(PiClientError::Closed)
+        ));
+    }
+}

@@ -19,7 +19,7 @@ import {
 import { buildDevinLogoutCommand } from "./profileAuth";
 import { devinProfileSkillConfigBase, type DevinExecutionSettings } from "./profileContext";
 import { createDevinSessionDiscovery, detectDevinInvalidSessionRef } from "./sessionFiles";
-import { detectDevinTerminalStatus } from "./terminal";
+import { DEVIN_TERMINAL_STATUS_RULES, detectDevinTerminalStatus } from "./terminal";
 import { withDevinScopeIdentity } from "./sessionScope";
 import { withDevinPresentationCapabilities } from "./presentationCapabilities";
 import { devinCloudSelectionCapabilities } from "./selectionCapabilities";
@@ -227,6 +227,7 @@ export function createDevinAdapter(options: DevinAdapterOptions = {}): AgentAdap
         .join("");
     },
     detectTerminalStatus: detectDevinTerminalStatus,
+    terminalStatusRules: DEVIN_TERMINAL_STATUS_RULES,
     defaultOneShotModel: "swe-1-6-fast",
     runOneShot: (input) =>
       runDevinOneShot(input, profile, { agentKind: kind, presentationMode: "terminal" }),

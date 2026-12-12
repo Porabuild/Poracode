@@ -31,7 +31,13 @@ import {
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
 import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
 import { EXECD_CONTROL_VERSION, type ExecdControlLost } from "@/shared/execdControl";
+import {
+  FramedIpcTransport,
+  createProcessIpcTransport,
+  type FramedIpcChannel,
+} from "@/shared/ipc/transport/framedIpcTransport";
 import { WSL_EXECUTION_AUTHORITY_REQUEST } from "./wsl/wslexec/recovery";
+import { connect } from "node:net";
 
 interface ExecdAuthorityIpcRequest {
   id: string;
@@ -74,20 +80,34 @@ let canonicalDroppedBytes = 0;
 // inside the bulk lane. Flow-control version stays 1: `maxInFlightBytes` is
 // still the advertised retained bound, and message shapes are unchanged.
 const SUPERVISOR_IPC_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The channel to the owning backend host. Defaults to Node fork IPC; setting
+ * `PORACODE_SUPERVISOR_FRAMED_SOCKET` opts into the versioned framed protocol
+ * over a Unix socket / named pipe instead, with the same channel contract.
+ */
+function createSupervisorHostChannel(): FramedIpcChannel<unknown, unknown> {
+  const socketPath = process.env.PORACODE_SUPERVISOR_FRAMED_SOCKET;
+  if (!socketPath) return createProcessIpcTransport();
+  return new FramedIpcTransport(connect({ path: socketPath }), { role: "supervisor" });
+}
+
+const hostChannel = createSupervisorHostChannel();
+
 const ipcSender = new SupervisorIpcSender<
   SupervisorOutputShedSignal | SupervisorFlowControlCapabilities | ExecdControlLost
 >({
   ...(performanceDiagnostics ? { queueDiagnostics: performanceDiagnostics.queueCapture } : {}),
   maxQueuedBytes: SUPERVISOR_IPC_MAX_QUEUED_BYTES,
   send: (message, callback) => {
-    if (!process.connected || !process.send) {
+    if (!hostChannel.isConnected) {
       callback(new Error("Supervisor IPC channel is disconnected."));
       return true;
     }
-    return process.send(message, callback);
+    return hostChannel.send(message, callback);
   },
   onError: (error) => {
-    if (process.connected) console.error("[supervisor] IPC send failed:", error);
+    if (hostChannel.isConnected) console.error("[supervisor] IPC send failed:", error);
   },
   onFatalError: () => {
     void shutdownSupervisor(1);
@@ -144,7 +164,7 @@ let runtimeReady = false;
 const runtime = new SupervisorRuntime((event, meta) => ipcSender.emit(event, meta), {
   canonicalCapacity: () => ipcSender.canonicalSendCapacity(),
   onExecutorConnectionLost: () => {
-    if (process.connected)
+    if (hostChannel.isConnected)
       ipcSender.sendMessage({ kind: "execd-control-lost", version: EXECD_CONTROL_VERSION });
   },
 });
@@ -197,7 +217,7 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
     finalExitCode = 1;
     console.error("[supervisor] shutdown was not confirmed:", error);
   } finally {
-    if (process.connected) {
+    if (hostChannel.isConnected) {
       const drained = await ipcSender.flushAndWait(SUPERVISOR_IPC_FLUSH_TIMEOUT_MS);
       if (!drained) {
         finalExitCode = 1;
@@ -240,7 +260,7 @@ async function handleRequest(
   return handler(request.payload as never);
 }
 
-process.on("message", (message: SupervisorRequest | unknown) => {
+hostChannel.onMessage((message: unknown) => {
   if (isSupervisorFlowControl(message)) {
     switch (message.control) {
       case "enable-runtime-payload-origins":
@@ -323,7 +343,7 @@ process.on("message", (message: SupervisorRequest | unknown) => {
     .then((reply) => ipcSender.reply(reply));
 });
 
-process.on("disconnect", () => {
+hostChannel.onClose(() => {
   void shutdownSupervisor(0);
 });
 

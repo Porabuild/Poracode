@@ -2,9 +2,17 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { smokeRuntimeEnvironment } from "./poracode-smoke-runtime.mjs";
+import { SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 
-export function startSmokeRenderer({ repoRoot, runtime, env, port }) {
-  const hmr = runtime.renderer === "vite-hmr-development";
+export function smokeRendererMode(runtime) {
+  return runtime?.rendererMode ?? runtime?.renderer ?? SMOKE_RENDERER_MODES.development;
+}
+
+export function startSmokeRenderer({ repoRoot, runtime, env, port, rendererProd = false }) {
+  const mode = smokeRendererMode(runtime);
+  if (rendererProd && mode === SMOKE_RENDERER_MODES.hmr)
+    throw new Error("A production renderer mode cannot start a Vite HMR session");
+  const hmr = mode === SMOKE_RENDERER_MODES.hmr;
   let args;
   if (hmr) {
     const require = createRequire(join(repoRoot, "package.json"));

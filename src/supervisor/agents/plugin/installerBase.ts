@@ -20,7 +20,11 @@ import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { toWslUncPath } from "@/shared/wsl";
 import { resolveNativeNode } from "../../native/runtime";
 import { detectPowerShell } from "../../shellPreference";
-import { resolveNodeForDistro } from "../../wsl/runtime";
+import {
+  markDistroBinaryExecutable,
+  resolveDistroArch,
+  resolveNodeForDistro,
+} from "../../wsl/runtime";
 import type { WslStagingService } from "../../wsl/staging/service";
 import {
   getCachedWslHomeDirectory,
@@ -29,7 +33,11 @@ import {
   type AgentEnvContext,
   type Awaitable,
 } from "../base";
-import { deployFilesToWslHome, type WslHomeDeployResult } from "../../wsl/wslDeploy";
+import {
+  deployFilesToWslHome,
+  resolveWslHelpersDir,
+  type WslHomeDeployResult,
+} from "../../wsl/wslDeploy";
 import {
   readWslTextFile,
   removeWslPath,
@@ -56,7 +64,12 @@ export {
  * resolution, manifest reading, asset copy/freshness, and WSL path math.
  */
 
-export const PLUGIN_ASSET_FILES = ["plugin.json", "forward.mjs"] as const;
+/** Declarative provider mapping consumed by the native `poracode-hook`. */
+export const HOOK_SPEC_FILE = "hook-spec.json";
+/** Staged native forwarder filename (without the Windows `.exe` suffix). */
+export const HOOK_BINARY_NAME = "poracode-hook";
+
+export const PLUGIN_ASSET_FILES = ["plugin.json", "forward.mjs", HOOK_SPEC_FILE] as const;
 
 export interface PluginManifest {
   version: string;
@@ -253,6 +266,127 @@ export function buildNativeHookCmdShellCommand(wrapperPath: string): string {
     return `cmd.exe /d /s /c call ${quoteHookCommandArg(wrapperPath, "native")}`;
   }
   return quoteHookCommandArg(wrapperPath, "native");
+}
+
+// ── Staged native hook binary ────────────────────────────────────────────
+
+/** Staged filename of the native forwarder on this host. */
+export function getNativeHookBinaryFilename(): string {
+  return process.platform === "win32" ? `${HOOK_BINARY_NAME}.exe` : HOOK_BINARY_NAME;
+}
+
+/** Staged target id of a native helper for this host, when one exists. */
+export function nativeHookTargetId(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | undefined {
+  if (platform === "darwin") return "darwin-universal";
+  if (platform === "win32") {
+    return arch === "x64" || arch === "arm64" ? `win32-${arch}` : undefined;
+  }
+  if (platform === "linux") {
+    return arch === "x64" || arch === "arm64" ? `linux-${arch}` : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Source binary staged by `scripts/prepare-hook.mjs`, when the current host has
+ * one. Resolution is env-driven (`PORACODE_WSL_HELPERS_DIR`), matching every
+ * other native helper; tests and dev hosts without a staged binary fall back
+ * to the Node forwarder.
+ */
+export function resolveStagedHookBinarySource(): string | undefined {
+  const helpersDir = resolveWslHelpersDir();
+  const targetId = nativeHookTargetId();
+  if (!helpersDir || !targetId) return undefined;
+  const path = join(helpersDir, "hook", targetId, getNativeHookBinaryFilename());
+  return existsSync(path) ? path : undefined;
+}
+
+export function getNativeHookBinaryPath(pluginDir: string): string {
+  return join(pluginDir, getNativeHookBinaryFilename());
+}
+
+/**
+ * Copy the staged forwarder next to `hook-spec.json` in a plugin dir. Returns
+ * the command target, or `undefined` when no staged binary exists for this
+ * host so the caller keeps the Node wrapper path.
+ */
+export function stageNativeHookBinary(pluginDir: string): string | undefined {
+  const source = resolveStagedHookBinarySource();
+  if (!source) return undefined;
+  const target = getNativeHookBinaryPath(pluginDir);
+  if (resolve(source) === resolve(target)) return target;
+  try {
+    const sourceStat = statSync(source);
+    let needsCopy = true;
+    try {
+      const targetStat = statSync(target);
+      needsCopy = targetStat.size !== sourceStat.size || sourceStat.mtimeMs > targetStat.mtimeMs;
+    } catch {
+      // Target missing — copy below.
+    }
+    if (needsCopy) copyFileSync(source, target);
+    if (process.platform !== "win32") chmodSync(target, 0o755);
+    return target;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Hook command heads for a staged binary. The binary defaults its config to
+ * the sibling `hook-spec.json`, so the head is only the quoted executable and
+ * each provider appends its event name exactly as it did for the wrapper.
+ */
+export function buildNativeHookBinaryCommandHeads(binaryPath: string): NativeHookCommandHeads {
+  const bashCommand = quoteHookCommandArg(binaryPath, "wsl");
+  if (process.platform === "win32") {
+    return {
+      command: quoteHookCommandArg(binaryPath, "native"),
+      bashCommand,
+      powershellCommand: `& ${quotePowerShellSingleQuoted(binaryPath)}`,
+    };
+  }
+  return { command: quoteHookCommandArg(binaryPath, "native"), bashCommand };
+}
+
+/** True when a staged plugin dir carries either native hook launcher. */
+export function hasNativeHookCommand(pluginDir: string): boolean {
+  return (
+    existsSync(join(pluginDir, getNativeHookWrapperFilename())) ||
+    existsSync(getNativeHookBinaryPath(pluginDir))
+  );
+}
+
+/**
+ * Stage the native forwarder into a WSL distro and return its Linux path.
+ * `undefined` keeps the existing absolute-node `forward.mjs` command, which
+ * stays correct on distros where no linux helper has been staged.
+ */
+export async function stageWslHookBinary(
+  distro: string,
+  kind: string,
+  linuxPluginDir: string,
+): Promise<string | undefined> {
+  const helpersDir = resolveWslHelpersDir();
+  if (!helpersDir) return undefined;
+  const arch = await resolveDistroArch(distro);
+  if (arch !== "x64" && arch !== "arm64") return undefined;
+  const source = join(helpersDir, "hook", `linux-${arch}`, HOOK_BINARY_NAME);
+  if (!existsSync(source)) return undefined;
+  const linuxPath = `${linuxPluginDir}/${HOOK_BINARY_NAME}`;
+  const deploy = await deployFilesToWslHome(distro, [
+    { src: source, relDest: `agent-plugins/${kind}/${HOOK_BINARY_NAME}` },
+  ]);
+  if (!deploy) return undefined;
+  try {
+    if (!(await markDistroBinaryExecutable(distro, linuxPath))) return undefined;
+  } catch {
+    return undefined;
+  }
+  return linuxPath;
 }
 
 export interface WslPluginBaseDirs {
@@ -570,6 +704,11 @@ export function hasNativeHookWrapper(readableDir: string, target: "native" | "ws
  */
 export function buildWslHookCommandHead(nodePath: string, forwardMjsPath: string): string {
   return `${quoteHookCommandArg(nodePath, "wsl")} ${quoteHookCommandArg(forwardMjsPath, "wsl")}`;
+}
+
+/** WSL hook command head for a staged linux `poracode-hook` binary. */
+export function buildWslHookBinaryCommandHead(binaryPath: string): string {
+  return quoteHookCommandArg(binaryPath, "wsl");
 }
 
 /**
@@ -974,11 +1113,7 @@ export async function verifyStagedPluginAt(
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
   const requireWrapper = options?.requireNativeWrapper ?? true;
-  if (
-    requireWrapper &&
-    target === "native" &&
-    !(await io.pathExists(io.joinPath(readableDir, getNativeHookWrapperFilename())))
-  ) {
+  if (requireWrapper && target === "native" && !hasNativeHookCommand(readableDir)) {
     return { installed: false };
   }
   if (options?.extraCheck && !(await options.extraCheck())) return { installed: false };

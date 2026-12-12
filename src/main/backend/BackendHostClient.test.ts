@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { serializeBackendDiagnosticError } from "@/shared/diagnostics/backendDiagnosticError";
 import type { DesktopHostControlGrant } from "@/shared/desktopHostControl";
+import type { FramedIpcChannel } from "@/shared/ipc/transport/framedIpcTransport";
+import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
@@ -96,12 +100,39 @@ function replyFailure(child: FakeChild, request: BackendHostRequest, error: stri
   });
 }
 
+interface FramedLoopbackPair {
+  host: FramedIpcTransport;
+  peer: FramedIpcTransport;
+  server: Server;
+}
+
+async function connectFramedLoopback(): Promise<FramedLoopbackPair> {
+  const server = createServer();
+  const accepted = new Promise<Socket>((resolve, reject) => {
+    server.once("connection", resolve);
+    server.once("error", reject);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address() as AddressInfo;
+  const hostSocket = connect({ host: "127.0.0.1", port: address.port });
+  const supervisorSocket = await accepted;
+  return {
+    host: new FramedIpcTransport(hostSocket, { role: "host" }),
+    peer: new FramedIpcTransport(supervisorSocket, { role: "supervisor" }),
+    server,
+  };
+}
+
 function createClient(
   assignPid = vi.fn<(pid: number) => Promise<void>>(async () => undefined),
   options: {
     initWaitTimeoutMs?: number;
     queueDiagnostics?: IpcQueueCapture;
     localControl?: DesktopHostControlGrant;
+    transportFactory?: (child: ChildProcess) => FramedIpcChannel<unknown, unknown>;
   } = {},
 ) {
   const onThreadActivity = vi.fn<(changes: readonly NativeThreadActivityChange[]) => void>();
@@ -136,6 +167,7 @@ function createClient(
     },
     resolveExtraEnv: () => ({ PORACODE_BROWSER_MCP_URL: "http://127.0.0.1" }),
     ...(options.queueDiagnostics ? { queueDiagnostics: options.queueDiagnostics } : {}),
+    ...(options.transportFactory ? { transportFactory: options.transportFactory } : {}),
     assignPid,
     ...(options.initWaitTimeoutMs !== undefined
       ? { initWaitTimeoutMs: options.initWaitTimeoutMs }
@@ -216,6 +248,67 @@ describe("BackendHostClient", () => {
       expect(await start).toBe("refused");
     },
   );
+
+  it("runs the backend protocol over an injected framed loopback socket", async () => {
+    const pair = await connectFramedLoopback();
+    try {
+      await Promise.all([pair.host.ready, pair.peer.ready]);
+      const inbound: BackendHostRequest[] = [];
+      pair.peer.onMessage((message) => inbound.push(message as BackendHostRequest));
+      const child = makeFakeChild();
+      forkMock.mockReturnValue(child);
+      const { client, onReset } = createClient(undefined, {
+        transportFactory: () => pair.host,
+      });
+
+      const replyOverFramed = (request: BackendHostRequest, data: unknown = null): void => {
+        pair.peer.send({
+          version: BACKEND_HOST_PROTOCOL_VERSION,
+          kind: "reply",
+          replyTo: request.id,
+          ok: true,
+          data,
+        });
+      };
+
+      const start = client.startSupervisor();
+      await vi.waitFor(() => expect(inbound).toHaveLength(1));
+      expect(inbound[0]).toMatchObject({
+        version: BACKEND_HOST_PROTOCOL_VERSION,
+        operation: "initialize",
+        payload: { baseDir: "/data" },
+      });
+      replyOverFramed(inbound[0]!);
+      await vi.waitFor(() =>
+        expect(inbound.some((request) => request.operation === "start-supervisor")).toBe(true),
+      );
+      replyOverFramed(inbound.find((request) => request.operation === "start-supervisor")!);
+      await start;
+
+      const call = client.call("getAgentStatuses", { wslDistros: [] });
+      await vi.waitFor(() =>
+        expect(inbound.some((request) => request.operation === "call-supervisor")).toBe(true),
+      );
+      replyOverFramed(
+        inbound.find((request) => request.operation === "call-supervisor")!,
+        [{ kind: "claude" }],
+      );
+      await expect(call).resolves.toEqual([{ kind: "claude" }]);
+
+      const disposal = client.disposeAsync();
+      await vi.waitFor(() =>
+        expect(inbound.some((request) => request.operation === "dispose")).toBe(true),
+      );
+      replyOverFramed(inbound.find((request) => request.operation === "dispose")!);
+      child.emit("exit", 0);
+      await disposal;
+      expect(onReset).toHaveBeenCalled();
+    } finally {
+      pair.host.close();
+      pair.peer.close();
+      await new Promise<void>((resolve) => pair.server.close(() => resolve()));
+    }
+  });
 
   it("starts only after the backend echoes the exact delegation version and owner generation", async () => {
     const child = makeFakeChild();

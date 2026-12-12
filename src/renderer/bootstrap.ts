@@ -82,6 +82,10 @@ async function showBrowserPairing(href: string, cleanCurrentUrl = false): Promis
 }
 
 if (window.poracodeHost) {
+  // Inert module evaluation (it only defines lazy accessors) — start loading it
+  // while the attach selection and runtime installs run, then join before the
+  // app module needs it.
+  const bridgeModulePromise = import("./bridge");
   // Malformed attach info (present getter that threw/rejected or returned an
   // invalid payload) throws out of the selection: fail closed with the
   // existing boot-failure path, never the managed runtime. Absence or
@@ -143,7 +147,7 @@ if (window.poracodeHost) {
     installManagedExperimentAuthorityRuntime();
     void startDesktopLoopbackEventIntake();
   }
-  const { readBridge } = await import("./bridge");
+  const { readBridge } = await bridgeModulePromise;
   window.poracode = readBridge();
 } else {
   const { installRemoteBridge } = await import("./browser/remoteBridge");

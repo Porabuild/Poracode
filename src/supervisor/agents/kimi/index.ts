@@ -33,6 +33,7 @@ import {
 import {
   detectKimiTerminalStatus,
   KIMI_CACHE_HINT_PATTERN,
+  KIMI_TERMINAL_STATUS_RULES,
   KIMI_TRUST_PROMPT_PATTERN,
 } from "./terminal";
 
@@ -276,6 +277,7 @@ export function createKimiAdapter(): AgentAdapter {
     },
 
     detectTerminalStatus: detectKimiTerminalStatus,
+    terminalStatusRules: KIMI_TERMINAL_STATUS_RULES,
 
     // Kimi's TUI has no flag for an initial interactive prompt (the only
     // headless path is `kimi -p`). Defer the prompt to the PTY: the runtime

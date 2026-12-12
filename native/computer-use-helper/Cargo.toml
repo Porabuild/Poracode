@@ -3,10 +3,10 @@ name = "poracode-computer-use"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/computer-use.md).
 version = "0.5.1"
-edition = "2024"
-rust-version = "1.98"
-license = "Apache-2.0"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Poracode background computer-use helper (window control without stealing focus)"
 
 [lib]
@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.23"
+base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 fast_image_resize = "6"
 crossbeam-channel = "0.5"
@@ -30,6 +30,7 @@ env_logger = { version = "0.11", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 wgc = "3.1"
+# wgc 3.1 exposes windows 0.62 handles in its public API.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",

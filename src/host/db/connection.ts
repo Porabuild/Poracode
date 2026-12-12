@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BASE_SCHEMA_DDL } from "./baseSchema";
 import { resolveBetterSqliteNativeBindingOptions } from "./nativeBinding";
@@ -16,7 +16,7 @@ import {
   readHostDbWriterHelloFromBinary,
   runRustDatabaseMigrateSync,
   tryResolveHostDbWriterBinary,
-} from "./shadow/rustWriter";
+} from "./rustWriter";
 import { assertThreadWorkspaceGrantsPreflight } from "./threadWorkspaceGrantsSchema56";
 import {
   assertConversationSearchReady,
@@ -122,7 +122,7 @@ function rustWriterBinaryMatchesSchema(binaryPath: string): boolean {
 }
 
 /**
- * Default-on Rust migration pass: when a staged/packaged
+ * Rust migration pass: when a staged/packaged
  * `poracode-hostdb-writer` binary exists and its `--hello` reports the
  * current schema version and registry digest, run its `--migrate` BEFORE
  * better-sqlite3 opens the file. The Rust migrator sets
@@ -130,16 +130,113 @@ function rustWriterBinaryMatchesSchema(binaryPath: string): boolean {
  * TypeScript path below, and afterwards `runDatabaseMigrations` is an
  * instant no-op because `schema_version` is already at
  * `LATEST_SCHEMA_VERSION`; the TypeScript startup maintenance/pruning
- * after the open still runs unchanged. Opt out with
- * `PORACODE_RUST_MIGRATE=0`. Never builds anything at runtime: with no
- * binary present this is a silent no-op.
+ * after the open still runs unchanged. There is no opt-out flag. Never
+ * builds anything at runtime: with no binary present this is a silent no-op.
  */
+const RUST_MIGRATE_STAMP_SUFFIX = ".hostdb-migrate-stamp.json";
+
+interface RustMigrateStamp {
+  readonly version: 2;
+  readonly schemaVersion: number;
+  readonly registryDigest: string;
+  readonly binaryMtimeMs: number;
+  readonly binarySize: number;
+  /**
+   * Main SQLite file fingerprint when the stamp was written. `user_version` is
+   * always 0 here (the app schema version lives in `app_state`), so it cannot
+   * distinguish a database restored from an older backup; the file itself can.
+   */
+  readonly databaseMtimeMs: number;
+  readonly databaseSize: number;
+}
+
+function rustMigrateStampPath(dbPath: string): string {
+  return `${dbPath}${RUST_MIGRATE_STAMP_SUFFIX}`;
+}
+
+function readRustMigrateStamp(dbPath: string): RustMigrateStamp | null {
+  try {
+    const parsed = JSON.parse(readFileSync(rustMigrateStampPath(dbPath), "utf8")) as Partial<
+      Record<keyof RustMigrateStamp, unknown>
+    >;
+    if (
+      parsed.version !== 2 ||
+      parsed.schemaVersion !== LATEST_SCHEMA_VERSION ||
+      parsed.registryDigest !== computeDatabaseRegistryDigest() ||
+      typeof parsed.binaryMtimeMs !== "number" ||
+      typeof parsed.binarySize !== "number" ||
+      typeof parsed.databaseMtimeMs !== "number" ||
+      typeof parsed.databaseSize !== "number"
+    )
+      return null;
+    return parsed as unknown as RustMigrateStamp;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * P3: a matching stamp means this database already reached the target schema
+ * with the same writer binary and has not changed since, so the startup
+ * `spawnSync --hello`/`--migrate` handshake can be skipped entirely. The stamp
+ * is a cache, never authority: a missing, unreadable, or database-changed file
+ * simply runs the handshake again.
+ */
+function rustMigrateStampMatches(dbPath: string, binaryPath: string): boolean {
+  const stamp = readRustMigrateStamp(dbPath);
+  if (!stamp) return false;
+  let binaryMtimeMs: number;
+  let binarySize: number;
+  let databaseMtimeMs: number;
+  let databaseSize: number;
+  try {
+    const binary = statSync(binaryPath);
+    binaryMtimeMs = binary.mtimeMs;
+    binarySize = binary.size;
+    const database = statSync(dbPath);
+    databaseMtimeMs = database.mtimeMs;
+    databaseSize = database.size;
+  } catch {
+    return false;
+  }
+  return (
+    stamp.binaryMtimeMs === binaryMtimeMs &&
+    stamp.binarySize === binarySize &&
+    stamp.databaseMtimeMs === databaseMtimeMs &&
+    stamp.databaseSize === databaseSize
+  );
+}
+
+function writeRustMigrateStamp(dbPath: string, binaryPath: string): void {
+  try {
+    const binary = statSync(binaryPath);
+    const database = statSync(dbPath);
+    const stamp: RustMigrateStamp = {
+      version: 2,
+      schemaVersion: LATEST_SCHEMA_VERSION,
+      registryDigest: computeDatabaseRegistryDigest(),
+      binaryMtimeMs: binary.mtimeMs,
+      binarySize: binary.size,
+      databaseMtimeMs: database.mtimeMs,
+      databaseSize: database.size,
+    };
+    writeFileSync(rustMigrateStampPath(dbPath), JSON.stringify(stamp), "utf8");
+  } catch (error) {
+    // A missing stamp only costs one extra migration next launch.
+    console.warn("[db] could not write the Rust migration stamp:", error);
+  }
+}
+
 function runRustDatabaseMigrateIfAvailable(dbPath: string): void {
-  if (process.env.PORACODE_RUST_MIGRATE === "0") return;
   const binary = tryResolveHostDbWriterBinary();
-  if (!binary || !rustWriterBinaryMatchesSchema(binary)) return;
+  if (!binary) return;
+  // Check the stamp before the `--hello` handshake so a warm boot skips both
+  // subprocesses, not only the migration one.
+  if (rustMigrateStampMatches(dbPath, binary)) return;
+  if (!rustWriterBinaryMatchesSchema(binary)) return;
   console.log(`[db] running Rust database migration via ${binary}`);
   runRustDatabaseMigrateSync(binary, dbPath);
+  writeRustMigrateStamp(dbPath, binary);
 }
 
 function readStoredSchemaVersion(sqlite: InstanceType<typeof Database>): number {
@@ -337,7 +434,10 @@ export interface DatabaseSpaceReclamationResult {
  */
 export function reclaimDatabaseSpace(
   sqlite: InstanceType<typeof Database>,
-  options: { readonly maxOrphanBlobs?: number; readonly maxVacuumPages?: number } = {},
+  options: {
+    readonly maxOrphanBlobs?: number;
+    readonly maxVacuumPages?: number;
+  } = {},
 ): DatabaseSpaceReclamationResult {
   const maxOrphanBlobs = options.maxOrphanBlobs ?? 256;
   const maxVacuumPages = options.maxVacuumPages ?? 1024;

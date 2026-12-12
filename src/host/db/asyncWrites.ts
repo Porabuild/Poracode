@@ -1,3 +1,4 @@
+import { writerResponseLines } from "./writerResponseLines";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { extractAdmittedBatchOriginTuples } from "@/shared/runtimePayloadOriginProtocol";
@@ -5,12 +6,30 @@ import { bumpProfileDataGeneration } from "./connection";
 import { notifyRuntimeItemsCommitted } from "./runtimeItemCommitListeners";
 import type { RuntimeWriteBatch } from "./runtimeWriteQueue";
 import type { SerializedStorageError } from "./databaseWriteProtocol";
-import { tryResolveHostDbWriterBinary } from "./shadow/rustWriter";
+import { tryResolveHostDbWriterBinary } from "./rustWriter";
 
 export type AsyncBatchWriteOutcome =
   | { readonly kind: "committed" }
   | { readonly kind: "rolled-back"; readonly error: Error }
   | { readonly kind: "thrown"; readonly error: Error };
+
+/** Item shape returned by the writer's `read_bounded_transcript` op. */
+export interface BoundedTranscriptItem {
+  readonly id: string;
+  readonly type: string;
+  readonly state: "started" | "updated" | "completed";
+  readonly parentItemId?: string;
+  readonly payload?: unknown;
+  readonly streams: Record<string, string>;
+}
+
+/** Chronological transcript slice whose stored text fits the requested budget. */
+export interface BoundedTranscriptResult {
+  readonly items: readonly BoundedTranscriptItem[];
+  readonly totalItems: number;
+  readonly truncated: boolean;
+  readonly totalChars: number;
+}
 
 function reviveStorageError(serialized: SerializedStorageError): Error {
   const error = new Error(serialized.message) as Error & { code?: string };
@@ -44,7 +63,14 @@ function noteCommittedHostSideEffects(batches: readonly RuntimeWriteBatch[]): vo
   if (hasUsageSpent) bumpProfileDataGeneration();
 }
 
-type WriterJobKind = "write-batches" | "write-single" | "ping" | "shutdown";
+type WriterJobKind =
+  | "write-batches"
+  | "write-single"
+  | "ping"
+  | "shutdown"
+  // Any other value is a read-only op forwarded by `executeOp`. Only the
+  // write kinds own custody; a read's receipt is not a write commitment.
+  | (string & {});
 
 interface WriterResponse {
   readonly ok: boolean;
@@ -85,6 +111,10 @@ function matchesExpectedResponse(kind: WriterJobKind, response: WriterResponse):
       );
     case "write-single":
       return isRecord(result) && (result.outcome === "committed" || result.outcome === "failed");
+    default:
+      // Read-only ops (`executeOp`) answer with op-specific shapes and own no
+      // write custody, so any successful receipt is accepted.
+      return true;
   }
 }
 
@@ -94,7 +124,6 @@ export class AsyncDatabaseWrites {
   private closing = false;
   private closePromise: Promise<void> | null = null;
   private nextId = 1;
-  private buffer = "";
   private stderrTail = "";
   private exitPromise: Promise<void> = Promise.resolve();
   private readonly pending = new Map<number, PendingJob>();
@@ -168,6 +197,22 @@ export class AsyncDatabaseWrites {
       throw new Error("Unexpected response from database writer.");
     }
     noteCommittedHostSideEffects([{ threadId, events }]);
+  }
+
+  /**
+   * Invoke any `poracode-hostdb-writer --serve` op. Read-only ops own no write
+   * custody, so a failed read rejects only this promise and leaves posted
+   * writes reserved for their receipts.
+   */
+  async executeOp<T>(op: string, params: Record<string, unknown>): Promise<T> {
+    if (!this.isReady) {
+      throw new Error("Async database writer is not ready.");
+    }
+    const response = await this.request(op, params, op);
+    if (!response.ok) {
+      throw reviveStorageError(response.error!);
+    }
+    return response.result as T;
   }
 
   close(): Promise<void> {
@@ -270,16 +315,10 @@ export class AsyncDatabaseWrites {
       this.stderrTail = (this.stderrTail + chunk).slice(-8192);
     });
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      let newline = this.buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = this.buffer.slice(0, newline);
-        this.buffer = this.buffer.slice(newline + 1);
-        if (line.trim()) this.handleLine(line);
-        newline = this.buffer.indexOf("\n");
-      }
-    });
+    child.stdout.on(
+      "data",
+      writerResponseLines((line) => this.handleLine(line)),
+    );
     this.updateRef();
     void this.request("ping", {}, "ping")
       .then((response) => {
@@ -452,6 +491,41 @@ export function enableAsyncDatabaseWrites(dbPath: string, binaryPathOverride?: s
 
 export function getAsyncDatabaseWrites(): AsyncDatabaseWrites | null {
   return currentWrites?.isReady ? currentWrites : null;
+}
+
+export type AsyncDatabaseOpRouting<T> =
+  | { readonly routed: true; readonly result: T }
+  | { readonly routed: false };
+
+/**
+ * Run one `poracode-hostdb-writer --serve` op when a writer child is active.
+ * `routed: false` means no writer owns this database (in-memory and test
+ * databases), so callers keep their synchronous SQLite path as fallback.
+ */
+export async function tryExecuteAsyncDatabaseOp<T>(
+  op: string,
+  params: Record<string, unknown>,
+): Promise<AsyncDatabaseOpRouting<T>> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) return { routed: false };
+  return { routed: true, result: await writer.executeOp<T>(op, params) };
+}
+
+/**
+ * Read the newest transcript slice whose stored text fits `maxChars` through
+ * the Rust writer. Null when no writer child is active (in-memory or test
+ * databases), so callers keep the unbounded TypeScript read as a fallback.
+ */
+export async function readBoundedTranscript(
+  threadId: string,
+  maxChars: number,
+): Promise<BoundedTranscriptResult | null> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) return null;
+  return writer.executeOp<BoundedTranscriptResult>("read_bounded_transcript", {
+    threadId,
+    maxChars,
+  });
 }
 
 export function isAsyncDatabaseWritesReady(): boolean {

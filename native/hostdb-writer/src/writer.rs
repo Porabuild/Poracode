@@ -68,7 +68,7 @@ pub(crate) fn failed(message: impl Into<String>) -> OpError {
 /// provides one and fall back to the primary code for unknown future variants.
 fn sqlite_result_code_name(error: &rusqlite::ffi::Error) -> &'static str {
     use rusqlite::ffi;
-    match error.extended_code {
+    match error.extended_code.get() {
         ffi::SQLITE_ERROR_MISSING_COLLSEQ => "SQLITE_ERROR_MISSING_COLLSEQ",
         ffi::SQLITE_ERROR_RETRY => "SQLITE_ERROR_RETRY",
         ffi::SQLITE_ERROR_SNAPSHOT => "SQLITE_ERROR_SNAPSHOT",
@@ -775,13 +775,13 @@ fn blocked_stored_thread_runtime(stored: Option<&StoredThread>) -> Option<Stored
     }
 }
 
-struct ThreadUpsertOptions {
-    runtime_owner: Option<String>,
-    write_thread_status_source: bool,
-    write_error_message: bool,
+pub(crate) struct ThreadUpsertOptions {
+    pub(crate) runtime_owner: Option<String>,
+    pub(crate) write_thread_status_source: bool,
+    pub(crate) write_error_message: bool,
 }
 
-fn run_thread_upsert(
+pub(crate) fn run_thread_upsert(
     conn: &Connection,
     thread_in: &Value,
     sort_order: i64,
@@ -2792,6 +2792,47 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "integrity_check" => op_integrity_check(conn, "integrity_check"),
         "quick_check" => op_integrity_check(conn, "quick_check"),
         "get_state" => op_get_state(conn, params),
+        "read_bounded_transcript" => crate::reader::op_read_bounded_transcript(conn, params),
+        "read_projects" => crate::reader::op_read_projects(conn, params),
+        "read_threads" => crate::reader::op_read_threads(conn, params),
+        "read_threads_page" => crate::reader::op_read_threads_page(conn, params),
+        "read_tray_snapshot" => crate::reader::op_read_tray_snapshot(conn, params),
+        "read_state_keys" => crate::reader::op_read_state_keys(conn, params),
+        "read_schedules" => crate::reader::op_read_schedules(conn, params),
+        "read_thread_runtime_cursor" => crate::reader::op_read_thread_runtime_cursor(conn, params),
+        "read_completed_turns" => crate::reader::op_read_completed_turns(conn, params),
+        "read_context_usage" => crate::reader::op_read_context_usage(conn, params),
+        "read_token_usage" => crate::reader::op_read_token_usage(conn, params),
+        "read_project_notes" => crate::reader::op_read_project_notes(conn, params),
+        "read_prompt_index" => crate::reader::op_read_prompt_index(conn, params),
+        "read_schedule_runs" => crate::reader::op_read_schedule_runs(conn, params),
+        "read_thread_runtime_items" => crate::reader::op_read_thread_runtime_items(conn, params),
+        "read_thread_runtime_items_after" => {
+            crate::reader::op_read_thread_runtime_items_after(conn, params)
+        }
+        "read_thread_runtime_item" => crate::reader::op_read_thread_runtime_item(conn, params),
+        "read_latest_thread_goal" => crate::reader::op_read_latest_thread_goal(conn, params),
+        "read_thread_conversation_page" => {
+            crate::reader::op_read_thread_conversation_page(conn, params)
+        }
+        "read_legacy_thread_catalog" => crate::reader::op_read_legacy_thread_catalog(conn, params),
+        "read_thread_runtime_page" => crate::reader::op_read_thread_runtime_page(conn, params),
+        "read_committed_runtime_snapshot" => {
+            crate::reader::op_read_committed_runtime_snapshot(conn, params)
+        }
+        "read_conversation_search" => crate::reader::op_read_conversation_search(conn, params),
+        "read_conversation_search_batch" => {
+            crate::reader::op_read_conversation_search_batch(conn, params)
+        }
+        "read_profile_core_rollup" => crate::reader::op_read_profile_core_rollup(conn, params),
+        "read_profile_token_rollup" => crate::reader::op_read_profile_token_rollup(conn, params),
+        "read_legacy_shell_catalog" => crate::reader::op_read_legacy_shell_catalog(conn, params),
+        "read_catalog_thread_page" => crate::reader::op_read_catalog_thread_page(conn, params),
+        "read_catalog_project_page" => crate::reader::op_read_catalog_project_page(conn, params),
+        "read_catalog_shell" => crate::reader::op_read_catalog_shell(conn, params),
+        "read_bounded_snapshot" => crate::reader::op_read_bounded_snapshot(conn, params),
+        "read_bounded_history_items" => crate::reader::op_read_bounded_history_items(conn, params),
+        "read_completed_turn_page" => crate::reader::op_read_completed_turn_page(conn, params),
         "set_state" => op_set_state(conn, params),
         "upsert_project" => op_upsert_project(conn, params),
         "update_project" => op_update_project(conn, params),

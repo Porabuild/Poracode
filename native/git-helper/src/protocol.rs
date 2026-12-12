@@ -8,9 +8,10 @@ pub const HELLO_HELPER: &str = "poracode-git-helper";
 
 /// Must match `GIT_HELPER_PROTOCOL_VERSION` in
 /// `src/supervisor/git/gitNativeHelperProtocol.ts`.
-// v4 adds listTree. Older helpers fail closed; hosts retain the TS fallback.
-// The --serve-v3 / --watch-v3 launch modes still negotiate this envelope version.
-pub const GIT_HELPER_PROTOCOL_VERSION: u32 = 4;
+// v4 adds listTree; v5 adds the in-process checkpoint snapshot. Older helpers
+// fail closed; hosts retain the TS fallback. The --serve-v3 / --watch-v3 launch
+// modes still negotiate this envelope version.
+pub const GIT_HELPER_PROTOCOL_VERSION: u32 = 5;
 
 /// Detail level requested for a status query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -127,7 +128,7 @@ pub struct HelperRequest {
     pub protocol_version: u32,
     /// Caller correlation ID echoed back in [`HelperResponse`].
     pub id: u64,
-    /// Request kind (`"statusBatch"`, `"listTree"`, `"searchTree"`, `"searchFiles"`, `"invalidateSearch"`, `"ping"`).
+    /// Request kind (`"statusBatch"`, `"listTree"`, `"searchTree"`, `"searchFiles"`, `"invalidateSearch"`, `"checkpoint"`, `"ping"`).
     pub kind: String,
     /// Worktree filesystem paths to inspect (for `"statusBatch"`).
     #[serde(default)]
@@ -162,6 +163,12 @@ pub struct HelperRequest {
     /// Exclude glob patterns for `"searchTree"` / `"searchFiles"`.
     #[serde(default)]
     pub exclude_patterns: Vec<String>,
+    /// Target ref updated by `"checkpoint"`.
+    #[serde(default)]
+    pub ref_name: String,
+    /// Full commit message (subject, blank line, JSON metadata) for `"checkpoint"`.
+    #[serde(default)]
+    pub message: String,
 }
 
 fn default_detail() -> StatusDetail {
@@ -206,6 +213,12 @@ pub struct HelperResponse {
     /// Total indexed count when `ok == true` on `"searchFiles"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_indexed: Option<usize>,
+    /// Written commit OID when `ok == true` on `"checkpoint"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Written tree OID when `ok == true` on `"checkpoint"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
     /// Error description when `ok == false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -223,6 +236,8 @@ impl HelperResponse {
             tree_entries: None,
             file_entries: None,
             total_indexed: None,
+            commit: None,
+            tree: None,
             error: None,
         }
     }
@@ -238,6 +253,8 @@ impl HelperResponse {
             tree_entries: Some(entries),
             file_entries: None,
             total_indexed: None,
+            commit: None,
+            tree: None,
             error: None,
         }
     }
@@ -253,6 +270,25 @@ impl HelperResponse {
             tree_entries: None,
             file_entries: Some(entries),
             total_indexed: Some(total_indexed),
+            commit: None,
+            tree: None,
+            error: None,
+        }
+    }
+
+    /// Construct a successful `checkpoint` response with the written commit and tree.
+    #[must_use]
+    pub fn ok_checkpoint(id: u64, commit: String, tree: String) -> Self {
+        Self {
+            protocol_version: GIT_HELPER_PROTOCOL_VERSION,
+            id,
+            ok: true,
+            statuses: None,
+            tree_entries: None,
+            file_entries: None,
+            total_indexed: None,
+            commit: Some(commit),
+            tree: Some(tree),
             error: None,
         }
     }
@@ -268,6 +304,8 @@ impl HelperResponse {
             tree_entries: None,
             file_entries: None,
             total_indexed: None,
+            commit: None,
+            tree: None,
             error: None,
         }
     }
@@ -283,6 +321,8 @@ impl HelperResponse {
             tree_entries: None,
             file_entries: None,
             total_indexed: None,
+            commit: None,
+            tree: None,
             error: Some(message.into()),
         }
     }

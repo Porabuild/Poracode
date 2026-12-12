@@ -33,6 +33,7 @@ import type {
   McpTransportKind,
   ResolvedMcpServer,
 } from "@/shared/contracts";
+import type { ExecdAutoResponseRuleSpec, ExecdStatusRuleSpec } from "@/shared/contracts/execd";
 import type { OscNotification, OscProgramStatus, OscShellEvent, OscTitle } from "@/shared/osc";
 import type { McpThreadIdentity } from "@/shared/browserMcpThread";
 import type { HostDiagnosticsSnapshot } from "@/shared/lsp";
@@ -961,6 +962,19 @@ export interface AgentTerminalObserver {
   shouldApplyTerminalStatusWhileHookActive?(hint: TerminalStatusHint): boolean;
   detectInvalidSessionRef?(text: string): boolean;
   detectAutoResponse?(text: string): string | null;
+  /**
+   * Declarative terminal-status table evaluated in Rust by `execd` for every
+   * stripped output line. Providers that declare it mirror what
+   * `detectTerminalStatus` returns; the hook stays for the Node-side fallback
+   * and for terminals that do not run through the executor.
+   */
+  terminalStatusRules?: readonly ExecdStatusRuleSpec[];
+  /**
+   * Declarative auto-response table evaluated in Rust by `execd`. Providers
+   * that declare it mirror what `detectAutoResponse` returns; the host still
+   * owns the PTY write-back and its once-per-launch latch.
+   */
+  terminalAutoResponseRules?: readonly ExecdAutoResponseRuleSpec[];
   workingSilenceTimeoutMs?: number | null;
   /**
    * Set `working` optimistically the moment the user submits a prompt to a live

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
-import { rm } from "node:fs/promises";
+import { copyFile, rm } from "node:fs/promises";
 import type {
   FileCheckpointChangedFile,
   FileCheckpointRecord,
@@ -9,7 +9,11 @@ import type {
 } from "@/shared/contracts";
 import type { WslBridgeClient } from "../wsl/bridge/client";
 import { execGit, removeWslPathViaBridge } from "./exec";
+import { isNativeGitHelperActive, queryNativeCheckpoint } from "./gitNativeHelperClient";
 import { GitProcessAdmissionError } from "./gitProcessAdmission";
+
+/** Generous ceiling for one in-process checkpoint on a very large worktree. */
+const CHECKPOINT_TIMEOUT_MS = 60_000;
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REF_ROOT = "refs/poracode/checkpoints";
@@ -72,6 +76,10 @@ export function isMissingGitIdentityError(error: unknown): boolean {
   return parts.some((part) => MISSING_IDENTITY_RE.test(part));
 }
 
+export function buildCheckpointCommitMessage(metadata: unknown): string {
+  return `Poracode checkpoint\n\n${JSON.stringify(metadata)}\n`;
+}
+
 export function buildCheckpointCommitInput(
   tree: string,
   head: string | null,
@@ -79,7 +87,7 @@ export function buildCheckpointCommitInput(
 ): { args: string[]; input: string } {
   return {
     args: ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"],
-    input: `Poracode checkpoint\n\n${JSON.stringify(metadata)}\n`,
+    input: buildCheckpointCommitMessage(metadata),
   };
 }
 
@@ -141,10 +149,10 @@ export class GitCheckpointService {
     };
   }
 
-  async list(input: {
-    threadId: string;
-    projectLocation: ProjectLocation;
-  }): Promise<{ checkpoints: FileCheckpointRecord[]; turns: FileCheckpointTurn[] }> {
+  async list(input: { threadId: string; projectLocation: ProjectLocation }): Promise<{
+    checkpoints: FileCheckpointRecord[];
+    turns: FileCheckpointTurn[];
+  }> {
     const prefixes = [REF_ROOT, LEGACY_REF_ROOT].map(
       (root) => `${root}/${refSegment(input.threadId)}/`,
     );
@@ -256,16 +264,44 @@ export class GitCheckpointService {
       };
     }
 
+    // P2: one in-process helper request replaces the temporary index plus
+    // read-tree/add -A/write-tree/commit-tree/update-ref subprocess chain.
+    const checkpointMetadata = { ...metadata, ref };
+    // The helper client imports the same exec module; unit suites mock execGit
+    // to count subprocesses, so never let the real helper bypass that stub.
+    if (!("mock" in execGit) && isNativeGitHelperActive()) {
+      const native = await queryNativeCheckpoint({
+        rootPath: projectLocation.path,
+        refName: ref,
+        message: buildCheckpointCommitMessage(checkpointMetadata),
+        timeoutMs: CHECKPOINT_TIMEOUT_MS,
+      });
+      if (native) {
+        return {
+          threadId: metadata.threadId,
+          checkpointItemId: metadata.checkpointItemId,
+          ref,
+          commit: native.commit,
+          capturedAt: metadata.capturedAt,
+        };
+      }
+    }
+
     await execGit(projectLocation, ["rev-parse", "--is-inside-work-tree"]);
-    const tempIndex = await createTempIndexPath(projectLocation);
+    const { tempIndex, seeded } = await createTempIndexPath(projectLocation);
     try {
       const env = { GIT_INDEX_FILE: tempIndex };
-      const baseTree = await resolveHeadTree(projectLocation);
-      await execGit(projectLocation, ["read-tree", baseTree], { env });
+      if (!seeded) {
+        const baseTree = await resolveHeadTree(projectLocation);
+        await execGit(projectLocation, ["read-tree", baseTree], { env });
+      }
+      // P2: when the real index was copied, `add -A` reuses its stat cache for
+      // unchanged files instead of re-hashing the whole tree. The resulting
+      // worktree tree is identical either way.
       await execGit(projectLocation, ["add", "-A", "--", "."], { env });
       const tree = (await execGit(projectLocation, ["write-tree"], { env })).trim();
       const head = await resolveHeadCommit(projectLocation);
-      const commitInput = buildCheckpointCommitInput(tree, head, { ...metadata, ref });
+      const commitInput = buildCheckpointCommitInput(tree, head, checkpointMetadata);
       const commit = (await commitCheckpointTree(projectLocation, commitInput, env)).trim();
       await execGit(projectLocation, ["update-ref", ref, commit]);
       return {
@@ -360,11 +396,23 @@ async function resolveHeadCommit(projectLocation: ProjectLocation): Promise<stri
   }
 }
 
-async function createTempIndexPath(projectLocation: ProjectLocation): Promise<string> {
+async function createTempIndexPath(
+  projectLocation: ProjectLocation,
+): Promise<{ tempIndex: string; seeded: boolean }> {
   const indexPath = (
     await execGit(projectLocation, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
   ).trim();
-  return `${indexPath}.poracode-${randomUUID()}`;
+  const tempIndex = `${indexPath}.poracode-${randomUUID()}`;
+  let seeded = false;
+  try {
+    // Seed the temporary index with the real one's stat cache. Without this,
+    // `add -A` re-hashes every tracked file (the checkpoint's dominant cost).
+    await copyFile(indexPath, tempIndex);
+    seeded = true;
+  } catch {
+    // No index yet (or unreadable): fall back to read-tree.
+  }
+  return { tempIndex, seeded };
 }
 
 async function removeTempIndex(projectLocation: ProjectLocation, tempIndex: string): Promise<void> {

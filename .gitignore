@@ -38,11 +38,14 @@ resources/wsl-helpers/cursor-sdk-worker.mjs
 resources/wsl-helpers/commandcode-mcp-mod.mjs
 resources/wsl-helpers/pi-mcp-extension.mjs
 resources/wsl-helpers/mcp-relay/
+resources/wsl-helpers/hook
+resources/wsl-helpers/usage-scanner
 resources/wsl-helpers/git-helper/*
 !resources/wsl-helpers/git-helper/libgit2-COPYING.txt
 resources/wsl-helpers/wslfs/*
 resources/wsl-helpers/wslexec/*
 resources/agent-plugins/
+resources/chrome-native-host/
 resources/computer-use-helper/
 resources/computer-use-helper-dev/
 resources/locked-computer-use/
@@ -52,6 +55,8 @@ resources/execd/
 resources/hostdb-writer/
 resources/credstore/
 resources/hostd/
+resources/relay/
+resources/cli/
 resources/device-hub/*-*/
 resources/mobile-ssh-runtime/
 resources/web-ssh-runtime/

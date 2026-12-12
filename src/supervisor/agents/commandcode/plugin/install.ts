@@ -6,7 +6,9 @@ import type { AgentEnvContext } from "../../base";
 import { getCachedWslHomeDirectory } from "../../base";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCmdShellCommand,
+  buildWslHookBinaryCommandHead,
   buildWslHookCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
@@ -23,7 +25,9 @@ import {
   readWslTextFile,
   removeStagedPluginDir,
   resolvePluginVerificationIo,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   verifyStagedPluginAt,
   writeHooksJsonFile,
@@ -76,9 +80,9 @@ const COMMANDCODE_HOOK_SPECS: ReadonlyArray<CommandCodeHookSpec> = [
  * (`poracode-hook.{sh,cmd,ps1}` wrapper).
  */
 const PORACODE_FORWARD_RE =
-  /agent-plugins(?:[/\\]+)commandcode(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)commandcode(?:[/\\]+)(?:forward\.mjs|poracode-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 const MANAGED_FORWARD_RE =
-  /agent-plugins(?:[/\\]+)commandcode(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)commandcode(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 
 const callerDir =
   typeof __dirname !== "undefined"
@@ -254,9 +258,7 @@ export async function installCommandCodePlugin(
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
   const globalDir = options?.globalCommandCodeDirOverride ?? nativeGlobalCommandCodeDir();
   const settingsPath = join(globalDir, "settings.json");
@@ -268,7 +270,13 @@ export async function installCommandCodePlugin(
     };
   }
 
-  const commandHead = buildNativeHookCmdShellCommand(wrapperPath);
+  const commandHead = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath).command
+    : buildNativeHookCmdShellCommand(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      );
 
   try {
     writeHooksJsonFile(settingsPath, mergeCommandCodeSettings(existing, commandHead));
@@ -320,7 +328,10 @@ async function installCommandCodePluginWsl(
     };
   }
 
-  const commandHead = buildWslHookCommandHead(resolvedNodePath, linuxForward);
+  const linuxHookBinary = await stageWslHookBinary(distro, "commandcode", staged.linuxPluginDir);
+  const commandHead = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : buildWslHookCommandHead(resolvedNodePath, linuxForward);
 
   try {
     const merged = mergeCommandCodeSettings(existing, commandHead);

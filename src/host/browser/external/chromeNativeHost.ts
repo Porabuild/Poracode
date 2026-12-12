@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import {
   CHROME_NATIVE_HOST_NAME,
@@ -49,6 +50,80 @@ export function chromeNativeHostEnabled(
 const SCRIPT_FILE = "native-host.cjs";
 const MANIFEST_FILE = `${CHROME_NATIVE_HOST_NAME}.json`;
 const BRIDGES_DIR = "bridges";
+const CHROME_NATIVE_HOST_BINARY = "poracode-chrome-native-host";
+
+const thisDirectory =
+  typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Staged Rust native host ids. macOS helpers are staged as one universal
+ * binary, and the per-arch id is accepted so a hand-staged artifact resolves.
+ */
+function chromeNativeHostTargetIds(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string[] {
+  return platform === "darwin" ? ["darwin-universal", `darwin-${arch}`] : [`${platform}-${arch}`];
+}
+
+function chromeNativeHostExecutableName(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? `${CHROME_NATIVE_HOST_BINARY}.exe` : CHROME_NATIVE_HOST_BINARY;
+}
+
+/**
+ * Install roots that can carry a staged `resources/chrome-native-host` tree:
+ * the packaged app's `process.resourcesPath`, the launch checkout, and the
+ * ancestors the standalone server and its bundled runtime live under.
+ */
+function chromeNativeHostInstallRoots(): string[] {
+  const roots = new Set<string>([resolvePath()]);
+  const addAncestors = (start: string, depth: number): void => {
+    let current = resolvePath(start);
+    for (let index = 0; index <= depth; index += 1) {
+      roots.add(current);
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  };
+  addAncestors(thisDirectory, 4);
+  addAncestors(dirname(process.execPath), 2);
+  return [...roots];
+}
+
+function chromeNativeHostBinaryCandidates(): string[] {
+  const executable = chromeNativeHostExecutableName();
+  const targets = chromeNativeHostTargetIds();
+  const candidates: string[] = [];
+  // Packaged Electron layout: extraResources land under <resourcesPath>.
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    for (const id of targets) {
+      candidates.push(join(resourcesPath, "chrome-native-host", id, executable));
+    }
+  }
+  for (const root of chromeNativeHostInstallRoots()) {
+    for (const id of targets) {
+      candidates.push(join(root, "resources", "chrome-native-host", id, executable));
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Resolve the staged Rust native host without running cargo.
+ * `PORACODE_CHROME_NATIVE_HOST_BIN` wins; a missing override returns
+ * `undefined` rather than falling through to another tree. Callers fall back
+ * to the generated Node host when no binary is staged.
+ */
+export function tryResolveChromeNativeHostBinary(): string | undefined {
+  const override = process.env.PORACODE_CHROME_NATIVE_HOST_BIN?.trim();
+  if (override) return existsSync(override) ? override : undefined;
+  for (const candidate of chromeNativeHostBinaryCandidates()) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
 
 export function chromeNativeHostDir(homeDir: string): string {
   return join(homeDir, ".poracode-chrome-bridge");
@@ -379,11 +454,12 @@ function regAdd(key: string, value: string): Promise<void> {
 
 /**
  * Idempotently (re)write the host program, launcher and manifests, and prune
- * entries of runs that died without removing theirs. On macOS and Linux only
- * browsers that already have a profile directory are registered, so this never
- * creates browser state for browsers the user does not have; on Windows the
- * per-user registry keys are written for every supported browser, which
- * creates no browser state.
+ * entries of runs that died without removing theirs. The manifest points
+ * directly at a staged Rust host when one is found and otherwise at the
+ * generated Node launcher. On macOS and Linux only browsers that already have
+ * a profile directory are registered, so this never creates browser state for
+ * browsers the user does not have; on Windows the per-user registry keys are
+ * written for every supported browser, which creates no browser state.
  */
 export async function registerChromeNativeHost(
   options: RegisterChromeNativeHostOptions,
@@ -399,7 +475,8 @@ export async function registerChromeNativeHost(
   );
   const launcherPath = join(hostDir, launcherFileName(platform));
   writeIfChanged(launcherPath, renderChromeNativeHostLauncher(options.runtime, platform), 0o700);
-  const manifest = renderChromeNativeHostManifest(launcherPath, options.extensionIds);
+  const hostProgramPath = tryResolveChromeNativeHostBinary() ?? launcherPath;
+  const manifest = renderChromeNativeHostManifest(hostProgramPath, options.extensionIds);
   const result: ChromeNativeHostRegistration = { manifests: [], registryKeys: [] };
 
   if (platform === "win32") {

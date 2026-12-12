@@ -14,6 +14,7 @@ import {
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
+  getAsyncDatabaseWrites,
   isAsyncDatabaseWritesReady,
 } from "@/host/db/asyncWrites";
 import {
@@ -38,6 +39,7 @@ import {
   type CheckpointRevertOutcome,
   type CheckpointRevertProviderPhase,
   type CheckpointRevertTruncatePhase,
+  type CheckpointRevertClaim,
   getRuntimePersistenceShutdownReport,
   type RuntimeProducerSignal,
   type RuntimeShutdownReport,
@@ -54,6 +56,7 @@ import type {
   RuntimeHistoryGapAcknowledgeResult,
   RuntimeHistoryGapDescriptor,
 } from "@/shared/runtimeHistoryNotice";
+import { HostdClient, tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import { SupervisorClient, type SupervisorClientOptions } from "@/host/supervisor/SupervisorClient";
 import { ensureHomeProjectRow } from "@/host/schedules/homeProject";
 import { readWorkspaceLaunchSelection } from "@/host/threads/workspaceLaunchScope";
@@ -98,6 +101,44 @@ function isTimedOutError(error: unknown): boolean {
  * sessions; the supervisor surfaces it as a plain IPC error message. */
 function isAnchorUnsupportedError(error: unknown): boolean {
   return error instanceof Error && error.message.includes("does not support revert anchors");
+}
+
+/**
+ * Cluster 5 journal writes run on the Rust writer when a writer child owns the
+ * database. The `{ kind: "claimed" | "resume" | "replay", row }` shape matches
+ * `native/hostdb-writer/src/writer/cluster5.rs` exactly; without a writer the
+ * synchronous owner-connection implementation stays authoritative.
+ */
+async function claimCheckpointRevertOperation(
+  input: Parameters<typeof dbClaimCheckpointRevertOperation>[0],
+): Promise<CheckpointRevertClaim> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) return dbClaimCheckpointRevertOperation(input);
+  return writer.executeOp<CheckpointRevertClaim>("claim_checkpoint_revert_operation", {
+    operationKey: input.operationKey,
+    threadId: input.threadId,
+    checkpointItemId: input.checkpointItemId,
+    projectLocationJson: input.projectLocationJson,
+    configJson: input.configJson,
+    ...(input.explicitProjectLocationJson !== undefined
+      ? { explicitProjectLocationJson: input.explicitProjectLocationJson }
+      : {}),
+  });
+}
+
+async function updateCheckpointRevertPhases(
+  operationKey: string,
+  update: Parameters<typeof dbUpdateCheckpointRevertPhases>[1],
+): Promise<void> {
+  const writer = getAsyncDatabaseWrites();
+  if (!writer) {
+    dbUpdateCheckpointRevertPhases(operationKey, update);
+    return;
+  }
+  await writer.executeOp("update_checkpoint_revert_phases", {
+    operationKey,
+    update,
+  });
 }
 
 export type RevertCheckpointRefusalReason = "THREAD_TURN_ACTIVE" | "INHERITED_FORK_HISTORY";
@@ -213,6 +254,13 @@ export interface BackendHostCoreOptions {
    * `applied`, and a throwing hook never fails the acknowledgement.
    */
   onRuntimeGapAcknowledged?(threadId: string): void;
+  /**
+   * Phase-5.2 hostd bridge injection. Compositions omit it and the bridge
+   * starts only when `PORACODE_HOSTD_FRAMED_IPC=1` and a staged
+   * `poracode-hostd` binary resolves; tests inject a fake so startup and
+   * teardown are proven without spawning the real process owner.
+   */
+  hostdClientFactory?(dataDir: string): Promise<HostdClient>;
 }
 
 /**
@@ -246,6 +294,8 @@ export class BackendHostCore {
   private closing = false;
   private supervisorJoined = false;
   private supervisorDisposal: Promise<void> | null = null;
+  private hostdClient: HostdClient | null = null;
+  private hostdBridgeStart: Promise<void> | null = null;
   private disposal: Promise<void> | null = null;
   /** Serializes checkpoint reverts per thread: two clients reverting the same
    * thread run one after the other, and the second recount happens only after
@@ -276,7 +326,9 @@ export class BackendHostCore {
       });
       this.databaseOpen = true;
       const database = options.databaseSchemaMode
-        ? initDatabase(options.dbPath, { schemaMode: options.databaseSchemaMode })
+        ? initDatabase(options.dbPath, {
+            schemaMode: options.databaseSchemaMode,
+          })
         : initDatabase(options.dbPath);
       if (options.databaseReadWorkerPath) {
         enableAsyncDatabaseReads(
@@ -1018,7 +1070,9 @@ export class BackendHostCore {
         threadId: input.threadId,
         checkpointItemId: input.checkpointItemId,
         ...(input.projectLocation !== undefined
-          ? { explicitProjectLocationJson: JSON.stringify(input.projectLocation) }
+          ? {
+              explicitProjectLocationJson: JSON.stringify(input.projectLocation),
+            }
           : {}),
       });
       if (
@@ -1036,7 +1090,7 @@ export class BackendHostCore {
           removedCompletedTurnAnchors: existing.removedAnchors,
         };
       }
-      dbUpdateCheckpointRevertPhases(input.operationKey, {
+      await updateCheckpointRevertPhases(input.operationKey, {
         outcome: "completed",
         truncatePhase: "noop",
         removedAnchors: [],
@@ -1062,7 +1116,7 @@ export class BackendHostCore {
     const resolvedLocation =
       input.projectLocation ??
       (project ? resolveProjectLocation(project.location, thread?.worktreePath) : undefined);
-    const claim = dbClaimCheckpointRevertOperation({
+    const claim = await claimCheckpointRevertOperation({
       operationKey: input.operationKey,
       threadId: input.threadId,
       checkpointItemId: input.checkpointItemId,
@@ -1108,7 +1162,9 @@ export class BackendHostCore {
       (row.providerPhase === "failed" && row.providerAnchorJson !== null)
     ) {
       if (row.numTurns === 0) {
-        row = this.bumpPhase(journalKey, row, { providerPhase: "skipped_no_turns" });
+        row = await this.bumpPhase(journalKey, row, {
+          providerPhase: "skipped_no_turns",
+        });
       } else {
         const config = row.configJson ? (JSON.parse(row.configJson) as ThreadConfig) : undefined;
         let anchorJson = row.providerAnchorJson;
@@ -1126,10 +1182,12 @@ export class BackendHostCore {
             );
             anchorJson = JSON.stringify(created.anchor);
             // Freeze the absolute target durably before any restore runs.
-            row = this.bumpPhase(journalKey, row, { providerAnchorJson: anchorJson });
+            row = await this.bumpPhase(journalKey, row, {
+              providerAnchorJson: anchorJson,
+            });
           } catch (error) {
             if (!isAnchorUnsupportedError(error)) {
-              row = this.bumpPhase(journalKey, row, {
+              row = await this.bumpPhase(journalKey, row, {
                 providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
               });
             }
@@ -1147,15 +1205,19 @@ export class BackendHostCore {
               },
               { skipThreadMutation: true },
             );
-            row = this.bumpPhase(journalKey, row, { providerPhase: "completed" });
+            row = await this.bumpPhase(journalKey, row, {
+              providerPhase: "completed",
+            });
           } catch (error) {
-            row = this.bumpPhase(journalKey, row, {
+            row = await this.bumpPhase(journalKey, row, {
               providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
             });
           }
         } else if (!anchorJson && row.providerPhase === "pending") {
           // Anchor-unsupported fallback: the legacy relative rollback.
-          row = this.bumpPhase(journalKey, row, { providerPhase: "ambiguous" });
+          row = await this.bumpPhase(journalKey, row, {
+            providerPhase: "ambiguous",
+          });
           try {
             await this.supervisorClient.call(
               "rollbackThreadConversation",
@@ -1166,9 +1228,11 @@ export class BackendHostCore {
               },
               { skipThreadMutation: true },
             );
-            row = this.bumpPhase(journalKey, row, { providerPhase: "completed" });
+            row = await this.bumpPhase(journalKey, row, {
+              providerPhase: "completed",
+            });
           } catch (error) {
-            row = this.bumpPhase(journalKey, row, {
+            row = await this.bumpPhase(journalKey, row, {
               providerPhase: isTimedOutError(error) ? "ambiguous" : "failed",
             });
           }
@@ -1188,7 +1252,9 @@ export class BackendHostCore {
         ? (JSON.parse(row.projectLocationJson) as ProjectLocation)
         : null;
       if (!projectLocation || !this.isRevertFileTargetIntact(input.threadId, projectLocation)) {
-        row = this.bumpPhase(journalKey, row, { filesPhase: "skipped_no_location" });
+        row = await this.bumpPhase(journalKey, row, {
+          filesPhase: "skipped_no_location",
+        });
       } else {
         try {
           await this.supervisorClient.call("restoreFileCheckpoint", {
@@ -1196,11 +1262,13 @@ export class BackendHostCore {
             checkpointItemId: input.checkpointItemId,
             projectLocation,
           });
-          row = this.bumpPhase(journalKey, row, { filesPhase: "completed" });
+          row = await this.bumpPhase(journalKey, row, {
+            filesPhase: "completed",
+          });
         } catch {
           // Preserve the established contract: a failing file restore aborts
           // the compound before the transcript is truncated.
-          row = this.bumpPhase(journalKey, row, {
+          row = await this.bumpPhase(journalKey, row, {
             filesPhase: "failed",
             outcome: "failed",
           });
@@ -1216,7 +1284,7 @@ export class BackendHostCore {
     if (row.truncatePhase === "pending") {
       const truncated = this.truncateThreadRuntimeOwned(input.threadId, input.checkpointItemId);
       removedCompletedTurnAnchors = [...truncated.removedCompletedTurnAnchors];
-      row = this.bumpPhase(journalKey, row, {
+      row = await this.bumpPhase(journalKey, row, {
         truncatePhase: truncated.truncated ? "completed" : "noop",
         removedAnchors: truncated.removedCompletedTurnAnchors,
       });
@@ -1228,7 +1296,7 @@ export class BackendHostCore {
         : row.providerPhase === "failed"
           ? "completed_local_only"
           : "completed";
-    this.bumpPhase(journalKey, row, { outcome });
+    await this.bumpPhase(journalKey, row, { outcome });
     return {
       outcome,
       replayed,
@@ -1255,7 +1323,7 @@ export class BackendHostCore {
     };
   }
 
-  private bumpPhase(
+  private async bumpPhase(
     operationKey: string,
     current: CheckpointRevertOperationRow,
     update: {
@@ -1266,8 +1334,8 @@ export class BackendHostCore {
       removedAnchors?: string[];
       outcome?: CheckpointRevertOutcome;
     },
-  ): CheckpointRevertOperationRow {
-    dbUpdateCheckpointRevertPhases(operationKey, update);
+  ): Promise<CheckpointRevertOperationRow> {
+    await updateCheckpointRevertPhases(operationKey, update);
     return {
       ...current,
       providerPhase: update.providerPhase ?? current.providerPhase,
@@ -1282,6 +1350,67 @@ export class BackendHostCore {
   startSupervisor(): Promise<void> {
     if (this.closing) throw new Error("Backend host is shutting down.");
     return this.supervisorClient.start();
+  }
+
+  /**
+   * Phase-5.2 opt-in: launch the Rust `poracode-hostd` owner for this host's
+   * data root. Disabled unless `PORACODE_HOSTD_FRAMED_IPC=1` or the
+   * composition injected `hostdClientFactory`; the environment path also
+   * requires a resolvable staged binary, so an install without the helper
+   * stays on the in-process owner. Idempotent: a second call joins the first.
+   * `dispose()` and every quiesce path own the matching close.
+   */
+  startHostdBridge(): Promise<void> {
+    if (this.closing) return Promise.reject(new Error("Backend host is shutting down."));
+    if (this.hostdBridgeStart) return this.hostdBridgeStart;
+    const factory = this.options.hostdClientFactory;
+    const envOptIn = process.env.PORACODE_HOSTD_FRAMED_IPC === "1";
+    if (!factory && !envOptIn) return Promise.resolve();
+    // Only the environment path resolves a real binary; an injected factory
+    // supplies its own client (tests) and must not require a staged artifact.
+    if (!factory && !tryResolveHostdBinary()) return Promise.resolve();
+    const dataDir = resolve(this.options.baseDir);
+    const start = (async () => {
+      const client = factory ? await factory(dataDir) : await HostdClient.launch({ dataDir });
+      this.hostdClient = client;
+      if (this.closing) {
+        // Shutdown raced the launch: never retain a child the owner already
+        // stopped waiting for.
+        if (this.hostdClient === client) this.hostdClient = null;
+        await client.close();
+        throw new Error("Backend host is shutting down.");
+      }
+    })();
+    this.hostdBridgeStart = start;
+    void start.catch(() => {
+      if (this.hostdBridgeStart === start) this.hostdBridgeStart = null;
+    });
+    return start;
+  }
+
+  /** The launched hostd owner, or null while the bridge is off/not started. */
+  getHostdClient(): HostdClient | null {
+    return this.hostdClient;
+  }
+
+  /**
+   * Close the hostd child cleanly (stdin EOF, then bounded escalation inside
+   * the client). Idempotent, and joins an in-flight launch first so a child
+   * that was just spawned cannot outlive the host that owns it.
+   */
+  async closeHostdBridge(): Promise<void> {
+    const start = this.hostdBridgeStart;
+    if (start) {
+      try {
+        await start;
+      } catch {
+        // A failed or shutdown-refused launch retains no live client.
+      }
+    }
+    const client = this.hostdClient;
+    this.hostdClient = null;
+    this.hostdBridgeStart = null;
+    if (client) await client.close();
   }
 
   /**
@@ -1307,6 +1436,9 @@ export class BackendHostCore {
     const continuations = [...this.revertLocks.values()];
     this.supervisorDisposal = (async () => {
       await this.supervisorClient.dispose();
+      // hostd is an owner of the same data root: stop it before the database
+      // writers/readers and the fence retire, and before `closeDatabase()`.
+      await this.closeHostdBridge();
       this.canonicalAdmissionControl?.retireOwner();
       await Promise.all(continuations);
       await delegatedRecoveryDisposal;

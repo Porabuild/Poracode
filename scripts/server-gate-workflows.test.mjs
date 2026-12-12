@@ -351,8 +351,14 @@ void test("desktop packaging caches exact verified computer-use helper artifacts
   assert.equal(cache.with["restore-keys"], undefined);
   const setupRust = steps.find((step) => step.name === "Setup Rust");
   assert.equal(setupRust.with.toolchain, "${{ matrix.rust-version }}");
+  const toolchain = await readFile(
+    new URL("../native/rust-toolchain.toml", import.meta.url),
+    "utf8",
+  );
+  const channel = /^channel = "(\d+\.\d+\.\d+)"$/mu.exec(toolchain)?.[1];
+  assert.ok(channel);
   for (const entry of workflow.jobs.build.strategy.matrix.include) {
-    assert.equal(entry["rust-version"], "1.98.1");
+    assert.equal(entry["rust-version"], channel);
     assert.ok(entry["helper-targets"]);
   }
 });

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "agentKind": "codex",
+  "pluginVersion": "1.1.5",
+  "eventSource": "hook_event_name",
+  "sessionId": ["session_id"],
+  "extra": [
+    { "from": "session_id", "to": "sessionId" },
+    { "from": "turn_id", "to": "turnId" },
+    { "from": "tool_name", "to": "tool" },
+    { "from": "permission_mode", "to": "permissionMode" },
+    { "from": "tool_input.command", "to": "toolCommand", "maxLength": 200 },
+    { "from": "last_assistant_message", "to": "lastAssistantMessage", "maxLength": 500 },
+    { "from": "stop_hook_active", "to": "stopHookActive", "kind": "boolean" }
+  ],
+  "rules": [
+    { "event": "SessionStart", "intent": "session.started" },
+    { "event": "UserPromptSubmit", "intent": "session.turn_started" },
+    { "event": "PermissionRequest", "intent": "session.needs_approval" },
+    { "event": "Stop", "intent": "session.turn_finished" },
+    {
+      "events": ["PreToolUse", "PostToolUse"],
+      "intent": "session.turn_started",
+      "debug": true
+    }
+  ],
+  "stdout": {
+    "Stop": "{}"
+  }
+}

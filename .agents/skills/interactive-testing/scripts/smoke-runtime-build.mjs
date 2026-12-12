@@ -4,11 +4,58 @@ import { isBuiltin, createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { resolveSmokeOptimizedHelpers } from "./smoke-runner-cli.mjs";
 import { copyTree, linkBuildDependencies } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
 
-export async function buildSmokeRuntime({ repoRoot, appRoot, rendererViteHMR }) {
+// Every Rust helper and generated resource a managed session needs. The
+// prepare scripts stage into the session runtime, so a fresh worktree never
+// launches with a checkout-only or missing helper.
+const REQUIRED_HELPER_SCRIPTS = [
+  ["prepare-wsl-helpers.mjs"],
+  ["prepare-git-helper.mjs", "--host-only"],
+  ["prepare-hook.mjs", "--host-only", "--dev"],
+  ["prepare-usage-scanner.mjs", "--host-only", "--dev"],
+  ["prepare-mcp-relay.mjs", "--host-only"],
+  ["prepare-chrome-native-host.mjs", "--host-only", "--dev"],
+  ["prepare-execd.mjs", "--if-supported", "--host-only"],
+  ["prepare-credstore.mjs", "--host-only"],
+  ["prepare-hostdb-writer.mjs", "--host-only"],
+  ["prepare-hostd.mjs", "--host-only"],
+  ["prepare-agent-plugins.mjs"],
+];
+
+export function rendererViteBuildOptions({ appRoot, rendererProd }) {
+  return {
+    root: appRoot,
+    configFile: join(appRoot, "vite.config.ts"),
+    mode: rendererProd ? "production" : "development",
+    logLevel: "warn",
+    // The deterministic CDP test bridge belongs to the development snapshot.
+    // A production renderer build is the artifact a performance run ships.
+    define: {
+      "import.meta.env.DEV": rendererProd ? "false" : "true",
+      "import.meta.env.PROD": rendererProd ? "true" : "false",
+    },
+    build: {
+      outDir: join(appRoot, "dist", "renderer"),
+      minify: rendererProd,
+    },
+  };
+}
+
+export async function buildSmokeRuntime({
+  repoRoot,
+  appRoot,
+  rendererViteHMR,
+  rendererProd = false,
+  optimizedHelpers = resolveSmokeOptimizedHelpers({
+    envValue: process.env.PORACODE_SMOKE_OPTIMIZED_HELPERS,
+  }),
+}) {
+  if (rendererViteHMR && rendererProd)
+    throw new Error("A Vite HMR session cannot also build a production renderer");
   await linkBuildDependencies(repoRoot, appRoot);
   const require = createRequire(join(repoRoot, "package.json"));
   const { build } = await import(pathToFileURL(require.resolve("tsdown")).href);
@@ -39,18 +86,9 @@ export async function buildSmokeRuntime({ repoRoot, appRoot, rendererViteHMR }) 
   }
   if (!rendererViteHMR) {
     const { build: buildRenderer } = await import(pathToFileURL(require.resolve("vite")).href);
-    await buildRenderer({
-      root: appRoot,
-      configFile: join(appRoot, "vite.config.ts"),
-      mode: "development",
-      logLevel: "warn",
-      // Keep the deterministic CDP test bridge in this explicitly development
-      // snapshot. It is not a production/release-artifact verification build.
-      define: { "import.meta.env.DEV": "true", "import.meta.env.PROD": "false" },
-      build: { outDir: join(appRoot, "dist", "renderer"), minify: false },
-    });
+    await buildRenderer(rendererViteBuildOptions({ appRoot, rendererProd }));
   }
-  await prepareResources(repoRoot, appRoot);
+  await prepareResources(repoRoot, appRoot, { optimizedHelpers });
   return { dependencies: [...dependencies] };
 }
 
@@ -72,35 +110,37 @@ export function smokeRuntimeDependencyRoots(packageManifest, bundles) {
   return [...dependencies];
 }
 
-async function prepareResources(repoRoot, appRoot) {
+async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
   // Refresh generated resources against this source/build snapshot, never the checkout.
-  // The staged native helpers (execd/credstore/hostdb-writer/hostd) are copied
-  // when present so isolated Electron smoke sessions run the real binaries.
-  for (const name of [
-    "wsl-helpers",
-    "device-hub",
-    "execd",
-    "credstore",
-    "hostdb-writer",
-    "hostd",
-  ]) {
-    try {
-      await copyTree(join(repoRoot, "resources", name), join(appRoot, "resources", name));
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
+  // Device Hub has no native prepare script; its packaged resources are copied.
+  try {
+    await copyTree(
+      join(repoRoot, "resources", "device-hub"),
+      join(appRoot, "resources", "device-hub"),
+    );
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
   }
   await mkdir(join(appRoot, "resources"), { recursive: true });
   const nativeBuildDir = join(appRoot, ".native-build");
   await runResourceScripts(
     appRoot,
     [
-      ["prepare-wsl-helpers.mjs"],
-      ["prepare-agent-plugins.mjs"],
-      ["prepare-computer-use-helper.mjs", "--host-only", "--dev", "--force"],
+      ...REQUIRED_HELPER_SCRIPTS,
+      optimizedHelpers
+        ? ["prepare-computer-use-helper.mjs", "--host-only", "--force"]
+        : ["prepare-computer-use-helper.mjs", "--host-only", "--dev", "--force"],
     ],
     { ...process.env, CARGO_TARGET_DIR: nativeBuildDir },
   );
+  if (optimizedHelpers) {
+    // A managed Electron shell is a dev shell (VITE_DEV_SERVER_URL is set), so
+    // it resolves the -dev resource directory even for a performance run.
+    await copyTree(
+      join(appRoot, "resources", "computer-use-helper"),
+      join(appRoot, "resources", "computer-use-helper-dev"),
+    );
+  }
   await rm(nativeBuildDir, { recursive: true, force: true });
 }
 

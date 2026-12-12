@@ -200,6 +200,74 @@ describe("parseQualificationCellSpec", () => {
     ).toThrow("trustedInput must be an object");
   });
 
+  it("parses memory budgets and retention scenarios, omitting absent blocks", () => {
+    const spec = parseQualificationCellSpec({
+      V2Q_CELL_SPEC: JSON.stringify({
+        id: "A0-mem",
+        label: "memory budgets",
+        memoryBudgets: {
+          maxRendererRssMb: 1200,
+          maxRendererHeapGrowthMbPerMin: 0.5,
+          maxNodeHostsRssMb: 800,
+        },
+        retentionScenarios: {
+          r1StreamPastCap: true,
+          r2GrowingBackgroundThreads: false,
+          r3LongRunningSubagent: true,
+        },
+      }),
+    });
+    expect(spec?.memoryBudgets).toEqual({
+      maxRendererRssMb: 1200,
+      maxRendererHeapGrowthMbPerMin: 0.5,
+      maxNodeHostsRssMb: 800,
+    });
+    expect(spec?.retentionScenarios).toEqual({
+      r1StreamPastCap: true,
+      r2GrowingBackgroundThreads: false,
+      r3LongRunningSubagent: true,
+    });
+
+    const absent = parseQualificationCellSpec({
+      V2Q_CELL_SPEC: JSON.stringify({ id: "A0-mem", label: "none" }),
+    });
+    expect(absent).not.toHaveProperty("memoryBudgets");
+    expect(absent).not.toHaveProperty("retentionScenarios");
+
+    const empty = parseQualificationCellSpec({
+      V2Q_CELL_SPEC: JSON.stringify({
+        id: "A0-mem",
+        label: "empty",
+        memoryBudgets: {},
+        retentionScenarios: {},
+      }),
+    });
+    expect(empty).not.toHaveProperty("memoryBudgets");
+    expect(empty).not.toHaveProperty("retentionScenarios");
+  });
+
+  it("rejects invalid memory budgets and retention scenarios", () => {
+    for (const [block, message] of [
+      [{ memoryBudgets: [] }, "memoryBudgets must be an object"],
+      [{ memoryBudgets: { maxRendererRssMb: 0 } }, "maxRendererRssMb must be a positive number"],
+      [
+        { memoryBudgets: { maxRendererHeapGrowthMbPerMin: "1" } },
+        "maxRendererHeapGrowthMbPerMin must be a positive number",
+      ],
+      [{ retentionScenarios: "r1" }, "retentionScenarios must be an object"],
+      [
+        { retentionScenarios: { r1StreamPastCap: "yes" } },
+        "retentionScenarios.r1StreamPastCap must be a boolean",
+      ],
+    ] as const) {
+      expect(() =>
+        parseQualificationCellSpec({
+          V2Q_CELL_SPEC: JSON.stringify({ id: "A0-bad", label: "invalid", ...block }),
+        }),
+      ).toThrow(message);
+    }
+  });
+
   it("keeps explicit values, falls back on invalid numbers, and normalizes the protocol", () => {
     const spec = parseQualificationCellSpec({
       V2Q_CELL_SPEC: JSON.stringify({

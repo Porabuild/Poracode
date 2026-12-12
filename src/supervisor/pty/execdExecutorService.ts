@@ -4,12 +4,16 @@ import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { isAbsolute, join } from "node:path";
 import {
+  EXECD_BINARY_FRAME_HEADER_BYTES,
   EXECD_FRAME_MAX_BYTES,
   EXECD_SERVICE_PROTOCOL_VERSION,
+  decodeExecdBinaryFrame,
   execdProvisioningSchema,
   execdServiceRequestSchema,
   parseExecdServiceReply,
+  parseExecdTerminalOscFlag,
   type ExecdAuthority,
+  type ExecdBinaryFrame,
   type ExecdProvisioning,
   type ExecdServiceReply,
   type ExecdServiceRequest,
@@ -28,7 +32,7 @@ function ptyBootstrapEnvironment(source: NodeJS.ProcessEnv): Record<string, stri
   }
   return env;
 }
-import { ExecdWindowsPty } from "./execdWindowsPty";
+import { ExecdWindowsPty, type ExecdTerminalRuleOptions } from "./execdWindowsPty";
 import {
   ExecdFinalRecordCollector,
   type FinalRecordCollectorInput,
@@ -40,7 +44,18 @@ type Challenge = Extract<ExecdServiceReply, { type: "server-challenge" }>;
 type Barrier = Extract<ExecdServiceReply, { type: "barrier" }>;
 type Opened = Extract<ExecdServiceReply, { type: "opened" }>;
 type Inventory = Extract<ExecdServiceReply, { type: "inventory" }>;
-type ExecutionReply = Extract<ExecdServiceReply, { executionGenerationId: string }>;
+/**
+ * PTY output as delivered inside the supervisor. The binary wire path keeps
+ * its raw payload view so nothing re-encodes or re-decodes it; legacy NDJSON
+ * replies still carry canonical base64 text.
+ */
+export type ExecdPtyOutputFrame = Omit<Extract<ExecdServiceReply, { type: "output" }>, "data"> & {
+  data: string | Uint8Array;
+};
+type BinaryOutput = Extract<ExecdBinaryFrame, { kind: "pty-output" }>;
+type ExecutionReply =
+  | Exclude<Extract<ExecdServiceReply, { executionGenerationId: string }>, { type: "output" }>
+  | ExecdPtyOutputFrame;
 type ExecutionRequest = Extract<ExecdServiceRequest, { executionGenerationId: string }>;
 type ReadoptionRequest = Extract<ExecdServiceRequest, { type: "readopt" }>;
 type Readopted = Extract<ExecdServiceReply, { type: "readopted" }>;
@@ -76,7 +91,7 @@ export class ExecdExecutorService {
   private readonly pendingAdoptions = new Map<
     string,
     {
-      frames: ExecutionReply[];
+      frames: (ExecutionReply | BinaryOutput)[];
       bytes: number;
       request: ReadoptionRequest;
       result?: Readopted | undefined;
@@ -101,8 +116,8 @@ export class ExecdExecutorService {
         reject(error: Error): void;
       }
     | undefined;
-  private readonly parts: Buffer[] = [];
-  private frameBytes = 0;
+  private readonly wireParts: Buffer[] = [];
+  private wireBytes = 0;
   private controlBytes = 0;
   private readonly controlWaiters = new Set<() => boolean>();
   private drainingControls = false;
@@ -204,8 +219,18 @@ export class ExecdExecutorService {
   }
 
   private async startAttempt(executable: string, stateDir: string): Promise<Ready> {
+    const terminalOsc = process.env.PORACODE_EXECD_TERMINAL_OSC;
     const child = spawn(executable, ["--serve", stateDir], {
-      env: ptyBootstrapEnvironment(process.env),
+      env: {
+        ...ptyBootstrapEnvironment(process.env),
+        // Opt in to binary reply framing. The executor answers newline
+        // framing when it predates the codec, so mixed deployments still work;
+        // replies are sniffed per frame on the receive side.
+        PORACODE_EXECD_BINARY_FRAMING: process.env.PORACODE_EXECD_NDJSON === "1" ? "0" : "1",
+        // Forward the structured OSC opt-in so the executor and the host agree
+        // on whether `terminal-osc` frames replace the Node-side extractor.
+        ...(parseExecdTerminalOscFlag(terminalOsc) ? { PORACODE_EXECD_TERMINAL_OSC: "1" } : {}),
+      },
       stdio: ["pipe", "pipe", "pipe"],
       // Avoid libuv's kill-on-close (Windows job object / POSIX process
       // group) so the custody daemon survives supervisor death and can be
@@ -464,7 +489,7 @@ export class ExecdExecutorService {
     )
       throw new Error("Executor re-adoption does not match the authenticated inventory.");
     const pending = {
-      frames: [] as ExecutionReply[],
+      frames: [] as (ExecutionReply | BinaryOutput)[],
       bytes: 0,
       request,
       result: undefined as Readopted | undefined,
@@ -478,7 +503,10 @@ export class ExecdExecutorService {
         reply.operationSeq !== request.operationSeq ||
         reply.executionGenerationId !== request.executionGenerationId ||
         reply.leaseId !== request.newLeaseId ||
-        reply.streamGenerationId !== request.streamGenerationId
+        reply.streamGenerationId !==
+          (reply.continuity === "preserved"
+            ? request.preservedStreamGenerationId
+            : request.streamGenerationId)
       )
         throw new Error("Executor re-adoption identity differs.");
       pending.result = reply;
@@ -519,16 +547,26 @@ export class ExecdExecutorService {
     result: Readopted,
     pid: number,
     creationTicks: string,
+    terminal?: ExecdTerminalRuleOptions,
   ): ExecdWindowsPty {
     if (!this.authority || !this.pendingAdoptions.has(execution.executionGenerationId))
       throw new Error("Executor re-adoption is unavailable.");
     this.streams.set(execution.executionGenerationId, result.streamGenerationId);
     this.executions.set(execution.executionGenerationId, execution);
-    const pty = new ExecdWindowsPty(command, [], options, this, execution, this.authority, {
-      result,
-      pid,
-      creationTicks,
-    });
+    const pty = new ExecdWindowsPty(
+      command,
+      [],
+      options,
+      this,
+      execution,
+      this.authority,
+      {
+        result,
+        pid,
+        creationTicks,
+      },
+      terminal,
+    );
     this.children.set(execution.executionGenerationId, pty);
     return pty;
   }
@@ -538,7 +576,13 @@ export class ExecdExecutorService {
     const pty = this.children.get(executionGenerationId);
     if (!pending || !pty) throw new Error("Executor re-adoption is unavailable.");
     this.pendingAdoptions.delete(executionGenerationId);
-    for (const frame of pending.frames) if (pty.matches(frame)) pty.receive(frame);
+    // Binary frames carry only the execution generation. Resolve the actual
+    // launch, rotated lease and chosen stream after attachment, even if the
+    // reply and replay arrived together in one socket read.
+    for (const frame of pending.frames) {
+      if ("kind" in frame) this.deliverBinaryOutput(frame);
+      else if (pty.matches(frame)) pty.receive(frame);
+    }
   }
 
   openPty(
@@ -546,6 +590,7 @@ export class ExecdExecutorService {
     args: string[],
     options: IWindowsPtyForkOptions,
     execution: ControlledPtyExecution,
+    terminal?: ExecdTerminalRuleOptions,
   ): ExecdWindowsPty {
     if (!this.authority || this.failure || this.stopping)
       throw new Error("Executor authority is not open.");
@@ -553,7 +598,16 @@ export class ExecdExecutorService {
       throw new Error("Executor generation is already in use.");
     this.streams.set(execution.executionGenerationId, randomUUID());
     this.executions.set(execution.executionGenerationId, execution);
-    const pty = new ExecdWindowsPty(command, args, options, this, execution, this.authority);
+    const pty = new ExecdWindowsPty(
+      command,
+      args,
+      options,
+      this,
+      execution,
+      this.authority,
+      undefined,
+      terminal,
+    );
     this.children.set(execution.executionGenerationId, pty);
     return pty;
   }
@@ -806,25 +860,161 @@ export class ExecdExecutorService {
     });
   }
   private receiveBytes(chunk: Buffer): void {
+    if (this.failure) return;
+    this.wireParts.push(chunk);
+    this.wireBytes += chunk.length;
+    while (!this.failure && this.wireBytes > 0) {
+      const head = this.wireParts[0]![0]!;
+      // Newline-delimited frames always start with `{`; binary frames start
+      // with the high byte of a payload length, which is zero for every
+      // frame inside EXECD_FRAME_MAX_BYTES.
+      if (head === 0x7b) {
+        const end = this.wireNewline();
+        if (end < 0) {
+          if (this.wireBytes >= EXECD_FRAME_MAX_BYTES)
+            return this.fail(new Error("Executor service frame exceeds its limit."));
+          return;
+        }
+        const line = this.takeWireBytes(end + 1);
+        const bytes = line.subarray(0, line.length - 1);
+        try {
+          this.receive(parseExecdServiceReply(bytes), bytes);
+        } catch {
+          return this.fail(new Error("Executor service protocol or identity differs."));
+        }
+        continue;
+      }
+      if (head === 0x00) {
+        if (this.wireBytes < EXECD_BINARY_FRAME_HEADER_BYTES) return;
+        const payloadLength = this.peekWireBytes(EXECD_BINARY_FRAME_HEADER_BYTES).readUInt32BE(0);
+        if (payloadLength > EXECD_FRAME_MAX_BYTES)
+          return this.fail(new Error("Executor service frame exceeds its limit."));
+        const total = EXECD_BINARY_FRAME_HEADER_BYTES + payloadLength;
+        if (this.wireBytes < total) return;
+        const frame = this.takeWireBytes(total);
+        try {
+          this.receiveBinaryFrame(frame);
+        } catch {
+          return this.fail(new Error("Executor service protocol or identity differs."));
+        }
+        continue;
+      }
+      return this.fail(new Error("Executor service protocol or identity differs."));
+    }
+  }
+  private wireNewline(): number {
     let offset = 0;
-    while (offset < chunk.length && !this.failure) {
-      const end = chunk.indexOf(10, offset);
-      const part = chunk.subarray(offset, end < 0 ? chunk.length : end);
-      this.frameBytes += part.length;
-      if (this.frameBytes >= EXECD_FRAME_MAX_BYTES)
-        return this.fail(new Error("Executor service frame exceeds its limit."));
-      this.parts.push(part);
-      if (end < 0) return;
-      const bytes = Buffer.concat(this.parts, this.frameBytes);
-      this.parts.length = 0;
-      this.frameBytes = 0;
-      offset = end + 1;
-      try {
-        this.receive(parseExecdServiceReply(bytes), bytes);
-      } catch {
-        this.fail(new Error("Executor service protocol or identity differs."));
+    for (const part of this.wireParts) {
+      const index = part.indexOf(10);
+      if (index >= 0) return offset + index;
+      offset += part.length;
+    }
+    return -1;
+  }
+  private peekWireBytes(count: number): Buffer {
+    const first = this.wireParts[0]!;
+    if (first.length >= count) return first.subarray(0, count);
+    const parts: Buffer[] = [];
+    let remaining = count;
+    for (const part of this.wireParts) {
+      const take = Math.min(part.length, remaining);
+      parts.push(part.subarray(0, take));
+      remaining -= take;
+      if (remaining === 0) break;
+    }
+    return Buffer.concat(parts, count - remaining);
+  }
+  private takeWireBytes(count: number): Buffer {
+    if (count === 0) return Buffer.alloc(0);
+    const first = this.wireParts[0]!;
+    if (first.length >= count) {
+      const bytes = first.subarray(0, count);
+      if (first.length === count) this.wireParts.shift();
+      else this.wireParts[0] = first.subarray(count);
+      this.wireBytes -= count;
+      return bytes;
+    }
+    const parts: Buffer[] = [];
+    let remaining = count;
+    while (remaining > 0) {
+      const part = this.wireParts[0]!;
+      if (part.length <= remaining) {
+        parts.push(part);
+        this.wireParts.shift();
+        remaining -= part.length;
+      } else {
+        parts.push(part.subarray(0, remaining));
+        this.wireParts[0] = part.subarray(remaining);
+        remaining = 0;
       }
     }
+    this.wireBytes -= count;
+    return Buffer.concat(parts, count);
+  }
+  private receiveBinaryFrame(frame: Buffer): void {
+    const decoded = decodeExecdBinaryFrame(frame);
+    if (decoded.kind === "json") {
+      this.receive(parseExecdServiceReply(decoded.payload), frame);
+      return;
+    }
+    this.receiveBinaryOutput(decoded, frame);
+  }
+  private receiveBinaryOutput(decoded: BinaryOutput, bytes: Buffer): void {
+    const pending = this.pendingAdoptions.get(decoded.executionGenerationId);
+    if (pending) {
+      pending.bytes += bytes.length;
+      if (pending.bytes > 8 * 1024 * 1024) throw new Error("Executor replay exceeds its limit.");
+      pending.frames.push(decoded);
+      return;
+    }
+    this.deliverBinaryOutput(decoded);
+  }
+  private deliverBinaryOutput(decoded: BinaryOutput): void {
+    const { executionGenerationId, fromByte, toByte, data } = decoded;
+    const execution = this.executions.get(executionGenerationId);
+    const streamGenerationId = this.streams.get(executionGenerationId);
+    // Legacy routing silently drops output for an execution this service no
+    // longer tracks, including late frames that race a rotation.
+    if (!execution || !streamGenerationId) return;
+    const frame = this.outputFrame(execution, streamGenerationId, fromByte, toByte, data);
+    const collector = this.collectors.get(executionGenerationId);
+    if (collector) {
+      if (collector.matches(frame)) collector.receive(frame);
+      return;
+    }
+    const pty = this.children.get(executionGenerationId);
+    if (pty?.matches(frame)) pty.receive(frame);
+  }
+  /**
+   * Binary PTY frames hand their payload view straight to the pty/collector so
+   * the hot path never materializes base64. Legacy NDJSON replies keep their
+   * base64 `data` string and are decoded by the consumer.
+   */
+  private outputFrame(
+    identity: {
+      operationId: string;
+      operationSeq: number;
+      executionGenerationId: string;
+      leaseId: string;
+    },
+    streamGenerationId: string,
+    fromByte: number,
+    toByte: number,
+    data: Uint8Array,
+  ): ExecdPtyOutputFrame {
+    return {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      rootId: this.rootId!,
+      operationId: identity.operationId,
+      operationSeq: identity.operationSeq,
+      executionGenerationId: identity.executionGenerationId,
+      leaseId: identity.leaseId,
+      streamGenerationId,
+      type: "output",
+      fromByte,
+      toByte,
+      data,
+    };
   }
   private receive(frame: ExecdServiceReply, bytes: Buffer): void {
     if ("rootId" in frame && frame.rootId !== this.rootId)

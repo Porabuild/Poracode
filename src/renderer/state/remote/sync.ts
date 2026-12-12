@@ -37,6 +37,10 @@ import {
   type OpenRuntimeRequest,
 } from "@/renderer/state/slices/runtimeEventSlice";
 import {
+  estimateThreadRuntimeItemBytes,
+  withThreadRuntimeBytes,
+} from "@/renderer/state/inactiveRuntimeRetention";
+import {
   collectRuntimeEventsFromSupervisoryMessage,
   requestsFromRuntimeItems,
 } from "./runtimeRequests";
@@ -305,15 +309,25 @@ export function applyThreadSnapshot(
     });
     clearRuntimeStructuralChangeHint(threadId);
     forgetThreadGalleryCache(threadId);
+    const nextItemIds = items.map((item) => item.id);
+    const nextItemsById = Object.fromEntries(items.map((item) => [item.id, item]));
+    // Keep the inactive-thread byte ledger truthful after an authoritative
+    // snapshot install; it is otherwise only updated by live reducer deltas.
+    const nextRuntimeBytes = estimateThreadRuntimeItemBytes(nextItemIds, nextItemsById);
     useAppStore.setState((current) => ({
       runtimeItemIdsByThread: {
         ...current.runtimeItemIdsByThread,
-        [threadId]: items.map((item) => item.id),
+        [threadId]: nextItemIds,
       },
       runtimeItemsByIdByThread: {
         ...current.runtimeItemsByIdByThread,
-        [threadId]: Object.fromEntries(items.map((item) => [item.id, item])),
+        [threadId]: nextItemsById,
       },
+      runtimeBytesByThread: withThreadRuntimeBytes(
+        current.runtimeBytesByThread,
+        threadId,
+        nextRuntimeBytes,
+      ),
       runtimeStructuralVersionByThread: {
         ...current.runtimeStructuralVersionByThread,
         [threadId]: (current.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,

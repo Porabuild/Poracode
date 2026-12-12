@@ -619,8 +619,9 @@ function harness(owned, options = {}) {
 
 async function resultOf(args) {
   try {
-    await mockEditorMediaGate(args);
-    assert.fail("a desktop-only gate cannot qualify required paired compact coverage");
+    const result = await mockEditorMediaGate(args);
+    assert(result?.coverage, "a passing desktop-only gate must return its coverage ledger");
+    return result;
   } catch (error) {
     assert(error.coverage, error.message);
     return error;
@@ -634,11 +635,12 @@ async function assertFilesRestored(owned) {
   );
 }
 
-void test("driver exercises all desktop dimensions but refuses a blanket PASS for paired compact", async (t) => {
+void test("driver exercises all desktop dimensions and records desktop-only scope", async (t) => {
   const owned = await fixture(t);
   const driver = harness(owned);
   const result = await resultOf(driver.args);
-  assert.equal(result.code, "EDITOR_MEDIA_UNQUALIFIED");
+  assert.equal(result.coverage.status, "pass");
+  assert.match(result.detail, /desktop-only scope/u);
   assert.deepEqual(
     result.coverage.dimensions.map((row) => row.status),
     ["pass", "pass", "pass", "pass"],
@@ -647,6 +649,11 @@ void test("driver exercises all desktop dimensions but refuses a blanket PASS fo
   assert.equal(
     result.coverage.unqualified.find((row) => row.id === "paired-compact-pwa").required,
     true,
+  );
+  assert.deepEqual(result.coverage.scope.qualified, ["desktop-electron-mock"]);
+  assert.deepEqual(
+    result.coverage.scope.deferred.map((row) => row.id),
+    ["paired-compact-pwa"],
   );
   assert.deepEqual(result.coverage.cleanup, { renderer: "pass", files: "pass" });
   assert(
@@ -658,7 +665,8 @@ void test("driver exercises all desktop dimensions but refuses a blanket PASS fo
   const artifact = JSON.parse(
     await readFile(join(owned.outDir, "editor-media-coverage.json"), "utf8"),
   );
-  assert.equal(artifact.status, "unqualified");
+  assert.equal(artifact.status, "pass");
+  assert.deepEqual(artifact.scope.qualified, ["desktop-electron-mock"]);
   assert(!JSON.stringify(artifact).includes("?ticket="), "ledger must not retain media grant URLs");
   assert(
     artifact.fixtures.every(
@@ -673,7 +681,7 @@ void test("native SVG input waits for delivered attribute selections and preserv
   const owned = await fixture(t);
   const driver = harness(owned, { nativeInput: true, nativeDelayedSelection: true });
   const result = await resultOf(driver.args);
-  assert.equal(result.code, "EDITOR_MEDIA_UNQUALIFIED");
+  assert.equal(result.coverage.status, "pass");
   const svgResult = result.coverage.dimensions.find((row) => row.id === "svg-source-preview");
   assert.equal(svgResult.status, "pass", svgResult.detail);
   assert.deepEqual(

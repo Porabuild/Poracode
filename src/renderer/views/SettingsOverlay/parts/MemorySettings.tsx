@@ -1,22 +1,10 @@
-import { startTransition, useEffect, useState, type ReactNode } from "react";
-import { NumberField, toast } from "@heroui/react";
+import { useEffect, useState } from "react";
+import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
-import {
-  Button,
-  EffortContextMenu,
-  ProviderModelMenu,
-  Select,
-  ToggleSwitch,
-} from "@/renderer/components/common";
-import { formatEffortLabel } from "@/renderer/components/common/effortLabel";
-import {
-  buildProviderModelMenuProviders,
-  resolveModelSelectionEdit,
-} from "@/renderer/components/thread/buildModelPickerControls";
-import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
-import { getProviderUtilityRank } from "@/renderer/components/providers/providerManifest";
+import { Button } from "@/renderer/components/common";
+import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
 import { runMemoryCatalogCommand } from "@/renderer/state/memoryCatalog";
@@ -31,166 +19,17 @@ import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSettingsHostServer, useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import type { AgentStatus } from "@/shared/contracts";
 import {
   defaultMemorySettings,
   memorySettingsSchema,
-  type MemoryCaptureTiming,
-  type MemoryDeletePolicy,
-  type MemoryDreamCadence,
   type MemorySettings as MemorySettingsValue,
   type MemoryStatus,
 } from "@/shared/memory";
-import { pickMemoryModel, type MemoryModelCandidate } from "@/shared/memoryModelChoice";
 import { friendlyError } from "@/shared/messages";
-import {
-  modelFamilyDisplayConfig,
-  modelFamilyEfforts,
-  modelFamilyForModel,
-} from "@/shared/modelFamilySelection";
-import type { ProviderModelMenuProvider } from "@/renderer/components/common/ProviderModelMenu/parts/buildItems";
 import { MemoryCatalogDialog } from "./MemoryCatalogDialog";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { MemorySettingsFields } from "./MemorySettingsFields";
+import { SettingsPage } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
-
-const DEFAULT_EFFORT = "__memory_default__";
-
-function memoryModelCandidates(
-  providers: readonly ProviderModelMenuProvider[],
-): MemoryModelCandidate[] {
-  return providers.flatMap((provider) =>
-    provider.capabilities.models.map((model) => ({
-      agentKind: provider.kind,
-      model: model.id,
-      label: model.label ?? model.id,
-      rank: provider.capabilities.utilityRank ?? getProviderUtilityRank(provider.kind),
-    })),
-  );
-}
-
-function MemoryModelPicker(props: {
-  anchorId: string;
-  title: string;
-  description: ReactNode;
-  purpose: "capture" | "dream";
-  provider: string;
-  model: string;
-  effort: string;
-  fast: boolean;
-  agents: readonly AgentStatus[];
-  providers: readonly ProviderModelMenuProvider[];
-  isDisabled?: boolean;
-  onChange: (agentKind: string, model: string, effort: string, fast: boolean) => void;
-  onReset: () => void;
-}) {
-  const { t } = useLingui();
-  const candidates = memoryModelCandidates(props.providers);
-  const scoped =
-    props.provider === "auto"
-      ? candidates
-      : candidates.filter((candidate) => candidate.agentKind === props.provider);
-  const fallback = pickMemoryModel(scoped.length > 0 ? scoped : candidates, props.purpose);
-  const agentKind = props.model && props.provider !== "auto" ? props.provider : fallback?.agentKind;
-  const model = props.model || fallback?.model;
-  const customized = props.provider !== "auto" || props.model !== "";
-  if (!agentKind || !model || props.providers.length === 0) return null;
-
-  const capabilities = props.agents.find(
-    (agent) =>
-      agent.kind === agentKind && agent.capabilities.models.some((item) => item.id === model),
-  )?.capabilities;
-  const config = { model, effort: props.effort, fast: props.fast };
-  const efforts = capabilities ? modelFamilyEfforts(capabilities, config) : [];
-  const family = capabilities && modelFamilyForModel(capabilities, model);
-  const effortBoundToModel = family?.bindings.effort === "model";
-  const shownEffort =
-    (capabilities && modelFamilyDisplayConfig(capabilities, config)?.effort) ?? props.effort;
-
-  return (
-    <SettingRow
-      anchorId={props.anchorId}
-      title={props.title}
-      description={props.description}
-      className={props.isDisabled ? "opacity-55 transition-opacity" : "transition-opacity"}
-    >
-      <div
-        role="group"
-        aria-label={props.title}
-        className="flex min-w-0 max-w-[65%] shrink-0 items-center gap-2"
-      >
-        {customized ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            isDisabled={props.isDisabled ?? false}
-            onPress={props.onReset}
-          >
-            <Trans>Reset</Trans>
-          </Button>
-        ) : null}
-        <div className="min-w-0">
-          <ProviderModelMenu
-            triggerAppearance="field"
-            menuLabel={props.title}
-            providers={[...props.providers]}
-            currentAgentKind={agentKind}
-            currentModel={model}
-            isDisabled={props.isDisabled ?? false}
-            onChange={(next) => {
-              const nextModel =
-                next.selectionIntent === "family" &&
-                next.agentKind === agentKind &&
-                next.model === family?.model
-                  ? model
-                  : next.model;
-              const sameModel = next.agentKind === agentKind && nextModel === model;
-              props.onChange(
-                next.agentKind,
-                nextModel,
-                sameModel ? props.effort : "",
-                sameModel && props.fast,
-              );
-            }}
-          />
-        </div>
-        {capabilities && efforts.length > 1 ? (
-          <div className="min-w-0">
-            <EffortContextMenu
-              triggerAppearance="field"
-              label={t`Reasoning`}
-              efforts={[
-                ...(effortBoundToModel ? [] : [{ id: DEFAULT_EFFORT, label: t`Default` }]),
-                ...efforts.map((id) => ({ id, label: formatEffortLabel(id) })),
-              ]}
-              effortValue={shownEffort || (effortBoundToModel ? "" : DEFAULT_EFFORT)}
-              icon={
-                <EffortIcon className="size-4 shrink-0" effort={shownEffort} efforts={efforts} />
-              }
-              contextSizes={[]}
-              isDisabled={props.isDisabled ?? false}
-              onEffortChange={(value) => {
-                const effort = value === DEFAULT_EFFORT ? "" : value;
-                if (effort === shownEffort) return;
-                const patch = resolveModelSelectionEdit(capabilities, config, {
-                  kind: "effort",
-                  value: effort,
-                });
-                if (!patch) return;
-                // Keep the override attached to the model that advertised it, even in Auto.
-                props.onChange(
-                  agentKind,
-                  patch.model ?? model,
-                  patch.effort ?? props.effort,
-                  patch.fast ?? props.fast,
-                );
-              }}
-            />
-          </div>
-        ) : null}
-      </div>
-    </SettingRow>
-  );
-}
 
 type MemorySettingsProps = SettingsHostTarget & {
   projectId?: string;
@@ -336,7 +175,6 @@ function MemorySettingsView(
   });
   const { remote, pairedHost, canManage, connectionKey, ownerProjectId } = props;
   const childDisabled = !memory?.enabled;
-  const childRowClass = childDisabled ? "opacity-55 transition-opacity" : "transition-opacity";
   const [status, setStatus] = useState<MemoryStatus | undefined>();
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [statusError, setStatusError] = useState(false);
@@ -379,24 +217,6 @@ function MemorySettingsView(
       active = false;
     };
   }, [canManage, connectionKey, ownerProjectId]);
-
-  const timingOptions = [
-    { id: "settle-2m", label: t`After the turn settles (2 min)` },
-    { id: "settle-90s", label: t`After the turn settles (90 sec)` },
-    { id: "custom", label: t`Custom idle delay` },
-    { id: "lifecycle", label: t`Only when a thread is done or archived` },
-  ];
-  const deleteOptions = [
-    { id: "spool", label: t`Save learnings before deleting` },
-    { id: "lifecycle", label: t`Only on archive or done` },
-    { id: "never", label: t`Never capture deleted threads` },
-  ];
-  const dreamOptions = [
-    { id: "daily", label: t`Once per day` },
-    { id: "3d", label: t`Every 3 days` },
-    { id: "weekly", label: t`Weekly` },
-    { id: "manual", label: t`Manual only` },
-  ];
 
   async function reloadStatus() {
     const nextStatus = await runMemoryCatalogCommand(connectionKey, {
@@ -485,264 +305,13 @@ function MemorySettingsView(
           </p>
         )
       ) : (
-        <>
-          <SettingRow
-            anchorId="memory.enabled"
-            title={t`Use memory`}
-            description={<Trans>Include memory when a thread starts.</Trans>}
-          >
-            <ToggleSwitch
-              aria-label={t`Use memory`}
-              isSelected={memory.enabled}
-              onChange={(selected) =>
-                startTransition(() => setMemorySettings({ enabled: selected }))
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            anchorId="memory.learning"
-            title={t`Learn from chats`}
-            description={<Trans>Capture new notes after turns finish.</Trans>}
-            className={childRowClass}
-          >
-            <ToggleSwitch
-              aria-label={t`Learn from chats`}
-              isSelected={memory.learning}
-              isDisabled={childDisabled}
-              onChange={(selected) =>
-                startTransition(() => setMemorySettings({ learning: selected }))
-              }
-            />
-          </SettingRow>
-          <MemoryModelPicker
-            anchorId="memory.captureModel"
-            title={t`Capture model`}
-            description={
-              <Trans>
-                The cheapest model from the highest-rated provider reads a finished turn. You can
-                choose any model.
-              </Trans>
-            }
-            purpose="capture"
-            provider={memory.captureProvider}
-            model={memory.captureModel}
-            effort={memory.captureEffort}
-            fast={memory.captureFast}
-            agents={oneShotAgents}
-            providers={modelProviders}
-            isDisabled={childDisabled}
-            onChange={(agentKind, model, effort, fast) =>
-              startTransition(() =>
-                setMemorySettings({
-                  captureProvider: agentKind,
-                  captureModel: model,
-                  captureEffort: effort,
-                  captureFast: fast,
-                }),
-              )
-            }
-            onReset={() =>
-              startTransition(() =>
-                setMemorySettings({
-                  captureProvider: "auto",
-                  captureModel: "",
-                  captureEffort: "",
-                  captureFast: false,
-                }),
-              )
-            }
-          />
-          <MemoryModelPicker
-            anchorId="memory.dreamModel"
-            title={t`Dream model`}
-            description={
-              <Trans>
-                The strongest model from the highest-rated provider merges notes. You can choose any
-                model.
-              </Trans>
-            }
-            purpose="dream"
-            provider={memory.dreamProvider}
-            model={memory.dreamModel}
-            effort={memory.dreamEffort}
-            fast={memory.dreamFast}
-            agents={oneShotAgents}
-            providers={modelProviders}
-            isDisabled={childDisabled}
-            onChange={(agentKind, model, effort, fast) =>
-              startTransition(() =>
-                setMemorySettings({
-                  dreamProvider: agentKind,
-                  dreamModel: model,
-                  dreamEffort: effort,
-                  dreamFast: fast,
-                }),
-              )
-            }
-            onReset={() =>
-              startTransition(() =>
-                setMemorySettings({
-                  dreamProvider: "auto",
-                  dreamModel: "",
-                  dreamEffort: "",
-                  dreamFast: false,
-                }),
-              )
-            }
-          />
-          <SettingRow
-            anchorId="memory.captureTiming"
-            title={t`When to capture`}
-            description={
-              <Trans>
-                Done, archive, unload, and delete still capture immediately when allowed.
-              </Trans>
-            }
-            className={childRowClass}
-          >
-            <Select
-              aria-label={t`When to capture`}
-              className="w-[240px] shrink-0"
-              options={timingOptions}
-              value={memory.captureTiming}
-              isDisabled={childDisabled}
-              onChange={(value) =>
-                startTransition(() =>
-                  setMemorySettings({ captureTiming: value as MemoryCaptureTiming }),
-                )
-              }
-            />
-          </SettingRow>
-          {memory.captureTiming === "custom" ? (
-            <SettingRow
-              anchorId="memory.captureCustomMinutes"
-              title={t`Custom idle minutes`}
-              description={<Trans>Wait this long after a turn finishes.</Trans>}
-              className={childRowClass}
-            >
-              <NumberField
-                aria-label={t`Custom idle minutes`}
-                className="w-[160px] shrink-0"
-                minValue={1}
-                maxValue={240}
-                value={memory.captureCustomMinutes}
-                isDisabled={childDisabled}
-                onChange={(value) => {
-                  if (value === undefined || Number.isNaN(value)) return;
-                  startTransition(() =>
-                    setMemorySettings({ captureCustomMinutes: Math.max(1, Math.floor(value)) }),
-                  );
-                }}
-              >
-                <NumberField.Group>
-                  <NumberField.DecrementButton />
-                  <NumberField.Input />
-                  <NumberField.IncrementButton />
-                </NumberField.Group>
-              </NumberField>
-            </SettingRow>
-          ) : null}
-          <SettingRow
-            anchorId="memory.deletePolicy"
-            title={t`When a thread is deleted`}
-            description={
-              <Trans>A delete never waits on a model. Text is saved first, then read later.</Trans>
-            }
-            className={childRowClass}
-          >
-            <Select
-              aria-label={t`When a thread is deleted`}
-              className="w-[240px] shrink-0"
-              options={deleteOptions}
-              value={memory.deletePolicy}
-              isDisabled={childDisabled}
-              onChange={(value) =>
-                startTransition(() =>
-                  setMemorySettings({ deletePolicy: value as MemoryDeletePolicy }),
-                )
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            anchorId="memory.dreamCadence"
-            title={t`Dream schedule`}
-            description={
-              <Trans>Merge and retire notes. Skipped when nothing new was captured.</Trans>
-            }
-            className={childRowClass}
-          >
-            <Select
-              aria-label={t`Dream schedule`}
-              className="w-[240px] shrink-0"
-              options={dreamOptions}
-              value={memory.dreamCadence}
-              isDisabled={childDisabled}
-              onChange={(value) =>
-                startTransition(() =>
-                  setMemorySettings({ dreamCadence: value as MemoryDreamCadence }),
-                )
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            anchorId="memory.suggestSkills"
-            title={t`Suggest skills`}
-            description={
-              <Trans>
-                Repeated workflows appear in Settings → Skills for you to edit and approve.
-              </Trans>
-            }
-            className={childRowClass}
-          >
-            <ToggleSwitch
-              aria-label={t`Suggest skills`}
-              isSelected={memory.suggestSkills}
-              isDisabled={childDisabled}
-              onChange={(selected) =>
-                startTransition(() => setMemorySettings({ suggestSkills: selected }))
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            anchorId="memory.suppressNative"
-            title={t`Prefer Poracode memory`}
-            description={
-              <Trans>
-                Ask sessions not to write a separate provider memory on top of this one.
-              </Trans>
-            }
-            className={childRowClass}
-          >
-            <ToggleSwitch
-              aria-label={t`Prefer Poracode memory`}
-              isSelected={memory.suppressNative}
-              isDisabled={childDisabled}
-              onChange={(selected) =>
-                startTransition(() => setMemorySettings({ suppressNative: selected }))
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            anchorId="memory.syncEnabled"
-            title={t`Sync across environments`}
-            description={
-              <Trans>
-                Share global and linked-project notes with paired computers and WSL. Unlinked
-                folders stay separate.
-              </Trans>
-            }
-            className={childRowClass}
-          >
-            <ToggleSwitch
-              aria-label={t`Sync across environments`}
-              isSelected={memory.syncEnabled}
-              isDisabled={childDisabled}
-              onChange={(selected) =>
-                startTransition(() => setMemorySettings({ syncEnabled: selected }))
-              }
-            />
-          </SettingRow>
-        </>
+        <MemorySettingsFields
+          memory={memory}
+          isDisabled={childDisabled}
+          agents={oneShotAgents}
+          providers={modelProviders}
+          onChange={setMemorySettings}
+        />
       )}
       {!canManage ? (
         <p className="text-xs text-muted">

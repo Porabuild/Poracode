@@ -8,6 +8,10 @@ import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy"
 import { stopSupervisorChild } from "./stopSupervisorChild";
 import { WorkspaceLaunchBridge, type WorkspaceLaunchSelection } from "./WorkspaceLaunchBridge";
 import {
+  createNodeIpcTransport,
+  type FramedIpcChannel,
+} from "@/shared/ipc/transport/framedIpcTransport";
+import {
   THREAD_WORKSPACE_RUNTIME_REQUEST,
   CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
   controlledWorkspaceRuntimePayloadSchema,
@@ -61,7 +65,6 @@ import {
   SUPERVISOR_EVENT_BACKPRESSURE_VERSION,
   SupervisorEvent,
   SupervisorFlowControl,
-  SupervisorFlowControlCapabilities,
   SupervisorProcedureName,
   SupervisorReply,
   isSupervisorFlowControlCapabilities,
@@ -281,6 +284,12 @@ export interface SupervisorClientOptions {
   prepareLaunch?: () => Promise<void>;
   /** Apply main-process launch invariants before any start reaches the supervisor. */
   prepareStartThread?(payload: StartThreadPayload): StartThreadPayload;
+  /**
+   * Override the host <-> supervisor channel for one launched child. Defaults
+   * to Node fork IPC (`createNodeIpcTransport`); a framed socket transport can
+   * be supplied when the supervisor runs behind a non-Node hostd.
+   */
+  transportFactory?(child: ChildProcess): FramedIpcChannel<unknown, unknown>;
   /** Host SQL authority only; client launch fields never supply workspace scope. */
   prepareWorkspaceLaunch?(payload: StartThreadPayload): WorkspaceLaunchSelection | undefined;
   /** Reconstruct only persisted, non-secret thread metadata for executor reattachment. */
@@ -403,6 +412,9 @@ export interface SupervisorCallOptions {
 
 export class SupervisorClient {
   private child: ChildProcess | null = null;
+  /** Channel for the current child; replaced only by a launch of a new child. */
+  private transport: { child: ChildProcess; channel: FramedIpcChannel<unknown, unknown> } | null =
+    null;
   private disposed = false;
   private launchPromise: Promise<void> | null = null;
   /** Invalidated by stop/dispose so a pending preparation cannot fork afterwards. */
@@ -498,6 +510,23 @@ export class SupervisorClient {
       pending.reject(error);
       this.pendingRequests.delete(id);
     }
+  }
+
+  /** Detach the channel owned by `child` (fork IPC adapter or an injected transport). */
+  private releaseTransport(child: ChildProcess): void {
+    const transport = this.transport;
+    if (transport?.child !== child) return;
+    this.transport = null;
+    transport.channel.close();
+  }
+
+  private channelFor(child: ChildProcess): FramedIpcChannel<unknown, unknown> {
+    const transport = this.transport;
+    if (transport?.child === child) return transport.channel;
+    // A child captured outside a launch window (or one whose transport is
+    // already released) still has Node's fork IPC channel. This preserves the
+    // pre-transport behavior for those exceptional call paths.
+    return createNodeIpcTransport(child);
   }
 
   private retryLostControlledLaunches(): void {
@@ -662,31 +691,40 @@ export class SupervisorClient {
       env,
     });
 
-    const windowsExecutorEnabled = Object.entries(env).some(
-      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
-    );
-    // POSIX custody is enabled by default whenever the supervisor can resolve
-    // a poracode-execd binary, matching the ptyFactory gate; no
-    // PORACODE_EXECD_BIN opt-in is required. Explicit
-    // PORACODE_CONTROLLED_POSIX_EXECD=0 disables it, and an unresolvable
-    // binary must not journal a controlled launch the supervisor cannot run
-    // under custody.
-    const posixExecutorDisabled = Object.entries(env).some(
-      ([key, value]) => key.toUpperCase() === "PORACODE_CONTROLLED_POSIX_EXECD" && value === "0",
-    );
-    const posixExecutorEnabled =
-      (process.platform === "darwin" || process.platform === "linux") &&
-      !posixExecutorDisabled &&
+    // Controlled terminal custody is unconditional on supported hosts: there is
+    // no rollout opt-in or opt-out. A host journals a controlled launch only
+    // when poracode-execd resolves, because an unresolvable executor must not
+    // journal a controlled launch the supervisor cannot run under custody.
+    const executorEnabled =
+      (process.platform === "win32" ||
+        process.platform === "darwin" ||
+        process.platform === "linux") &&
       Boolean(
         resolveSupervisorExecdPath({
           resourcesDirectory: dirname(this.options.wslHelpersDir),
         }),
       );
-    if (windowsExecutorEnabled || posixExecutorEnabled) this.executorEnabledChildren.add(child);
+    if (executorEnabled) this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
 
     this.child = child;
+    const transport = (this.options.transportFactory ?? createNodeIpcTransport)(child);
+    this.transport = { child, channel: transport };
+    // An injected socket transport can fail before the child process exits.
+    // Reject in-flight requests and detach instead of leaving callers parked
+    // until the request timeout.
+    transport.onClose((error) => {
+      // Let the child's own close/exit cleanup run first when both fire for the
+      // same event; a transport-only close still settles requests next tick.
+      queueMicrotask(() => {
+        if (this.transport?.channel !== transport) return;
+        this.rejectPendingRequests(
+          error ?? new Error("Supervisor transport closed before the supervisor exited."),
+        );
+        this.releaseTransport(child);
+      });
+    });
     if (typeof child.pid === "number") {
       if (this.options.preferUiResponsiveness) {
         try {
@@ -713,144 +751,135 @@ export class SupervisorClient {
       });
     }
 
-    child.on(
-      "message",
-      (
-        message:
-          | SupervisorReply
-          | SupervisorEvent
-          | SupervisorFlowControlCapabilities
-          | CanonicalAdmissionMessage,
-      ) => {
-        // Retiring-child events remain valid until channel closure, while its database is
-        // still open. No message from an exited/replaced generation is accepted.
-        if (this.child !== child) return;
-        if (isSupervisorOutputShedSignal(message)) {
-          this.options.onOutputShed?.(message.threadIds);
+    transport.onMessage((message) => {
+      // Retiring-child events remain valid until channel closure, while its database is
+      // still open. No message from an exited/replaced generation is accepted.
+      if (this.child !== child) return;
+      if (isSupervisorOutputShedSignal(message)) {
+        this.options.onOutputShed?.(message.threadIds);
+        return;
+      }
+      if (execdControlLostSchema.safeParse(message).success) {
+        this.recoverLostExecutorConnection(child);
+        return;
+      }
+      if (isSupervisorFlowControlCapabilities(message)) {
+        this.peerFlowControlVersions = [...message.versions];
+        this.peerSupportsCanonicalCredit = message.supportsCanonicalCredit === true;
+        this.peerSupportsCanonicalAdmission =
+          Array.isArray(message.canonicalAdmissionVersions) &&
+          message.canonicalAdmissionVersions.includes(CANONICAL_ADMISSION_VERSION) &&
+          typeof message.canonicalFlowGeneration === "string" &&
+          message.canonicalFlowGeneration.length > 0 &&
+          message.canonicalFlowGeneration.length <= CANONICAL_ADMISSION_MAX_ID_CHARS;
+        this.peerCanonicalFlowGeneration =
+          typeof message.canonicalFlowGeneration === "string"
+            ? message.canonicalFlowGeneration
+            : null;
+        this.peerPayloadOriginGeneration =
+          Array.isArray(message.runtimePayloadOriginVersions) &&
+          message.runtimePayloadOriginVersions.includes(RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION) &&
+          isRuntimePayloadOriginGeneration(message.canonicalFlowGeneration)
+            ? message.canonicalFlowGeneration
+            : null;
+        if (this.peerPayloadOriginGeneration !== null)
+          this.sendFlowControl({
+            control: "enable-runtime-payload-origins",
+            version: RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION,
+            generation: this.peerPayloadOriginGeneration,
+          });
+        this.peerMaxInFlightBytes =
+          typeof message.maxInFlightBytes === "number" ? message.maxInFlightBytes : undefined;
+        this.peerMaxEnvelopeBytes =
+          typeof message.maxEnvelopeBytes === "number" ? message.maxEnvelopeBytes : undefined;
+        // A fresh advertisement is a fresh generation: acks refer to the new
+        // ledger only. Any in-flight ack scheduled for the previous child is
+        // dropped by its captured child/generation check.
+        this.pendingAckSeq = 0;
+        this.sentAckSeq = 0;
+        this.options.onFlowControlReady?.();
+        return;
+      }
+      if (isSupervisorReply(message)) {
+        const pending = this.pendingRequests.get(message.replyTo);
+        if (!pending) {
           return;
         }
-        if (execdControlLostSchema.safeParse(message).success) {
-          this.recoverLostExecutorConnection(child);
-          return;
+        this.pendingRequests.delete(message.replyTo);
+        if (message.ok) {
+          pending.resolve(message.data);
+        } else {
+          const error = createSupervisorFailureError(message);
+          this.supervisorReplyFailures.add(error);
+          pending.reject(error);
         }
-        if (isSupervisorFlowControlCapabilities(message)) {
-          this.peerFlowControlVersions = [...message.versions];
-          this.peerSupportsCanonicalCredit = message.supportsCanonicalCredit === true;
-          this.peerSupportsCanonicalAdmission =
-            Array.isArray(message.canonicalAdmissionVersions) &&
-            message.canonicalAdmissionVersions.includes(CANONICAL_ADMISSION_VERSION) &&
-            typeof message.canonicalFlowGeneration === "string" &&
-            message.canonicalFlowGeneration.length > 0 &&
-            message.canonicalFlowGeneration.length <= CANONICAL_ADMISSION_MAX_ID_CHARS;
-          this.peerCanonicalFlowGeneration =
-            typeof message.canonicalFlowGeneration === "string"
-              ? message.canonicalFlowGeneration
-              : null;
-          this.peerPayloadOriginGeneration =
-            Array.isArray(message.runtimePayloadOriginVersions) &&
-            message.runtimePayloadOriginVersions.includes(RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION) &&
-            isRuntimePayloadOriginGeneration(message.canonicalFlowGeneration)
-              ? message.canonicalFlowGeneration
-              : null;
-          if (this.peerPayloadOriginGeneration !== null)
-            this.sendFlowControl({
-              control: "enable-runtime-payload-origins",
-              version: RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION,
-              generation: this.peerPayloadOriginGeneration,
-            });
-          this.peerMaxInFlightBytes =
-            typeof message.maxInFlightBytes === "number" ? message.maxInFlightBytes : undefined;
-          this.peerMaxEnvelopeBytes =
-            typeof message.maxEnvelopeBytes === "number" ? message.maxEnvelopeBytes : undefined;
-          // A fresh advertisement is a fresh generation: acks refer to the new
-          // ledger only. Any in-flight ack scheduled for the previous child is
-          // dropped by its captured child/generation check.
-          this.pendingAckSeq = 0;
-          this.sentAckSeq = 0;
-          this.options.onFlowControlReady?.();
-          return;
-        }
-        if (isSupervisorReply(message)) {
-          const pending = this.pendingRequests.get(message.replyTo);
-          if (!pending) {
-            return;
-          }
-          this.pendingRequests.delete(message.replyTo);
-          if (message.ok) {
-            pending.resolve(message.data);
-          } else {
-            const error = createSupervisorFailureError(message);
-            this.supervisorReplyFailures.add(error);
-            pending.reject(error);
-          }
-          return;
-        }
+        return;
+      }
 
-        if (isCanonicalAdmissionMessage(message)) {
-          if (
-            !this.peerSupportsCanonicalAdmission ||
-            message.generation !== this.peerCanonicalFlowGeneration
-          )
-            return;
-          try {
-            this.options.onCanonicalAdmission?.(message);
-          } catch (error) {
-            this.options.reportError?.(error, {
-              "poracode.feature_area": "supervisor",
-            });
-          }
+      if (isCanonicalAdmissionMessage(message)) {
+        if (
+          !this.peerSupportsCanonicalAdmission ||
+          message.generation !== this.peerCanonicalFlowGeneration
+        )
           return;
-        }
-        // Malformed private messages must never fall through to public events.
-        if ("kind" in message) return;
-
-        // A consumer throw must never become an uncaught exception inside the
-        // backend host's IPC handler (it would drop every later event).
         try {
-          const custody = admitRuntimePayloadOriginEnvelope(
-            message,
-            this.peerPayloadOriginGeneration,
-          );
-          const publicEvent = stripRuntimePayloadOriginMetadata(message);
-          if (publicEvent.type === "thread-exited") {
-            try {
-              const journal = this.options.executionCustody;
-              for (const [operationId, owner] of this.controlledLaunchChildren) {
-                if (!journal || owner !== child) continue;
-                const operation = journal.getOperation(operationId);
-                if (!operation || operation.scopeKey !== publicEvent.threadId) continue;
-                const claim = journal.getClaim(operation.executionGenerationId);
-                const current = journal.getScopeClaim(publicEvent.threadId);
-                if (
-                  claim?.scopeKey !== publicEvent.threadId ||
-                  current?.executionGenerationId !== operation.executionGenerationId
-                )
-                  continue;
-                if (claim.state === "dispatching" && operation.state === "dispatching")
-                  journal.markLaunchAmbiguous(operationId);
-                else journal.observeScopeExit(publicEvent.threadId);
-              }
-            } catch (custodyError) {
-              this.options.reportError?.(custodyError, {
-                "poracode.feature_area": "supervisor",
-              });
-            }
-          }
-          if (custody) this.options.onEvent(publicEvent, custody);
-          else this.options.onEvent(publicEvent);
+          this.options.onCanonicalAdmission?.(message);
         } catch (error) {
           this.options.reportError?.(error, {
             "poracode.feature_area": "supervisor",
           });
         }
-      },
-    );
+        return;
+      }
+      // Malformed private messages must never fall through to public events.
+      if (typeof message !== "object" || message === null) return;
+      if ("kind" in message) return;
+      const event = message as SupervisorEvent;
+
+      // A consumer throw must never become an uncaught exception inside the
+      // backend host's IPC handler (it would drop every later event).
+      try {
+        const custody = admitRuntimePayloadOriginEnvelope(event, this.peerPayloadOriginGeneration);
+        const publicEvent = stripRuntimePayloadOriginMetadata(event);
+        if (publicEvent.type === "thread-exited") {
+          try {
+            const journal = this.options.executionCustody;
+            for (const [operationId, owner] of this.controlledLaunchChildren) {
+              if (!journal || owner !== child) continue;
+              const operation = journal.getOperation(operationId);
+              if (!operation || operation.scopeKey !== publicEvent.threadId) continue;
+              const claim = journal.getClaim(operation.executionGenerationId);
+              const current = journal.getScopeClaim(publicEvent.threadId);
+              if (
+                claim?.scopeKey !== publicEvent.threadId ||
+                current?.executionGenerationId !== operation.executionGenerationId
+              )
+                continue;
+              if (claim.state === "dispatching" && operation.state === "dispatching")
+                journal.markLaunchAmbiguous(operationId);
+              else journal.observeScopeExit(publicEvent.threadId);
+            }
+          } catch (custodyError) {
+            this.options.reportError?.(custodyError, {
+              "poracode.feature_area": "supervisor",
+            });
+          }
+        }
+        if (custody) this.options.onEvent(publicEvent, custody);
+        else this.options.onEvent(publicEvent);
+      } catch (error) {
+        this.options.reportError?.(error, {
+          "poracode.feature_area": "supervisor",
+        });
+      }
+    });
 
     child.on("close", (code) => {
       if (this.child !== child) {
         return;
       }
       this.child = null;
+      this.releaseTransport(child);
       this.reset(new Error("Supervisor exited"));
       if (!this.disposed && this.retiringChild !== child && code !== 0) {
         const error = new Error(`Supervisor exited with code ${code ?? "unknown"}`);
@@ -924,6 +953,7 @@ export class SupervisorClient {
     this.rejectPendingRequests(error);
     this.retiringChild = child;
     this.stopPromise = stopSupervisorChild(child).then(() => {
+      this.releaseTransport(child);
       if (this.child === child) {
         this.child = null;
         this.reset(error);
@@ -1108,13 +1138,15 @@ export class SupervisorClient {
   private sendFlowControl(message: SupervisorFlowControl): void {
     const child = this.child;
     if (!child?.connected) return;
+    const transport = this.transport?.child === child ? this.transport.channel : null;
+    if (!transport?.isConnected) return;
     if (
       (this.disposed || this.stopPromise) &&
       (message.control !== "ack-canonical-flow" || this.retiringChild !== child)
     )
       return;
     try {
-      child.send(message, (error) => {
+      transport.send(message, (error) => {
         if (this.child !== child) return;
         if (error) {
           this.options.reportError?.(error, {
@@ -2162,9 +2194,9 @@ export class SupervisorClient {
       (controlledPreparedLaunch.projectLocation.kind === "wsl" ||
         controlledPreparedLaunch.config.executionEnvironment?.kind === "wsl");
     // POSIX controlled execd is enabled per-child at fork time (see launch):
-    // a darwin/linux host where resolveSupervisorExecdPath() finds a binary
-    // (unless PORACODE_CONTROLLED_POSIX_EXECD=0). Only then does the
-    // supervisor run the custody daemon, so only then is the launch journaled.
+    // a darwin/linux host where resolveSupervisorExecdPath() finds a binary.
+    // Only then does the supervisor run the custody daemon, so only then is
+    // the launch journaled.
     const posixControlledLaunch =
       controlledPreparedLaunch !== undefined &&
       process.platform !== "win32" &&
@@ -2930,7 +2962,7 @@ export class SupervisorClient {
         reject: (reason) => settle(reject as (value: unknown) => void, reason),
       });
 
-      // On `child.send` failure the request will never get a reply, so we must
+      // On a send failure the request will never get a reply, so we must
       // reject here — including the EPIPE case. The pending entry is already
       // removed from the map at that point, so the `exit` handler's
       // `rejectPendingRequests` can no longer reach it; returning silently
@@ -2945,7 +2977,7 @@ export class SupervisorClient {
       };
 
       try {
-        child.send(request, (error) => {
+        this.channelFor(child).send(request, (error) => {
           if (error) {
             failSend(error);
           }

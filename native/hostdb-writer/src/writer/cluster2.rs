@@ -609,7 +609,7 @@ fn append_stream_delta(
 }
 
 /// Mirror `writeItemStreams` (`runtimeStreamStore.ts`).
-fn write_item_streams(
+pub(crate) fn write_item_streams(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,
@@ -1179,13 +1179,13 @@ fn merge_payload(previous: &Option<Value>, next: Option<&Value>) -> Option<Value
     }
 }
 
-type ItemImageRefs = Vec<(String, String)>;
-type RetainedImageRefs<'a> = (&'a Option<Value>, &'a ItemImageRefs);
-type ExternalizedPayload = (Option<String>, ItemImageRefs);
+pub(crate) type ItemImageRefs = Vec<(String, String)>;
+pub(crate) type RetainedImageRefs<'a> = (&'a Option<Value>, &'a ItemImageRefs);
+pub(crate) type ExternalizedPayload = (Option<String>, ItemImageRefs);
 
 /// `externalizeRuntimeItemPayload`: returns `(persisted_json, refs)`.
 /// `retained` is `(previous_payload, existing_refs)` for merge writes.
-fn externalize_payload(
+pub(crate) fn externalize_payload(
     conn: &Connection,
     payload: Option<&Value>,
     retained: Option<RetainedImageRefs<'_>>,
@@ -1275,7 +1275,7 @@ fn externalize_payload(
     Ok((Some(json_string(&next_payload)), refs))
 }
 
-fn sync_item_refs(
+pub(crate) fn sync_item_refs(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,

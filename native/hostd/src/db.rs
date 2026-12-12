@@ -9,7 +9,7 @@
 //! removes the sidecars itself on the true last close — before the owner lease
 //! is released, mirroring the standalone writer's clean close.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::Connection;
@@ -117,6 +117,37 @@ impl EmbeddedDb {
     pub fn projects(&self) -> Result<Value, String> {
         let conn = self.lock();
         projects_locked(&conn)
+    }
+
+    /// Canonical filesystem paths of every registered project.
+    ///
+    /// The skills endpoint authorizes an explicit `?root=` against these: only
+    /// the host's `<base_dir>/skills` tree and a registered project's own tree
+    /// are scannable. A stored path that no longer resolves cannot match a
+    /// canonicalized request root, so it is skipped.
+    pub fn canonical_project_paths(&self) -> Result<Vec<PathBuf>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT location_path FROM projects \
+                 WHERE location_path IS NOT NULL AND location_path <> ''",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        let mut paths = Vec::new();
+        for row in rows {
+            let raw = row.map_err(|error| error.to_string())?;
+            let path = Path::new(&raw);
+            if !path.is_absolute() {
+                continue;
+            }
+            if let Ok(path) = std::fs::canonicalize(path) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
     }
 
     /// Threads in catalog order, optionally narrowed to one project.
@@ -341,6 +372,318 @@ impl EmbeddedDb {
         Ok(ProjectNotesSave::Saved(notes))
     }
 
+    /// Save project notes through the writer's legacy `set_project_notes` op
+    /// under the same lock as the event publish. This is the one-shot save
+    /// path; the writer refuses only when a previously saved row already
+    /// carries a revision (a guarded write) and differs.
+    pub fn set_project_notes(
+        &self,
+        project_id: &str,
+        replacement: &Value,
+        updated_at: &str,
+        events: &EventBus,
+    ) -> Result<ProjectNotesSave, String> {
+        let conn = self.lock();
+        if !project_row_exists_locked(&conn, project_id)? {
+            return Ok(ProjectNotesSave::ProjectMissing);
+        }
+        let result = execute_op(
+            &conn,
+            "set_project_notes",
+            &json!({
+                "notes": {
+                    "projectId": project_id,
+                    "doc": replacement.get("doc").cloned().unwrap_or(Value::Null),
+                    "todos": replacement.get("todos").cloned().unwrap_or_else(|| json!([])),
+                    "updatedAt": updated_at,
+                }
+            }),
+        );
+        match result {
+            Ok(_) => {}
+            Err(error) if error.code == "project_notes_conflict" => {
+                return Ok(ProjectNotesSave::Conflict);
+            }
+            Err(error) => return Err(error.message),
+        }
+        let notes = project_notes_locked(&conn, project_id);
+        events.publish(json!({
+            "type": "project-notes-updated",
+            "kind": "project-notes-updated",
+            "projectId": project_id,
+            "notes": notes.clone(),
+        }));
+        Ok(ProjectNotesSave::Saved(notes))
+    }
+
+    /// Upsert one scheduled task through the writer's `upsert_schedule` op,
+    /// then publish `schedule-upserted` with the stored row under the same
+    /// lock (commit order = event order).
+    pub fn upsert_schedule(&self, task: &Value, events: &EventBus) -> Result<Value, String> {
+        let schedule_id = task
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "schedule id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_schedule", &json!({ "task": task }))
+            .map_err(|error| error.message)?;
+        let schedule = schedule_row_locked(&conn, schedule_id);
+        events.publish(json!({
+            "type": "schedule-upserted",
+            "kind": "schedule-upserted",
+            "schedule": schedule,
+        }));
+        Ok(schedule)
+    }
+
+    /// Delete one scheduled task and publish `schedule-deleted` when a row was
+    /// actually removed. Returns whether the task existed.
+    pub fn delete_schedule(&self, schedule_id: &str, events: &EventBus) -> Result<bool, String> {
+        let conn = self.lock();
+        let existed = schedule_exists_locked(&conn, schedule_id)?;
+        execute_op(&conn, "delete_schedule", &json!({ "id": schedule_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "schedule-deleted",
+                "kind": "schedule-deleted",
+                "scheduleId": schedule_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Upsert one PR watch through the writer's `upsert_pr_watch` op, then
+    /// publish `pr-watch-upserted` with the stored row.
+    pub fn upsert_pr_watch(&self, watch: &Value, events: &EventBus) -> Result<Value, String> {
+        let project_id = watch
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "pr watch projectId must be a non-empty string".to_owned())?;
+        let pr_number = watch
+            .get("prNumber")
+            .and_then(Value::as_i64)
+            .filter(|number| *number > 0)
+            .ok_or_else(|| "pr watch prNumber must be a positive integer".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_pr_watch", &json!({ "watch": watch }))
+            .map_err(|error| error.message)?;
+        let stored = pr_watch_row_locked(&conn, project_id, pr_number);
+        events.publish(json!({
+            "type": "pr-watch-upserted",
+            "kind": "pr-watch-upserted",
+            "watch": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one PR watch and publish `pr-watch-deleted` when a row was
+    /// actually removed. Returns whether the watch existed.
+    pub fn delete_pr_watch(
+        &self,
+        project_id: &str,
+        pr_number: i64,
+        events: &EventBus,
+    ) -> Result<bool, String> {
+        if project_id.trim().is_empty() || pr_number <= 0 {
+            return Err("pr watch requires a project id and a positive prNumber".to_owned());
+        }
+        let conn = self.lock();
+        let existed = pr_watch_exists_locked(&conn, project_id, pr_number)?;
+        execute_op(
+            &conn,
+            "delete_pr_watch",
+            &json!({ "projectId": project_id, "prNumber": pr_number }),
+        )
+        .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "pr-watch-deleted",
+                "kind": "pr-watch-deleted",
+                "projectId": project_id,
+                "prNumber": pr_number,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Upsert one project through the writer's `upsert_project` op, then
+    /// publish `project-upserted` with the stored row under the same lock
+    /// (commit order = event order).
+    pub fn upsert_project(
+        &self,
+        project: &Value,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, String> {
+        let project_id = project
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "project id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(
+            &conn,
+            "upsert_project",
+            &json!({ "project": project, "sortOrder": sort_order }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = project_row_locked(&conn, project_id);
+        events.publish(json!({
+            "type": "project-upserted",
+            "kind": "project-upserted",
+            "project": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one project and publish `project-deleted` when a row was
+    /// actually removed. Returns whether the project existed.
+    pub fn delete_project(&self, project_id: &str, events: &EventBus) -> Result<bool, String> {
+        if project_id.trim().is_empty() {
+            return Err("project id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = project_row_exists_locked(&conn, project_id)?;
+        execute_op(&conn, "delete_project", &json!({ "projectId": project_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "project-deleted",
+                "kind": "project-deleted",
+                "projectId": project_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Upsert one thread through the writer's `upsert_thread` op, then publish
+    /// `thread-upserted` with the stored row.
+    pub fn upsert_thread(
+        &self,
+        thread: &Value,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, String> {
+        let thread_id = thread
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "thread id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(
+            &conn,
+            "upsert_thread",
+            &json!({ "thread": thread, "sortOrder": sort_order }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = thread_row_locked(&conn, thread_id)?.unwrap_or(Value::Null);
+        events.publish(json!({
+            "type": "thread-upserted",
+            "kind": "thread-upserted",
+            "thread": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Update one thread's metadata through the writer's
+    /// `update_thread_metadata` op, then publish `thread-metadata-updated`
+    /// with the stored row. `None` when the thread row is absent.
+    pub fn update_thread_metadata(
+        &self,
+        thread_id: &str,
+        update: &Value,
+        events: &EventBus,
+    ) -> Result<Option<Value>, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        execute_op(
+            &conn,
+            "update_thread_metadata",
+            &json!({ "threadId": thread_id, "update": update }),
+        )
+        .map_err(|error| error.message)?;
+        let stored = thread_row_locked(&conn, thread_id)?;
+        if let Some(row) = &stored {
+            events.publish(json!({
+                "type": "thread-metadata-updated",
+                "kind": "thread-metadata-updated",
+                "threadId": thread_id,
+                "thread": row,
+            }));
+        }
+        Ok(stored)
+    }
+
+    /// Delete one thread and publish `thread-deleted` when a row was actually
+    /// removed. Returns whether the thread existed.
+    pub fn delete_thread(&self, thread_id: &str, events: &EventBus) -> Result<bool, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = thread_row_locked(&conn, thread_id)?.is_some();
+        execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "thread-deleted",
+                "kind": "thread-deleted",
+                "threadId": thread_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Apply one thread's runtime events through the writer's
+    /// `apply_thread_runtime_events` op, then publish `thread-runtime-events`
+    /// with the accepted batch under the same lock (commit order = event
+    /// order). `Ok(None)` when the thread row is absent (nothing is applied or
+    /// published); `Ok(Some(count))` carries the applied event count.
+    pub fn apply_thread_runtime_events(
+        &self,
+        thread_id: &str,
+        events: &[Value],
+        bus: &EventBus,
+    ) -> Result<Option<usize>, String> {
+        if thread_id.trim().is_empty() {
+            return Err("thread id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)?.is_none() {
+            return Ok(None);
+        }
+        let result = execute_op(
+            &conn,
+            "apply_thread_runtime_events",
+            &json!({ "threadId": thread_id, "events": events }),
+        )
+        .map_err(|error| error.message)?;
+        if result.get("outcome").and_then(Value::as_str) != Some("committed") {
+            return Err(result
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("runtime event batch failed")
+                .to_owned());
+        }
+        if !events.is_empty() {
+            bus.publish(json!({
+                "type": "thread-runtime-events",
+                "kind": "thread-runtime-events",
+                "threadId": thread_id,
+                "events": events,
+            }));
+        }
+        Ok(Some(events.len()))
+    }
+
     /// Whether a project row exists.
     pub fn project_exists(&self, project_id: &str) -> bool {
         let conn = self.lock();
@@ -381,6 +724,100 @@ impl EmbeddedDb {
         Ok(json!({
             "prWatches": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
         }))
+    }
+
+    /// Memory entries (`memory_entries`, newest `updated_at` first with a
+    /// stable id tie-break).
+    pub fn memory_entries(&self) -> Result<Value, String> {
+        let conn = self.lock();
+        let rows = memory_entries_locked(&conn)?;
+        Ok(json!({ "entries": rows, "count": rows.len() }))
+    }
+
+    /// Upsert one memory entry through the writer's `upsert_memory_entry` op,
+    /// then publish `memory-entry-upserted` with the stored row under the same
+    /// lock (commit order = event order).
+    pub fn upsert_memory_entry(&self, entry: &Value, events: &EventBus) -> Result<Value, String> {
+        let entry_id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "memory entry id must be a non-empty string".to_owned())?;
+        let conn = self.lock();
+        execute_op(&conn, "upsert_memory_entry", &json!({ "entry": entry }))
+            .map_err(|error| error.message)?;
+        let stored = memory_entry_row_locked(&conn, entry_id);
+        events.publish(json!({
+            "type": "memory-entry-upserted",
+            "kind": "memory-entry-upserted",
+            "entry": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Delete one memory entry (the writer records a tombstone) and publish
+    /// `memory-entry-deleted` when a row was actually removed. Returns whether
+    /// the entry existed.
+    pub fn delete_memory_entry(&self, entry_id: &str, events: &EventBus) -> Result<bool, String> {
+        if entry_id.trim().is_empty() {
+            return Err("memory entry id must be a non-empty string".to_owned());
+        }
+        let conn = self.lock();
+        let existed = memory_entry_exists_locked(&conn, entry_id)?;
+        execute_op(&conn, "delete_memory_entry", &json!({ "id": entry_id }))
+            .map_err(|error| error.message)?;
+        if existed {
+            events.publish(json!({
+                "type": "memory-entry-deleted",
+                "kind": "memory-entry-deleted",
+                "entryId": entry_id,
+            }));
+        }
+        Ok(existed)
+    }
+
+    /// Usage summary: the profile core and token rollups rebuilt from the
+    /// durable usage log under one lock acquisition so both reads see the same
+    /// committed rows.
+    pub fn usage_summary(&self, offset: i64, today_index: i64) -> Result<Value, String> {
+        let conn = self.lock();
+        let core = execute_op(
+            &conn,
+            "read_profile_core_rollup",
+            &json!({ "offset": offset }),
+        )
+        .map_err(|error| error.message)?;
+        let tokens = execute_op(
+            &conn,
+            "read_profile_token_rollup",
+            &json!({ "offset": offset, "todayIndex": today_index }),
+        )
+        .map_err(|error| error.message)?;
+        Ok(json!({
+            "offset": offset,
+            "todayIndex": today_index,
+            "coreRollup": core,
+            "tokenRollup": tokens,
+        }))
+    }
+
+    /// Append durable usage events through the writer's `append_usage_events`
+    /// op, then publish `usage-events-appended` with the accepted count under
+    /// the same lock. Returns the number of events submitted.
+    pub fn append_usage_events(&self, payload: &Value, events: &EventBus) -> Result<usize, String> {
+        let items = payload
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "usage events payload requires an events array".to_owned())?;
+        let count = items.len();
+        let conn = self.lock();
+        execute_op(&conn, "append_usage_events", payload).map_err(|error| error.message)?;
+        events.publish(json!({
+            "type": "usage-events-appended",
+            "kind": "usage-events-appended",
+            "count": count,
+        }));
+        Ok(count)
     }
 
     /// One page of runtime items ending before `before_position` (newest
@@ -745,6 +1182,16 @@ fn thread_row_locked(conn: &Connection, thread_id: &str) -> Result<Option<Value>
     )
 }
 
+/// The project row (camelCase aliases) on the caller's locked connection, or
+/// `Null` when absent.
+fn project_row_locked(conn: &Connection, project_id: &str) -> Value {
+    query_rows(conn, "SELECT * FROM projects WHERE id = ?", &[project_id])
+        .ok()
+        .and_then(|rows| rows.into_iter().next())
+        .map(with_camel_aliases)
+        .unwrap_or(Value::Null)
+}
+
 /// Runtime items for one thread on the caller's locked connection.
 fn thread_items_locked(conn: &Connection, thread_id: &str) -> Result<Vec<Value>, String> {
     query_rows(
@@ -831,6 +1278,97 @@ fn project_row_exists_locked(conn: &Connection, project_id: &str) -> Result<bool
         )
         .map_err(|e| e.to_string())?;
     Ok(count > 0)
+}
+
+/// Whether one scheduled task exists on the caller's locked connection.
+fn schedule_exists_locked(conn: &Connection, schedule_id: &str) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM scheduled_tasks WHERE id = ?",
+            [schedule_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored scheduled task row (camelCase aliases), or `Null` when absent.
+fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
+    query_rows(
+        conn,
+        "SELECT * FROM scheduled_tasks WHERE id = ?",
+        &[schedule_id],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
+}
+
+/// Whether one PR watch exists on the caller's locked connection.
+fn pr_watch_exists_locked(
+    conn: &Connection,
+    project_id: &str,
+    pr_number: i64,
+) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pr_watches WHERE project_id = ? AND pr_number = ?",
+            rusqlite::params![project_id, pr_number],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored PR watch row (camelCase aliases), or `Null` when absent.
+fn pr_watch_row_locked(conn: &Connection, project_id: &str, pr_number: i64) -> Value {
+    let number = pr_number.to_string();
+    query_rows(
+        conn,
+        "SELECT * FROM pr_watches WHERE project_id = ? AND pr_number = ?",
+        &[project_id, &number],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
+}
+
+/// Memory entry rows (camelCase aliases) on the caller's locked connection,
+/// ordered by `updated_at DESC, id ASC`.
+fn memory_entries_locked(conn: &Connection) -> Result<Vec<Value>, String> {
+    let rows = query_rows(
+        conn,
+        "SELECT * FROM memory_entries ORDER BY updated_at DESC, id ASC",
+        &[],
+    )?;
+    Ok(rows.into_iter().map(with_camel_aliases).collect())
+}
+
+/// Whether one memory entry exists on the caller's locked connection.
+fn memory_entry_exists_locked(conn: &Connection, entry_id: &str) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memory_entries WHERE id = ?",
+            [entry_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The stored memory entry row (camelCase aliases), or `Null` when absent.
+fn memory_entry_row_locked(conn: &Connection, entry_id: &str) -> Value {
+    query_rows(
+        conn,
+        "SELECT * FROM memory_entries WHERE id = ?",
+        &[entry_id],
+    )
+    .ok()
+    .and_then(|rows| rows.into_iter().next())
+    .map(with_camel_aliases)
+    .unwrap_or(Value::Null)
 }
 
 /// Notes rendering on the caller's locked connection. The revision digest
@@ -1204,6 +1742,74 @@ mod tests {
                 .get("shared-settings-version")
                 .is_none()
         );
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn legacy_notes_write_publishes_and_conflicts_with_a_guarded_revision() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        db.execute_op(
+            "upsert_project",
+            &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
+        )
+        .expect("upsert project");
+        match db
+            .set_project_notes(
+                "p1",
+                &json!({"doc": {"text": "legacy"}, "todos": []}),
+                "2026-01-02T00:00:00.000Z",
+                &bus,
+            )
+            .expect("legacy save")
+        {
+            ProjectNotesSave::Saved(notes) => {
+                assert_eq!(notes["doc"]["text"], json!("legacy"));
+            }
+            other => panic!("expected a saved notes document, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 1);
+        match db
+            .set_project_notes(
+                "missing",
+                &json!({"doc": Value::Null, "todos": []}),
+                "2026-01-02T00:00:00.000Z",
+                &bus,
+            )
+            .expect("missing project")
+        {
+            ProjectNotesSave::ProjectMissing => {}
+            other => panic!("expected a missing project, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 1);
+
+        // A guarded write stamps a revision; the legacy op then refuses a
+        // differing document instead of overwriting it.
+        match db
+            .compare_and_set_project_notes(
+                "p1",
+                None,
+                &json!({"doc": {"text": "guarded"}, "todos": []}),
+                "2026-01-03T00:00:00.000Z",
+                &bus,
+            )
+            .expect("guarded save")
+        {
+            ProjectNotesSave::Saved(_) => {}
+            other => panic!("expected a saved guarded document, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 2);
+        match db.set_project_notes(
+            "p1",
+            &json!({"doc": {"text": "different"}, "todos": []}),
+            "2026-01-04T00:00:00.000Z",
+            &bus,
+        ) {
+            Ok(ProjectNotesSave::Conflict) => {}
+            other => panic!("expected a notes conflict, got {other:?}"),
+        }
+        assert_eq!(bus.current_seq(), 2);
         db.clean_shutdown();
     }
 

@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { resolveSmokeRendererMode, SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 import {
   assertWithin,
   copyRuntimeDependencies,
@@ -40,7 +41,16 @@ export async function prepareSmokeRuntime({
   build,
   ownerToken = randomUUID(),
   rendererViteHMR = false,
+  rendererProd = false,
+  rendererMode,
 }) {
+  const mode =
+    rendererMode ??
+    resolveSmokeRendererMode({
+      rendererViteHMR,
+      rendererProd,
+      envMode: process.env.PORACODE_SMOKE_RENDERER_MODE,
+    });
   const appRoot = join(root, "runtime");
   const mainBundleDir = join(appRoot, "dist", "main");
   await mkdir(root, { recursive: true });
@@ -48,7 +58,12 @@ export async function prepareSmokeRuntime({
   await writeFile(join(appRoot, ".smoke-owner"), ownerToken);
   const source = await snapshotSource(repoRoot, appRoot);
   const buildRuntime = build ?? (await import("./smoke-runtime-build.mjs")).buildSmokeRuntime;
-  const { dependencies } = await buildRuntime({ repoRoot, appRoot, rendererViteHMR });
+  const { dependencies } = await buildRuntime({
+    repoRoot,
+    appRoot,
+    rendererViteHMR: mode === SMOKE_RENDERER_MODES.hmr,
+    rendererProd: mode === SMOKE_RENDERER_MODES.production,
+  });
   await rm(join(appRoot, "node_modules"), { recursive: true, force: true });
   const native = await copyRuntimeDependencies(repoRoot, appRoot, dependencies);
   if (dependencies.includes("electron")) await validateSmokeNativeDependencies(appRoot);
@@ -77,7 +92,8 @@ export async function prepareSmokeRuntime({
     source,
     artifact,
     packages: native.packages,
-    renderer: rendererViteHMR ? "vite-hmr-development" : "frozen-development-build",
+    renderer: mode,
+    rendererMode: mode,
   };
   await writeFile(join(root, "runtime-manifest.json"), `${JSON.stringify(runtime, null, 2)}\n`);
   return runtime;
@@ -117,10 +133,17 @@ async function snapshotSource(repoRoot, appRoot) {
 
 export async function verifyReusableSmokeRuntime(
   runtime,
-  { root, repoRoot, rendererViteHMR = false },
+  { root, repoRoot, rendererViteHMR = false, rendererProd = false, rendererMode },
 ) {
-  const renderer = rendererViteHMR ? "vite-hmr-development" : "frozen-development-build";
-  if (runtime?.renderer !== renderer)
+  const renderer =
+    rendererMode ??
+    resolveSmokeRendererMode({
+      rendererViteHMR,
+      rendererProd,
+      envMode: process.env.PORACODE_SMOKE_RENDERER_MODE,
+    });
+  const active = runtime?.rendererMode ?? runtime?.renderer;
+  if (active !== renderer)
     throw new Error(
       "Active session renderer mode differs from this launch; stop it or use --new with a fresh root.",
     );
@@ -231,6 +254,11 @@ export function smokeRuntimeEnvironment(env) {
   delete cleanEnv.PORACODE_BUNDLED_PLUGINS_DIR;
   delete cleanEnv.PORACODE_WSL_HELPERS_DIR;
   delete cleanEnv.PORACODE_WSL_WATCHER_DIR;
+  // A managed app launched from a Vitest process must exercise the shipped Rust
+  // hostdb-writer path, not the test-only JavaScript gate in BackendHostCore.
+  delete cleanEnv.VITEST;
+  delete cleanEnv.VITEST_WORKER_ID;
+  delete cleanEnv.VITEST_POOL_ID;
   for (const key of Object.keys(cleanEnv)) {
     if (/^PORACODE_.+_PLUGIN_SOURCE$/.test(key)) delete cleanEnv[key];
   }

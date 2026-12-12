@@ -1750,9 +1750,11 @@ describe("agy_acp_server 1.5.x wire", () => {
       expect(bridge.onSessionUpdate(wireLaunchCall())).toBe(true);
       await until(() => detachedLaunches(ingested).length > 0);
 
+      // The detached launch can precede the first child transcript update.
+      await bridge.flush();
       const before = ingested.mock.calls.length;
       expect(bridge.onSessionUpdate(wireLaunchReceipt())).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await bridge.flush();
 
       expect(ingested.mock.calls.length).toBe(before);
       expect(

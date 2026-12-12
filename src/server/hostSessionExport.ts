@@ -11,7 +11,7 @@ import {
   releaseRuntimeFence,
 } from "@/host/db/runtimePersistenceRuntime";
 import type { RuntimeFenceToken } from "@/host/db/runtimePersistenceTypes";
-import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { toRemoteRuntimeHistoryNotice } from "@/host/remote/server/runtimeHistoryNoticeGate";
 import {
   SESSION_EXPORT_CHUNK_BYTES,

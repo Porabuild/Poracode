@@ -2,13 +2,14 @@
 //! (`searchProjectTree`) and `FileIndexService` (`searchProjectFiles`), keeping
 //! 50k–100k path indexes in compact contiguous Rust buffers off the V8 heap.
 
-use crate::git_exec::{SubprocessLimiter, run_git_command};
+use crate::git_exec::{SubprocessLimiter, run_git_command_lines};
 use crate::parser::to_forward_slash;
 use crate::protocol::{NativeFileEntry, NativeProjectTreeEntry};
 use poracode_paths::{ContainedDir, ContainedRoot, EntryKind, LinkPolicy};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -18,6 +19,8 @@ const TREE_CACHE_TTL: Duration = Duration::from_secs(10);
 const FILES_MAX_INDEX_SIZE: usize = 100_000;
 const FILES_CACHE_TTL: Duration = Duration::from_secs(15);
 const MAX_CACHE_ENTRIES: usize = 4;
+/// Searches between periodic cache sweeps, independent of lookup hits (H1).
+const SWEEP_EVERY_SEARCHES: u64 = 8;
 
 /// Compact metadata for one indexed file or directory inside a [`CompactPathIndex`].
 #[derive(Debug, Clone, Copy)]
@@ -91,11 +94,17 @@ impl CompactPathIndex {
             });
         }
 
-        Self {
+        // Release any over-allocation from the growth pass immediately; a
+        // cached index can live for several seconds (H1).
+        let mut index = Self {
             paths_arena,
             folded_arena,
             entries,
-        }
+        };
+        index.paths_arena.shrink_to_fit();
+        index.folded_arena.shrink_to_fit();
+        index.entries.shrink_to_fit();
+        index
     }
 
     #[inline]
@@ -173,6 +182,7 @@ pub struct NativeSearchCache {
     file_slots: Mutex<VecDeque<CachedSlot>>,
     in_flight_tree: Mutex<HashMap<String, Arc<InFlightBuild>>>,
     in_flight_file: Mutex<HashMap<String, Arc<InFlightBuild>>>,
+    searches: AtomicU64,
 }
 
 /// Parameters for a `searchTree` or `searchFiles` request.
@@ -216,12 +226,37 @@ impl NativeSearchCache {
         }
     }
 
+    /// Drop expired slots from both caches. Called on a request cadence (not
+    /// only when a lookup happens to touch the expired slot) so a burst of
+    /// distinct roots cannot keep index arenas resident until the next hit.
+    pub fn sweep_expired(&self) {
+        let now = Instant::now();
+        for (slots, ttl) in [
+            (&self.tree_slots, TREE_CACHE_TTL),
+            (&self.file_slots, FILES_CACHE_TTL),
+        ] {
+            let mut guard = match slots.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.retain(|slot| now.duration_since(slot.created_at) < ttl);
+        }
+    }
+
+    fn maybe_sweep(&self) {
+        let searches = self.searches.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        if searches.is_multiple_of(SWEEP_EVERY_SEARCHES) {
+            self.sweep_expired();
+        }
+    }
+
     /// Execute `ProjectSearchIndex.searchProjectTree` natively.
     pub fn search_tree(
         &self,
         params: &SearchParams<'_>,
         limiter: &SubprocessLimiter,
     ) -> Vec<NativeProjectTreeEntry> {
+        self.maybe_sweep();
         let trimmed = params.query.trim();
         if trimmed.is_empty() {
             return Vec::new();
@@ -311,6 +346,7 @@ impl NativeSearchCache {
         params: &SearchParams<'_>,
         limiter: &SubprocessLimiter,
     ) -> (Vec<NativeFileEntry>, usize) {
+        self.maybe_sweep();
         let index = self.get_or_build_files_index(params, limiter);
         let total = index.entries.len();
         if params.limit == 0 || total == 0 {
@@ -485,7 +521,7 @@ where
     }
 
     let built = Arc::new(build());
-    insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built));
+    insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built), ttl);
     {
         let mut guard = match flight.state.lock() {
             Ok(g) => g,
@@ -507,15 +543,15 @@ fn lookup_lru(
     key: &str,
     ttl: Duration,
 ) -> Option<Arc<CompactPathIndex>> {
+    let now = Instant::now();
     let mut guard = match slots.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
+    // Sweep every expired slot, not just the requested one: the deque is tiny
+    // (at most four entries), so this stays cheap.
+    guard.retain(|slot| now.duration_since(slot.created_at) < ttl);
     let pos = guard.iter().position(|s| s.key == key)?;
-    if guard[pos].created_at.elapsed() >= ttl {
-        guard.remove(pos);
-        return None;
-    }
     let slot = guard.remove(pos)?;
     let index = Arc::clone(&slot.index);
     guard.push_back(slot);
@@ -527,12 +563,13 @@ fn insert_lru(
     key: String,
     root_key: String,
     index: Arc<CompactPathIndex>,
+    ttl: Duration,
 ) {
     let mut guard = match slots.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    guard.retain(|s| s.key != key);
+    guard.retain(|s| s.key != key && s.created_at.elapsed() < ttl);
     while guard.len() >= MAX_CACHE_ENTRIES {
         guard.pop_front();
     }
@@ -629,30 +666,31 @@ fn build_tree_from_git(
     if !Path::new(root_path).is_dir() {
         return None;
     }
-    let out = run_git_command(
+    let mut files = Vec::new();
+    let mut full = false;
+    let ok = run_git_command_lines(
         root_path,
         &["ls-files", "--cached", "--others", "--exclude-standard"],
         timeout,
         limiter,
+        |raw_line| {
+            if full || raw_line.is_empty() {
+                return Ok(());
+            }
+            let normalized = to_forward_slash(raw_line);
+            if path_hits_ignored_name(&normalized, ignore_set) {
+                return Ok(());
+            }
+            files.push(normalized);
+            if files.len() >= TREE_MAX_INDEX_SIZE {
+                full = true;
+            }
+            Ok(())
+        },
     )
     .ok()?;
-    if !out.ok {
+    if !ok {
         return None;
-    }
-
-    let mut files = Vec::new();
-    for raw_line in out.stdout.split('\n') {
-        if raw_line.is_empty() {
-            continue;
-        }
-        let normalized = to_forward_slash(raw_line);
-        if path_hits_ignored_name(&normalized, ignore_set) {
-            continue;
-        }
-        files.push(normalized);
-        if files.len() >= TREE_MAX_INDEX_SIZE {
-            break;
-        }
     }
 
     let mut entries = Vec::with_capacity(files.len() + files.len() / 4);
@@ -742,12 +780,6 @@ fn build_files_index(params: &SearchParams<'_>, limiter: &SubprocessLimiter) -> 
     } else {
         &["ls-files", "--cached", "--others"]
     };
-    let Ok(out) = run_git_command(params.root_path, args, params.timeout, limiter) else {
-        return CompactPathIndex::from_raw_entries(Vec::new());
-    };
-    if !out.ok {
-        return CompactPathIndex::from_raw_entries(Vec::new());
-    }
 
     let (ignore_set, residual_globs) = if params.exclude_patterns.is_empty() {
         (HashSet::new(), Vec::new())
@@ -768,21 +800,32 @@ fn build_files_index(params: &SearchParams<'_>, limiter: &SubprocessLimiter) -> 
     };
 
     let mut file_paths = Vec::new();
-    for raw_line in out.stdout.split('\n') {
-        if raw_line.is_empty() {
-            continue;
-        }
-        let normalized = to_forward_slash(raw_line);
-        if !ignore_set.is_empty() && path_hits_ignored_name(&normalized, &ignore_set) {
-            continue;
-        }
-        if !residual_globs.is_empty() && matches_any_glob(&normalized, &residual_globs) {
-            continue;
-        }
-        file_paths.push(normalized);
-        if file_paths.len() >= FILES_MAX_INDEX_SIZE {
-            break;
-        }
+    let mut full = false;
+    let indexed = run_git_command_lines(
+        params.root_path,
+        args,
+        params.timeout,
+        limiter,
+        |raw_line| {
+            if full || raw_line.is_empty() {
+                return Ok(());
+            }
+            let normalized = to_forward_slash(raw_line);
+            if !ignore_set.is_empty() && path_hits_ignored_name(&normalized, &ignore_set) {
+                return Ok(());
+            }
+            if !residual_globs.is_empty() && matches_any_glob(&normalized, &residual_globs) {
+                return Ok(());
+            }
+            file_paths.push(normalized);
+            if file_paths.len() >= FILES_MAX_INDEX_SIZE {
+                full = true;
+            }
+            Ok(())
+        },
+    );
+    if !matches!(indexed, Ok(true)) {
+        return CompactPathIndex::from_raw_entries(Vec::new());
     }
 
     let mut dir_set = HashSet::new();
@@ -1228,6 +1271,56 @@ mod tests {
         assert_eq!(
             natural_cmp_ignore_case("src/A.ts", "src/b.ts"),
             Ordering::Less
+        );
+    }
+
+    fn cache_slot(key: &str, created_at: Instant) -> CachedSlot {
+        CachedSlot {
+            key: key.to_owned(),
+            root_key: "/root".to_owned(),
+            created_at,
+            index: Arc::new(CompactPathIndex::from_raw_entries(Vec::new())),
+        }
+    }
+
+    #[test]
+    fn sweeps_expired_slots_without_a_lookup_hit() {
+        let cache = NativeSearchCache::new();
+        let expired = Instant::now() - TREE_CACHE_TTL - Duration::from_secs(1);
+        {
+            let mut slots = cache.tree_slots.lock().unwrap_or_else(|p| p.into_inner());
+            slots.push_back(cache_slot("expired", expired));
+            slots.push_back(cache_slot("fresh", Instant::now()));
+        }
+
+        cache.sweep_expired();
+
+        let slots = cache.tree_slots.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].key, "fresh");
+    }
+
+    #[test]
+    fn periodic_search_cadence_sweeps_expired_slots() {
+        let cache = NativeSearchCache::new();
+        let expired = Instant::now() - FILES_CACHE_TTL - Duration::from_secs(1);
+        {
+            let mut slots = cache.file_slots.lock().unwrap_or_else(|p| p.into_inner());
+            slots.push_back(cache_slot("expired", expired));
+        }
+
+        cache.searches.store(
+            SWEEP_EVERY_SEARCHES - 1,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        cache.maybe_sweep();
+
+        assert!(
+            cache
+                .file_slots
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
         );
     }
 }

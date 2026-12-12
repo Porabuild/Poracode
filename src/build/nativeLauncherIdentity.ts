@@ -4,6 +4,12 @@ import { join, relative, resolve, sep } from "node:path";
 import { readBoundedRuntimeFileSync } from "../shared/readBoundedRuntimeFile.ts";
 import { hasExecdFileCustody } from "../shared/execdArtifact.ts";
 
+export const execdSourceDirectories = [
+  "native/execd",
+  "native/crates/poracode-framing",
+  "native/crates/poracode-terminal",
+] as const;
+
 /** Inputs that determine a workspace-built launcher, including its build driver. */
 export function nativeLauncherSourceFiles(
   root: string,
@@ -40,7 +46,11 @@ export function nativeLauncherSourceFiles(
       else throw new Error(`Native launcher input is not a regular file: ${path}`);
     }
   };
-  visit(resolve(root, "native", name));
+  if (name === "execd") {
+    for (const directory of execdSourceDirectories) visit(resolve(root, directory));
+  } else {
+    visit(resolve(root, "native", name));
+  }
   if (name === "execd")
     for (const file of files)
       if (!hasExecdFileCustody(file))

@@ -3,6 +3,7 @@ import type {
   BackgroundTask,
   ErrorItemPayload,
   RuntimeEvent,
+  Thread,
   ThreadContextUsage,
   ToolCallPayload,
 } from "@/shared/contracts";
@@ -10,6 +11,11 @@ import { coalesceRuntimeEvents } from "@/shared/coalesce";
 import { isDelegatedAgentTool } from "@/shared/toolCallClassification";
 import { recordRuntimeStructuralChangeHint } from "../runtimeStructuralChanges";
 import { recordRuntimeItemChanges } from "../runtimeItemChanges";
+import {
+  estimateRuntimeChatItemEntryBytes,
+  estimateThreadRuntimeItemBytes,
+  withThreadRuntimeBytes,
+} from "../inactiveRuntimeRetention";
 import type { AppStoreState } from "./shared";
 import { applyRuntimeTruncation } from "./runtimeTruncation";
 import { appendRuntimeStream, replaceRuntimeStream } from "./runtimeStreamRetention";
@@ -24,6 +30,7 @@ type RuntimeEventState = Pick<
   RuntimeEventSlice,
   | "runtimeItemIdsByThread"
   | "runtimeItemsByIdByThread"
+  | "runtimeBytesByThread"
   | "runtimeRequestsByThread"
   | "runtimeContextByThread"
   | "runtimeBackgroundTasksByThread"
@@ -32,6 +39,26 @@ type RuntimeEventState = Pick<
   | "runtimeOpenTurnByThread"
 > &
   Pick<AppStoreState, "threads">;
+
+/**
+ * Live deltas ask whether their thread is a settled GUI turn on every batch.
+ * A linear `threads` scan per delta grows with the catalog; cache the id
+ * index per immutable threads array instead (the array is replaced whenever
+ * thread metadata changes, so the cache invalidates itself).
+ */
+const threadIndicesByArray = new WeakMap<readonly Thread[], Map<string, number>>();
+
+function threadIndexOf(threads: readonly Thread[], threadId: string): number {
+  let indices = threadIndicesByArray.get(threads);
+  if (!indices) {
+    indices = new Map();
+    for (let index = 0; index < threads.length; index += 1) {
+      indices.set(threads[index]!.id, index);
+    }
+    threadIndicesByArray.set(threads, indices);
+  }
+  return indices.get(threadId) ?? -1;
+}
 
 export function applyRuntimeEventsToState(
   state: AppStoreState,
@@ -55,6 +82,7 @@ export function applyRuntimeEventBatchesToState(
   let nextState: RuntimeEventState = {
     runtimeItemIdsByThread: state.runtimeItemIdsByThread,
     runtimeItemsByIdByThread: state.runtimeItemsByIdByThread,
+    runtimeBytesByThread: state.runtimeBytesByThread ?? {},
     runtimeRequestsByThread: state.runtimeRequestsByThread,
     runtimeContextByThread: state.runtimeContextByThread,
     runtimeBackgroundTasksByThread: state.runtimeBackgroundTasksByThread ?? {},
@@ -67,6 +95,21 @@ export function applyRuntimeEventBatchesToState(
   const structuralBumpThreadIds = new Set<string>();
   const itemChangedThreadIds = new Set<string>();
   const structuralChangedItemIdsByThread = new Map<string, Set<string> | null>();
+  const bytesByThread = new Map<string, number>();
+  /** Live item+id bytes per thread; older states without it are measured once. */
+  const threadBytes = (threadId: string): number => {
+    let bytes = bytesByThread.get(threadId);
+    if (bytes === undefined) {
+      bytes =
+        state.runtimeBytesByThread?.[threadId] ??
+        estimateThreadRuntimeItemBytes(
+          nextState.runtimeItemIdsByThread[threadId],
+          nextState.runtimeItemsByIdByThread[threadId],
+        );
+      bytesByThread.set(threadId, bytes);
+    }
+    return bytes;
+  };
 
   for (const batch of batches) {
     if (batch.events.length === 0) continue;
@@ -90,9 +133,11 @@ export function applyRuntimeEventBatchesToState(
             threadId,
             coalescedEvents.slice(eventIndex, itemRunEnd),
             true,
+            threadBytes(threadId),
           );
           if (itemBatch) {
             nextState = itemBatch.state;
+            bytesByThread.set(threadId, itemBatch.bytes);
             batchChanged = true;
             if (itemBatch.structuralItemIds === null || itemBatch.structuralItemIds.size > 0) {
               structuralBumpThreadIds.add(threadId);
@@ -111,10 +156,18 @@ export function applyRuntimeEventBatchesToState(
           continue;
         }
       }
-      const patch = applyRuntimeEventToRuntimeState(nextState, threadId, event);
+      const patch = applyRuntimeEventToRuntimeState(
+        nextState,
+        threadId,
+        event,
+        threadBytes(threadId),
+      );
       eventIndex += 1;
       if (Object.keys(patch).length === 0) continue;
       nextState = { ...nextState, ...patch };
+      if (patch.runtimeBytesByThread) {
+        bytesByThread.set(threadId, nextState.runtimeBytesByThread[threadId] ?? 0);
+      }
       const reopenPatch = reopenGuiTurnForLiveRuntimeActivity(nextState, threadId, event);
       if (Object.keys(reopenPatch).length > 0) {
         nextState = { ...nextState, ...reopenPatch };
@@ -180,7 +233,12 @@ function applyRuntimeItemEvents(
   threadId: string,
   events: RuntimeEvent[],
   applyReopen: boolean,
-): { state: RuntimeEventState; structuralItemIds: ReadonlySet<string> | null } | null {
+  baseBytes: number,
+): {
+  state: RuntimeEventState;
+  structuralItemIds: ReadonlySet<string> | null;
+  bytes: number;
+} | null {
   if (!events.every(isRuntimeItemEvent)) return null;
 
   const existingIds = state.runtimeItemIdsByThread[threadId] ?? [];
@@ -193,6 +251,7 @@ function applyRuntimeItemEvents(
     // cloning every entry for each structural batch makes active long threads
     // progressively slower even though a batch only touches its tail items.
     items: existingItems,
+    bytesDelta: 0,
   };
   let nextState: RuntimeEventState = {
     ...state,
@@ -237,7 +296,16 @@ function applyRuntimeItemEvents(
     }
   }
 
-  return changed ? { state: nextState, structuralItemIds } : null;
+  if (!changed) return null;
+  const bytes = baseBytes + draft.bytesDelta;
+  return {
+    state: {
+      ...nextState,
+      runtimeBytesByThread: withThreadRuntimeBytes(nextState.runtimeBytesByThread, threadId, bytes),
+    },
+    structuralItemIds,
+    bytes,
+  };
 }
 
 function noteStructuralChangedEvent(
@@ -275,6 +343,8 @@ interface RuntimeItemDraft {
   itemIds: readonly string[];
   itemIdsChanged: boolean;
   items: Record<string, RuntimeChatItem>;
+  /** Incremental item+id estimate change for the owning thread. */
+  bytesDelta: number;
 }
 
 function mutableRuntimeItemIds(draft: RuntimeItemDraft): string[] {
@@ -289,7 +359,9 @@ function applyRuntimeItemEvent(
   draft: RuntimeItemDraft,
   event: Extract<
     RuntimeEvent,
-    { type: "item.started" | "item.updated" | "item.completed" | "content.delta" }
+    {
+      type: "item.started" | "item.updated" | "item.completed" | "content.delta";
+    }
   >,
 ): boolean {
   switch (event.type) {
@@ -309,13 +381,14 @@ function applyRuntimeItemEvent(
       };
       mutableRuntimeItemIds(draft).push(event.itemId);
       draft.items[event.itemId] = item;
+      draft.bytesDelta += estimateRuntimeChatItemEntryBytes(item);
       return true;
     }
     case "item.updated": {
       const prev = draft.items[event.itemId];
       if (!prev) return false;
       const payload = mergePayload(prev.payload, event.payload);
-      draft.items[event.itemId] = {
+      const next: RuntimeChatItem = {
         ...prev,
         state: prev.state === "completed" ? "completed" : "updated",
         ...(prev.startedAt === undefined &&
@@ -324,6 +397,9 @@ function applyRuntimeItemEvent(
           : {}),
         payload,
       };
+      draft.items[event.itemId] = next;
+      draft.bytesDelta +=
+        estimateRuntimeChatItemEntryBytes(next) - estimateRuntimeChatItemEntryBytes(prev);
       return true;
     }
     case "item.completed": {
@@ -340,8 +416,11 @@ function applyRuntimeItemEvent(
         const itemIds = mutableRuntimeItemIds(draft);
         itemIds.splice(itemIds.indexOf(event.itemId), 1);
         delete draft.items[event.itemId];
+        draft.bytesDelta -= estimateRuntimeChatItemEntryBytes(prev);
       } else {
         draft.items[event.itemId] = next;
+        draft.bytesDelta +=
+          estimateRuntimeChatItemEntryBytes(next) - estimateRuntimeChatItemEntryBytes(prev);
       }
       return true;
     }
@@ -370,6 +449,8 @@ function applyRuntimeItemEvent(
         if (Object.keys(next.streamRetention).length === 0) delete next.streamRetention;
       }
       draft.items[event.itemId] = next;
+      draft.bytesDelta +=
+        estimateRuntimeChatItemEntryBytes(next) - estimateRuntimeChatItemEntryBytes(prev);
       return true;
     }
   }
@@ -404,7 +485,7 @@ function reopenGuiTurnForLiveRuntimeActivity(
 
   // Fast path: already working (or not a reopen candidate). Streaming deltas
   // hit this on every frame — avoid mapping the full threads array.
-  const threadIndex = state.threads.findIndex((thread) => thread.id === threadId);
+  const threadIndex = threadIndexOf(state.threads, threadId);
   if (threadIndex < 0) return {};
   const thread = state.threads[threadIndex]!;
   if (
@@ -537,14 +618,28 @@ function applyRuntimeEventToRuntimeState(
   state: RuntimeEventState,
   threadId: string,
   event: RuntimeEvent,
+  currentBytes: number,
 ): Partial<RuntimeEventState> {
   if (isRuntimeItemEvent(event)) {
-    return applyRuntimeItemEvents(state, threadId, [event], false)?.state ?? {};
+    return applyRuntimeItemEvents(state, threadId, [event], false, currentBytes)?.state ?? {};
   }
 
   switch (event.type) {
-    case "runtime.truncated":
-      return applyRuntimeTruncation(state, threadId, event);
+    case "runtime.truncated": {
+      const patch = applyRuntimeTruncation(state, threadId, event);
+      if (!patch.runtimeItemsByIdByThread) return patch;
+      return {
+        ...patch,
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          estimateThreadRuntimeItemBytes(
+            patch.runtimeItemIdsByThread?.[threadId],
+            patch.runtimeItemsByIdByThread[threadId],
+          ),
+        ),
+      };
+    }
 
     case "session.started":
       // No item state to mutate. Status flows through the existing thread-state channel.
@@ -554,7 +649,12 @@ function applyRuntimeEventToRuntimeState(
       // Warnings stay out of the thread unless the producer asks for a notice;
       // a notice reuses the error item (and its dock) with a warning severity.
       return event.presentation === "notice"
-        ? appendErrorItem(state, threadId, { message: event.message, severity: "warning" })
+        ? appendErrorItem(
+            state,
+            threadId,
+            { message: event.message, severity: "warning" },
+            currentBytes,
+          )
         : {};
 
     case "session.exited":
@@ -575,7 +675,10 @@ function applyRuntimeEventToRuntimeState(
       // No item state to mutate; status flows through the thread-state channel.
       if (state.runtimeOpenTurnByThread[threadId] === true) return {};
       return {
-        runtimeOpenTurnByThread: { ...state.runtimeOpenTurnByThread, [threadId]: true },
+        runtimeOpenTurnByThread: {
+          ...state.runtimeOpenTurnByThread,
+          [threadId]: true,
+        },
       };
 
     case "turn.completed": {
@@ -586,9 +689,17 @@ function applyRuntimeEventToRuntimeState(
       const closeTurnPatch =
         state.runtimeOpenTurnByThread[threadId] === false
           ? {}
-          : { runtimeOpenTurnByThread: { ...state.runtimeOpenTurnByThread, [threadId]: false } };
+          : {
+              runtimeOpenTurnByThread: {
+                ...state.runtimeOpenTurnByThread,
+                [threadId]: false,
+              },
+            };
       if (event.state !== "interrupted" && event.state !== "cancelled") return closeTurnPatch;
-      return { ...closeTurnPatch, ...pruneTrailingInterruptedReasoningItems(state, threadId) };
+      return {
+        ...closeTurnPatch,
+        ...pruneTrailingInterruptedReasoningItems(state, threadId),
+      };
     }
 
     case "context.updated": {
@@ -635,10 +746,15 @@ function applyRuntimeEventToRuntimeState(
     }
 
     case "error":
-      return appendErrorItem(state, threadId, {
-        message: event.message,
-        ...(event.reason ? { reason: event.reason } : {}),
-      });
+      return appendErrorItem(
+        state,
+        threadId,
+        {
+          message: event.message,
+          ...(event.reason ? { reason: event.reason } : {}),
+        },
+        currentBytes,
+      );
 
     default:
       return {};
@@ -650,6 +766,7 @@ function appendErrorItem(
   state: RuntimeEventState,
   threadId: string,
   payload: ErrorItemPayload,
+  currentBytes: number,
 ): Partial<RuntimeEventState> {
   const existingIds = state.runtimeItemIdsByThread[threadId] ?? [];
   const existingItems = state.runtimeItemsByIdByThread[threadId] ?? {};
@@ -669,6 +786,11 @@ function appendErrorItem(
       ...state.runtimeItemsByIdByThread,
       [threadId]: { ...existingItems, [item.id]: item },
     },
+    runtimeBytesByThread: withThreadRuntimeBytes(
+      state.runtimeBytesByThread,
+      threadId,
+      currentBytes + estimateRuntimeChatItemEntryBytes(item),
+    ),
   };
 }
 
@@ -748,15 +870,21 @@ function pruneTrailingInterruptedReasoningItems(
   for (const [id, item] of Object.entries(items)) {
     if (!dropIds.has(id)) remainingItems[id] = item;
   }
+  const remainingIds = ids.filter((id) => !dropIds.has(id));
   return {
     runtimeItemIdsByThread: {
       ...state.runtimeItemIdsByThread,
-      [threadId]: ids.filter((id) => !dropIds.has(id)),
+      [threadId]: remainingIds,
     },
     runtimeItemsByIdByThread: {
       ...state.runtimeItemsByIdByThread,
       [threadId]: remainingItems,
     },
+    runtimeBytesByThread: withThreadRuntimeBytes(
+      state.runtimeBytesByThread,
+      threadId,
+      estimateThreadRuntimeItemBytes(remainingIds, remainingItems),
+    ),
   };
 }
 
@@ -812,5 +940,8 @@ function preferCompletedTurn(
 function mergePayload(prev: unknown, next: unknown): unknown {
   if (!prev || typeof prev !== "object") return next;
   if (!next || typeof next !== "object") return next;
-  return { ...(prev as Record<string, unknown>), ...(next as Record<string, unknown>) };
+  return {
+    ...(prev as Record<string, unknown>),
+    ...(next as Record<string, unknown>),
+  };
 }

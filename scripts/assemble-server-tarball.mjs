@@ -387,6 +387,13 @@ export function assembleServerTarball(options = {}) {
   copyResourceDir(resourceRoot, join(stage, "resources"), "plugins", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "agent-plugins", true);
   copyResourceDir(resourceRoot, join(stage, "resources"), "computer-use-helper", true);
+  // Host helpers the standalone server launches after extraction. Copies stay
+  // optional here so fixture assemblies keep working; the released artifact is
+  // gated by verify-server-tarball-contents.mjs, which requires both trees.
+  // The nested wsl-helpers/hook and wsl-helpers/usage-scanner helpers are
+  // optional and ride the recursive wsl-helpers copy above when present.
+  copyResourceDir(resourceRoot, join(stage, "resources"), "credstore", false);
+  copyResourceDir(resourceRoot, join(stage, "resources"), "hostdb-writer", false);
   const tuiFiles = stageTuiManifest(resourceRoot, join(stage, "resources"));
   const serviceLauncherFiles = stageServiceLaunchers(
     resourceRoot,

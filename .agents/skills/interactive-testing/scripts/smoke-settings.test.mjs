@@ -55,3 +55,42 @@ await test("releases the owned MCP fixture even when renderer setup and restorat
     if (server.listening) await close();
   }
 });
+
+await test("persists the MCP fixture through the host and restores it on scenario failure", async (t) => {
+  const dom = new JSDOM("", { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const original = [{ id: "existing" }];
+  let servers = original;
+  const writes = [];
+  dom.window.__poracodeDev = {
+    stores: {
+      app: {
+        getState: () => ({ projects: [{ id: "smoke-project" }], openDraft() {} }),
+        setState() {},
+      },
+    },
+    loadMcpPersistence: async () => ({
+      loadServers: async () => servers,
+      saveServers: async (next, previous) => {
+        assert.equal(previous, servers);
+        servers = next;
+        writes.push(next.map((server) => server.id).join(","));
+      },
+    }),
+    closeSettings() {},
+  };
+  await assert.rejects(
+    runSettingsScenario({
+      mode: "mock",
+      startMcpProbeFixture: async () => ({ origin: "http://127.0.0.1", async close() {} }),
+      evaluate: async (_, expression, awaitPromise) => {
+        assert.equal(awaitPromise, true);
+        if (expression.includes("openSettings(")) throw new Error("section failed");
+        return dom.window.eval(expression);
+      },
+    }),
+    /section failed/,
+  );
+  assert.deepEqual(writes, ["smoke-mcp-connected,smoke-mcp-auth", "existing"]);
+  assert.equal(servers, original);
+});

@@ -151,6 +151,22 @@ export const BACKEND_DATABASE_PROCEDURE_NAMES = [
 
 export type BackendDatabaseProcedureName = (typeof BACKEND_DATABASE_PROCEDURE_NAMES)[number];
 
+/**
+ * Main→host-only database reads. They use the same `call-database` transport
+ * but are not part of the renderer IPC procedure map, so they never cross the
+ * renderer→main hop and need no main-local handler. Additive same-build name:
+ * a stale host child rejects it through the wire-name gate below, and the
+ * backend-host protocol version gates mixed bundles.
+ */
+export const BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES = ["dbGetTraySnapshot"] as const;
+export type BackendDatabaseHostOnlyProcedureName =
+  (typeof BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES)[number];
+
+export const BACKEND_DATABASE_WIRE_PROCEDURE_NAMES = [
+  ...BACKEND_DATABASE_PROCEDURE_NAMES,
+  ...BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES,
+] as const;
+
 /** Input of the backend-owned compound checkpoint revert (WS2 stage 4). */
 export interface RevertCheckpointHostCall {
   threadId: string;
@@ -167,12 +183,17 @@ export function isDirectRendererDatabaseProcedure(
   );
 }
 
-export type BackendDatabaseCall = {
-  [Name in BackendDatabaseProcedureName]: {
-    name: Name;
-    payload: IpcProcedurePayload<Name>;
-  };
-}[BackendDatabaseProcedureName];
+export type BackendDatabaseCall =
+  | {
+      [Name in BackendDatabaseProcedureName]: {
+        name: Name;
+        payload: IpcProcedurePayload<Name>;
+      };
+    }[BackendDatabaseProcedureName]
+  | {
+      name: BackendDatabaseHostOnlyProcedureName;
+      payload: Record<string, never>;
+    };
 
 export interface BackendHostInitializePayload {
   baseDir: string;
@@ -610,7 +631,9 @@ export function isBackendHostRequest(message: unknown): message is BackendHostRe
     case "call-database":
       return (
         typeof message.payload.name === "string" &&
-        (BACKEND_DATABASE_PROCEDURE_NAMES as readonly string[]).includes(message.payload.name) &&
+        (BACKEND_DATABASE_WIRE_PROCEDURE_NAMES as readonly string[]).includes(
+          message.payload.name,
+        ) &&
         "payload" in message.payload
       );
     case "revert-checkpoint":

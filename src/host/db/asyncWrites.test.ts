@@ -2,13 +2,17 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveHostDbWriterBinary } from "./shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "./rustWriter";
 import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
   getAsyncDatabaseWrites,
   releaseAsyncDatabaseWritesSync,
+  tryExecuteAsyncDatabaseOp,
 } from "./asyncWrites";
+import { callDatabaseRpc } from "./databaseRpc";
+import type { CheckpointRevertClaim } from "./checkpointRevertOperations";
+import type { UsageEventInput } from "./usageEvents";
 import { closeDatabase, getProfileDataGeneration, getSqlite, initDatabase } from "./connection";
 import {
   createClosedDatabaseTemplate,
@@ -175,8 +179,10 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     expect(dbReadThreadRuntimeItems("unsent")).toEqual([]);
     expect(
       getSqlite()
-        .prepare(`SELECT id, agent_kind, session_ref,
-      json_extract(config, '$.runtimeVariant') AS variant FROM threads ORDER BY id`)
+        .prepare(
+          `SELECT id, agent_kind, session_ref,
+      json_extract(config, '$.runtimeVariant') AS variant FROM threads ORDER BY id`,
+        )
         .all(),
     ).toEqual([
       {
@@ -185,8 +191,18 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
         session_ref: null,
         variant: "history-without-session",
       },
-      { id: "thread-2", agent_kind: "grok:work", session_ref: savedRef, variant: "sdk" },
-      { id: "unsent", agent_kind: "grok:work", session_ref: null, variant: "sdk" },
+      {
+        id: "thread-2",
+        agent_kind: "grok:work",
+        session_ref: savedRef,
+        variant: "sdk",
+      },
+      {
+        id: "unsent",
+        agent_kind: "grok:work",
+        session_ref: null,
+        variant: "sdk",
+      },
     ]);
   });
 
@@ -207,7 +223,12 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
     const part = (index: number) => `${String(index).padStart(3, "0")}:${"x".repeat(250_000)}`;
     try {
       controller.admit(threadId, [
-        { type: "item.started", threadId, itemId: "cmd-0", itemType: "command_execution" },
+        {
+          type: "item.started",
+          threadId,
+          itemId: "cmd-0",
+          itemType: "command_execution",
+        },
       ]);
       const initial = controller.commitThreadPrefixAsync(threadId);
       void initial.catch(() => {});
@@ -260,7 +281,9 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       );
       expect(controller.getContamination(threadId)).toBeNull();
       expect(signals).not.toContain("stop");
-      expect(items[70]?.payload).toMatchObject({ content: [{ kind: "text", text: "next" }] });
+      expect(items[70]?.payload).toMatchObject({
+        content: [{ kind: "text", text: "next" }],
+      });
     } finally {
       controller.stopTimers();
     }
@@ -268,7 +291,10 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
   it("commits multi-thread runtime batches, usage ledger updates, and fence flushes on the dedicated worker thread", async () => {
     await startWriteWorker();
 
-    const committedPayloads: Array<{ threadId: string; itemIds: ReadonlySet<string> | "all" }> = [];
+    const committedPayloads: Array<{
+      threadId: string;
+      itemIds: ReadonlySet<string> | "all";
+    }> = [];
     const unsubCommit = addRuntimeItemCommitListener((threadId, itemIds) => {
       committedPayloads.push({ threadId, itemIds });
     });
@@ -318,7 +344,10 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
             type: "item.completed",
             threadId: "thread-2",
             itemId: "msg-2",
-            payload: { role: "assistant", content: [{ kind: "text", text: "Done" }] },
+            payload: {
+              role: "assistant",
+              content: [{ kind: "text", text: "Done" }],
+            },
           },
         ]).kind,
       ).toBe("accepted");
@@ -466,7 +495,10 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
             delta: "EXACT_ONCE",
           },
         ]);
-        expect(admission).toMatchObject({ kind: "accepted", acceptedEvents: 2 });
+        expect(admission).toMatchObject({
+          kind: "accepted",
+          acceptedEvents: 2,
+        });
         if (admission.kind !== "accepted") throw new Error("Expected an accepted runtime prefix.");
         await vi.waitFor(
           () => {
@@ -563,12 +595,317 @@ describe("AsyncDatabaseWrites Rust writer offload", () => {
       expect(settled).not.toHaveBeenCalled();
       gate.resolve();
       const [result] = await Promise.all([acknowledging, writing]);
-      expect(result).toMatchObject({ outcome: "applied", supersededAcceptedEvents: 1 });
+      expect(result).toMatchObject({
+        outcome: "applied",
+        supersededAcceptedEvents: 1,
+      });
       expect(dbReadThreadRuntimeItems("thread-1")[0]?.streams.assistant_text).toBe("COMMITTED");
       expect(controller.pendingStats().events).toBe(0);
     } finally {
       gate.resolve();
       controller.stopTimers();
     }
+  });
+
+  it("falls back synchronously and then routes appendUsageEvents through the writer", async () => {
+    const events: UsageEventInput[] = [
+      {
+        ts: 1_700_000_000_123,
+        kind: "turn",
+        provider: "claude",
+        model: "claude-haiku",
+        mode: "gui",
+        fast: true,
+        effort: "low",
+        name: "turn",
+        value: 7,
+        costDetails: {
+          version: 1,
+          observed: { amount: 0.25, currency: "USD" },
+        },
+      },
+    ];
+    // No writer child: the helper reports no routing and the RPC keeps the
+    // synchronous store.
+    const fallbackGeneration = getProfileDataGeneration();
+    await callDatabaseRpc({
+      name: "appendUsageEvents",
+      payload: { events: [] },
+    });
+    expect(getProfileDataGeneration()).toBe(fallbackGeneration);
+    await callDatabaseRpc({ name: "appendUsageEvents", payload: { events } });
+    expect(getProfileDataGeneration()).toBe(fallbackGeneration + 1);
+    expect(getSqlite().prepare("SELECT count(*) AS n FROM usage_events").get()).toEqual({ n: 1 });
+
+    await startWriteWorker();
+    const writer = getAsyncDatabaseWrites()!;
+    const executeOp = vi.spyOn(writer, "executeOp");
+    const routedGeneration = getProfileDataGeneration();
+    await callDatabaseRpc({
+      name: "appendUsageEvents",
+      payload: { events: [{ ...events[0]!, ts: events[0]!.ts + 1, value: 9 }] },
+    });
+    expect(executeOp).toHaveBeenCalledWith("append_usage_events", {
+      events: [
+        expect.objectContaining({
+          ts: events[0]!.ts + 1,
+          kind: "turn",
+          value: 9,
+        }),
+      ],
+    });
+    expect(getProfileDataGeneration()).toBe(routedGeneration + 1);
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT ts, kind, provider, model, mode, fast, effort, name, value, cost_details FROM usage_events ORDER BY ts",
+        )
+        .all(),
+    ).toEqual([
+      {
+        ts: events[0]!.ts,
+        kind: "turn",
+        provider: "claude",
+        model: "claude-haiku",
+        mode: "gui",
+        fast: 1,
+        effort: "low",
+        name: "turn",
+        value: 7,
+        cost_details: JSON.stringify(events[0]!.costDetails),
+      },
+      {
+        ts: events[0]!.ts + 1,
+        kind: "turn",
+        provider: "claude",
+        model: "claude-haiku",
+        mode: "gui",
+        fast: 1,
+        effort: "low",
+        name: "turn",
+        value: 9,
+        cost_details: JSON.stringify(events[0]!.costDetails),
+      },
+    ]);
+  });
+
+  it("routes the Cluster 5 checkpoint revert claim and phase updates with the exact Rust shapes", async () => {
+    getSqlite().exec(`
+      INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+      VALUES
+        ('thread-1', 'checkpoint-1', 0, 'user_message', 'completed', '{}'),
+        ('thread-1', 'reply-1', 1, 'assistant_message', 'completed', '{}'),
+        ('thread-1', 'reply-2', 2, 'assistant_message', 'completed', '{}')
+    `);
+    await startWriteWorker();
+    const writer = getAsyncDatabaseWrites()!;
+    const executeOp = vi.spyOn(writer, "executeOp");
+    const claimInput = {
+      operationKey: "op-1",
+      threadId: "thread-1",
+      checkpointItemId: "checkpoint-1",
+      projectLocationJson: JSON.stringify({ kind: "posix", path: "/repo" }),
+      configJson: JSON.stringify({ model: "haiku" }),
+    };
+    const claimed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+      "claim_checkpoint_revert_operation",
+      claimInput,
+    );
+    if (!claimed.routed) throw new Error("expected the writer to route the claim");
+    expect(executeOp).toHaveBeenCalledWith("claim_checkpoint_revert_operation", claimInput);
+    expect(claimed.result).toEqual({
+      kind: "claimed",
+      row: {
+        operationKey: "op-1",
+        threadId: "thread-1",
+        checkpointItemId: "checkpoint-1",
+        numTurns: 2,
+        projectLocationJson: '{"kind":"posix","path":"/repo"}',
+        configJson: '{"model":"haiku"}',
+        providerAnchorJson: null,
+        providerPhase: "pending",
+        filesPhase: "pending",
+        truncatePhase: "pending",
+        removedAnchors: [],
+        outcome: "running",
+        createdAt: expect.any(Number),
+        updatedAt: expect.any(Number),
+      },
+    });
+
+    const resumed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+      "claim_checkpoint_revert_operation",
+      claimInput,
+    );
+    if (!resumed.routed) throw new Error("expected the writer to route the resume");
+    expect(resumed.result.kind).toBe("resume");
+
+    await expect(
+      tryExecuteAsyncDatabaseOp("claim_checkpoint_revert_operation", {
+        ...claimInput,
+        explicitProjectLocationJson: JSON.stringify({
+          kind: "posix",
+          path: "/elsewhere",
+        }),
+      }),
+    ).rejects.toThrow(/different project location/);
+
+    const update = {
+      providerPhase: "completed" as const,
+      removedAnchors: ["anchor-1"],
+    };
+    const updated = await tryExecuteAsyncDatabaseOp("update_checkpoint_revert_phases", {
+      operationKey: "op-1",
+      update,
+    });
+    expect(updated).toEqual({ routed: true, result: null });
+    expect(executeOp).toHaveBeenCalledWith("update_checkpoint_revert_phases", {
+      operationKey: "op-1",
+      update,
+    });
+    await tryExecuteAsyncDatabaseOp("update_checkpoint_revert_phases", {
+      operationKey: "op-1",
+      update: { outcome: "completed" },
+    });
+
+    const replayed = await tryExecuteAsyncDatabaseOp<CheckpointRevertClaim>(
+      "claim_checkpoint_revert_operation",
+      claimInput,
+    );
+    if (!replayed.routed) throw new Error("expected the writer to route the replay");
+    expect(replayed.result).toMatchObject({
+      kind: "replay",
+      row: {
+        providerPhase: "completed",
+        removedAnchors: ["anchor-1"],
+        outcome: "completed",
+      },
+    });
+  });
+
+  it("routes the Cluster 3 memory write ops through the writer", async () => {
+    await startWriteWorker();
+    const writer = getAsyncDatabaseWrites()!;
+    const executeOp = vi.spyOn(writer, "executeOp");
+    const entry = {
+      id: "mem-1",
+      scope: "global" as const,
+      projectId: null,
+      repoKey: null,
+      category: "fact" as const,
+      summary: "Writer memory",
+      body: "Remember this",
+      confidence: 0.9,
+      polarity: "positive" as const,
+      quote: null,
+      lockedByUser: true,
+      pinned: false,
+      archived: false,
+      usageCount: 0,
+      lastUsedAt: null,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      source: "user",
+    };
+    expect(await tryExecuteAsyncDatabaseOp("upsert_memory_entry", { entry })).toEqual({
+      routed: true,
+      result: null,
+    });
+    expect(executeOp).toHaveBeenCalledWith("upsert_memory_entry", { entry });
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT summary, body, confidence, locked_by_user FROM memory_entries WHERE id = 'mem-1'",
+        )
+        .get(),
+    ).toEqual({
+      summary: "Writer memory",
+      body: "Remember this",
+      confidence: 0.9,
+      locked_by_user: 1,
+    });
+
+    const spooled = await tryExecuteAsyncDatabaseOp<{ id: string }>("spool_memory_capture", {
+      threadId: "thread-1",
+      projectId: null,
+      text: "user: Always use bun",
+      createdAt: "2026-07-01T00:00:00.000Z",
+    });
+    if (!spooled.routed) throw new Error("expected the writer to route the spool");
+    expect(executeOp).toHaveBeenCalledWith("spool_memory_capture", {
+      threadId: "thread-1",
+      projectId: null,
+      text: "user: Always use bun",
+      createdAt: "2026-07-01T00:00:00.000Z",
+    });
+    expect(spooled.result).toEqual({ id: expect.any(String) });
+
+    expect(
+      await tryExecuteAsyncDatabaseOp("set_memory_thread_state", {
+        threadId: "thread-1",
+        cursor: 3,
+        updatedAt: "2026-07-01T00:00:01.000Z",
+      }),
+    ).toEqual({ routed: true, result: null });
+    expect(
+      getSqlite()
+        .prepare(
+          "SELECT mode, last_item_position FROM memory_thread_state WHERE thread_id = 'thread-1'",
+        )
+        .get(),
+    ).toEqual({ mode: "learn", last_item_position: 3 });
+
+    expect(
+      await tryExecuteAsyncDatabaseOp("insert_memory_dream_run", {
+        run: {
+          id: "dream-1",
+          startedAt: "2026-07-01T00:00:00.000Z",
+          finishedAt: "2026-07-01T00:01:00.000Z",
+          report: "Promoted 1.",
+          undo: "{}",
+          undone: false,
+        },
+      }),
+    ).toEqual({ routed: true, result: null });
+    expect(
+      getSqlite()
+        .prepare("SELECT report_json, undone FROM memory_dream_runs WHERE id = 'dream-1'")
+        .get(),
+    ).toEqual({ report_json: "Promoted 1.", undone: 0 });
+
+    expect(
+      await tryExecuteAsyncDatabaseOp("set_memory_meta", {
+        key: "lastDreamAt",
+        value: "now",
+      }),
+    ).toEqual({ routed: true, result: null });
+    expect(
+      getSqlite().prepare("SELECT value FROM memory_meta WHERE key = 'lastDreamAt'").get(),
+    ).toEqual({ value: "now" });
+
+    expect(
+      await tryExecuteAsyncDatabaseOp("delete_memory_entry", {
+        id: "mem-1",
+        deletedAt: "2026-07-02T00:00:00.000Z",
+        recordTombstone: true,
+      }),
+    ).toEqual({ routed: true, result: null });
+    expect(
+      getSqlite().prepare("SELECT count(*) AS n FROM memory_entries WHERE id = 'mem-1'").get(),
+    ).toEqual({ n: 0 });
+    expect(
+      getSqlite()
+        .prepare("SELECT scope, deleted_at FROM memory_tombstones WHERE id = 'mem-1'")
+        .get(),
+    ).toEqual({ scope: "global", deleted_at: "2026-07-02T00:00:00.000Z" });
+
+    expect(
+      await tryExecuteAsyncDatabaseOp("delete_memory_spool", {
+        id: spooled.result.id,
+      }),
+    ).toEqual({ routed: true, result: null });
+    expect(executeOp).toHaveBeenCalledWith("delete_memory_spool", {
+      id: spooled.result.id,
+    });
   });
 });

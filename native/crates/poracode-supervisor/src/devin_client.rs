@@ -1,0 +1,1276 @@
+//! Devin `acp` JSONL client (performance-plan Phase 6.5).
+//!
+//! Devin's structured runtime is its ACP server, `devin acp`: newline-delimited
+//! JSON-RPC 2.0 over stdio. This client owns the handshake
+//! (`initialize`/`session/new`), id-correlated requests, and the turn stream
+//! the supervisor needs (`session/prompt` with `session/update`
+//! notifications). It works over any [`Read`]/[`Write`] pair and uses only
+//! `serde_json` and `std` — no additional dependency.
+//!
+//! Vendor payloads are normalized here: assistant and thought chunks become
+//! text and reasoning deltas, `tool_call`/`tool_call_update` notifications
+//! become [`DevinToolCallUpdate`]s with parsed text content and locations, the
+//! prompt response's `stopReason` settles the turn, and a JSON-RPC error is
+//! both dispatched as [`DevinEvent::Error`] and returned as
+//! [`DevinClientError::Rpc`]. Unknown `sessionUpdate` kinds and unrelated
+//! notifications still reach the caller so additive Devin builds cannot abort
+//! a turn. Agent-initiated requests are answered `-32601` so the host never
+//! waits on a wedged client.
+
+use std::fmt;
+use std::io::{self, BufReader, Read, Write};
+
+use serde_json::{Value, json};
+
+/// ACP protocol version this Devin client implements.
+pub const DEVIN_PROTOCOL_VERSION: u32 = 1;
+
+/// Inputs for one `session/new`.
+#[derive(Clone, Debug)]
+pub struct DevinStartSession {
+    /// Working directory the session runs in.
+    pub cwd: String,
+    /// MCP servers negotiated for this session, kept in ACP shape.
+    pub mcp_servers: Vec<Value>,
+    /// Optional `_meta` object forwarded with the request.
+    pub meta: Option<Value>,
+}
+
+impl DevinStartSession {
+    /// A session in `cwd` with no MCP servers.
+    pub fn new(cwd: impl Into<String>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            mcp_servers: Vec::new(),
+            meta: None,
+        }
+    }
+}
+
+/// Validated `initialize` result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinInitialize {
+    /// Negotiated protocol version.
+    pub protocol_version: u32,
+    /// Agent name, when reported.
+    pub agent_name: Option<String>,
+    /// Agent version, when reported.
+    pub agent_version: Option<String>,
+    /// Raw result object.
+    pub raw: Value,
+}
+
+/// One `session/new` result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinSession {
+    /// Host session id.
+    pub session_id: String,
+    /// Result `_meta`, when reported.
+    pub meta: Option<Value>,
+    /// Raw result object.
+    pub raw: Value,
+}
+
+/// Phase of a Devin tool-call notification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DevinToolCallPhase {
+    /// The call opened (`tool_call`).
+    Started,
+    /// A later revision (`tool_call_update`).
+    Updated,
+}
+
+/// One normalized `tool_call` or `tool_call_update` notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinToolCallUpdate {
+    /// Lifecycle phase.
+    pub phase: DevinToolCallPhase,
+    /// Provider tool-call id.
+    pub tool_call_id: String,
+    /// Human-readable title.
+    pub title: Option<String>,
+    /// Provider tool kind (`read`, `edit`, `execute`, ...).
+    pub kind: Option<String>,
+    /// Provider status word, verbatim (`in_progress`, `completed`, ...).
+    pub status: Option<String>,
+    /// Model-authored arguments, verbatim.
+    pub raw_input: Option<Value>,
+    /// Concatenated text content reported by the call.
+    pub content_text: Option<String>,
+    /// Paths the call touched.
+    pub locations: Vec<String>,
+    /// Raw update object.
+    pub raw: Value,
+}
+
+impl DevinToolCallUpdate {
+    /// Whether the provider marked this call terminal.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.as_deref(),
+            Some("completed" | "failed" | "cancelled")
+        )
+    }
+}
+
+/// Turn state derived from the prompt response's `stopReason`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DevinTurnStatus {
+    /// `end_turn`.
+    Completed,
+    /// `cancelled` (a Stop).
+    Cancelled,
+    /// `refusal`.
+    Refused,
+    /// A stop reason this client does not model yet.
+    Other(String),
+}
+
+/// One settled `session/prompt` response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinTurnCompletion {
+    /// Why the turn stopped.
+    pub stop_reason: String,
+    /// Canonical turn status.
+    pub status: DevinTurnStatus,
+    /// Response `_meta`, when reported.
+    pub meta: Option<Value>,
+    /// Raw response object.
+    pub raw: Value,
+}
+
+/// A JSON-RPC error received while a prompt was running.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinStreamError {
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// Provider error message.
+    pub message: String,
+    /// Structured error data.
+    pub data: Option<Value>,
+    /// Raw error object.
+    pub raw: Value,
+}
+
+/// One normalized Devin event.
+///
+/// `ToolCall` and `TurnCompleted` are boxed so the enum stays small on the
+/// read path.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevinEvent {
+    /// Visible assistant text.
+    TextDelta {
+        /// Appended text.
+        text: String,
+        /// Raw update object.
+        raw: Value,
+    },
+    /// Assistant reasoning text.
+    ReasoningDelta {
+        /// Appended reasoning text.
+        text: String,
+        /// Raw update object.
+        raw: Value,
+    },
+    /// A `tool_call` or `tool_call_update` notification.
+    ToolCall(Box<DevinToolCallUpdate>),
+    /// The `session/prompt` response settled the turn.
+    TurnCompleted(Box<DevinTurnCompletion>),
+    /// A JSON-RPC error that ended the prompt.
+    Error(Box<DevinStreamError>),
+    /// An agent-initiated request, answered `-32601`.
+    ServerRequest {
+        /// JSON-RPC id to answer.
+        id: Value,
+        /// Requested method.
+        method: String,
+        /// Request params.
+        params: Value,
+        /// Raw frame object.
+        raw: Value,
+    },
+    /// A `session/update` kind this client does not normalize yet.
+    SessionUpdate {
+        /// `sessionUpdate` kind.
+        kind: String,
+        /// Raw update object.
+        raw: Value,
+    },
+    /// A notification this client does not model yet.
+    Notification {
+        /// JSON-RPC method.
+        method: String,
+        /// Notification params.
+        params: Value,
+    },
+}
+
+/// A structured Devin JSON-RPC error.
+#[derive(Debug)]
+pub struct DevinRpcError {
+    /// Method that failed.
+    pub method: String,
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// Provider error message.
+    pub message: String,
+    /// Structured error data.
+    pub data: Option<Value>,
+}
+
+/// Why a Devin JSONL call failed.
+#[derive(Debug)]
+pub enum DevinClientError {
+    /// The transport failed.
+    Io(io::Error),
+    /// A line on the stream was not valid JSON.
+    MalformedJson {
+        /// The offending line.
+        line: String,
+        /// JSON parser message.
+        message: String,
+    },
+    /// The JSON was valid but not the frame the protocol requires.
+    InvalidMessage(String),
+    /// The agent rejected a request.
+    Rpc(Box<DevinRpcError>),
+    /// The agent negotiated a protocol version this client does not implement.
+    UnsupportedProtocolVersion {
+        /// Version this client implements.
+        supported: u32,
+        /// Version the agent reported.
+        received: u32,
+    },
+    /// The stream ended before the prompt settled.
+    Closed,
+}
+
+impl fmt::Display for DevinClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Devin JSONL transport error: {error}"),
+            Self::MalformedJson { message, .. } => {
+                write!(f, "malformed Devin JSONL line: {message}")
+            }
+            Self::InvalidMessage(message) => write!(f, "invalid Devin message: {message}"),
+            Self::Rpc(error) => write!(
+                f,
+                "Devin {} failed ({}): {}",
+                error.method, error.code, error.message
+            ),
+            Self::UnsupportedProtocolVersion {
+                supported,
+                received,
+            } => write!(
+                f,
+                "Devin protocol version {received} is incompatible with supported version {supported}"
+            ),
+            Self::Closed => write!(f, "Devin closed the JSONL stream"),
+        }
+    }
+}
+
+impl std::error::Error for DevinClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for DevinClientError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A blocking Devin JSONL client over a [`Read`]/[`Write`] pair.
+pub struct DevinClient<R, W> {
+    reader: BufReader<R>,
+    writer: W,
+    next_id: u64,
+}
+
+impl<R: Read, W: Write> DevinClient<R, W> {
+    /// Build a client over the agent's stdout/stdin (or any test pipe).
+    pub fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+            next_id: 1,
+        }
+    }
+
+    /// The writer side, for tests and diagnostics.
+    pub fn writer(&self) -> &W {
+        &self.writer
+    }
+
+    /// Run the ACP handshake, advertising no filesystem or terminal support.
+    pub fn initialize(
+        &mut self,
+        client_name: &str,
+        client_version: &str,
+    ) -> Result<DevinInitialize, DevinClientError> {
+        if client_name.trim().is_empty() || client_version.trim().is_empty() {
+            return Err(invalid("Devin client name and version must not be empty"));
+        }
+        let result = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": DEVIN_PROTOCOL_VERSION,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false
+                },
+                "clientInfo": { "name": client_name, "version": client_version }
+            }),
+        )?;
+        let protocol_version = result
+            .get("protocolVersion")
+            .and_then(Value::as_u64)
+            .and_then(|version| u32::try_from(version).ok())
+            .ok_or_else(|| invalid("Devin initialize response is missing protocolVersion"))?;
+        if protocol_version != DEVIN_PROTOCOL_VERSION {
+            return Err(DevinClientError::UnsupportedProtocolVersion {
+                supported: DEVIN_PROTOCOL_VERSION,
+                received: protocol_version,
+            });
+        }
+        let agent = result.get("agentInfo").and_then(Value::as_object);
+        Ok(DevinInitialize {
+            protocol_version,
+            agent_name: agent
+                .and_then(|agent| agent.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            agent_version: agent
+                .and_then(|agent| agent.get("version"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            raw: result,
+        })
+    }
+
+    /// Open a new session and return its id.
+    pub fn start_session(
+        &mut self,
+        request: &DevinStartSession,
+    ) -> Result<DevinSession, DevinClientError> {
+        if request.cwd.trim().is_empty() {
+            return Err(invalid("Devin session cwd must not be empty"));
+        }
+        let mut params = json!({
+            "cwd": request.cwd,
+            "mcpServers": request.mcp_servers
+        });
+        if let Some(meta) = &request.meta {
+            params["_meta"] = meta.clone();
+        }
+        let result = self.request("session/new", params)?;
+        let session_id = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| invalid("Devin session/new did not return a session id"))?;
+        Ok(DevinSession {
+            session_id: session_id.to_owned(),
+            meta: result.get("_meta").cloned(),
+            raw: result,
+        })
+    }
+
+    /// Send one prompt and stream its events to `on_event` until the agent
+    /// returns the prompt response.
+    pub fn send_prompt(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<DevinTurnCompletion, DevinClientError> {
+        ensure_session_id(session_id)?;
+        if prompt.trim().is_empty() {
+            return Err(invalid("Devin prompt must not be empty"));
+        }
+        let request_id = self.reserve_id()?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": prompt }]
+            }
+        }))?;
+
+        loop {
+            let raw = self.read_message()?;
+            match classify_frame(&raw)? {
+                DevinFrame::Response { id, result, error } => {
+                    if !response_matches(id, request_id) {
+                        return Err(invalid(format!(
+                            "unexpected Devin response id {id} while awaiting session/prompt"
+                        )));
+                    }
+                    if let Some(error) = error {
+                        let stream_error = parse_stream_error(error);
+                        on_event(&DevinEvent::Error(Box::new(stream_error)));
+                        return Err(parse_rpc_error("session/prompt", error));
+                    }
+                    let result = result
+                        .cloned()
+                        .ok_or_else(|| invalid("session/prompt response carries no result"))?;
+                    let completion = parse_turn_completion(&result)?;
+                    on_event(&DevinEvent::TurnCompleted(Box::new(completion.clone())));
+                    return Ok(completion);
+                }
+                DevinFrame::Notification { method, params } => {
+                    if method == "session/update" {
+                        if !belongs_to_session(&params, session_id) {
+                            continue;
+                        }
+                        for event in parse_session_update(&params)? {
+                            on_event(&event);
+                        }
+                        continue;
+                    }
+                    on_event(&DevinEvent::Notification {
+                        method: method.to_owned(),
+                        params,
+                    });
+                }
+                DevinFrame::ServerRequest { id, method, params } => {
+                    self.answer_agent_request(&id, method)?;
+                    on_event(&DevinEvent::ServerRequest {
+                        id,
+                        method: method.to_owned(),
+                        params,
+                        raw: raw.clone(),
+                    });
+                }
+                DevinFrame::Unknown => {}
+            }
+        }
+    }
+
+    /// Ask the agent to cancel the session's in-flight turn.
+    ///
+    /// `session/cancel` is a JSON-RPC notification in ACP, so this returns
+    /// without waiting for an acknowledgement; the prompt response settles the
+    /// turn with `stopReason: "cancelled"`.
+    pub fn cancel(&mut self, session_id: &str) -> Result<(), DevinClientError> {
+        ensure_session_id(session_id)?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": session_id }
+        }))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, DevinClientError> {
+        let id = self.reserve_id()?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        loop {
+            let raw = self.read_message()?;
+            match classify_frame(&raw)? {
+                DevinFrame::Response {
+                    id: response_id,
+                    result,
+                    error,
+                } => {
+                    if !response_matches(response_id, id) {
+                        return Err(invalid(format!(
+                            "unexpected Devin response id {response_id}, expected {id}"
+                        )));
+                    }
+                    if let Some(error) = error {
+                        return Err(parse_rpc_error(method, error));
+                    }
+                    return result
+                        .cloned()
+                        .ok_or_else(|| invalid(format!("{method} response carries no result")));
+                }
+                DevinFrame::ServerRequest {
+                    id: request_id,
+                    method: request_method,
+                    ..
+                } => {
+                    self.answer_agent_request(&request_id, request_method)?;
+                }
+                DevinFrame::Notification { .. } | DevinFrame::Unknown => {}
+            }
+        }
+    }
+
+    fn answer_agent_request(&mut self, id: &Value, method: &str) -> Result<(), DevinClientError> {
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Unknown method: {method}") }
+        }))
+    }
+
+    fn read_message(&mut self) -> Result<Value, DevinClientError> {
+        crate::json_lines::read_message(
+            &mut self.reader,
+            DevinClientError::Closed,
+            |line, message| DevinClientError::MalformedJson { line, message },
+        )
+    }
+
+    fn reserve_id(&mut self) -> Result<u64, DevinClientError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("Devin JSON-RPC request id overflow"))?;
+        Ok(id)
+    }
+
+    fn send_message(&mut self, message: &Value) -> Result<(), DevinClientError> {
+        serde_json::to_writer(&mut self.writer, message)
+            .map_err(|error| invalid(format!("could not encode Devin message: {error}")))?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        Ok(())
+    }
+}
+
+fn parse_turn_completion(result: &Value) -> Result<DevinTurnCompletion, DevinClientError> {
+    let stop_reason = result
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.is_empty())
+        .ok_or_else(|| invalid("Devin session/prompt response is missing stopReason"))?
+        .to_owned();
+    let status = match stop_reason.as_str() {
+        "end_turn" => DevinTurnStatus::Completed,
+        "cancelled" => DevinTurnStatus::Cancelled,
+        "refusal" => DevinTurnStatus::Refused,
+        other => DevinTurnStatus::Other(other.to_owned()),
+    };
+    Ok(DevinTurnCompletion {
+        stop_reason,
+        status,
+        meta: result.get("_meta").cloned(),
+        raw: result.clone(),
+    })
+}
+
+fn parse_session_update(params: &Value) -> Result<Vec<DevinEvent>, DevinClientError> {
+    let update = params
+        .get("update")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("session/update is missing the update object"))?;
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("session/update is missing a string sessionUpdate"))?;
+    match kind {
+        "agent_message_chunk" => Ok(content_texts(update.get("content"))
+            .into_iter()
+            .map(|text| DevinEvent::TextDelta {
+                text,
+                raw: Value::Object(update.clone()),
+            })
+            .collect()),
+        "agent_thought_chunk" => Ok(content_texts(update.get("content"))
+            .into_iter()
+            .map(|text| DevinEvent::ReasoningDelta {
+                text,
+                raw: Value::Object(update.clone()),
+            })
+            .collect()),
+        "tool_call" => Ok(vec![DevinEvent::ToolCall(Box::new(parse_tool_call(
+            update,
+            DevinToolCallPhase::Started,
+        )?))]),
+        "tool_call_update" => Ok(vec![DevinEvent::ToolCall(Box::new(parse_tool_call(
+            update,
+            DevinToolCallPhase::Updated,
+        )?))]),
+        _ => Ok(vec![DevinEvent::SessionUpdate {
+            kind: kind.to_owned(),
+            raw: Value::Object(update.clone()),
+        }]),
+    }
+}
+
+fn parse_tool_call(
+    update: &serde_json::Map<String, Value>,
+    phase: DevinToolCallPhase,
+) -> Result<DevinToolCallUpdate, DevinClientError> {
+    let tool_call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| invalid("Devin tool call is missing a toolCallId"))?
+        .to_owned();
+    let locations = update
+        .get("locations")
+        .and_then(Value::as_array)
+        .map(|locations| {
+            locations
+                .iter()
+                .filter_map(|location| location.get("path").and_then(Value::as_str))
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let content_text = {
+        let texts = content_texts(update.get("content"));
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    };
+    Ok(DevinToolCallUpdate {
+        phase,
+        tool_call_id,
+        title: update
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned),
+        kind: update
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        status: update
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        raw_input: update
+            .get("rawInput")
+            .filter(|input| !input.is_null())
+            .filter(|input| input.as_str() != Some(""))
+            .cloned(),
+        content_text,
+        locations,
+        raw: Value::Object(update.clone()),
+    })
+}
+
+fn content_texts(content: Option<&Value>) -> Vec<String> {
+    match content {
+        Some(Value::Array(blocks)) => blocks.iter().filter_map(content_text).collect(),
+        Some(block) => content_text(block).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+fn content_text(block: &Value) -> Option<String> {
+    if let Some(text) = block
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(text.to_owned());
+    }
+    block.get("content").and_then(content_text)
+}
+
+fn belongs_to_session(params: &Value, session_id: &str) -> bool {
+    match params.get("sessionId") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(id)) => id == session_id,
+        Some(_) => false,
+    }
+}
+
+/// One parsed JSON-RPC frame.
+enum DevinFrame<'a> {
+    Response {
+        id: &'a Value,
+        result: Option<&'a Value>,
+        error: Option<&'a Value>,
+    },
+    Notification {
+        method: &'a str,
+        params: Value,
+    },
+    ServerRequest {
+        id: Value,
+        method: &'a str,
+        params: Value,
+    },
+    Unknown,
+}
+
+fn classify_frame(raw: &Value) -> Result<DevinFrame<'_>, DevinClientError> {
+    let object = raw
+        .as_object()
+        .ok_or_else(|| invalid("Devin message must be an object"))?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Ok(DevinFrame::Unknown);
+    }
+    let params = object
+        .get("params")
+        .filter(|params| params.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let Some(method) = object.get("method") {
+        let method = method
+            .as_str()
+            .ok_or_else(|| invalid("Devin method must be a string"))?;
+        return match object.get("id") {
+            None | Some(Value::Null) => Ok(DevinFrame::Notification { method, params }),
+            Some(id) if id.is_number() || id.is_string() => Ok(DevinFrame::ServerRequest {
+                id: id.clone(),
+                method,
+                params,
+            }),
+            Some(_) => Err(invalid("Devin request id must be a number or string")),
+        };
+    }
+    let Some(id) = object.get("id") else {
+        return Ok(DevinFrame::Unknown);
+    };
+    if !id.is_number() && !id.is_string() {
+        return Ok(DevinFrame::Unknown);
+    }
+    if object.get("result").is_some() || object.get("error").is_some() {
+        return Ok(DevinFrame::Response {
+            id,
+            result: object.get("result"),
+            error: object.get("error"),
+        });
+    }
+    Ok(DevinFrame::Unknown)
+}
+
+fn response_matches(frame_id: &Value, expected: u64) -> bool {
+    match frame_id {
+        Value::Number(number) => number.as_u64() == Some(expected),
+        Value::String(text) => text == &expected.to_string(),
+        _ => false,
+    }
+}
+
+fn parse_stream_error(error: &Value) -> DevinStreamError {
+    DevinStreamError {
+        code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Devin JSON-RPC error")
+            .to_owned(),
+        data: error.get("data").cloned(),
+        raw: error.clone(),
+    }
+}
+
+fn parse_rpc_error(method: &str, error: &Value) -> DevinClientError {
+    DevinClientError::Rpc(Box::new(DevinRpcError {
+        method: method.to_owned(),
+        code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Devin JSON-RPC error")
+            .to_owned(),
+        data: error.get("data").cloned(),
+    }))
+}
+
+fn ensure_session_id(session_id: &str) -> Result<(), DevinClientError> {
+    if session_id.trim().is_empty() {
+        return Err(invalid("Devin session id must not be empty"));
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> DevinClientError {
+    DevinClientError::InvalidMessage(message.into())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn scripted(lines: &[Value]) -> DevinClient<Cursor<Vec<u8>>, Vec<u8>> {
+        let mut input = Vec::new();
+        for line in lines {
+            input.extend_from_slice(line.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        DevinClient::new(Cursor::new(input), Vec::new())
+    }
+
+    fn client_with_raw_input(input: &str) -> DevinClient<Cursor<Vec<u8>>, Vec<u8>> {
+        DevinClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    fn written_messages(writer: &[u8]) -> Vec<Value> {
+        writer
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).expect("written JSON"))
+            .collect()
+    }
+
+    fn response(id: u64, result: Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    }
+
+    fn update(update: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "session-1", "update": update }
+        })
+    }
+
+    fn text_chunk(kind: &str, text: &str) -> Value {
+        update(json!({
+            "sessionUpdate": kind,
+            "content": { "type": "text", "text": text }
+        }))
+    }
+
+    #[test]
+    fn initialize_sends_the_handshake_and_parses_the_agent() {
+        let mut client = scripted(&[response(
+            1,
+            json!({
+                "protocolVersion": DEVIN_PROTOCOL_VERSION,
+                "agentInfo": { "name": "devin", "version": "3000.11.234" },
+                "agentCapabilities": { "loadSession": true }
+            }),
+        )]);
+        let initialize = client.initialize("poracode", "1.0.0").expect("initialize");
+        assert_eq!(initialize.protocol_version, DEVIN_PROTOCOL_VERSION);
+        assert_eq!(initialize.agent_name.as_deref(), Some("devin"));
+        assert_eq!(initialize.agent_version.as_deref(), Some("3000.11.234"));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "initialize");
+        assert_eq!(
+            messages[0]["params"]["protocolVersion"],
+            DEVIN_PROTOCOL_VERSION
+        );
+        assert_eq!(messages[0]["params"]["clientInfo"]["name"], "poracode");
+        assert_eq!(
+            messages[0]["params"]["clientCapabilities"]["fs"]["readTextFile"],
+            json!(false)
+        );
+        assert_eq!(
+            messages[0]["params"]["clientCapabilities"]["terminal"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn initialize_rejects_other_protocol_versions() {
+        for version in [0, DEVIN_PROTOCOL_VERSION + 1] {
+            let mut client = scripted(&[response(1, json!({ "protocolVersion": version }))]);
+            match client.initialize("poracode", "1.0.0") {
+                Err(DevinClientError::UnsupportedProtocolVersion {
+                    supported,
+                    received,
+                }) => {
+                    assert_eq!(supported, DEVIN_PROTOCOL_VERSION);
+                    assert_eq!(received, version);
+                }
+                other => panic!("expected a protocol-version rejection, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn start_session_sends_cwd_servers_and_meta() {
+        let mut client = scripted(&[response(
+            1,
+            json!({ "sessionId": "session-1", "_meta": { "modes": [] } }),
+        )]);
+        let mut request = DevinStartSession::new("/tmp/project");
+        request.mcp_servers = vec![json!({ "name": "files", "command": "files-mcp" })];
+        request.meta = Some(json!({ "cognition.ai/experimental": true }));
+
+        let session = client.start_session(&request).expect("session/new");
+
+        assert_eq!(session.session_id, "session-1");
+        assert_eq!(session.meta, Some(json!({ "modes": [] })));
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "session/new");
+        assert_eq!(messages[0]["params"]["cwd"], "/tmp/project");
+        assert_eq!(messages[0]["params"]["mcpServers"][0]["name"], "files");
+        assert_eq!(
+            messages[0]["params"]["_meta"],
+            json!({ "cognition.ai/experimental": true })
+        );
+    }
+
+    #[test]
+    fn start_session_validates_the_cwd_and_response() {
+        let mut client = scripted(&[]);
+        match client.start_session(&DevinStartSession::new("  ")) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("cwd"), "{message}");
+            }
+            other => panic!("expected an empty-cwd rejection, got {other:?}"),
+        }
+        assert!(written_messages(client.writer()).is_empty());
+
+        let mut client = scripted(&[response(1, json!({ "modes": [] }))]);
+        match client.start_session(&DevinStartSession::new("/tmp/project")) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("session id"), "{message}");
+            }
+            other => panic!("expected a missing-session-id rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn send_prompt_streams_text_thoughts_tools_and_stop_reason() {
+        let mut client = scripted(&[
+            text_chunk("agent_message_chunk", "Hel"),
+            text_chunk("agent_message_chunk", "lo"),
+            text_chunk("agent_thought_chunk", "thinking"),
+            update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "toolu_1",
+                "title": "Reading …",
+                "kind": "read",
+                "rawInput": "",
+                "_meta": { "cognition.ai/inferenceToolName": "read" }
+            })),
+            update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "toolu_1",
+                "status": "in_progress"
+            })),
+            update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "toolu_1",
+                "title": "Reading notes.txt",
+                "status": "completed",
+                "locations": [{ "path": "notes.txt" }],
+                "content": [{
+                    "type": "content",
+                    "content": { "type": "text", "text": "5 lines" }
+                }]
+            })),
+            response(
+                1,
+                json!({ "stopReason": "end_turn", "_meta": { "usage": {} } }),
+            ),
+        ]);
+        let mut seen = Vec::new();
+
+        let completion = client
+            .send_prompt("session-1", "Read the notes", &mut |event| {
+                seen.push(event.clone());
+            })
+            .expect("session/prompt");
+
+        assert_eq!(completion.stop_reason, "end_turn");
+        assert_eq!(completion.status, DevinTurnStatus::Completed);
+        assert_eq!(completion.meta, Some(json!({ "usage": {} })));
+        assert!(matches!(
+            &seen[0],
+            DevinEvent::TextDelta { text, .. } if text == "Hel"
+        ));
+        assert!(matches!(
+            &seen[1],
+            DevinEvent::TextDelta { text, .. } if text == "lo"
+        ));
+        assert!(matches!(
+            &seen[2],
+            DevinEvent::ReasoningDelta { text, .. } if text == "thinking"
+        ));
+        match &seen[3] {
+            DevinEvent::ToolCall(tool) => {
+                assert_eq!(tool.phase, DevinToolCallPhase::Started);
+                assert_eq!(tool.tool_call_id, "toolu_1");
+                assert_eq!(tool.kind.as_deref(), Some("read"));
+                assert!(tool.raw_input.is_none());
+                assert!(!tool.is_terminal());
+            }
+            other => panic!("expected the opening tool call, got {other:?}"),
+        }
+        match &seen[4] {
+            DevinEvent::ToolCall(tool) => {
+                assert_eq!(tool.phase, DevinToolCallPhase::Updated);
+                assert_eq!(tool.status.as_deref(), Some("in_progress"));
+            }
+            other => panic!("expected the tool call update, got {other:?}"),
+        }
+        match &seen[5] {
+            DevinEvent::ToolCall(tool) => {
+                assert_eq!(tool.status.as_deref(), Some("completed"));
+                assert_eq!(tool.title.as_deref(), Some("Reading notes.txt"));
+                assert_eq!(tool.locations, vec!["notes.txt".to_owned()]);
+                assert_eq!(tool.content_text.as_deref(), Some("5 lines"));
+                assert!(tool.is_terminal());
+            }
+            other => panic!("expected the terminal tool call, got {other:?}"),
+        }
+        assert!(matches!(
+            &seen[6],
+            DevinEvent::TurnCompleted(done) if done.stop_reason == "end_turn"
+        ));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "session/prompt");
+        assert_eq!(messages[0]["params"]["sessionId"], "session-1");
+        assert_eq!(messages[0]["params"]["prompt"][0]["type"], "text");
+        assert_eq!(messages[0]["params"]["prompt"][0]["text"], "Read the notes");
+    }
+
+    #[test]
+    fn send_prompt_maps_cancelled_and_refused_stop_reasons() {
+        for (reason, status) in [
+            ("cancelled", DevinTurnStatus::Cancelled),
+            ("refusal", DevinTurnStatus::Refused),
+            (
+                "future_stop",
+                DevinTurnStatus::Other("future_stop".to_owned()),
+            ),
+        ] {
+            let mut client = scripted(&[response(1, json!({ "stopReason": reason }))]);
+            let completion = client
+                .send_prompt("session-1", "Ping", &mut |_| {})
+                .expect("session/prompt");
+            assert_eq!(completion.status, status);
+        }
+    }
+
+    #[test]
+    fn send_prompt_reports_rpc_errors_as_events_and_errors() {
+        let mut client = scripted(&[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32000,
+                "message": "quota exhausted",
+                "data": { "quota": "daily" }
+            }
+        })]);
+        let mut seen = Vec::new();
+        match client.send_prompt("session-1", "Ping", &mut |event| {
+            seen.push(event.clone());
+        }) {
+            Err(DevinClientError::Rpc(error)) => {
+                assert_eq!(error.method, "session/prompt");
+                assert_eq!(error.code, -32000);
+                assert_eq!(error.message, "quota exhausted");
+                assert_eq!(error.data, Some(json!({ "quota": "daily" })));
+            }
+            other => panic!("expected an RPC rejection, got {other:?}"),
+        }
+        assert!(matches!(
+            &seen[0],
+            DevinEvent::Error(error)
+                if error.code == -32000 && error.message == "quota exhausted"
+        ));
+    }
+
+    #[test]
+    fn send_prompt_ignores_updates_for_other_sessions() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "session-other",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "wrong" }
+                    }
+                }
+            }),
+            text_chunk("agent_message_chunk", "right"),
+            response(1, json!({ "stopReason": "end_turn" })),
+        ]);
+        let mut seen = Vec::new();
+        client
+            .send_prompt("session-1", "Ping", &mut |event| seen.push(event.clone()))
+            .expect("session/prompt");
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(
+            &seen[0],
+            DevinEvent::TextDelta { text, .. } if text == "right"
+        ));
+        assert!(matches!(&seen[1], DevinEvent::TurnCompleted(_)));
+    }
+
+    #[test]
+    fn send_prompt_answers_permission_requests_with_method_not_found() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "session-1",
+                    "toolCall": { "toolCallId": "toolu_1" },
+                    "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+                }
+            }),
+            response(1, json!({ "stopReason": "end_turn" })),
+        ]);
+        let mut seen = Vec::new();
+        client
+            .send_prompt("session-1", "Ping", &mut |event| seen.push(event.clone()))
+            .expect("session/prompt");
+        assert!(seen.iter().any(|event| matches!(
+            event,
+            DevinEvent::ServerRequest { id, method, .. }
+                if id == &json!(5) && method == "session/request_permission"
+        )));
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["id"], 5);
+        assert_eq!(messages[1]["error"]["code"], -32601);
+        assert!(
+            messages[1]["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("session/request_permission"))
+        );
+    }
+
+    #[test]
+    fn send_prompt_reports_unknown_session_updates_and_notifications() {
+        let mut client = scripted(&[
+            update(json!({ "sessionUpdate": "future_update", "value": 1 })),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "unrelated/notification",
+                "params": { "sessionId": "session-1" }
+            }),
+            response(1, json!({ "stopReason": "end_turn" })),
+        ]);
+        let mut seen = Vec::new();
+        client
+            .send_prompt("session-1", "Ping", &mut |event| seen.push(event.clone()))
+            .expect("session/prompt");
+        assert!(matches!(
+            &seen[0],
+            DevinEvent::SessionUpdate { kind, .. } if kind == "future_update"
+        ));
+        assert!(matches!(
+            &seen[1],
+            DevinEvent::Notification { method, .. } if method == "unrelated/notification"
+        ));
+    }
+
+    #[test]
+    fn send_prompt_validates_inputs_without_writing() {
+        let mut client = scripted(&[]);
+        match client.send_prompt("session-1", "  ", &mut |_| {}) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("prompt"), "{message}");
+            }
+            other => panic!("expected an empty-prompt rejection, got {other:?}"),
+        }
+        match client.send_prompt("  ", "Ping", &mut |_| {}) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("session id"), "{message}");
+            }
+            other => panic!("expected an empty-session rejection, got {other:?}"),
+        }
+        assert!(written_messages(client.writer()).is_empty());
+    }
+
+    #[test]
+    fn cancel_writes_the_session_cancel_notification() {
+        let mut client = scripted(&[]);
+        client.cancel("session-1").expect("session/cancel");
+        client.cancel(" session-1 ").expect("session/cancel");
+        assert!(matches!(
+            client.cancel("  "),
+            Err(DevinClientError::InvalidMessage(message)) if message.contains("session id")
+        ));
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["jsonrpc"], "2.0");
+        assert_eq!(messages[0]["method"], "session/cancel");
+        assert_eq!(messages[0]["params"]["sessionId"], "session-1");
+        assert!(messages[0].get("id").is_none());
+    }
+
+    #[test]
+    fn malformed_and_closed_streams_are_reported() {
+        let mut client = client_with_raw_input("not json\n");
+        match client.send_prompt("session-1", "Ping", &mut |_| {}) {
+            Err(DevinClientError::MalformedJson { line, .. }) => {
+                assert_eq!(line, "not json");
+            }
+            other => panic!("expected a malformed JSON error, got {other:?}"),
+        }
+
+        let mut client = scripted(&[]);
+        assert!(matches!(
+            client.send_prompt("session-1", "Ping", &mut |_| {}),
+            Err(DevinClientError::Closed)
+        ));
+
+        let mut client = client_with_raw_input("{\"jsonrpc\":\"2.0\",\"method\":5}\n");
+        match client.send_prompt("session-1", "Ping", &mut |_| {}) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("method"), "{message}");
+            }
+            other => panic!("expected an invalid-method error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unexpected_response_ids_and_missing_stop_reasons_are_protocol_errors() {
+        let mut client = scripted(&[response(9, json!({ "stopReason": "end_turn" }))]);
+        match client.send_prompt("session-1", "Ping", &mut |_| {}) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(
+                    message.contains("unexpected Devin response id 9"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected an uncorrelated-response rejection, got {other:?}"),
+        }
+
+        let mut client = scripted(&[response(1, json!({ "_meta": {} }))]);
+        match client.send_prompt("session-1", "Ping", &mut |_| {}) {
+            Err(DevinClientError::InvalidMessage(message)) => {
+                assert!(message.contains("stopReason"), "{message}");
+            }
+            other => panic!("expected a missing-stopReason rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_content_blocks_join_and_text_blocks_are_ignored_without_text() {
+        let mut client = scripted(&[
+            update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "toolu_1",
+                "status": "completed",
+                "rawInput": { "file_path": "notes.txt" },
+                "content": [
+                    { "type": "content", "content": { "type": "text", "text": "first" } },
+                    { "type": "content", "content": { "type": "text", "text": "second" } },
+                    { "type": "image", "mimeType": "image/png", "data": "..." }
+                ]
+            })),
+            response(1, json!({ "stopReason": "end_turn" })),
+        ]);
+        let mut seen = Vec::new();
+        client
+            .send_prompt("session-1", "Ping", &mut |event| seen.push(event.clone()))
+            .expect("session/prompt");
+        match &seen[0] {
+            DevinEvent::ToolCall(tool) => {
+                assert_eq!(tool.content_text.as_deref(), Some("first\nsecond"));
+                assert_eq!(tool.raw_input, Some(json!({ "file_path": "notes.txt" })));
+            }
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+    }
+}

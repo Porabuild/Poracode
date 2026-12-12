@@ -1,18 +1,36 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripAnsiPreservingLayout } from "@/shared/ansi";
-import type { ThreadAttention, ThreadStatus, ThreadStatusSource } from "@/shared/contracts";
-import { extractOscEventsFromPtyStream } from "@/shared/osc";
+import type {
+  TerminalSnapshot,
+  ThreadAttention,
+  ThreadStatus,
+  ThreadStatusSource,
+} from "@/shared/contracts";
+import type {
+  ExecdTerminalAutoResponseFrame,
+  ExecdTerminalOscFrame,
+  ExecdTerminalStatusFrame,
+} from "@/shared/contracts/execd";
+import {
+  extractOscEventsFromPtyStream,
+  type OscExtractionResult,
+  type OscNotification,
+  type OscProgramStatus,
+  type OscShellEvent,
+  type OscTitle,
+} from "@/shared/osc";
 import { knownTerminalColumns } from "@/shared/terminalColumnHistory";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
 import { isThreadConfigEqual, isThreadTurnActive } from "@/shared/contracts";
 import type { TerminalStatusHint } from "../agents/base";
-import { execdStreamCommitOf } from "../pty/execdWindowsPty";
+import { execdStreamCommitOf, execdTerminalOscOf } from "../pty/execdWindowsPty";
 import { BufferedLogWriter } from "./bufferedLogWriter";
 import type {
   SessionRuntime,
   ShellSessionRuntime,
   ThreadOutputPipelineCallbacks,
 } from "./sessionTypes";
+import { snapshotFromLiveSession } from "./retainedShellSnapshots";
 import { writeSubmittedPrompt } from "./threadSessionManager";
 import { grantCrossHostPrompt, trackPromptAdmission } from "./threadSession/crossHostPromptGrant";
 import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
@@ -29,9 +47,142 @@ const UNCORROBORATED_EXTRA_DELAY: Partial<Record<ThreadStatus, number>> = {
 const DEFAULT_WORKING_SILENCE_TIMEOUT = 2000;
 const CLI_HOOK_FIRST_EVENT_GRACE_MS = 600;
 
+/** Retained tail for legacy PTYs whose output no other process owns durably. */
+const TERMINAL_TRANSCRIPT_MAX_CHARS = 200_000;
+
+/**
+ * In-memory tail kept when executor-owned custody already retains the full PTY
+ * stream durably in Rust (`execd` and `wslexec` v2). Status and prompt
+ * inspection only read a short tail, so duplicating the whole 200 KB transcript
+ * in the Node heap for every live terminal is pure waste. 16 KiB trails the
+ * largest status/prompt probe and leaves the full stream replayable from the
+ * executor's ledger.
+ */
+export const EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS = 16_384;
+
+/**
+ * Drop the completion of a split OSC sequence held from the previous chunk.
+ * Executor-extracted streams never buffer a local carry themselves, but a
+ * carry can survive from chunks scanned before the executor proved extraction.
+ * Its body is not valid status text, so remove it through the terminator.
+ */
+function stripOscCarryRemainder(carry: string, data: string): string {
+  if (!carry) return data;
+  const bel = data.indexOf("\x07");
+  const st = data.indexOf("\x1b\\");
+  if (bel < 0 && st < 0) return "";
+  if (st < 0 || (bel >= 0 && bel < st)) return data.slice(bel + 1);
+  return data.slice(st + 2);
+}
+
 function isPoracodeOscDebugEnabled(): boolean {
   const v = process.env.PORACODE_DEBUG_OSC;
   return v === "1" || v === "true" || v === "yes";
+}
+
+type OscEventGroups = Pick<
+  OscExtractionResult,
+  "notifications" | "titles" | "shell" | "programStatus"
+>;
+
+function parseExecdOscPayload(payload: string | null): Record<string, unknown> | undefined {
+  if (payload === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return parsed as Record<string, unknown>;
+  } catch {
+    // The executor only serializes valid JSON object payloads.
+  }
+  return undefined;
+}
+
+function execdOscEventGroups(frames: readonly ExecdTerminalOscFrame[]): OscEventGroups {
+  const notifications: OscNotification[] = [];
+  const titles: OscTitle[] = [];
+  const shell: OscShellEvent[] = [];
+  const programStatus: OscProgramStatus[] = [];
+  for (const frame of frames) {
+    for (const event of frame.events) {
+      switch (event.kind) {
+        case "title":
+          titles.push({ code: event.code, text: event.text });
+          break;
+        case "cwd":
+          // Shared OSC extraction never consumed OSC 7; keep that behavior.
+          break;
+        case "notification":
+          notifications.push({
+            code: event.code,
+            title: event.title,
+            body: event.body,
+            payload: parseExecdOscPayload(event.payload),
+          });
+          break;
+        case "shell": {
+          const shellEvent = event.event;
+          switch (shellEvent.kind) {
+            case "prompt-start":
+            case "prompt-end":
+            case "command-pre-exec":
+              shell.push({ code: event.code, kind: shellEvent.kind });
+              break;
+            case "command-finished":
+              shell.push({
+                code: event.code,
+                kind: shellEvent.kind,
+                exitCode: shellEvent.exitCode ?? undefined,
+              });
+              break;
+            case "command-line":
+              // The executor only emits marker E for OSC 633.
+              shell.push({
+                code: 633,
+                kind: shellEvent.kind,
+                command: shellEvent.command,
+                nonce: shellEvent.nonce ?? undefined,
+              });
+              break;
+            case "property":
+              shell.push({
+                code: 633,
+                kind: shellEvent.kind,
+                key: shellEvent.key,
+                value: shellEvent.value,
+              });
+              break;
+          }
+          break;
+        }
+        case "program-status":
+          programStatus.push({
+            code: 7501,
+            state: event.state,
+            kind: event.reason ?? undefined,
+            app: event.app ?? undefined,
+          });
+          break;
+      }
+    }
+  }
+  return { notifications, titles, shell, programStatus };
+}
+
+/**
+ * Convert an executor `terminal-status` frame into the shared hint shape. The
+ * executor already evaluated the provider's declarative rules in Rust, so the
+ * match is the provider-normalized result Node detection would have produced.
+ */
+function execdTerminalStatusHint(match: ExecdTerminalStatusFrame): TerminalStatusHint {
+  return {
+    status: match.status,
+    attention: match.attention,
+    ...(match.planMode !== undefined ? { planMode: match.planMode } : {}),
+    ...(match.approvalPolicy !== undefined ? { approvalPolicy: match.approvalPolicy } : {}),
+    ...(match.model !== undefined ? { model: match.model } : {}),
+    ...(match.effort !== undefined ? { effort: match.effort } : {}),
+    ...(match.corroborated !== undefined ? { corroborated: match.corroborated } : {}),
+  };
 }
 
 export interface ThreadOutputPipelineOptions extends ThreadOutputPipelineCallbacks {
@@ -83,6 +234,18 @@ export function resolveThreadStatusSource(
 }
 
 export class ThreadOutputPipeline {
+  /**
+   * Executor `terminal-status` matches buffered for the output chunk they
+   * describe. The executor delivers them synchronously ahead of that chunk, so
+   * `handlePtyData` drains them exactly where Node detection would run — after
+   * the launching flip and invalid-session-ref check. A buffered match is also
+   * the per-chunk marker that status detection was executor-owned.
+   */
+  private readonly executorStatusMatches = new WeakMap<
+    SessionRuntime,
+    ExecdTerminalStatusFrame[]
+  >();
+
   constructor(private readonly options: ThreadOutputPipelineOptions) {}
 
   private cliHookOwnsStatus(session: SessionRuntime, disableCliHookPlugin?: boolean): boolean {
@@ -163,6 +326,42 @@ export class ThreadOutputPipeline {
     return session.outputTranscript.readTail(100_000);
   }
 
+  /**
+   * Remote cursor-sync snapshot for an agent terminal. `releaseSessionBuffers`
+   * drops the transcript at the close/dispose boundary, so an exited session
+   * that already settled `inactive` has no in-memory copy left. Report `null`
+   * there: the remote server then falls back to durable SQLite scrollback
+   * instead of an empty snapshot that would shadow it on reconnect. A running
+   * session without output yet keeps its empty generation so persisted history
+   * from a predecessor generation is not replayed over the live stream.
+   */
+  readTerminalSnapshot(
+    session: SessionRuntime,
+    processState: "running" | "exited",
+  ): TerminalSnapshot | null {
+    if (processState === "exited" && session.outputTranscript === undefined) {
+      return null;
+    }
+    return snapshotFromLiveSession(session, processState);
+  }
+
+  /**
+   * Release the per-session output copy and parse carries at the close/dispose
+   * boundary. An executor-backed terminal's durable transcript already lives in
+   * Rust, and a closed session can never append or be inspected again, so
+   * holding its tail (or a legacy 200 KB copy) only leaks heap until the
+   * session object itself is dropped. Once released, an exited session reports
+   * no cursor-sync snapshot (see `readTerminalSnapshot`) so callers fall back to
+   * durable SQLite scrollback.
+   */
+  releaseSessionBuffers(session: SessionRuntime): void {
+    session.outputTranscript = undefined;
+    session.prevChunk = "";
+    session.lastStrippedPtyChunk = "";
+    session.ptyOscCarry = "";
+    this.executorStatusMatches.delete(session);
+  }
+
   emitState(
     session: SessionRuntime,
     errorMessage?: string,
@@ -239,6 +438,12 @@ export class ThreadOutputPipeline {
     errorMessage?: string,
     options: { forceCloseActiveTurn?: boolean } = {},
   ): void {
+    // `inactive` is the close/dispose boundary. Release the duplicated
+    // transcript and parse carries here, and even on a repeated close, so a
+    // retired terminal never keeps its output tail alive in the Node heap.
+    if (status === "inactive") {
+      this.releaseSessionBuffers(session);
+    }
     if (
       session.status === status &&
       session.attention === attention &&
@@ -423,19 +628,22 @@ export class ThreadOutputPipeline {
   handlePtyData(session: SessionRuntime, data: string): void {
     const fromCursor = session.outputLength;
     const columns = knownTerminalColumns(session.pty?.cols);
+    // Executor-backed streams carry their durable commit position with the
+    // chunk. Synchronous emission order makes the read exact: the scan runs
+    // before decode in the same frame processing, so this position is the
+    // byte boundary through which the chunk's text is durably decodable. Its
+    // presence also proves an executor owns this stream durably, so the Node
+    // transcript only needs a tail for status and prompt inspection.
+    const streamCommit = session.pty ? execdStreamCommitOf(session.pty) : undefined;
     session.outputLength += data.length;
-    session.outputTranscript ??= new TranscriptBuffer(200_000);
+    session.outputTranscript ??= new TranscriptBuffer(
+      streamCommit ? EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS : TERMINAL_TRANSCRIPT_MAX_CHARS,
+    );
     session.outputTranscript.append(data, { fromCursor, columns });
 
     if (this.options.isDev) {
       this.options.logWriter.append(this.options.resolveLogPath(session.threadId), data);
     }
-
-    // Executor-backed streams carry their durable commit position with the
-    // chunk. Synchronous emission order makes the read exact: the scan runs
-    // before decode in the same frame processing, so this position is the
-    // byte boundary through which the chunk's text is durably decodable.
-    const streamCommit = session.pty ? execdStreamCommitOf(session.pty) : undefined;
 
     this.options.emit({
       type: "thread-output",
@@ -448,129 +656,45 @@ export class ThreadOutputPipeline {
     });
 
     const ptyCarryIn = session.ptyOscCarry;
-    const {
-      carryOut,
-      notifications,
-      titles,
-      shell,
-      programStatus,
-      cleaned: dataAfterOsc,
-    } = extractOscEventsFromPtyStream(ptyCarryIn, data);
-    session.ptyOscCarry = carryOut;
-
+    const executorOsc = session.pty ? execdTerminalOscOf(session.pty) : undefined;
+    const preExtractedFrames = executorOsc?.take() ?? [];
     const disableCliHookPlugin = this.options.readDisableCliHookPlugin();
     const hookOwnsStatus = this.cliHookOwnsStatus(session, disableCliHookPlugin);
-
-    const applyOscHint = (hint: TerminalStatusHint): void => {
-      if (this.shouldSuppressLaunchWorkingHint(session, hint)) {
-        return;
+    let dataAfterOsc = data;
+    if (preExtractedFrames.length > 0 || executorOsc?.extracted) {
+      // The executor scanned this PTY stream in Rust and sent the events in
+      // `terminal-osc` frames, so never rescan the raw bytes for OSC here.
+      session.ptyOscCarry = "";
+      if (ptyCarryIn) {
+        // A split sequence held from a locally scanned chunk still completes
+        // inside this chunk; strip its body before ANSI stripping so it never
+        // reaches status detection as plain text.
+        dataAfterOsc = stripOscCarryRemainder(ptyCarryIn, data);
       }
-      this.armCliHookTerminalFallback(session);
-      if (hookOwnsStatus) {
-        return;
-      }
-      this.updateState(session, hint.status, hint.attention);
-    };
-
-    for (const notification of notifications) {
-      this.options.emit({
-        type: "thread-osc-notification",
-        threadId: session.threadId,
-        title: notification.title,
-        body: notification.body,
-      });
-
-      const oscHint = session.adapter.handleOscNotification?.(notification);
+      if (preExtractedFrames.length > 0)
+        this.handlePreExtractedOscEvents(session, preExtractedFrames);
+    } else {
+      const extracted = extractOscEventsFromPtyStream(ptyCarryIn, data);
+      dataAfterOsc = extracted.cleaned;
+      session.ptyOscCarry = extracted.carryOut;
+      this.applyOscEvents(session, extracted);
       if (isPoracodeOscDebugEnabled()) {
-        const j = (s: string, max: number) =>
-          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
-        const hintText = oscHint
-          ? `hint=${oscHint.status}/${oscHint.attention} corroborated=${String(oscHint.corroborated)}`
-          : "hint=(null — event not mapped to Poracode status)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `code=${notification.code} title=${j(notification.title, 64)} body=${j(notification.body, 200)} ` +
-            `${hintText}`,
-        );
-      }
-      if (oscHint) {
-        applyOscHint(oscHint);
+        if (
+          (ptyCarryIn && ptyCarryIn.length > 0) ||
+          (extracted.carryOut && extracted.carryOut.length > 0)
+        ) {
+          console.log(
+            `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+              `oscCarryInBytes=${(ptyCarryIn ?? "").length} oscCarryOutBytes=${extracted.carryOut.length} (split OSC reassembly)`,
+          );
+        }
       }
     }
 
-    for (const title of titles) {
-      const titleHint = session.adapter.handleOscTitle?.(title);
-      if (isPoracodeOscDebugEnabled()) {
-        const j = (s: string, max: number) =>
-          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
-        const hintText = titleHint
-          ? `hint=${titleHint.status}/${titleHint.attention}`
-          : "hint=(null — title not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `titleCode=${title.code} text=${j(title.text, 160)} ${hintText}`,
-        );
-      }
-      if (titleHint) {
-        applyOscHint(titleHint);
-      }
-    }
-
-    for (const shellEvent of shell) {
-      this.options.emit({
-        type: "thread-osc-shell",
-        threadId: session.threadId,
-        event: shellEvent,
-      });
-
-      const shellHint = session.adapter.handleOscShellEvent?.(shellEvent);
-      if (isPoracodeOscDebugEnabled()) {
-        const summary =
-          shellEvent.kind === "command-finished"
-            ? `${shellEvent.kind} exit=${shellEvent.exitCode ?? "?"}`
-            : shellEvent.kind === "command-line"
-              ? `${shellEvent.kind} cmd=${JSON.stringify(shellEvent.command.slice(0, 160))}`
-              : shellEvent.kind === "property"
-                ? `${shellEvent.kind} ${shellEvent.key}=${JSON.stringify(shellEvent.value.slice(0, 160))}`
-                : shellEvent.kind;
-        const hintText = shellHint
-          ? `hint=${shellHint.status}/${shellHint.attention}`
-          : "hint=(null — shell event not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `osc=633 ${summary} ${hintText}`,
-        );
-      }
-      if (shellHint) {
-        applyOscHint(shellHint);
-      }
-    }
-
-    for (const status of programStatus) {
-      const statusHint = session.adapter.handleOscProgramStatus?.(status);
-      if (isPoracodeOscDebugEnabled()) {
-        const hintText = statusHint
-          ? `hint=${statusHint.status}/${statusHint.attention}`
-          : "hint=(null — program status not mapped)";
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `osc=7501 state=${status.state} kind=${status.kind ?? "-"} app=${status.app ?? "-"} ` +
-            hintText,
-        );
-      }
-      if (statusHint) {
-        applyOscHint(statusHint);
-      }
-    }
-
-    if (isPoracodeOscDebugEnabled()) {
-      if ((ptyCarryIn && ptyCarryIn.length > 0) || (carryOut && carryOut.length > 0)) {
-        console.log(
-          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
-            `oscCarryInBytes=${(ptyCarryIn ?? "").length} oscCarryOutBytes=${carryOut.length} (split OSC reassembly)`,
-        );
-      }
-    }
+    // Executor `terminal-status` frames arrive immediately before the output
+    // chunk they describe. Drain them for this chunk so status already
+    // evaluated in Rust is applied where Node detection would have run.
+    const executorStatusMatches = this.takeExecutorStatusMatches(session);
 
     // Invalid-session-ref detection must run BEFORE the launching→idle flip
     // below: both are gated on `launching`, and `updateState` mutates status
@@ -634,7 +758,9 @@ export class ThreadOutputPipeline {
         }
         const shouldApplyHookFallback = session.adapter.shouldApplyTerminalStatusWhileHookActive;
         const rawHint =
-          shouldApplyHookFallback && session.adapter.detectTerminalStatus
+          executorStatusMatches.length === 0 &&
+          shouldApplyHookFallback &&
+          session.adapter.detectTerminalStatus
             ? session.adapter.detectTerminalStatus(strippedData)
             : null;
         const hookFallbackHint =
@@ -645,26 +771,13 @@ export class ThreadOutputPipeline {
             ? rawHint
             : null;
         if (hookFallbackHint) {
-          const nextConfig = session.adapter.syncConfigFromTerminalState?.({
-            config: session.config,
-            previousStatus: session.status,
-            previousAttention: session.attention,
-            hint: hookFallbackHint,
-          });
-          const configChanged =
-            nextConfig !== undefined && !isThreadConfigEqual(nextConfig, session.config);
-          if (configChanged) {
-            session.config = nextConfig!;
-          }
-          if (
-            session.status !== hookFallbackHint.status ||
-            session.attention !== hookFallbackHint.attention
-          ) {
-            this.updateState(session, hookFallbackHint.status, hookFallbackHint.attention);
-          } else if (configChanged) {
-            this.emitState(session);
-          }
-          this.writeHintLog(session, strippedData, hookFallbackHint);
+          this.applyImmediateTerminalHint(session, hookFallbackHint, strippedData);
+        }
+        for (const match of executorStatusMatches) {
+          const hint = execdTerminalStatusHint(match);
+          if (!shouldApplyHookFallback?.(hint)) continue;
+          if (this.shouldSuppressLaunchWorkingHint(session, hint)) continue;
+          this.applyImmediateTerminalHint(session, hint, match.line);
         }
         return;
       }
@@ -677,103 +790,27 @@ export class ThreadOutputPipeline {
         lastHome >= 0 ? dataAfterOsc.slice(lastHome) : session.prevChunk + dataAfterOsc;
       session.prevChunk = combined.length > 8192 ? combined.slice(-8192) : combined;
 
-      // L2 `detectTerminalStatus` must see only this `data` chunk — not
-      // `stripped` from merged `prevChunk` + chunk, or old "Working" rows in
-      // scrollback re-flip `working` after idle.
-      const rawHint = session.adapter.detectTerminalStatus?.(strippedData) ?? null;
-      const hint =
-        rawHint && this.shouldSuppressLaunchWorkingHint(session, rawHint) ? null : rawHint;
-
-      if (hint) {
-        this.armCliHookTerminalFallback(session);
-
-        const nextConfig = session.adapter.syncConfigFromTerminalState?.({
-          config: session.config,
-          previousStatus: session.status,
-          previousAttention: session.attention,
-          hint,
-        });
-        const configChanged =
-          nextConfig !== undefined && !isThreadConfigEqual(nextConfig, session.config);
-
-        if (configChanged) {
-          session.config = nextConfig!;
+      let terminalHint: TerminalStatusHint | null = null;
+      if (executorStatusMatches.length > 0) {
+        // The executor evaluated the provider's declarative rules for this
+        // chunk in Rust; Node detection must not run again for it.
+        for (const match of executorStatusMatches) {
+          const hint = execdTerminalStatusHint(match);
+          if (this.shouldSuppressLaunchWorkingHint(session, hint)) continue;
+          terminalHint = hint;
+          this.applyTerminalStatusHint(session, hint, match.line);
         }
-
-        const suppressHint = session.pendingTerminalPrompt && hint.status !== "idle";
-        if (
-          !suppressHint &&
-          (session.status !== hint.status || session.attention !== hint.attention)
-        ) {
-          const baseDelay = STATUS_STABILIZATION_DELAY[hint.status] ?? 0;
-          const extraDelay =
-            !hint.corroborated && baseDelay > 0
-              ? (UNCORROBORATED_EXTRA_DELAY[hint.status] ?? 0)
-              : 0;
-
-          const recentlyBecameIdle =
-            session.status === "idle" &&
-            hint.status === "working" &&
-            session.lastStatusChangeAt !== undefined &&
-            Date.now() - session.lastStatusChangeAt < 2000;
-          const delay = recentlyBecameIdle
-            ? Math.max(baseDelay + extraDelay, 800)
-            : baseDelay + extraDelay;
-
-          if (delay === 0) {
-            if (session.pendingStatusHint) {
-              clearTimeout(session.pendingStatusHint.timer);
-              session.pendingStatusHint = undefined;
-            }
-            this.updateState(session, hint.status, hint.attention);
-          } else if (
-            session.pendingStatusHint &&
-            session.pendingStatusHint.status === hint.status &&
-            session.pendingStatusHint.attention === hint.attention
-          ) {
-            // keep timer
-          } else if (
-            session.pendingStatusHint &&
-            session.pendingStatusHint.status !== session.status &&
-            hint.status === session.status
-          ) {
-            // keep pending transition
-          } else {
-            if (session.pendingStatusHint) {
-              clearTimeout(session.pendingStatusHint.timer);
-            }
-            session.pendingStatusHint = {
-              status: hint.status,
-              attention: hint.attention,
-              timer: setTimeout(() => {
-                session.pendingStatusHint = undefined;
-                if (session.status !== hint.status || session.attention !== hint.attention) {
-                  this.updateState(session, hint.status, hint.attention);
-                }
-              }, delay),
-            };
-          }
-
-          if (
-            session.adapter.discoverSessionRef &&
-            !session.sessionRef &&
-            !session.sessionRefDiscoveryStarted &&
-            !session.pendingTerminalPrompt
-          ) {
-            session.sessionRefDiscoveryStarted = true;
-            this.options.onStartSessionRefDiscovery(session);
-          }
-        } else {
-          if (session.pendingStatusHint && session.pendingStatusHint.status !== hint.status) {
-            clearTimeout(session.pendingStatusHint.timer);
-            session.pendingStatusHint = undefined;
-          }
-          if (configChanged) {
-            this.emitState(session);
-          }
+      } else {
+        // L2 `detectTerminalStatus` must see only this `data` chunk — not
+        // `stripped` from merged `prevChunk` + chunk, or old "Working" rows in
+        // scrollback re-flip `working` after idle.
+        const rawHint = session.adapter.detectTerminalStatus?.(strippedData) ?? null;
+        const hint =
+          rawHint && this.shouldSuppressLaunchWorkingHint(session, rawHint) ? null : rawHint;
+        terminalHint = hint;
+        if (hint) {
+          this.applyTerminalStatusHint(session, hint, strippedData);
         }
-
-        this.writeHintLog(session, strippedData, hint);
       }
 
       if (session.workingSilenceTimer) {
@@ -815,8 +852,286 @@ export class ThreadOutputPipeline {
         this.flushPendingTerminalWritesIfIdle(session);
       }
 
-      if (hint?.status === "idle") {
+      if (terminalHint?.status === "idle") {
         this.flushPendingTerminalWritesIfIdle(session);
+      }
+    }
+  }
+
+  /**
+   * Record a `terminal-status` frame the executor evaluated in Rust. The
+   * executor delivers it synchronously before the output chunk it describes,
+   * so the match is buffered and applied in `handlePtyData` at the position
+   * where Node detection would run. Buffering also keeps the `launching`→
+   * `idle` flip and invalid-session-ref recovery ahead of the hint, exactly as
+   * the local detection path does.
+   */
+  handleExecutorTerminalStatus(session: SessionRuntime, match: ExecdTerminalStatusFrame): void {
+    const pending = this.executorStatusMatches.get(session);
+    if (pending) pending.push(match);
+    else this.executorStatusMatches.set(session, [match]);
+  }
+
+  /**
+   * Apply an executor `terminal-auto-response` match through the same
+   * once-per-generation latch as Node-detected auto responses. The executor
+   * never writes the response itself; the host owns the PTY write-back.
+   */
+  handleExecutorAutoResponse(session: SessionRuntime, match: ExecdTerminalAutoResponseFrame): void {
+    if (
+      (session.presentationMode ?? session.adapter.capabilities.presentationMode) !== "terminal"
+    ) {
+      return;
+    }
+    if (session.autoResponseEmitted) return;
+    session.autoResponseEmitted = true;
+    session.pty?.write(match.response);
+  }
+
+  private takeExecutorStatusMatches(session: SessionRuntime): ExecdTerminalStatusFrame[] {
+    const matches = this.executorStatusMatches.get(session);
+    if (matches === undefined) return [];
+    this.executorStatusMatches.delete(session);
+    return matches;
+  }
+
+  private syncConfigFromTerminalStateHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+  ): boolean {
+    const nextConfig = session.adapter.syncConfigFromTerminalState?.({
+      config: session.config,
+      previousStatus: session.status,
+      previousAttention: session.attention,
+      hint,
+    });
+    if (nextConfig === undefined || isThreadConfigEqual(nextConfig, session.config)) {
+      return false;
+    }
+    session.config = nextConfig;
+    return true;
+  }
+
+  /**
+   * Apply a hint synchronously, as hook-era fallbacks do: no stabilization
+   * delay because the hook path owns status timing.
+   */
+  private applyImmediateTerminalHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+    sourceText: string,
+  ): void {
+    const configChanged = this.syncConfigFromTerminalStateHint(session, hint);
+    if (session.status !== hint.status || session.attention !== hint.attention) {
+      this.updateState(session, hint.status, hint.attention);
+    } else if (configChanged) {
+      this.emitState(session);
+    }
+    this.writeHintLog(session, sourceText, hint);
+  }
+
+  /**
+   * Apply one detected terminal status hint through the shared stabilization,
+   * config sync, and session-ref discovery flow. Used by both Node detection
+   * and executor-evaluated matches.
+   */
+  private applyTerminalStatusHint(
+    session: SessionRuntime,
+    hint: TerminalStatusHint,
+    sourceText: string,
+  ): void {
+    this.armCliHookTerminalFallback(session);
+
+    const configChanged = this.syncConfigFromTerminalStateHint(session, hint);
+
+    const suppressHint = session.pendingTerminalPrompt && hint.status !== "idle";
+    if (!suppressHint && (session.status !== hint.status || session.attention !== hint.attention)) {
+      const baseDelay = STATUS_STABILIZATION_DELAY[hint.status] ?? 0;
+      const extraDelay =
+        !hint.corroborated && baseDelay > 0 ? (UNCORROBORATED_EXTRA_DELAY[hint.status] ?? 0) : 0;
+
+      const recentlyBecameIdle =
+        session.status === "idle" &&
+        hint.status === "working" &&
+        session.lastStatusChangeAt !== undefined &&
+        Date.now() - session.lastStatusChangeAt < 2000;
+      const delay = recentlyBecameIdle
+        ? Math.max(baseDelay + extraDelay, 800)
+        : baseDelay + extraDelay;
+
+      if (delay === 0) {
+        if (session.pendingStatusHint) {
+          clearTimeout(session.pendingStatusHint.timer);
+          session.pendingStatusHint = undefined;
+        }
+        this.updateState(session, hint.status, hint.attention);
+      } else if (
+        session.pendingStatusHint &&
+        session.pendingStatusHint.status === hint.status &&
+        session.pendingStatusHint.attention === hint.attention
+      ) {
+        // keep timer
+      } else if (
+        session.pendingStatusHint &&
+        session.pendingStatusHint.status !== session.status &&
+        hint.status === session.status
+      ) {
+        // keep pending transition
+      } else {
+        if (session.pendingStatusHint) {
+          clearTimeout(session.pendingStatusHint.timer);
+        }
+        session.pendingStatusHint = {
+          status: hint.status,
+          attention: hint.attention,
+          timer: setTimeout(() => {
+            session.pendingStatusHint = undefined;
+            if (session.status !== hint.status || session.attention !== hint.attention) {
+              this.updateState(session, hint.status, hint.attention);
+            }
+          }, delay),
+        };
+      }
+
+      if (
+        session.adapter.discoverSessionRef &&
+        !session.sessionRef &&
+        !session.sessionRefDiscoveryStarted &&
+        !session.pendingTerminalPrompt
+      ) {
+        session.sessionRefDiscoveryStarted = true;
+        this.options.onStartSessionRefDiscovery(session);
+      }
+    } else {
+      if (session.pendingStatusHint && session.pendingStatusHint.status !== hint.status) {
+        clearTimeout(session.pendingStatusHint.timer);
+        session.pendingStatusHint = undefined;
+      }
+      if (configChanged) {
+        this.emitState(session);
+      }
+    }
+
+    this.writeHintLog(session, sourceText, hint);
+  }
+
+  /**
+   * Apply OSC events the executor already extracted for a PTY output chunk.
+   * This is the pre-extracted counterpart of the local
+   * `extractOscEventsFromPtyStream` path: it feeds the same hint, title, shell,
+   * and program-status handlers without rescanning raw PTY bytes.
+   */
+  handlePreExtractedOscEvents(
+    session: SessionRuntime,
+    frames: readonly ExecdTerminalOscFrame[],
+  ): void {
+    if (frames.length === 0) return;
+    this.applyOscEvents(session, execdOscEventGroups(frames));
+  }
+
+  private applyOscEvents(session: SessionRuntime, events: OscEventGroups): void {
+    const disableCliHookPlugin = this.options.readDisableCliHookPlugin();
+    const hookOwnsStatus = this.cliHookOwnsStatus(session, disableCliHookPlugin);
+
+    const applyOscHint = (hint: TerminalStatusHint): void => {
+      if (this.shouldSuppressLaunchWorkingHint(session, hint)) {
+        return;
+      }
+      this.armCliHookTerminalFallback(session);
+      if (hookOwnsStatus) {
+        return;
+      }
+      this.updateState(session, hint.status, hint.attention);
+    };
+
+    for (const notification of events.notifications) {
+      this.options.emit({
+        type: "thread-osc-notification",
+        threadId: session.threadId,
+        title: notification.title,
+        body: notification.body,
+      });
+
+      const oscHint = session.adapter.handleOscNotification?.(notification);
+      if (isPoracodeOscDebugEnabled()) {
+        const j = (s: string, max: number) =>
+          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
+        const hintText = oscHint
+          ? `hint=${oscHint.status}/${oscHint.attention} corroborated=${String(oscHint.corroborated)}`
+          : "hint=(null — event not mapped to Poracode status)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `code=${notification.code} title=${j(notification.title, 64)} body=${j(notification.body, 200)} ` +
+            `${hintText}`,
+        );
+      }
+      if (oscHint) {
+        applyOscHint(oscHint);
+      }
+    }
+
+    for (const title of events.titles) {
+      const titleHint = session.adapter.handleOscTitle?.(title);
+      if (isPoracodeOscDebugEnabled()) {
+        const j = (s: string, max: number) =>
+          s.length <= max ? JSON.stringify(s) : `${JSON.stringify(s.slice(0, max))}…`;
+        const hintText = titleHint
+          ? `hint=${titleHint.status}/${titleHint.attention}`
+          : "hint=(null — title not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `titleCode=${title.code} text=${j(title.text, 160)} ${hintText}`,
+        );
+      }
+      if (titleHint) {
+        applyOscHint(titleHint);
+      }
+    }
+
+    for (const shellEvent of events.shell) {
+      this.options.emit({
+        type: "thread-osc-shell",
+        threadId: session.threadId,
+        event: shellEvent,
+      });
+
+      const shellHint = session.adapter.handleOscShellEvent?.(shellEvent);
+      if (isPoracodeOscDebugEnabled()) {
+        const summary =
+          shellEvent.kind === "command-finished"
+            ? `${shellEvent.kind} exit=${shellEvent.exitCode ?? "?"}`
+            : shellEvent.kind === "command-line"
+              ? `${shellEvent.kind} cmd=${JSON.stringify(shellEvent.command.slice(0, 160))}`
+              : shellEvent.kind === "property"
+                ? `${shellEvent.kind} ${shellEvent.key}=${JSON.stringify(shellEvent.value.slice(0, 160))}`
+                : shellEvent.kind;
+        const hintText = shellHint
+          ? `hint=${shellHint.status}/${shellHint.attention}`
+          : "hint=(null — shell event not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `osc=633 ${summary} ${hintText}`,
+        );
+      }
+      if (shellHint) {
+        applyOscHint(shellHint);
+      }
+    }
+
+    for (const status of events.programStatus) {
+      const statusHint = session.adapter.handleOscProgramStatus?.(status);
+      if (isPoracodeOscDebugEnabled()) {
+        const hintText = statusHint
+          ? `hint=${statusHint.status}/${statusHint.attention}`
+          : "hint=(null — program status not mapped)";
+        console.log(
+          `[poracode-osc] PTY thread=${session.threadId} kind=${session.agentKind} ` +
+            `osc=7501 state=${status.state} kind=${status.kind ?? "-"} app=${status.app ?? "-"} ` +
+            hintText,
+        );
+      }
+      if (statusHint) {
+        applyOscHint(statusHint);
       }
     }
   }

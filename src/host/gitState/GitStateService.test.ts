@@ -323,6 +323,86 @@ describe("GitStateService", () => {
     await service.dispose();
   });
 
+  it("releases review bundle bytes when the last interested client goes away", async () => {
+    const { service, executor: fakeExecutor } = createService();
+    fakeExecutor.ghGetPrFiles = vi.fn<GitStateExecutor["ghGetPrFiles"]>(async () => ({
+      files: [{ path: "src/a.ts", additions: 1, deletions: 1 }],
+    }));
+    fakeExecutor.ghGetPrDiff = vi.fn<GitStateExecutor["ghGetPrDiff"]>(async () => ({
+      diff: "diff --git a/src/a.ts b/src/a.ts",
+    }));
+    service.applyObservedPullRequest({ projectId: project.id, headBranch: "feature" }, pr());
+    await service.refreshPullRequestReviewBundle({ projectId: project.id, prNumber: pr().number });
+    const key = pullRequestKey({
+      hostId: "host-1",
+      projectId: project.id,
+      prNumber: pr().number,
+    });
+    expect(service.getSnapshot().pullRequests[key]?.diff).toContain("diff --git");
+
+    service.setInterests("client", [
+      {
+        kind: "pull-request",
+        projectId: project.id,
+        prNumber: pr().number,
+        includeReviewBundle: true,
+      },
+    ]);
+    await vi.waitFor(() => expect(fakeExecutor.ghGetPrFiles).toHaveBeenCalledTimes(2));
+    expect(service.getSnapshot().pullRequests[key]?.files).toHaveLength(1);
+
+    service.clearInterests("client");
+    expect(service.getSnapshot().pullRequests[key]).toMatchObject({
+      files: undefined,
+      diff: undefined,
+      reviewThreads: undefined,
+      freshness: {
+        files: undefined,
+        diff: undefined,
+        reviewThreads: undefined,
+      },
+    });
+    await service.dispose();
+  });
+
+  it("does not publish a review bundle after its last interested client leaves mid-fetch", async () => {
+    const { service, executor: fakeExecutor } = createService();
+    await service.refreshPullRequestForBranch(project.id, "feature/unified");
+    const diff = Promise.withResolvers<{ diff: string }>();
+    vi.mocked(fakeExecutor.ghGetPrDetails).mockResolvedValue({ details: details(), pr: pr() });
+    vi.mocked(fakeExecutor.ghGetPrDiff).mockReturnValue(diff.promise);
+    service.setInterests("client", [
+      {
+        kind: "pull-request",
+        projectId: project.id,
+        prNumber: pr().number,
+        includeReviewBundle: true,
+      },
+    ]);
+    await vi.waitFor(() => expect(fakeExecutor.ghGetPrDiff).toHaveBeenCalledOnce());
+    const refreshing = service.refreshPullRequestReviewBundle({
+      projectId: project.id,
+      prNumber: pr().number,
+    });
+    service.clearInterests("client");
+    diff.resolve({ diff: "late diff" });
+    await refreshing;
+
+    const key = pullRequestKey({
+      hostId: "host-1",
+      projectId: project.id,
+      prNumber: pr().number,
+    });
+    const state = service.getSnapshot().pullRequests[key];
+    expect(state?.files).toBeUndefined();
+    expect(state?.diff).toBeUndefined();
+    expect(state?.reviewThreads).toBeUndefined();
+    expect(state?.freshness.files).toBeUndefined();
+    expect(state?.freshness.diff).toBeUndefined();
+    expect(state?.freshness.reviewThreads).toBeUndefined();
+    await service.dispose();
+  });
+
   it("recovers a cached branchless review bundle after its authentication backoff", async () => {
     const { service, executor: fakeExecutor } = createService();
     service.applyObservedPullRequest({ projectId: project.id, headBranch: "feature" }, pr());

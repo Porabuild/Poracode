@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { detectOpenCodeTerminalStatus, opencodeOscHint, opencodeOscTitleHint } from "./terminal";
+import { createOpenCodeAdapter } from "./index";
+import {
+  OPENCODE_TERMINAL_STATUS_RULES,
+  detectOpenCodeTerminalStatus,
+  opencodeOscHint,
+  opencodeOscTitleHint,
+} from "./terminal";
 
 describe("opencodeOscTitleHint", () => {
   it("flips to working when title is prefixed by a braille spinner glyph", () => {
@@ -194,5 +200,22 @@ describe("detectOpenCodeTerminalStatus", () => {
       attention: "none",
       corroborated: true,
     });
+  });
+});
+
+describe("OPENCODE_TERMINAL_STATUS_RULES", () => {
+  it("declares unique compilable rules and wires them onto the adapter", () => {
+    const rules = OPENCODE_TERMINAL_STATUS_RULES;
+    expect(rules.length).toBeGreaterThan(0);
+    const ids = rules.map((rule) => rule.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const rule of rules) {
+      expect(rule.id.length).toBeGreaterThan(0);
+      expect(rule.pattern.length).toBeGreaterThan(0);
+      // execd compiles the pattern as Rust regex. JS cannot parse the `(?i)`
+      // inline flag, so drop that supported prefix before checking the body.
+      expect(() => new RegExp(rule.pattern.replace(/^\(\?i\)/, ""))).not.toThrow();
+    }
+    expect(createOpenCodeAdapter().terminalStatusRules).toBe(rules);
   });
 });

@@ -96,6 +96,25 @@ pub struct AuthenticatedSession {
     pub scopes: Vec<String>,
 }
 
+/// One paired-session row for the session-management routes, shaped like the
+/// TypeScript `remoteAccessSessionSchema` (`src/shared/remote/protocol/core.ts`):
+/// `id`, `scopes`, `client`, `issuedAt`, `expiresAt`, `connected`, and the
+/// optional `lastConnectedAt`. Token hashes never leave the auth store; the
+/// client metadata is the schema-valid pairing payload it was created with.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub id: String,
+    pub scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<Value>,
+    pub issued_at: String,
+    pub expires_at: String,
+    pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairingRecord {
@@ -120,8 +139,9 @@ struct AccessSession {
     client: Option<Value>,
     issued_at_ms: u64,
     expires_at_ms: u64,
-    /// Last successful session connection, tracked by the TS host's
-    /// `markSessionConnected`; authenticate calls never update it here.
+    /// Last successful session connection, tracked like the TS host's
+    /// `markSessionConnected`: every authenticated API call refreshes it in
+    /// memory, and a WebSocket upgrade (`mark_session_connected`) persists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_connected_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -683,18 +703,18 @@ impl AuthStore {
         if Self::is_revoked(&state, &token_hash, now) {
             return Err(AuthError::invalid_access());
         }
-        let Some(session) = state
+        let Some(index) = state
             .file
             .access_sessions
             .iter()
-            .find(|s| s.token_hash == token_hash)
+            .position(|s| s.token_hash == token_hash)
         else {
             return Err(AuthError::invalid_access());
         };
-        if session.expires_at_ms <= now {
+        if state.file.access_sessions[index].expires_at_ms <= now {
             return Err(AuthError::invalid_access());
         }
-        if !has_scopes(&session.scopes, required_scopes) {
+        if !has_scopes(&state.file.access_sessions[index].scopes, required_scopes) {
             return Err(AuthError::new(
                 403,
                 "missing_scope",
@@ -702,9 +722,14 @@ impl AuthStore {
             ));
         }
         let result = AuthenticatedSession {
-            session_id: session.id.clone(),
-            scopes: session.scopes.clone(),
+            session_id: state.file.access_sessions[index].id.clone(),
+            scopes: state.file.access_sessions[index].scopes.clone(),
         };
+        // Any authenticated API activity is a connection, so the session list
+        // reports a live `lastConnectedAt`. The timestamp stays in memory for
+        // this request and is written by the next store persist (a WS upgrade
+        // persists it immediately via `mark_session_connected`).
+        state.file.access_sessions[index].last_connected_at_ms = Some(now);
         // The successor's bearer is in use: the client has the new pair, so a
         // later replay of its predecessor is reuse again.
         let graced_predecessor = state
@@ -715,6 +740,104 @@ impl AuthStore {
             Self::close_replay_grace(&mut state, &presented_hash);
         }
         Ok(result)
+    }
+
+    /// Paired-session summaries, newest first, in the wire shape of the
+    /// TypeScript `remoteAccessSessionSchema`. `is_connected` reports whether a
+    /// session has a live upgraded WebSocket (the caller snapshots
+    /// `WsRevocationRegistry`); an expired access token is never connected even
+    /// while its row is retained for the refresh window. The list is otherwise
+    /// read-only (pruning expired rows in memory only, like `authenticate`)
+    /// and never exposes token hashes.
+    pub fn list_sessions(&self, is_connected: impl Fn(&str) -> bool) -> Vec<SessionSummary> {
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        let mut sessions: Vec<&AccessSession> = state.file.access_sessions.iter().collect();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.issued_at_ms));
+        sessions
+            .into_iter()
+            .map(|session| SessionSummary {
+                id: session.id.clone(),
+                scopes: session.scopes.clone(),
+                client: session.client.clone(),
+                issued_at: iso(session.issued_at_ms),
+                expires_at: iso(session.expires_at_ms),
+                connected: session.expires_at_ms > now && is_connected(&session.id),
+                last_connected_at: session.last_connected_at_ms.map(iso),
+            })
+            .collect()
+    }
+
+    /// Record a successful client connection for `session_id` and persist it.
+    /// WebSocket upgrades call this so `lastConnectedAt` survives a restart,
+    /// mirroring the TS store's `markSessionConnected`; a failed write leaves
+    /// the in-memory timestamp in place, like the TS caller's caught error.
+    pub fn mark_session_connected(&self, session_id: &str) -> Result<(), AuthError> {
+        let now = now_ms();
+        let mut state = self.lock();
+        let Some(session) = state
+            .file
+            .access_sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        else {
+            return Ok(());
+        };
+        session.last_connected_at_ms = Some(now);
+        Self::persist(&state, &self.path)
+    }
+
+    /// Revoke one paired session: drop its access-session row, mark its bearer
+    /// and refresh hashes revoked until their deadlines, and remove its
+    /// tickets, rotated entries, and replay graces. Returns `Ok(true)` only
+    /// when the session existed and the revocation reached disk, `Ok(false)`
+    /// when a session with this id was already absent, and an error when the
+    /// write failed; a failed write restores the prior in-memory state so a
+    /// retry can still revoke.
+    pub fn revoke_session(&self, session_id: &str) -> Result<bool, AuthError> {
+        if session_id.trim().is_empty() {
+            return Ok(false);
+        }
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        if !state
+            .file
+            .access_sessions
+            .iter()
+            .any(|session| session.id == session_id)
+        {
+            return Ok(false);
+        }
+        let prior_file = state.file.clone();
+        let prior_tickets = state.tickets.clone();
+        let prior_grace = state.refresh_replay_grace.clone();
+        let prior_successors = state.replay_grace_by_successor_token.clone();
+        revoke_family(&mut state, session_id);
+        if let Err(error) = Self::persist(&state, &self.path) {
+            eprintln!("poracode-hostd: failed to persist session revocation: {error}");
+            state.file = prior_file;
+            state.tickets = prior_tickets;
+            state.refresh_replay_grace = prior_grace;
+            state.replay_grace_by_successor_token = prior_successors;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// Whether `session_id` is still a live paired session. Used by the WS
+    /// upgrade path to close the window between ticket consumption and latch
+    /// registration racing a session revocation.
+    pub fn session_exists(&self, session_id: &str) -> bool {
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        state
+            .file
+            .access_sessions
+            .iter()
+            .any(|session| session.id == session_id && session.expires_at_ms > now)
     }
 
     /// Issue a 30-second single-use WebSocket ticket (`lc_ws_<hex>`) for a
@@ -1216,6 +1339,271 @@ mod tests {
         assert_eq!(session_id, grant["sessionId"]);
         let err = auth.consume_ws_ticket(&ticket).expect_err("second consume");
         assert_eq!(err.status, 401);
+    }
+
+    #[test]
+    fn session_list_matches_the_remote_access_session_schema_and_tracks_connections() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = store(dir.path());
+        let (first_pairing, _, _) = auth.mint_pairing().expect("mint");
+        let first = auth
+            .exchange_pairing(
+                &first_pairing,
+                Some(&["session:read".to_owned()]),
+                Some(json!({"label": "Studio Mac", "os": "macOS", "deviceType": "desktop"})),
+            )
+            .expect("first session");
+        let first_id = first["sessionId"].as_str().expect("first id").to_owned();
+        {
+            let mut state = auth.lock();
+            let session = state
+                .file
+                .access_sessions
+                .iter_mut()
+                .find(|session| session.id == first_id)
+                .expect("first session row");
+            session.issued_at_ms = now_ms().saturating_sub(5_000);
+            assert!(session.last_connected_at_ms.is_none());
+        }
+        let (second_pairing, _, _) = auth.mint_pairing().expect("mint");
+        let second = auth
+            .exchange_pairing(&second_pairing, None, None)
+            .expect("second session");
+        // API activity records a connection timestamp for that session.
+        auth.authenticate(
+            first["accessToken"].as_str().expect("first access"),
+            &["session:read"],
+        )
+        .expect("first bearer");
+
+        let summaries = auth.list_sessions(|id| id == first_id);
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(
+            summaries[0].id,
+            second["sessionId"].as_str().expect("second id")
+        );
+        assert_eq!(summaries[1].id, first_id);
+        assert_eq!(
+            summaries[1].client,
+            Some(json!({"label": "Studio Mac", "os": "macOS", "deviceType": "desktop"}))
+        );
+        assert_eq!(summaries[0].client, None);
+        assert_eq!(summaries[1].scopes, vec!["session:read".to_owned()]);
+        assert!(summaries[1].connected);
+        assert!(!summaries[0].connected);
+        let last_connected_at = summaries[1]
+            .last_connected_at
+            .as_deref()
+            .expect("API activity timestamp");
+        assert!(last_connected_at.ends_with('Z'), "{last_connected_at}");
+        assert!(summaries[0].last_connected_at.is_none());
+        assert!(summaries[1].issued_at.ends_with('Z'));
+        assert!(summaries[1].expires_at.ends_with('Z'));
+
+        // The wire row carries exactly the schema's fields. `client` and
+        // `lastConnectedAt` are optional; `connected` is always present.
+        let row = serde_json::to_value(&summaries[1]).expect("summary JSON");
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .expect("summary object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "client",
+                "connected",
+                "expiresAt",
+                "id",
+                "issuedAt",
+                "lastConnectedAt",
+                "scopes",
+            ]
+        );
+        let row = serde_json::to_value(&summaries[0]).expect("summary JSON");
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .expect("summary object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["connected", "expiresAt", "id", "issuedAt", "scopes"]
+        );
+        // No token hash (nor any hash-shaped field name) is exposed.
+        let text = serde_json::to_string(&summaries).expect("list JSON");
+        assert!(!text.contains("tokenHash"), "{text}");
+        assert!(!text.contains(&sha256_hex(first["accessToken"].as_str().expect("access"))));
+        assert!(!text.contains(&sha256_hex(
+            first["refreshToken"].as_str().expect("refresh")
+        )));
+    }
+
+    #[test]
+    fn expired_access_sessions_are_never_reported_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = store(dir.path());
+        let grant = grant(&auth);
+        let session_id = token(&grant, "sessionId");
+        // Expire the access token but keep the row inside its refresh window,
+        // with a live WebSocket latch still reporting the session as open.
+        {
+            let mut state = auth.lock();
+            let session = state
+                .file
+                .access_sessions
+                .iter_mut()
+                .find(|session| session.id == session_id)
+                .expect("session row");
+            session.expires_at_ms = now_ms().saturating_sub(1_000);
+            assert!(
+                session
+                    .refresh_expires_at_ms
+                    .is_some_and(|deadline| deadline > now_ms()),
+                "the row must stay retained for its refresh token"
+            );
+        }
+        let summaries = auth.list_sessions(|id| id == session_id);
+        assert_eq!(summaries.len(), 1, "expired session is retained");
+        assert!(
+            !summaries[0].connected,
+            "an expired access token is never connected: {summaries:?}"
+        );
+    }
+
+    #[test]
+    fn mark_session_connected_persists_last_connected_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remote-access-auth.json");
+        let auth = AuthStore::open(&path);
+        let grant = grant(&auth);
+        let session_id = token(&grant, "sessionId");
+        auth.mark_session_connected(&session_id)
+            .expect("mark connected");
+        let summaries = auth.list_sessions(|_| false);
+        let last_connected_at = summaries[0]
+            .last_connected_at
+            .clone()
+            .expect("lastConnectedAt after WS connect");
+        assert!(last_connected_at.ends_with('Z'), "{last_connected_at}");
+
+        // The timestamp survives a reopen (the TS store's behavior).
+        let reopened = AuthStore::open(&path);
+        assert_eq!(
+            reopened.list_sessions(|_| false)[0].last_connected_at,
+            Some(last_connected_at)
+        );
+        // An unknown session id is a no-op.
+        auth.mark_session_connected("missing-session")
+            .expect("unknown session mark");
+    }
+
+    #[test]
+    fn revoke_session_persists_and_rejects_bearer_refresh_and_ws_ticket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remote-access-auth.json");
+        let auth = AuthStore::open(&path);
+        let grant = grant(&auth);
+        let session_id = token(&grant, "sessionId");
+        let access = token(&grant, "accessToken");
+        let refresh = token(&grant, "refreshToken");
+        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ws ticket");
+
+        assert!(
+            auth.revoke_session(&session_id).expect("revoke"),
+            "first revoke"
+        );
+        assert!(
+            !auth.revoke_session(&session_id).expect("second revoke"),
+            "revoke is one-shot"
+        );
+        assert!(
+            !auth
+                .revoke_session("missing-session")
+                .expect("missing session revoke")
+        );
+        assert!(!auth.revoke_session("   ").expect("blank session revoke"));
+        assert_eq!(
+            auth.authenticate(&access, &["session:read"])
+                .expect_err("revoked bearer")
+                .status,
+            401
+        );
+        assert_eq!(
+            auth.refresh(&refresh).expect_err("revoked refresh").status,
+            401
+        );
+        assert!(auth.consume_ws_ticket(&ticket).is_err());
+        assert!(auth.list_sessions(|_| false).is_empty());
+
+        // The revocation is on disk: a reopened store rejects the old tokens.
+        let reopened = AuthStore::open(&path);
+        assert_eq!(
+            reopened
+                .authenticate(&access, &["session:read"])
+                .expect_err("reopened revoked bearer")
+                .status,
+            401
+        );
+        let persisted: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read auth file"))
+                .expect("auth JSON");
+        assert_eq!(
+            persisted["accessSessions"]
+                .as_array()
+                .map(std::vec::Vec::len),
+            Some(0)
+        );
+        let revoked: Vec<&str> = persisted["revokedTokenHashes"]
+            .as_array()
+            .expect("revoked hashes")
+            .iter()
+            .filter_map(|entry| entry["tokenHash"].as_str())
+            .collect();
+        assert!(
+            revoked.contains(&sha256_hex(&access).as_str()),
+            "{revoked:?}"
+        );
+        assert!(
+            revoked.contains(&sha256_hex(&refresh).as_str()),
+            "{revoked:?}"
+        );
+    }
+
+    #[test]
+    fn failed_persist_rolls_back_session_revocation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remote-access-auth.json");
+        let auth = AuthStore::open(&path);
+        let grant = grant(&auth);
+        let session_id = token(&grant, "sessionId");
+        let access = token(&grant, "accessToken");
+        std::fs::remove_file(&path).expect("remove auth file");
+        std::fs::create_dir(&path).expect("block auth path");
+        let error = auth
+            .revoke_session(&session_id)
+            .expect_err("persistence failure surfaces as an error");
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "internal_error");
+        // The live session (and its persisted row) must still stand.
+        auth.authenticate(&access, &["session:read"])
+            .expect("rolled-back bearer");
+        assert!(
+            auth.list_sessions(|_| false)
+                .iter()
+                .any(|session| session.id == session_id)
+        );
+        std::fs::remove_dir(&path).expect("unblock auth path");
+        assert!(
+            auth.revoke_session(&session_id)
+                .expect("retry after rollback"),
+            "retry after rollback"
+        );
+        assert!(auth.authenticate(&access, &["session:read"]).is_err());
     }
 
     #[test]

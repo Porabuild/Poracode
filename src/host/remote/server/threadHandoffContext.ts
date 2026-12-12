@@ -17,9 +17,40 @@ import {
 import { defaultHandoffPrompt } from "@/shared/providerHandoffLaunch";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
 import { normalizeWorktreePathForComparison } from "@/shared/worktree";
-import { dbGetThreadRuntimeItems } from "@/host/db";
+import { readBoundedTranscript } from "@/host/db/asyncWrites";
+import { dbReadThreadRuntimeItems, fenceRefusalError } from "@/host/db/runtimeItems";
+import {
+  beginRuntimeFence,
+  flushRuntimeFence,
+  readRuntimeFenceAsync,
+} from "@/host/db/runtimePersistenceRuntime";
+import type { TranscriptItemLike } from "@/shared/handoffTranscriptRows";
 import { resolveThreadInputSegments } from "@/host/threads/threadInputSegments";
 import type { RemoteServerContext } from "./context";
+
+/**
+ * Transcript rows for handoff and `read_thread` context. The Rust writer
+ * returns only the newest slice that fits the formatted-text budget; a test or
+ * in-memory database with no writer child keeps the unbounded TypeScript read
+ * (the formatter still applies the budget). A bounded read that selects
+ * nothing for a non-empty thread (one item larger than the whole budget) also
+ * falls back so the newest turn is never dropped.
+ */
+export async function readThreadTranscriptItems(
+  threadId: string,
+  maxChars: number,
+): Promise<readonly TranscriptItemLike[]> {
+  const token = beginRuntimeFence(threadId);
+  const flushed = await flushRuntimeFence(token);
+  if (flushed.kind !== "committed") throw fenceRefusalError(threadId, flushed);
+  return readRuntimeFenceAsync(token, async () => {
+    const bounded = await readBoundedTranscript(threadId, maxChars);
+    if (bounded && (bounded.items.length > 0 || bounded.totalItems === 0)) {
+      return bounded.items;
+    }
+    return dbReadThreadRuntimeItems(threadId);
+  });
+}
 
 /** Resolve the target and prepare context before changing thread ownership. */
 export async function prepareHandoffContext(
@@ -96,11 +127,12 @@ export async function prepareHandoffContext(
     }
     admitSource();
     if (strategy === "context-file" && sourceMode === "gui") {
+      const budget = handoffTranscriptBudget(config.contextSize);
       extracted = buildHandoffTranscriptContext(
         source,
         sourceAgent?.label ?? source.agentKind,
-        await dbGetThreadRuntimeItems(sourceThreadId),
-        handoffTranscriptBudget(config.contextSize),
+        await readThreadTranscriptItems(sourceThreadId, budget),
+        budget,
       );
     }
     if (strategy === "context-file" && !extracted && source.sessionRef) {

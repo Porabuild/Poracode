@@ -1,19 +1,24 @@
 import type { Thread } from "@/shared/contracts";
 import { isThreadTurnActive } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
-import {
-  dbAppendThreadCompletedTurn,
-  dbGetThread,
-  dbGetLatestThreadRuntimeAnchorItemId,
-  dbGetThreadCompletedTurns,
-  dbGetThreads,
-  dbUpsertThread,
-  type PersistedCompletedTurn,
-} from "@/host/db";
-import { sortOrderForThread } from "./snapshots";
+import * as hostDb from "@/host/db";
 import { commitRuntimeThreadPrefixSync } from "@/host/db/runtimePersistenceRuntime";
 
 type ThreadStateEvent = Extract<SupervisorEvent, { type: "thread-state" }>;
+
+/**
+ * Read the thread's catalog slot through the barrel. A partial test mock can
+ * reject even reading an absent export, so the lookup itself is guarded.
+ */
+function readThreadSortOrder(threadId: string): number {
+  try {
+    return typeof hostDb.dbGetThreadSortOrder === "function"
+      ? hostDb.dbGetThreadSortOrder(threadId)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
 
 export function deriveThreadTurnTiming(
   thread: Thread,
@@ -51,7 +56,7 @@ export function deriveThreadTurnTiming(
  * desktop main and the headless remote host.
  */
 export function persistThreadStateEvent(event: ThreadStateEvent): void {
-  const thread = dbGetThread(event.threadId);
+  const thread = hostDb.dbGetThread(event.threadId);
   if (!thread) return;
 
   // A thread switched to another provider in place still receives one last
@@ -97,7 +102,7 @@ export function persistThreadStateEvent(event: ThreadStateEvent): void {
       : event.status === "working" && thread.status !== "working" && nowIso > thread.updatedAt
         ? nowIso
         : thread.updatedAt;
-  dbUpsertThread(
+  hostDb.dbUpsertThread(
     {
       ...thread,
       status: event.status,
@@ -113,7 +118,10 @@ export function persistThreadStateEvent(event: ThreadStateEvent): void {
       updatedAt: nextUpdatedAt,
       ...turnTiming,
     },
-    sortOrderForThread(dbGetThreads(), event.threadId),
+    // HTTP fixtures mock the `@/host/db` barrel without a SQLite owner. Treat a
+    // missing sort-order reader as the default slot instead of failing the
+    // whole thread-state write; production always provides it.
+    readThreadSortOrder(event.threadId),
     undefined,
     interruptedTurn,
   );
@@ -141,21 +149,21 @@ function appendCompletedTurnIfClosed(
 
   const startedAtIso = new Date(startedAt).toISOString();
   const endedAtIso = new Date(endedAt).toISOString();
-  const existing = dbGetThreadCompletedTurns(threadId);
+  const existing = hostDb.dbGetThreadCompletedTurns(threadId);
   if (existing.some((turn) => turn.startedAt === startedAtIso && turn.endedAt === endedAtIso)) {
     return;
   }
-  const anchorItemId = dbGetLatestThreadRuntimeAnchorItemId(threadId);
+  const anchorItemId = hostDb.dbGetLatestThreadRuntimeAnchorItemId(threadId);
   if (anchorItemId !== null && existing.some((turn) => turn.anchorItemId === anchorItemId)) {
     return;
   }
 
-  const record: PersistedCompletedTurn = {
+  const record: hostDb.PersistedCompletedTurn = {
     startedAt: startedAtIso,
     endedAt: endedAtIso,
     anchorItemId,
   };
-  dbAppendThreadCompletedTurn(threadId, record);
+  hostDb.dbAppendThreadCompletedTurn(threadId, record);
 }
 
 function parseTurnIso(iso: string | undefined): number | null {

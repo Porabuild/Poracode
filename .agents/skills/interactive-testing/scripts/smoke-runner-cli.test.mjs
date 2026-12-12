@@ -36,6 +36,32 @@ void test("documented launch forms preserve scope, isolation and session options
   assert.equal(args.startupTimeoutSeconds, "450");
 });
 
+void test("renderer production and optimized helper modes come from flags or environment", () => {
+  const defaultArgs = parseSmokeRunnerArgs([], {});
+  assert.equal(defaultArgs.rendererMode, "frozen-development-build");
+  assert.equal(defaultArgs.optimizedHelpers, false);
+
+  const flagArgs = parseSmokeRunnerArgs(["--renderer-prod", "--optimized-helpers"], {});
+  assert.equal(flagArgs.rendererMode, "frozen-production-build");
+  assert.equal(flagArgs.optimizedHelpers, true);
+
+  const envArgs = parseSmokeRunnerArgs([], {
+    PORACODE_SMOKE_RENDERER_MODE: "prod",
+    PORACODE_SMOKE_OPTIMIZED_HELPERS: "1",
+  });
+  assert.equal(envArgs.rendererMode, "frozen-production-build");
+  assert.equal(envArgs.optimizedHelpers, true);
+
+  assert.throws(
+    () => parseSmokeRunnerArgs(["--renderer-prod", "--rendererViteHMR"], {}),
+    /cannot be combined with a production renderer/u,
+  );
+  assert.throws(
+    () => parseSmokeRunnerArgs([], { PORACODE_SMOKE_RENDERER_MODE: "preview" }),
+    /PORACODE_SMOKE_RENDERER_MODE must be prod or development/u,
+  );
+});
+
 void test("help and invalid arguments exit before filesystem or launch effects", () => {
   // An in-repository root also makes the old runner fail closed: a regression
   // cannot start an app from this subprocess test.

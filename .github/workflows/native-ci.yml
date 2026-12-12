@@ -271,9 +271,14 @@ jobs:
 
       - name: Show Xcode toolchain
         run: |
-          xcodebuild -version
-          test "$(xcodebuild -version | sed -n '1s/^Xcode //p')" = "26.6"
-          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = "26.5"
+          xcode="$(xcodebuild -version)"
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "$xcode"
+          echo "Simulator SDK $sdk"
+          node --input-type=module -e '
+            import { assertIosToolchain } from "./scripts/native-dev-lib.mjs";
+            assertIosToolchain(process.argv[1], process.argv[2]);
+          ' "$xcode" "$sdk"
           targets="$(sed -n 's/.*IPHONEOS_DEPLOYMENT_TARGET = \([0-9.]*\);/\1/p' ios/App/App.xcodeproj/project.pbxproj)"
           test -n "$targets"
           while IFS= read -r version; do
@@ -417,7 +422,7 @@ jobs:
         if: ${{ matrix.shard == 1 }}
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
 
       - name: Cache Rust build
         if: ${{ matrix.shard == 1 }}
@@ -597,7 +602,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -889,7 +894,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

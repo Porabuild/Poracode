@@ -1,0 +1,1917 @@
+//! Codex `app-server` JSON-RPC 2.0 client (performance-plan Phase 6.5).
+//!
+//! The first Class 2 open-protocol runtime: one JSON-RPC 2.0 message per line
+//! (NDJSON) over any [`Read`]/[`Write`] pair. Only `serde`, `serde_json`, and
+//! `std` are used, so supporting the vendor protocol adds no dependency.
+//!
+//! Scope: `initialize` plus `initialized`, `thread/start`, `turn/start` with
+//! streaming `item/agentMessage/delta`, `item/started`/`item/completed` tool
+//! calls, and `turn/completed`, and `turn/interrupt`. A notification this
+//! client does not model still reaches the caller as
+//! [`CodexNotification::Other`]. A server-initiated request (an approval or a
+//! user-input elicitation) is dispatched to a [`CodexServerRequestHandler`];
+//! [`CodexClient::turn_start`] delegates to a noop handler that answers
+//! `method not found`, and [`CodexClient::turn_start_with_handler`] serves it.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::io::{self, BufReader, Read, Write};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// JSON-RPC `method not found`, returned for app-server requests this client
+/// does not serve yet.
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// Client identity sent in the `initialize` request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexClientInfo {
+    /// Stable client name.
+    pub name: String,
+    /// Client version string.
+    pub version: String,
+    /// Optional human-readable title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl CodexClientInfo {
+    /// Client identity with no title.
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            title: None,
+        }
+    }
+}
+
+/// Client capabilities negotiated during `initialize`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexClientCapabilities {
+    /// Opt into experimental API methods and fields.
+    #[serde(default)]
+    pub experimental_api: bool,
+    /// Opt into `attestation/generate` requests.
+    #[serde(default)]
+    pub request_attestation: bool,
+}
+
+/// The app-server identity and platform returned by `initialize`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexInitializeResponse {
+    /// Server `userAgent` string.
+    #[serde(default)]
+    pub user_agent: String,
+    /// Absolute path to the server's `CODEX_HOME` directory.
+    #[serde(default)]
+    pub codex_home: String,
+    /// Platform family, for example `unix` or `windows`.
+    #[serde(default)]
+    pub platform_family: String,
+    /// Operating system, for example `macos`, `linux`, or `windows`.
+    #[serde(default)]
+    pub platform_os: String,
+}
+
+/// One `thread/start` request.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodexThreadStartParams {
+    /// Working directory captured for the thread. Required.
+    pub cwd: String,
+    /// Model override for the thread.
+    pub model: Option<String>,
+    /// Approval policy override (`never`, `on-request`, ...).
+    pub approval_policy: Option<String>,
+    /// Sandbox mode override (`read-only`, `workspace-write`, ...).
+    pub sandbox: Option<String>,
+    /// Free-form app-server config overrides (reasoning effort, MCP, ...).
+    pub config: Option<Value>,
+    /// Replacement base instructions for the thread.
+    pub base_instructions: Option<String>,
+}
+
+impl CodexThreadStartParams {
+    /// Thread parameters rooted at `cwd`.
+    pub fn new(cwd: impl Into<String>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Set the model override.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+
+    /// Set the approval policy override.
+    pub fn with_approval_policy(mut self, approval_policy: impl Into<String>) -> Self {
+        self.approval_policy = Some(approval_policy.into());
+        self
+    }
+
+    /// Set the sandbox mode override.
+    pub fn with_sandbox(mut self, sandbox: impl Into<String>) -> Self {
+        self.sandbox = Some(sandbox.into());
+        self
+    }
+
+    /// Set the app-server config overrides.
+    pub fn with_config(mut self, config: Value) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// Set the base instructions.
+    pub fn with_base_instructions(mut self, base_instructions: impl Into<String>) -> Self {
+        self.base_instructions = Some(base_instructions.into());
+        self
+    }
+
+    fn to_params(&self) -> Result<Value, CodexClientError> {
+        if self.cwd.trim().is_empty() {
+            return Err(invalid("thread cwd must not be empty"));
+        }
+        let mut params = json!({ "cwd": self.cwd });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(approval_policy) = &self.approval_policy {
+            params["approvalPolicy"] = json!(approval_policy);
+        }
+        if let Some(sandbox) = &self.sandbox {
+            params["sandbox"] = json!(sandbox);
+        }
+        if let Some(config) = &self.config {
+            params["config"] = config.clone();
+        }
+        if let Some(base_instructions) = &self.base_instructions {
+            params["baseInstructions"] = json!(base_instructions);
+        }
+        Ok(params)
+    }
+}
+
+/// A validated `thread/start` response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexThreadStartOutcome {
+    /// App-server thread id used by later `turn/start` calls.
+    pub thread_id: String,
+    /// Model selected for the thread, when reported.
+    pub model: Option<String>,
+    /// Model provider selected for the thread, when reported.
+    pub model_provider: Option<String>,
+    /// The raw `thread/start` result, so callers can read vendor fields.
+    pub raw: Value,
+}
+
+/// One turn input.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CodexInput {
+    /// A text input; `text_elements` is sent as an empty list.
+    Text(String),
+    /// Any other `UserInput` object, forwarded verbatim.
+    Raw(Value),
+}
+
+impl CodexInput {
+    /// A text input.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Text(text) => json!({
+                "type": "text",
+                "text": text,
+                "text_elements": []
+            }),
+            Self::Raw(value) => value.clone(),
+        }
+    }
+}
+
+/// One `turn/start` request.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodexTurnStartParams {
+    /// Thread the turn belongs to. Required.
+    pub thread_id: String,
+    /// Turn input. At least one item is required.
+    pub input: Vec<CodexInput>,
+    /// Model override for the turn and subsequent turns.
+    pub model: Option<String>,
+}
+
+impl CodexTurnStartParams {
+    /// A single-text turn on `thread_id`.
+    pub fn text(thread_id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            input: vec![CodexInput::text(text)],
+            model: None,
+        }
+    }
+
+    /// Set the model override.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+
+    fn to_params(&self) -> Result<Value, CodexClientError> {
+        ensure_non_empty(&self.thread_id, "thread id")?;
+        if self.input.is_empty() {
+            return Err(invalid("turn input must not be empty"));
+        }
+        let input = self
+            .input
+            .iter()
+            .map(CodexInput::to_value)
+            .collect::<Vec<_>>();
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": input
+        });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        Ok(params)
+    }
+}
+
+/// A Codex turn object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexTurn {
+    /// Turn id.
+    pub id: String,
+    /// `inProgress`, `completed`, `interrupted`, or `failed`.
+    pub status: String,
+    /// Error message for a failed or interrupted turn.
+    pub error: Option<String>,
+    /// The raw turn object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// The completed turn a `turn/start` call streamed to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexTurnOutcome {
+    /// Thread the turn belongs to.
+    pub thread_id: String,
+    /// The turn as of `turn/completed`.
+    pub turn: CodexTurn,
+}
+
+/// One item reported by `item/started` or `item/completed`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexItem {
+    /// Item id.
+    pub id: String,
+    /// Normalized item kind.
+    pub kind: CodexItemKind,
+    /// The raw item object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// Normalized thread item kinds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CodexItemKind {
+    /// A chunk of the agent's visible message.
+    AgentMessage {
+        /// Message text as of this item lifecycle event.
+        text: String,
+    },
+    /// A reasoning item.
+    Reasoning,
+    /// A tool-call item.
+    ToolCall {
+        /// App-server item type (`commandExecution`, `fileChange`, ...).
+        tool: String,
+        /// Item status, when reported.
+        status: Option<String>,
+    },
+    /// An item type this client does not model yet.
+    Other {
+        /// App-server item type.
+        item_type: String,
+    },
+}
+
+/// One parsed `app-server` notification.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CodexNotification {
+    /// `thread/started`.
+    ThreadStarted {
+        /// App-server thread id.
+        thread_id: String,
+    },
+    /// `turn/started`.
+    TurnStarted {
+        /// App-server thread id.
+        thread_id: String,
+        /// App-server turn id.
+        turn_id: String,
+    },
+    /// `item/agentMessage/delta`.
+    AgentMessageDelta {
+        /// App-server thread id.
+        thread_id: String,
+        /// App-server turn id.
+        turn_id: String,
+        /// Item the delta belongs to.
+        item_id: String,
+        /// Text appended to the item.
+        delta: String,
+    },
+    /// `item/started`.
+    ItemStarted {
+        /// App-server thread id.
+        thread_id: String,
+        /// App-server turn id.
+        turn_id: String,
+        /// The started item.
+        item: CodexItem,
+    },
+    /// `item/completed`.
+    ItemCompleted {
+        /// App-server thread id.
+        thread_id: String,
+        /// App-server turn id.
+        turn_id: String,
+        /// The completed item.
+        item: CodexItem,
+    },
+    /// `turn/completed`.
+    TurnCompleted {
+        /// App-server thread id.
+        thread_id: String,
+        /// The completed turn.
+        turn: CodexTurn,
+    },
+    /// The app-server `error` notification.
+    Error {
+        /// App-server thread id.
+        thread_id: String,
+        /// App-server turn id.
+        turn_id: String,
+        /// Human-readable error message.
+        message: String,
+        /// Whether the server will retry the turn.
+        will_retry: bool,
+    },
+    /// A notification this client does not model yet.
+    Other {
+        /// App-server method name.
+        method: String,
+        /// Raw notification params.
+        params: Value,
+    },
+}
+
+/// Why a Codex `app-server` call failed.
+#[derive(Debug)]
+pub enum CodexClientError {
+    /// The transport failed.
+    Io(io::Error),
+    /// A line on the stream was not valid JSON.
+    MalformedJson {
+        /// The offending line.
+        line: String,
+        /// JSON parser message.
+        message: String,
+    },
+    /// The JSON was valid but not the message the protocol requires.
+    InvalidMessage(String),
+    /// The server answered a request with a JSON-RPC error.
+    Rpc {
+        /// JSON-RPC error code.
+        code: i64,
+        /// JSON-RPC error message.
+        message: String,
+        /// Optional structured error data.
+        data: Option<Value>,
+    },
+    /// The stream ended before the response arrived.
+    Closed,
+}
+
+impl fmt::Display for CodexClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Codex app-server transport error: {error}"),
+            Self::MalformedJson { message, .. } => {
+                write!(f, "malformed JSON-RPC line: {message}")
+            }
+            Self::InvalidMessage(message) => {
+                write!(f, "invalid Codex app-server message: {message}")
+            }
+            Self::Rpc { code, message, .. } => {
+                write!(f, "app-server JSON-RPC error {code}: {message}")
+            }
+            Self::Closed => write!(f, "app-server closed the Codex stream"),
+        }
+    }
+}
+
+impl std::error::Error for CodexClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for CodexClientError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// One JSON-RPC error returned by a [`CodexServerRequestHandler`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodexServerRequestError {
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured error data.
+    pub data: Option<Value>,
+}
+
+impl CodexServerRequestError {
+    /// An error with the given code and message.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    /// The standard JSON-RPC `method not found` error for `method`.
+    pub fn method_not_found(method: &str) -> Self {
+        Self::new(METHOD_NOT_FOUND, format!("method not found: {method}"))
+    }
+
+    /// Attach structured error data.
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+}
+
+impl fmt::Display for CodexServerRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JSON-RPC error {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CodexServerRequestError {}
+
+/// Handler for server-initiated `app-server` requests that arrive mid-turn.
+///
+/// Codex asks the client to decide command/file approvals and to collect
+/// free-form user input (`item/tool/requestUserInput`). Every method defaults
+/// to a JSON-RPC `method not found` error, so a handler implements only the
+/// requests it can answer and an unhandled request cannot stall the turn.
+pub trait CodexServerRequestHandler {
+    /// Answer one server request. The returned value becomes the JSON-RPC
+    /// `result`, for example `{"decision": "approved"}` for a command
+    /// approval or `{"answers": {...}}` for a user-input elicitation.
+    fn handle_request(
+        &mut self,
+        method: &str,
+        _params: Value,
+    ) -> Result<Value, CodexServerRequestError> {
+        Err(CodexServerRequestError::method_not_found(method))
+    }
+}
+
+/// A [`CodexServerRequestHandler`] that reports every request as not found.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopServerRequestHandler;
+
+impl CodexServerRequestHandler for NoopServerRequestHandler {}
+
+/// A blocking Codex `app-server` client over a [`Read`]/[`Write`] pair.
+///
+/// Reads are line-framed. The client serializes its own request ids and
+/// returns the first JSON-RPC response whose id matches the request it sent;
+/// notifications are dispatched to the turn callback. Notifications that
+/// arrive while waiting for a plain response (such as the `turn/completed`
+/// settling a pending interrupt) are buffered for
+/// [`CodexClient::next_notification`] instead of being dropped.
+pub struct CodexClient<R, W> {
+    reader: BufReader<R>,
+    writer: W,
+    next_id: u64,
+    pending_notifications: VecDeque<CodexNotification>,
+}
+
+impl<R: Read, W: Write> CodexClient<R, W> {
+    /// Build a client over an app-server's stdout/stdin (or any test pipe).
+    pub fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+            next_id: 1,
+            pending_notifications: VecDeque::new(),
+        }
+    }
+
+    /// The writer side, for tests and diagnostics.
+    pub fn writer(&self) -> &W {
+        &self.writer
+    }
+
+    /// Run the app-server handshake: `initialize`, then the `initialized`
+    /// notification.
+    pub fn initialize(
+        &mut self,
+        client_info: &CodexClientInfo,
+        capabilities: CodexClientCapabilities,
+    ) -> Result<CodexInitializeResponse, CodexClientError> {
+        let result = self.request(
+            "initialize",
+            json!({
+                "clientInfo": client_info,
+                "capabilities": capabilities
+            }),
+        )?;
+        let response: CodexInitializeResponse = serde_json::from_value(result)
+            .map_err(|error| invalid(format!("invalid initialize response: {error}")))?;
+        self.send_notification("initialized", None)?;
+        Ok(response)
+    }
+
+    /// Start a thread and return its id.
+    pub fn thread_start(
+        &mut self,
+        params: &CodexThreadStartParams,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        let result = self.request("thread/start", params.to_params()?)?;
+        parse_thread_start_result(result)
+    }
+
+    /// Start one turn, dispatching its streaming notifications to
+    /// `on_notification` until `turn/completed` for the started turn arrives.
+    ///
+    /// Notifications for another thread (such as a subagent thread) are still
+    /// passed to the callback but never settle this call's turn. Server-initiated
+    /// requests are answered `method not found` by a
+    /// [`NoopServerRequestHandler`]; use [`Self::turn_start_with_handler`] to
+    /// answer approvals or elicitations.
+    pub fn turn_start(
+        &mut self,
+        params: &CodexTurnStartParams,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
+        let mut handler = NoopServerRequestHandler;
+        self.turn_start_with_handler(params, on_notification, &mut handler)
+    }
+
+    /// Start one turn, dispatching streaming notifications to
+    /// `on_notification` and server-initiated requests to `handler` until
+    /// `turn/completed` for the started turn arrives.
+    ///
+    /// The handler answers an approval request mid-turn, so the turn keeps
+    /// streaming instead of waiting for a decision.
+    pub fn turn_start_with_handler(
+        &mut self,
+        params: &CodexTurnStartParams,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
+        while let Some(notification) = self.pending_notifications.pop_front() {
+            on_notification(&notification);
+        }
+        let request_params = params.to_params()?;
+        let request_id = self.reserve_id()?;
+        self.send_request(request_id, "turn/start", request_params)?;
+        let mut expected_turn_id: Option<String> = None;
+        let mut completion: Option<CodexTurn> = None;
+
+        loop {
+            let message = self.read_message()?;
+            match classify_message(message)? {
+                CodexMessage::ServerRequest { id, method, params } => {
+                    self.answer_server_request(id, &method, params, handler)?;
+                }
+                CodexMessage::Notification {
+                    method,
+                    params: notification_params,
+                } => {
+                    let notification = parse_notification(&method, &notification_params)?;
+                    if let CodexNotification::TurnCompleted { thread_id, turn } = &notification
+                        && thread_id == &params.thread_id
+                        && expected_turn_id
+                            .as_deref()
+                            .is_none_or(|expected| expected == turn.id)
+                    {
+                        completion = Some(turn.clone());
+                    }
+                    on_notification(&notification);
+                }
+                CodexMessage::Response { id, outcome } => {
+                    if id.as_u64() != Some(request_id) {
+                        return Err(invalid(format!(
+                            "unexpected JSON-RPC response id {id}, expected {request_id}"
+                        )));
+                    }
+                    let started = parse_turn_start_result(&outcome?)?;
+                    if completion
+                        .as_ref()
+                        .is_some_and(|completed| completed.id != started.id)
+                    {
+                        completion = None;
+                    }
+                    expected_turn_id = Some(started.id);
+                }
+            }
+
+            let completion_matches = completion
+                .as_ref()
+                .is_some_and(|turn| expected_turn_id.as_deref() == Some(turn.id.as_str()));
+            if completion_matches && let Some(turn) = completion {
+                return Ok(CodexTurnOutcome {
+                    thread_id: params.thread_id.clone(),
+                    turn,
+                });
+            }
+        }
+    }
+
+    /// Interrupt the in-flight turn for a thread.
+    ///
+    /// The settlement arrives later as a `turn/completed` notification; read
+    /// it with [`Self::next_notification`].
+    pub fn turn_interrupt(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<(), CodexClientError> {
+        ensure_non_empty(thread_id, "thread id")?;
+        ensure_non_empty(turn_id, "turn id")?;
+        self.request(
+            "turn/interrupt",
+            json!({
+                "threadId": thread_id,
+                "turnId": turn_id
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Read and parse the next notification, answering server-initiated
+    /// requests with `method not found`.
+    ///
+    /// Returns `None` when the app-server closes the stream.
+    pub fn next_notification(&mut self) -> Result<Option<CodexNotification>, CodexClientError> {
+        if let Some(notification) = self.pending_notifications.pop_front() {
+            return Ok(Some(notification));
+        }
+        let mut handler = NoopServerRequestHandler;
+        loop {
+            let message = match self.read_message() {
+                Ok(message) => message,
+                Err(CodexClientError::Closed) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            match classify_message(message)? {
+                CodexMessage::ServerRequest { id, method, params } => {
+                    self.answer_server_request(id, &method, params, &mut handler)?;
+                }
+                CodexMessage::Notification { method, params } => {
+                    return parse_notification(&method, &params).map(Some);
+                }
+                CodexMessage::Response { id, .. } => {
+                    return Err(invalid(format!(
+                        "unexpected JSON-RPC response id {id} with no pending request"
+                    )));
+                }
+            }
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
+        let id = self.reserve_id()?;
+        self.send_request(id, method, params)?;
+        let mut handler = NoopServerRequestHandler;
+        loop {
+            let message = self.read_message()?;
+            match classify_message(message)? {
+                CodexMessage::ServerRequest {
+                    id: request_id,
+                    method: request_method,
+                    params: request_params,
+                } => {
+                    self.answer_server_request(
+                        request_id,
+                        &request_method,
+                        request_params,
+                        &mut handler,
+                    )?;
+                }
+                CodexMessage::Notification { method, params } => {
+                    let notification = parse_notification(&method, &params)?;
+                    self.pending_notifications.push_back(notification);
+                }
+                CodexMessage::Response {
+                    id: response_id,
+                    outcome,
+                } => {
+                    if response_id.as_u64() != Some(id) {
+                        return Err(invalid(format!(
+                            "unexpected JSON-RPC response id {response_id}, expected {id}"
+                        )));
+                    }
+                    return outcome;
+                }
+            }
+        }
+    }
+
+    fn read_message(&mut self) -> Result<Value, CodexClientError> {
+        crate::json_lines::read_message(
+            &mut self.reader,
+            CodexClientError::Closed,
+            |line, message| CodexClientError::MalformedJson { line, message },
+        )
+    }
+
+    fn reserve_id(&mut self) -> Result<u64, CodexClientError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("JSON-RPC request id overflow"))?;
+        Ok(id)
+    }
+
+    fn send_request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<(), CodexClientError> {
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+    }
+
+    fn send_notification(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(), CodexClientError> {
+        let mut message = json!({
+            "jsonrpc": "2.0",
+            "method": method
+        });
+        if let Some(params) = params {
+            message["params"] = params;
+        }
+        self.send_message(&message)
+    }
+
+    fn send_message(&mut self, message: &Value) -> Result<(), CodexClientError> {
+        serde_json::to_writer(&mut self.writer, message)
+            .map_err(|error| invalid(format!("could not encode JSON-RPC message: {error}")))?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    fn answer_server_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        handler: &mut dyn CodexServerRequestHandler,
+    ) -> Result<(), CodexClientError> {
+        match handler.handle_request(method, params) {
+            Ok(result) => self.send_message(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })),
+            Err(error) => {
+                let mut payload = json!({
+                    "code": error.code,
+                    "message": error.message,
+                });
+                if let Some(data) = error.data {
+                    payload["data"] = data;
+                }
+                self.send_message(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": payload
+                }))
+            }
+        }
+    }
+}
+
+/// One classified inbound JSON-RPC message.
+enum CodexMessage {
+    /// A JSON-RPC response to one of this client's requests.
+    Response {
+        /// Response id.
+        id: Value,
+        /// The response result or its JSON-RPC error.
+        outcome: Result<Value, CodexClientError>,
+    },
+    /// A JSON-RPC notification.
+    Notification {
+        /// App-server method name.
+        method: String,
+        /// Notification params, or `null` when absent.
+        params: Value,
+    },
+    /// A server-initiated JSON-RPC request.
+    ServerRequest {
+        /// Request id to answer.
+        id: Value,
+        /// App-server method name.
+        method: String,
+        /// Request params, or `null` when absent.
+        params: Value,
+    },
+}
+
+fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
+    let object = message
+        .as_object()
+        .ok_or_else(|| invalid("JSON-RPC message must be an object"))?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(invalid("JSON-RPC message is missing jsonrpc 2.0"));
+    }
+    if let Some(raw_method) = object.get("method") {
+        let method = raw_method
+            .as_str()
+            .ok_or_else(|| invalid("JSON-RPC method must be a string"))?
+            .to_owned();
+        let params = object.get("params").cloned().unwrap_or(Value::Null);
+        if let Some(id) = object.get("id") {
+            return Ok(CodexMessage::ServerRequest {
+                id: id.clone(),
+                method,
+                params,
+            });
+        }
+        return Ok(CodexMessage::Notification { method, params });
+    }
+    let id = object
+        .get("id")
+        .cloned()
+        .ok_or_else(|| invalid("JSON-RPC response is missing an id"))?;
+    if let Some(error) = object.get("error") {
+        return Ok(CodexMessage::Response {
+            id,
+            outcome: Err(parse_rpc_error(error)),
+        });
+    }
+    let result = object
+        .get("result")
+        .cloned()
+        .ok_or_else(|| invalid("JSON-RPC response carries neither result nor error"))?;
+    Ok(CodexMessage::Response {
+        id,
+        outcome: Ok(result),
+    })
+}
+
+fn parse_thread_start_result(result: Value) -> Result<CodexThreadStartOutcome, CodexClientError> {
+    let thread = required_object(&result, "thread", "thread/start response")?;
+    let thread_id = required_string_field(thread, "id", "thread/start response thread")?;
+    let model = result
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let model_provider = result
+        .get("modelProvider")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(CodexThreadStartOutcome {
+        thread_id,
+        model,
+        model_provider,
+        raw: result,
+    })
+}
+
+fn parse_turn_start_result(result: &Value) -> Result<CodexTurn, CodexClientError> {
+    let turn = required_object(result, "turn", "turn/start response")?;
+    parse_turn(turn)
+}
+
+fn parse_turn(value: &Value) -> Result<CodexTurn, CodexClientError> {
+    Ok(CodexTurn {
+        id: required_string_field(value, "id", "turn")?,
+        status: value
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        error: value
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        raw: value.clone(),
+    })
+}
+
+fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification, CodexClientError> {
+    match method {
+        "thread/started" => {
+            let thread = required_object(params, "thread", method)?;
+            Ok(CodexNotification::ThreadStarted {
+                thread_id: required_string_field(thread, "id", "thread/started thread")?,
+            })
+        }
+        "turn/started" => {
+            let thread_id = required_string_field(params, "threadId", method)?;
+            let turn = required_object(params, "turn", method)?;
+            Ok(CodexNotification::TurnStarted {
+                thread_id,
+                turn_id: required_string_field(turn, "id", "turn/started turn")?,
+            })
+        }
+        "item/agentMessage/delta" => Ok(CodexNotification::AgentMessageDelta {
+            thread_id: required_string_field(params, "threadId", method)?,
+            turn_id: required_string_field(params, "turnId", method)?,
+            item_id: required_string_field(params, "itemId", method)?,
+            delta: string_field(params, "delta", method)?,
+        }),
+        "item/started" => {
+            let (thread_id, turn_id, item) = parse_item_notification(params, method)?;
+            Ok(CodexNotification::ItemStarted {
+                thread_id,
+                turn_id,
+                item,
+            })
+        }
+        "item/completed" => {
+            let (thread_id, turn_id, item) = parse_item_notification(params, method)?;
+            Ok(CodexNotification::ItemCompleted {
+                thread_id,
+                turn_id,
+                item,
+            })
+        }
+        "turn/completed" => {
+            let thread_id = required_string_field(params, "threadId", method)?;
+            let turn = required_object(params, "turn", method)?;
+            Ok(CodexNotification::TurnCompleted {
+                thread_id,
+                turn: parse_turn(turn)?,
+            })
+        }
+        "error" => {
+            let thread_id = required_string_field(params, "threadId", method)?;
+            let turn_id = required_string_field(params, "turnId", method)?;
+            let error = required_object(params, "error", method)?;
+            Ok(CodexNotification::Error {
+                thread_id,
+                turn_id,
+                message: required_string_field(error, "message", "error notification")?,
+                will_retry: params
+                    .get("willRetry")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
+        _ => Ok(CodexNotification::Other {
+            method: method.to_owned(),
+            params: params.clone(),
+        }),
+    }
+}
+
+fn parse_item_notification(
+    params: &Value,
+    method: &str,
+) -> Result<(String, String, CodexItem), CodexClientError> {
+    let thread_id = required_string_field(params, "threadId", method)?;
+    let turn_id = required_string_field(params, "turnId", method)?;
+    let item = required_object(params, "item", method)?;
+    Ok((thread_id, turn_id, parse_item(item, method)?))
+}
+
+fn parse_item(value: &Value, context: &str) -> Result<CodexItem, CodexClientError> {
+    let id = required_string_field(value, "id", context)?;
+    let item_type = required_string_field(value, "type", context)?;
+    let kind = match item_type.as_str() {
+        "agentMessage" => CodexItemKind::AgentMessage {
+            text: value
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        "reasoning" => CodexItemKind::Reasoning,
+        "commandExecution"
+        | "fileChange"
+        | "mcpToolCall"
+        | "webSearch"
+        | "dynamicToolCall"
+        | "collabAgentToolCall" => CodexItemKind::ToolCall {
+            tool: item_type.clone(),
+            status: value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
+        _ => CodexItemKind::Other { item_type },
+    };
+    Ok(CodexItem {
+        id,
+        kind,
+        raw: value.clone(),
+    })
+}
+
+fn required_object<'a>(
+    value: &'a Value,
+    field: &str,
+    context: &str,
+) -> Result<&'a Value, CodexClientError> {
+    value
+        .get(field)
+        .filter(|field_value| field_value.is_object())
+        .ok_or_else(|| invalid(format!("{context} is missing the {field} object")))
+}
+
+fn required_string_field(
+    value: &Value,
+    field: &str,
+    context: &str,
+) -> Result<String, CodexClientError> {
+    let field_value = value
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("{context} is missing a string {field}")))?;
+    if field_value.is_empty() {
+        return Err(invalid(format!("{context} has an empty {field}")));
+    }
+    Ok(field_value.to_owned())
+}
+
+fn string_field(value: &Value, field: &str, context: &str) -> Result<String, CodexClientError> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(format!("{context} is missing a string {field}")))
+}
+
+fn ensure_non_empty(value: &str, label: &str) -> Result<(), CodexClientError> {
+    if value.trim().is_empty() {
+        return Err(invalid(format!("{label} must not be empty")));
+    }
+    Ok(())
+}
+
+fn parse_rpc_error(value: &Value) -> CodexClientError {
+    let code = value.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown JSON-RPC error")
+        .to_owned();
+    CodexClientError::Rpc {
+        code,
+        message,
+        data: value.get("data").cloned(),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> CodexClientError {
+    CodexClientError::InvalidMessage(message.into())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn scripted(lines: &[Value]) -> CodexClient<Cursor<Vec<u8>>, Vec<u8>> {
+        let mut input = Vec::new();
+        for line in lines {
+            input.extend_from_slice(line.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        CodexClient::new(Cursor::new(input), Vec::new())
+    }
+
+    fn client_with_raw_input(input: &str) -> CodexClient<Cursor<Vec<u8>>, Vec<u8>> {
+        CodexClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    fn written_messages(writer: &[u8]) -> Vec<Value> {
+        writer
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).expect("written JSON"))
+            .collect()
+    }
+
+    fn notify(method: &str, params: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        })
+    }
+
+    fn initialize_response(id: u64) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "userAgent": "codex-app-server/0.1.0",
+                "codexHome": "/home/test/.codex",
+                "platformFamily": "unix",
+                "platformOs": "linux"
+            }
+        })
+    }
+
+    fn turn(id: &str, status: &str) -> Value {
+        json!({
+            "id": id,
+            "status": status,
+            "items": [],
+            "error": null
+        })
+    }
+
+    #[test]
+    fn initialize_sends_client_info_capabilities_and_the_initialized_notification() {
+        let mut client = scripted(&[initialize_response(1)]);
+        let response = client
+            .initialize(
+                &CodexClientInfo::new("poracode", "0.1.0"),
+                CodexClientCapabilities {
+                    experimental_api: true,
+                    request_attestation: false,
+                },
+            )
+            .expect("initialize");
+
+        assert_eq!(response.user_agent, "codex-app-server/0.1.0");
+        assert_eq!(response.codex_home, "/home/test/.codex");
+        assert_eq!(response.platform_family, "unix");
+        assert_eq!(response.platform_os, "linux");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["jsonrpc"], "2.0");
+        assert_eq!(messages[0]["id"], 1);
+        assert_eq!(messages[0]["method"], "initialize");
+        assert_eq!(messages[0]["params"]["clientInfo"]["name"], "poracode");
+        assert_eq!(messages[0]["params"]["clientInfo"]["version"], "0.1.0");
+        assert_eq!(
+            messages[0]["params"]["capabilities"]["experimentalApi"],
+            true
+        );
+        assert_eq!(
+            messages[0]["params"]["capabilities"]["requestAttestation"],
+            false
+        );
+        assert_eq!(messages[1]["method"], "initialized");
+        assert!(messages[1].get("id").is_none());
+        assert!(messages[1].get("params").is_none());
+    }
+
+    #[test]
+    fn initialize_reports_a_json_rpc_error() {
+        let mut client = scripted(&[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32602,
+                "message": "Invalid params",
+                "data": { "field": "clientInfo" }
+            }
+        })]);
+        match client.initialize(
+            &CodexClientInfo::new("poracode", "0.1.0"),
+            CodexClientCapabilities::default(),
+        ) {
+            Err(CodexClientError::Rpc {
+                code,
+                message,
+                data,
+            }) => {
+                assert_eq!(code, -32602);
+                assert_eq!(message, "Invalid params");
+                assert_eq!(data.expect("error data")["field"], "clientInfo");
+            }
+            other => panic!("expected an RPC error, got {other:?}"),
+        }
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "initialize");
+    }
+
+    #[test]
+    fn thread_start_returns_the_thread_id_and_sends_the_thread_params() {
+        let mut client = scripted(&[
+            notify("thread/started", json!({ "thread": { "id": "thread-1" } })),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "thread": { "id": "thread-1" },
+                    "model": "gpt-5",
+                    "modelProvider": "openai",
+                    "cwd": "/work/project"
+                }
+            }),
+        ]);
+        let params = CodexThreadStartParams::new("/work/project")
+            .with_model("gpt-5")
+            .with_approval_policy("on-request")
+            .with_sandbox("workspace-write")
+            .with_config(json!({ "model_reasoning_effort": "high" }))
+            .with_base_instructions("Be brief.");
+
+        let outcome = client.thread_start(&params).expect("thread/start");
+
+        assert_eq!(outcome.thread_id, "thread-1");
+        assert_eq!(outcome.model.as_deref(), Some("gpt-5"));
+        assert_eq!(outcome.model_provider.as_deref(), Some("openai"));
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "thread/start");
+        assert_eq!(messages[0]["params"]["cwd"], "/work/project");
+        assert_eq!(messages[0]["params"]["model"], "gpt-5");
+        assert_eq!(messages[0]["params"]["approvalPolicy"], "on-request");
+        assert_eq!(messages[0]["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            messages[0]["params"]["config"]["model_reasoning_effort"],
+            "high"
+        );
+        assert_eq!(messages[0]["params"]["baseInstructions"], "Be brief.");
+    }
+
+    #[test]
+    fn thread_start_notifications_are_delivered_before_the_next_turn() {
+        let mut client = scripted(&[
+            notify("thread/started", json!({ "thread": { "id": "thread-1" } })),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "thread": { "id": "thread-1" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        client
+            .thread_start(&CodexThreadStartParams::new("/work"))
+            .expect("thread/start");
+        let mut seen = Vec::new();
+
+        client
+            .turn_start(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |notification| seen.push(notification.clone()),
+            )
+            .expect("turn/start");
+
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0],
+            CodexNotification::ThreadStarted {
+                thread_id: "thread-1".to_owned()
+            }
+        );
+        assert!(matches!(seen[1], CodexNotification::TurnCompleted { .. }));
+    }
+
+    #[test]
+    fn thread_start_rejects_an_empty_cwd_without_writing() {
+        let mut client = scripted(&[]);
+        match client.thread_start(&CodexThreadStartParams::new(" ")) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("cwd"), "{message}");
+            }
+            other => panic!("expected an empty-cwd rejection, got {other:?}"),
+        }
+        assert!(written_messages(client.writer()).is_empty());
+    }
+
+    #[test]
+    fn thread_start_rejects_a_response_without_a_thread_id() {
+        let mut client = scripted(&[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "thread": {} }
+        })]);
+        match client.thread_start(&CodexThreadStartParams::new("/work")) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("thread"), "{message}");
+            }
+            other => panic!("expected a missing-thread-id rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_start_streams_deltas_tool_calls_and_turn_completion() {
+        let mut client = scripted(&[
+            notify(
+                "turn/started",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "inProgress") }),
+            ),
+            notify(
+                "item/started",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": { "id": "msg-1", "type": "agentMessage", "text": "" }
+                }),
+            ),
+            notify(
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "itemId": "msg-1",
+                    "delta": "Hel"
+                }),
+            ),
+            notify(
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "itemId": "msg-1",
+                    "delta": "lo"
+                }),
+            ),
+            notify(
+                "item/started",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": "ls",
+                        "status": "inProgress"
+                    }
+                }),
+            ),
+            notify(
+                "item/completed",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": "ls",
+                        "status": "completed",
+                        "exitCode": 0
+                    }
+                }),
+            ),
+            notify(
+                "thread/tokenUsage/updated",
+                json!({ "threadId": "thread-1", "tokenUsage": { "total": 3 } }),
+            ),
+            notify(
+                "item/completed",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": { "id": "msg-1", "type": "agentMessage", "text": "Hello" }
+                }),
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut seen = Vec::new();
+
+        let outcome = client
+            .turn_start(
+                &CodexTurnStartParams::text("thread-1", "List the files"),
+                &mut |notification| seen.push(notification.clone()),
+            )
+            .expect("turn/start");
+
+        assert_eq!(outcome.thread_id, "thread-1");
+        assert_eq!(outcome.turn.id, "turn-1");
+        assert_eq!(outcome.turn.status, "completed");
+        assert_eq!(seen.len(), 9);
+        assert_eq!(
+            seen[0],
+            CodexNotification::TurnStarted {
+                thread_id: "thread-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+            }
+        );
+        assert_eq!(
+            seen[1],
+            CodexNotification::ItemStarted {
+                thread_id: "thread-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                item: CodexItem {
+                    id: "msg-1".to_owned(),
+                    kind: CodexItemKind::AgentMessage {
+                        text: String::new()
+                    },
+                    raw: json!({ "id": "msg-1", "type": "agentMessage", "text": "" }),
+                },
+            }
+        );
+        assert_eq!(
+            seen[2],
+            CodexNotification::AgentMessageDelta {
+                thread_id: "thread-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                item_id: "msg-1".to_owned(),
+                delta: "Hel".to_owned(),
+            }
+        );
+        assert_eq!(
+            seen[3],
+            CodexNotification::AgentMessageDelta {
+                thread_id: "thread-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                item_id: "msg-1".to_owned(),
+                delta: "lo".to_owned(),
+            }
+        );
+        assert!(matches!(
+            &seen[4],
+            CodexNotification::ItemStarted {
+                item: CodexItem {
+                    kind: CodexItemKind::ToolCall { tool, status },
+                    ..
+                },
+                ..
+            } if tool == "commandExecution" && status.as_deref() == Some("inProgress")
+        ));
+        assert!(matches!(
+            &seen[5],
+            CodexNotification::ItemCompleted {
+                item: CodexItem {
+                    kind: CodexItemKind::ToolCall { tool, status },
+                    ..
+                },
+                ..
+            } if tool == "commandExecution" && status.as_deref() == Some("completed")
+        ));
+        assert_eq!(
+            seen[6],
+            CodexNotification::Other {
+                method: "thread/tokenUsage/updated".to_owned(),
+                params: json!({ "threadId": "thread-1", "tokenUsage": { "total": 3 } }),
+            }
+        );
+        assert!(matches!(
+            &seen[7],
+            CodexNotification::ItemCompleted {
+                item: CodexItem {
+                    kind: CodexItemKind::AgentMessage { text },
+                    ..
+                },
+                ..
+            } if text == "Hello"
+        ));
+        assert!(matches!(
+            &seen[8],
+            CodexNotification::TurnCompleted { thread_id, turn }
+                if thread_id == "thread-1" && turn.status == "completed"
+        ));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "turn/start");
+        assert_eq!(messages[0]["params"]["threadId"], "thread-1");
+        assert_eq!(messages[0]["params"]["input"][0]["type"], "text");
+        assert_eq!(messages[0]["params"]["input"][0]["text"], "List the files");
+        assert_eq!(
+            messages[0]["params"]["input"][0]["text_elements"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn turn_start_ignores_completions_for_another_thread() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "child-thread", "turn": turn("child-turn", "completed") }),
+            ),
+            notify(
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "itemId": "msg-1",
+                    "delta": "parent"
+                }),
+            ),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut seen = Vec::new();
+
+        let outcome = client
+            .turn_start(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |notification| seen.push(notification.clone()),
+            )
+            .expect("turn/start");
+
+        assert_eq!(outcome.turn.id, "turn-1");
+        assert_eq!(outcome.turn.status, "completed");
+        assert_eq!(seen.len(), 3);
+        assert_eq!(
+            seen[0],
+            CodexNotification::TurnCompleted {
+                thread_id: "child-thread".to_owned(),
+                turn: CodexTurn {
+                    id: "child-turn".to_owned(),
+                    status: "completed".to_owned(),
+                    error: None,
+                    raw: turn("child-turn", "completed"),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn turn_start_answers_server_requests_and_keeps_streaming() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": "approval-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": { "threadId": "thread-1", "turnId": "turn-1" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+
+        let outcome = client
+            .turn_start(
+                &CodexTurnStartParams::text("thread-1", "Run it"),
+                &mut |_| {},
+            )
+            .expect("turn/start");
+
+        assert_eq!(outcome.turn.status, "completed");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["id"], "approval-1");
+        assert_eq!(messages[1]["error"]["code"], -32601);
+        assert!(
+            messages[1]["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("item/commandExecution/requestApproval")
+        );
+    }
+
+    #[test]
+    fn turn_start_with_handler_answers_an_approval_request_mid_turn() {
+        #[derive(Default)]
+        struct ApprovalHandler {
+            requests: Vec<(String, Value)>,
+        }
+
+        impl CodexServerRequestHandler for ApprovalHandler {
+            fn handle_request(
+                &mut self,
+                method: &str,
+                params: Value,
+            ) -> Result<Value, CodexServerRequestError> {
+                self.requests.push((method.to_owned(), params));
+                Ok(json!({ "decision": "approved" }))
+            }
+        }
+
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": "approval-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "command": ["rm", "-rf", "build"]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut handler = ApprovalHandler::default();
+
+        let outcome = client
+            .turn_start_with_handler(
+                &CodexTurnStartParams::text("thread-1", "Clean the build"),
+                &mut |_| {},
+                &mut handler,
+            )
+            .expect("turn/start with handler");
+
+        assert_eq!(outcome.turn.status, "completed");
+        assert_eq!(handler.requests.len(), 1);
+        assert_eq!(
+            handler.requests[0].0,
+            "item/commandExecution/requestApproval"
+        );
+        assert_eq!(
+            handler.requests[0].1["command"],
+            json!(["rm", "-rf", "build"])
+        );
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["jsonrpc"], "2.0");
+        assert_eq!(messages[1]["id"], "approval-1");
+        assert_eq!(messages[1]["result"], json!({ "decision": "approved" }));
+    }
+
+    #[test]
+    fn turn_start_with_handler_sends_handler_errors_as_json_rpc_errors() {
+        #[derive(Default)]
+        struct DenyingHandler;
+
+        impl CodexServerRequestHandler for DenyingHandler {
+            fn handle_request(
+                &mut self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, CodexServerRequestError> {
+                Err(
+                    CodexServerRequestError::new(-32000, "user denied the command")
+                        .with_data(json!({ "reason": "denied" })),
+                )
+            }
+        }
+
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "item/tool/requestUserInput",
+                "params": { "questions": [] }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "turn": turn("turn-1", "inProgress") }
+            }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "completed") }),
+            ),
+        ]);
+        let mut handler = DenyingHandler;
+
+        client
+            .turn_start_with_handler(
+                &CodexTurnStartParams::text("thread-1", "Ask me"),
+                &mut |_| {},
+                &mut handler,
+            )
+            .expect("turn/start with handler");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["id"], 7);
+        assert_eq!(messages[1]["error"]["code"], -32000);
+        assert_eq!(messages[1]["error"]["message"], "user denied the command");
+        assert_eq!(messages[1]["error"]["data"]["reason"], "denied");
+    }
+
+    #[test]
+    fn turn_start_rejects_an_unexpected_response_id() {
+        let mut client = scripted(&[json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "result": { "turn": turn("turn-1", "inProgress") }
+        })]);
+        match client.turn_start(&CodexTurnStartParams::text("thread-1", "Ping"), &mut |_| {}) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(
+                    message.contains("unexpected JSON-RPC response id"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected an unexpected-id rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_start_reports_a_json_rpc_error() {
+        let mut client = scripted(&[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32001,
+                "message": "Server overloaded",
+                "data": { "retryAfterMs": 100 }
+            }
+        })]);
+        match client.turn_start(&CodexTurnStartParams::text("thread-1", "Ping"), &mut |_| {}) {
+            Err(CodexClientError::Rpc {
+                code,
+                message,
+                data,
+            }) => {
+                assert_eq!(code, -32001);
+                assert_eq!(message, "Server overloaded");
+                assert_eq!(data.expect("error data")["retryAfterMs"], 100);
+            }
+            other => panic!("expected an RPC error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_start_rejects_empty_thread_ids_and_empty_input() {
+        let mut client = scripted(&[]);
+        match client.turn_start(&CodexTurnStartParams::text(" ", "Ping"), &mut |_| {}) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("thread id"), "{message}");
+            }
+            other => panic!("expected an empty-thread rejection, got {other:?}"),
+        }
+        let empty_input = CodexTurnStartParams {
+            thread_id: "thread-1".to_owned(),
+            input: Vec::new(),
+            model: None,
+        };
+        match client.turn_start(&empty_input, &mut |_| {}) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("input"), "{message}");
+            }
+            other => panic!("expected an empty-input rejection, got {other:?}"),
+        }
+        assert!(written_messages(client.writer()).is_empty());
+    }
+
+    #[test]
+    fn turn_interrupt_sends_ids_and_next_notification_reports_completion() {
+        let mut client = scripted(&[
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("turn-1", "interrupted") }),
+            ),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {}
+            }),
+        ]);
+
+        client
+            .turn_interrupt("thread-1", "turn-1")
+            .expect("turn/interrupt");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "turn/interrupt");
+        assert_eq!(messages[0]["params"]["threadId"], "thread-1");
+        assert_eq!(messages[0]["params"]["turnId"], "turn-1");
+
+        let notification = client
+            .next_notification()
+            .expect("next notification")
+            .expect("turn/completed notification");
+        assert!(matches!(
+            notification,
+            CodexNotification::TurnCompleted { thread_id, turn }
+                if thread_id == "thread-1"
+                    && turn.id == "turn-1"
+                    && turn.status == "interrupted"
+        ));
+        assert!(client.next_notification().expect("closed stream").is_none());
+    }
+
+    #[test]
+    fn turn_interrupt_rejects_empty_ids_without_writing() {
+        let mut client = scripted(&[]);
+        assert!(matches!(
+            client.turn_interrupt("", "turn-1"),
+            Err(CodexClientError::InvalidMessage(_))
+        ));
+        assert!(matches!(
+            client.turn_interrupt("thread-1", " "),
+            Err(CodexClientError::InvalidMessage(_))
+        ));
+        assert!(written_messages(client.writer()).is_empty());
+    }
+
+    #[test]
+    fn malformed_json_lines_are_reported_with_the_offending_line() {
+        let mut client = client_with_raw_input("not json\n");
+        match client.initialize(
+            &CodexClientInfo::new("poracode", "0.1.0"),
+            CodexClientCapabilities::default(),
+        ) {
+            Err(CodexClientError::MalformedJson { line, .. }) => assert_eq!(line, "not json"),
+            other => panic!("expected a malformed JSON error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_json_rpc_envelopes_are_protocol_errors() {
+        let mut client = client_with_raw_input("{\"id\":1,\"result\":{}}\n");
+        match client.initialize(
+            &CodexClientInfo::new("poracode", "0.1.0"),
+            CodexClientCapabilities::default(),
+        ) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("jsonrpc"), "{message}");
+            }
+            other => panic!("expected an invalid-envelope error, got {other:?}"),
+        }
+
+        let mut client = client_with_raw_input("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5}\n");
+        match client.initialize(
+            &CodexClientInfo::new("poracode", "0.1.0"),
+            CodexClientCapabilities::default(),
+        ) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("method"), "{message}");
+            }
+            other => panic!("expected an invalid-method error, got {other:?}"),
+        }
+
+        let mut client = client_with_raw_input("{\"jsonrpc\":\"2.0\",\"id\":1}\n");
+        match client.initialize(
+            &CodexClientInfo::new("poracode", "0.1.0"),
+            CodexClientCapabilities::default(),
+        ) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("neither"), "{message}");
+            }
+            other => panic!("expected a missing-result error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_closed_stream_is_reported_before_a_response_arrives() {
+        let mut client = scripted(&[]);
+        assert!(matches!(
+            client.initialize(
+                &CodexClientInfo::new("poracode", "0.1.0"),
+                CodexClientCapabilities::default()
+            ),
+            Err(CodexClientError::Closed)
+        ));
+    }
+}

@@ -830,7 +830,7 @@ fn export_in_snapshot(
         .map_err(|e| ExportError::failed(e.to_string()))?;
     let summary = ExportSummary {
         bytes: writer.bytes,
-        sha256: format!("{:x}", writer.hasher.clone().finalize()),
+        sha256: hex::encode(writer.hasher.clone().finalize()),
     };
     drop(writer);
     buffered

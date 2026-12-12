@@ -9,7 +9,12 @@ import {
   EXECD_SERVICE_PROTOCOL_VERSION,
   execdServiceRequestSchema,
   type ExecdAuthority,
+  type ExecdAutoResponseRuleSpec,
   type ExecdServiceReply,
+  type ExecdStatusRuleSpec,
+  type ExecdTerminalAutoResponseFrame,
+  type ExecdTerminalOscFrame,
+  type ExecdTerminalStatusFrame,
 } from "@/shared/contracts/execd";
 import { ptyBrokerLaunchSchema } from "@/shared/contracts/ptyBroker";
 import { sanitizeEnv, sanitizedProcessEnv } from "../runtime/threadSession/spawnDiagnostics";
@@ -20,22 +25,39 @@ import {
   type IWindowsPtyForkOptions,
   type ManagedPtyCustody,
 } from "./managedPty";
-import type { ExecdExecutorService } from "./execdExecutorService";
+import type { ExecdExecutorService, ExecdPtyOutputFrame } from "./execdExecutorService";
 import {
   scanUtf8CommitHighWater,
   utf8ScanInitialState,
   type Utf8ScanState,
 } from "./utf8StreamBoundary";
 
-type ExecutionReply = Extract<ExecdServiceReply, { executionGenerationId: string }>;
+type ExecutionReply =
+  | Exclude<Extract<ExecdServiceReply, { executionGenerationId: string }>, { type: "output" }>
+  | ExecdPtyOutputFrame;
 type Readopted = Extract<ExecdServiceReply, { type: "readopted" }>;
 type Control = {
   body: Parameters<ExecdExecutorService["sendExecution"]>[1];
   callback?: () => void;
 };
 const MAX_PENDING_CONTROLS = 256;
+// The executor emits at most one OSC batch per output frame, and output frames
+// arrive synchronously behind it; this only bounds a misbehaving peer.
+const MAX_PENDING_OSC_FRAMES = 64;
 // Older executors send a generic launch error, which is not no-admission proof.
 const NOT_ADMITTED_DETAIL = "terminal launch not admitted";
+
+/**
+ * Optional data-driven rule tables for a `start` request plus the callbacks
+ * their matching control frames reach. Rules are sent only when configured;
+ * callbacks are optional because most terminals never opt in.
+ */
+export interface ExecdTerminalRuleOptions {
+  statusRules?: ExecdStatusRuleSpec[];
+  autoResponseRules?: ExecdAutoResponseRuleSpec[];
+  onTerminalStatus?: (frame: ExecdTerminalStatusFrame) => void;
+  onTerminalAutoResponse?: (frame: ExecdTerminalAutoResponseFrame) => void;
+}
 
 /** A single execution on the supervisor-owned multiplexed executor. */
 export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
@@ -45,6 +67,9 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   readonly ready = this.readyResult.promise;
   readonly closed = this.closedResult.promise;
   private readonly dataListeners = new Set<(data: string) => void>();
+  private readonly oscListeners = new Set<(frame: ExecdTerminalOscFrame) => void>();
+  private readonly pendingOscFrames: ExecdTerminalOscFrame[] = [];
+  private oscExtractionProven = false;
   private readonly exitListeners = new Set<
     (event: { exitCode: number; signal?: number }) => void
   >();
@@ -112,6 +137,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     private readonly execution: ControlledPtyExecution,
     private readonly authority: ExecdAuthority,
     adoption?: { result: Readopted; pid: number; creationTicks: string },
+    private readonly terminalRules: ExecdTerminalRuleOptions = {},
   ) {
     const env = sanitizeEnv(options.env ?? sanitizedProcessEnv);
     for (const key of Object.keys(env))
@@ -213,6 +239,16 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     this.flowControl = enabled;
   }
 
+  /**
+   * Whether this executor already extracted OSC events before sending the
+   * matching output frame. The first received `terminal-osc` frame is the
+   * proof: executors with the opt-in switch off never send one, so the host
+   * keeps its raw-stream extractor for them.
+   */
+  get terminalOscExtracted(): boolean {
+    return this.oscExtractionProven;
+  }
+
   readonly onData: IPty["onData"] = (listener) => {
     this.dataListeners.add(listener);
     return {
@@ -221,6 +257,27 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       },
     };
   };
+  /**
+   * Subscribe to OSC batches the executor extracted for the next output frame.
+   * Batches are delivered immediately before that frame's `onData` listeners so
+   * existing output consumers keep their exact ordering.
+   */
+  readonly onOscEvent = (listener: (frame: ExecdTerminalOscFrame) => void): { dispose(): void } => {
+    this.oscListeners.add(listener);
+    return {
+      dispose: () => {
+        this.oscListeners.delete(listener);
+      },
+    };
+  };
+  /**
+   * Drain OSC batches buffered for the output frame that is currently being
+   * delivered. Synchronous consumers use this inside their `onData` listener;
+   * when an `onOscEvent` listener exists it owns delivery first.
+   */
+  takeTerminalOscEvents(): ExecdTerminalOscFrame[] {
+    return this.pendingOscFrames.splice(0);
+  }
   readonly onExit: IPty["onExit"] = (listener) => {
     this.exitListeners.add(listener);
     return {
@@ -310,6 +367,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   }
 
   private startFrame() {
+    const { statusRules, autoResponseRules } = this.terminalRules;
     return {
       type: "start" as const,
       rootEpoch: this.authority.rootEpoch,
@@ -321,6 +379,8 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       env: this.launch.options.env,
       cols: this.columns,
       rows: this.lines,
+      ...(statusRules?.length ? { statusRules } : {}),
+      ...(autoResponseRules?.length ? { autoResponseRules } : {}),
     };
   }
   private initialize(): void {
@@ -423,12 +483,38 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
           this.readyResult.resolve();
         }
         return;
+      case "terminal-osc": {
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor OSC output is out of order."));
+        // A PTY without a pipeline consumer (a workspace shell) never drains
+        // batches; bound the buffer by dropping its oldest, never by failing.
+        if (this.pendingOscFrames.length >= MAX_PENDING_OSC_FRAMES) this.pendingOscFrames.shift();
+        this.oscExtractionProven = true;
+        this.pendingOscFrames.push(frame);
+        return;
+      }
+      case "terminal-status":
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor terminal status is out of order."));
+        // Delivered synchronously in wire order, so a status that precedes its
+        // output frame never observes later terminal state.
+        this.terminalRules.onTerminalStatus?.(frame);
+        return;
+      case "terminal-auto-response":
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor terminal auto-response is out of order."));
+        // The executor never writes the response itself; the callback decides.
+        this.terminalRules.onTerminalAutoResponse?.(frame);
+        return;
       case "output": {
         if (!this.started || this.exited)
           return this.service.fail(new Error("Executor output is out of order."));
-        const bytes = Buffer.from(frame.data, "base64");
+        // Binary frames arrive as a raw view over the socket buffer; legacy
+        // NDJSON frames are canonical base64.
+        const bytes =
+          typeof frame.data === "string" ? Buffer.from(frame.data, "base64") : frame.data;
         if (
-          bytes.toString("base64") !== frame.data ||
+          (typeof frame.data === "string" && bytes.toString("base64") !== frame.data) ||
           frame.fromByte !== this.outputCursor ||
           frame.toByte - frame.fromByte !== bytes.length
         )
@@ -436,6 +522,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
         this.outputCursor = frame.toByte;
         const cleanPosition = scanUtf8CommitHighWater(bytes, frame.fromByte, this.scanState);
         if (cleanPosition !== -1) this.commitHighWaterByte = cleanPosition;
+        this.flushOscEvents();
         const decoded = this.decoder.write(bytes);
         if (decoded) for (const listener of this.dataListeners) listener(decoded);
         return;
@@ -501,6 +588,11 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     else if (closeExecution && !this.exited) this.sendClose();
     else this.armRetirementTimeout();
   }
+  private flushOscEvents(): void {
+    if (this.oscListeners.size === 0 || this.pendingOscFrames.length === 0) return;
+    for (const frame of this.pendingOscFrames.splice(0))
+      for (const listener of this.oscListeners) listener(frame);
+  }
   private armRetirementTimeout(): void {
     if (this.retirementTimer || this.finished) return;
     this.retirementTimer = setTimeout(() => {
@@ -515,6 +607,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     clearTimeout(this.retirementTimer);
     this.discardControls();
     this.service.forget(this.execution, this);
+    this.pendingOscFrames.length = 0;
     this.readyResult.reject(this.failure ?? new Error("Windows PTY closed before startup."));
     try {
       if (!this.exited) {
@@ -542,4 +635,29 @@ export function execdStreamCommitOf(
   const candidate = (pty as { streamCommit?: unknown }).streamCommit;
   if (typeof candidate !== "function") return undefined;
   return (candidate as ExecdWindowsPty["streamCommit"]).call(pty);
+}
+
+export interface ExecdTerminalOscSource {
+  /** True when the executor already extracted OSC events for this PTY. */
+  extracted: boolean;
+  /** Drain the batches buffered for the output frame being delivered. */
+  take(): ExecdTerminalOscFrame[];
+}
+
+/**
+ * Read the executor OSC source of a pty when the pty buffers pre-extracted OSC
+ * events. Also exact only inside a synchronous onData listener callback: the
+ * executor buffers each batch until its matching output frame is decoded.
+ */
+export function execdTerminalOscOf(pty: object): ExecdTerminalOscSource | undefined {
+  const candidate = pty as {
+    terminalOscExtracted?: unknown;
+    takeTerminalOscEvents?: unknown;
+  };
+  const take = candidate.takeTerminalOscEvents;
+  if (typeof take !== "function") return undefined;
+  return {
+    extracted: candidate.terminalOscExtracted === true,
+    take: () => (take as ExecdWindowsPty["takeTerminalOscEvents"]).call(pty),
+  };
 }

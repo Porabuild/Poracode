@@ -127,8 +127,7 @@ await test("uses guarded pointer input, observes dismissal and never writes the 
   assert(state.events.every((event) => event.x === 50 && event.y === 30));
 });
 
-await test("dismisses the covering discovery portal before the welcome CTA", async (t) => {
-  const state = fixture(t);
+function coverWithDiscovery(state) {
   const { document } = state.window;
   const portal = document.createElement("div");
   portal.className = "fixed inset-0 z-[60]";
@@ -151,6 +150,25 @@ await test("dismisses the covering discovery portal before the welcome CTA", asy
       state.gate.remove();
     }
   };
+}
+
+await test("dismisses discovery that appears after the welcome action", async (t) => {
+  const state = fixture(t);
+  state.onPress = () => {
+    state.gate.remove();
+    state.after(2000, () => coverWithDiscovery(state));
+  };
+  const result = await state.run();
+  assert.equal(result.evidence.discoveryDismissals, 1);
+  assert.equal(result.evidence.dispatchedActions, 1);
+  assert.equal(result.evidence.lastSnapshot.state.discoveryPrimary, null);
+  assert.equal(state.window.document.querySelector("#root").hasAttribute("inert"), false);
+  assert.deepEqual(state.opened, ["smoke-project"]);
+});
+
+await test("dismisses the covering discovery portal before the welcome CTA", async (t) => {
+  const state = fixture(t);
+  coverWithDiscovery(state);
   const result = await state.run();
   assert.equal(result.dismissed, true);
   assert.equal(result.evidence.discoveryDismissals, 1);

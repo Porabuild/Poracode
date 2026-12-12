@@ -24,21 +24,33 @@ import {
 } from "@/build/runtimePayloadProjectionSource.mjs";
 import {
   AsyncDatabaseReads,
+  RUST_READ_ROUTES,
   closeAsyncDatabaseReads,
   enableAsyncDatabaseReads,
   readDatabaseAsync,
+  type RustReadWriter,
 } from "./asyncReads";
+import { databaseReadOperations } from "./databaseReadOperations";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbAppendUsageEvents } from "./usageEvents";
 import { getProfileCoreStats, getProfileTokenStats } from "../profile";
 import { callDatabaseRpc } from "./databaseRpc";
-import { dbSetState, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import {
+  dbGetProjects,
+  dbGetThreads,
+  dbSetState,
+  dbUpsertProject,
+  dbUpsertThread,
+} from "./projectsThreads";
 import {
   dbGetThreadRuntimeItems,
   dbReadThreadRuntimeItems,
   dbReplaceThreadRuntimeItems,
 } from "./runtimeItems";
+import { readConversationSearchBatch } from "./conversationSearchReads";
+import { readLegacyShellCatalog } from "./legacyCatalogReads";
+import { readCommittedRuntimeSnapshot } from "./runtimeSnapshotRead";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
 import { applyRuntimeEvents, runThreadRuntimeMutation } from "./runtimePersistenceRuntime";
 import { testThread } from "./runtimeItems.testFixtures";
@@ -971,5 +983,582 @@ describe("worker-backed SQLite reads", () => {
       });
       expect(owner.prepare(schemaVersion).get()).toEqual({ value: String(LATEST_SCHEMA_VERSION) });
     });
+  });
+});
+
+describe("Rust-writer-backed reads", () => {
+  function rustWriter(
+    executeOp: (op: string, params: Record<string, unknown>) => Promise<unknown>,
+  ): RustReadWriter {
+    return { isReady: true, executeOp } as unknown as RustReadWriter;
+  }
+
+  it("serves catalog, state, tray, and schedule reads without a Node read worker", async () => {
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_projects":
+            return [{ id: "project-1", name: "Reads" }];
+          case "read_threads":
+            return [{ id: "thread-1" }];
+          case "read_state_keys":
+            return { "window-bounds": '{"width":1200}', missing: null };
+          case "read_tray_snapshot":
+            return {
+              projects: [{ id: "project-1", name: "Reads" }],
+              threads: [],
+            };
+          case "read_schedules":
+            return [];
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("projects", [])).toEqual([{ id: "project-1", name: "Reads" }]);
+      expect(await reads.read("threads", [])).toEqual([{ id: "thread-1" }]);
+      expect(await reads.read("state", ["window-bounds"])).toBe('{"width":1200}');
+      expect(await reads.read("state", ["missing"])).toBeNull();
+      expect(
+        await reads.readTraySnapshot(() => {
+          throw new Error("tray must come from the Rust writer");
+        }),
+      ).toEqual({
+        projects: [{ id: "project-1", name: "Reads" }],
+        threads: [],
+      });
+      expect(
+        await reads.readSchedules(() => {
+          throw new Error("schedules must come from the Rust writer");
+        }),
+      ).toEqual([]);
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_projects", {}],
+      ["read_threads", {}],
+      ["read_state_keys", { keys: ["window-bounds"] }],
+      ["read_state_keys", { keys: ["missing"] }],
+      ["read_tray_snapshot", {}],
+      ["read_schedules", {}],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("serves thread metadata, notes, prompt-index, and schedule-run reads through the writer", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_thread_runtime_cursor":
+            return 7;
+          case "read_completed_turns":
+            return [{ startedAt: "s", endedAt: "e", anchorItemId: null }];
+          case "read_context_usage":
+            return { usedTokens: 1200, maxTokens: 20000 };
+          case "read_token_usage":
+            return { version: 1, members: [] };
+          case "read_project_notes":
+            return {
+              projectId: "project-1",
+              doc: null,
+              todos: [],
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              revision: "hash",
+            };
+          case "read_prompt_index":
+            return { prompts: [], truncated: false };
+          case "read_schedule_runs":
+            return [];
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("runtimeCursor", ["thread-1"])).toBe(7);
+      expect(await reads.read("completedTurns", ["thread-1"])).toEqual([
+        { startedAt: "s", endedAt: "e", anchorItemId: null },
+      ]);
+      expect(await reads.read("contextUsage", ["thread-1"])).toEqual({
+        usedTokens: 1200,
+        maxTokens: 20000,
+      });
+      expect(await reads.read("tokenUsage", ["thread-1"])).toEqual({ version: 1, members: [] });
+      expect(await reads.read("notes", ["project-1"])).toEqual({
+        projectId: "project-1",
+        doc: null,
+        todos: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: "hash",
+      });
+      expect(await reads.read("promptIndex", ["thread-1"])).toEqual({
+        prompts: [],
+        truncated: false,
+      });
+      expect(await reads.read("promptIndex", ["thread-1", 5])).toEqual({
+        prompts: [],
+        truncated: false,
+      });
+      expect(await reads.read("scheduleRuns", ["schedule-1"])).toEqual([]);
+      expect(await reads.read("scheduleRuns", ["schedule-1", 3])).toEqual([]);
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_thread_runtime_cursor", { threadId: "thread-1" }],
+      ["read_completed_turns", { threadId: "thread-1" }],
+      ["read_context_usage", { threadId: "thread-1" }],
+      ["read_token_usage", { threadId: "thread-1" }],
+      ["read_project_notes", { projectId: "project-1" }],
+      ["read_prompt_index", { threadId: "thread-1" }],
+      ["read_prompt_index", { threadId: "thread-1", maxPrompts: 5 }],
+      ["read_schedule_runs", { scheduleId: "schedule-1" }],
+      ["read_schedule_runs", { scheduleId: "schedule-1", limit: 3 }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("serves thread pages and runtime history through the writer", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_threads_page":
+            return { threads: [{ id: "thread-1" }], nextCursor: "tp1.cursor" };
+          case "read_legacy_thread_catalog":
+            return { threads: [{ id: "thread-1" }], nextCursor: null, summaries: {} };
+          case "read_thread_runtime_items":
+            return [];
+          case "read_thread_runtime_items_after":
+            return [];
+          case "read_thread_runtime_item":
+            return null;
+          case "read_latest_thread_goal":
+            return null;
+          case "read_thread_conversation_page":
+            return { items: [], nextCursor: null };
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const spawns: string[] = [];
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child) spawns.push(child.spawnargs.join(" "));
+      },
+    };
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    spawned.subscribe(observer);
+    try {
+      expect(await reads.read("threadsPage", [{ limit: 2 }])).toEqual({
+        threads: [{ id: "thread-1" }],
+        nextCursor: "tp1.cursor",
+      });
+      expect(await reads.read("legacyThreadCatalog", [{ limit: 2 }])).toEqual({
+        threads: [{ id: "thread-1" }],
+        nextCursor: null,
+        summaries: {},
+      });
+      expect(await reads.read("runtimeItems", ["thread-1"])).toEqual([]);
+      expect(await reads.read("runtimeItemsAfter", ["thread-1", 5])).toEqual([]);
+      expect(await reads.read("runtimeItem", ["thread-1", "item-1"])).toBeNull();
+      expect(
+        await reads.read("runtimeItem", ["thread-1", "item-1", { includeStreams: false }]),
+      ).toBeNull();
+      expect(await reads.read("latestGoal", ["thread-1"])).toBeNull();
+      expect(await reads.read("conversationPage", ["thread-1", undefined, 20])).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+      expect(await reads.read("conversationPage", ["thread-1", 3, 20])).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    } finally {
+      spawned.unsubscribe(observer);
+    }
+    expect(spawns).toEqual([]);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_threads_page", { query: { limit: 2 } }],
+      ["read_legacy_thread_catalog", { query: { limit: 2 } }],
+      ["read_thread_runtime_items", { threadId: "thread-1" }],
+      ["read_thread_runtime_items_after", { threadId: "thread-1", cursor: 5 }],
+      ["read_thread_runtime_item", { threadId: "thread-1", itemId: "item-1" }],
+      [
+        "read_thread_runtime_item",
+        { threadId: "thread-1", itemId: "item-1", options: { includeStreams: false } },
+      ],
+      ["read_latest_thread_goal", { threadId: "thread-1" }],
+      ["read_thread_conversation_page", { threadId: "thread-1", limit: 20 }],
+      ["read_thread_conversation_page", { threadId: "thread-1", beforePosition: 3, limit: 20 }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("serves timeline pages, snapshots, search, and profile rollups through the writer", async () => {
+    const searchQuery = { version: "1" as const, query: "hello" };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_thread_runtime_page":
+            return { items: [{ id: "item-1" }], nextCursor: 4 };
+          case "read_committed_runtime_snapshot":
+            return {
+              runtimePage: null,
+              runtimeItems: [],
+              latestGoal: null,
+              completedTurns: [],
+              contextUsage: null,
+              terminalScrollback: "tail",
+            };
+          case "read_conversation_search":
+            return {
+              version: 1,
+              entries: [],
+              nextCursor: null,
+              indexing: false,
+            };
+          case "read_conversation_search_batch":
+            return [{ threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" }];
+          case "read_profile_core_rollup":
+            return {
+              offset: 60,
+              firstRowId: 1,
+              lastRowId: 2,
+              accountStats: [["claude", { count: 2, firstId: 1 }]],
+              buckets: [
+                {
+                  dayIndex: 3,
+                  provider: "claude",
+                  totalThreads: 1,
+                  modeCounts: { $map: [["chat", 1]] },
+                  messagesSent: 0,
+                  goalsSet: 0,
+                  totalTurns: 1,
+                  longestTaskMs: 10,
+                  totalTurnMs: 10,
+                  hourCounts: { $map: [[4, 1]] },
+                  modelCounts: { $map: [] },
+                  fastTurns: 0,
+                  effortTurns: 0,
+                  effortCounts: { $map: [] },
+                  skillCounts: { $map: [] },
+                  totalSkillsUsed: 0,
+                  workflowRuns: 0,
+                  subagentRuns: 0,
+                  mcpToolCalls: 0,
+                  mcpCounts: { $map: [] },
+                  aiActions: {
+                    $map: [
+                      [
+                        "commit",
+                        {
+                          count: 1,
+                          providers: { $map: [["claude", 1]] },
+                          models: { $map: [] },
+                        },
+                      ],
+                    ],
+                  },
+                },
+              ],
+            };
+          case "read_profile_token_rollup":
+            return {
+              offset: 60,
+              scanTodayIndex: 100,
+              firstRowId: 1,
+              lastRowId: 2,
+              activityFirstTs: [["claude", 5]],
+              exactTokenProviders: [],
+              historicalBuckets: [],
+              recentSamples: [],
+            };
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      join(directory, "missing-worker.cjs"),
+      false,
+      60_000,
+      () => rustWriter(executeOp),
+    );
+    pools.push(reads);
+    expect(await reads.read("runtimePage", ["thread-1", undefined, 10, 40])).toEqual({
+      items: [{ id: "item-1" }],
+      nextCursor: 4,
+    });
+    expect(await reads.read("runtimePage", ["thread-1", 7, 10])).toEqual({
+      items: [{ id: "item-1" }],
+      nextCursor: 4,
+    });
+    expect(await reads.read("runtimeSnapshot", ["thread-1", {}])).toEqual({
+      runtimePage: null,
+      runtimeItems: [],
+      latestGoal: null,
+      completedTurns: [],
+      contextUsage: null,
+      terminalScrollback: "tail",
+    });
+    expect(await reads.read("conversationSearch", [searchQuery])).toEqual({
+      version: 1,
+      entries: [],
+      nextCursor: null,
+      indexing: false,
+    });
+    expect(await reads.read("conversationSearchBatch", [])).toEqual([
+      { threadId: "thread-1", itemId: "item-1", revision: 1, text: "hello" },
+    ]);
+
+    const rollup = await reads.read("profileCoreRollup", [60]);
+    expect(rollup.offset).toBe(60);
+    expect(rollup.accountStats).toEqual([["claude", { count: 2, firstId: 1 }]]);
+    expect(rollup.buckets).toHaveLength(1);
+    expect(rollup.buckets[0]!.modeCounts).toEqual(new Map([["chat", 1]]));
+    expect(rollup.buckets[0]!.hourCounts).toEqual(new Map([[4, 1]]));
+    expect(rollup.buckets[0]!.aiActions.get("commit")?.providers).toEqual(new Map([["claude", 1]]));
+
+    const tokens = await reads.read("profileTokenRollup", [60, 100]);
+    expect(tokens).toEqual({
+      offset: 60,
+      scanTodayIndex: 100,
+      firstRowId: 1,
+      lastRowId: 2,
+      activityFirstTs: [["claude", 5]],
+      exactTokenProviders: [],
+      historicalBuckets: [],
+      recentSamples: [],
+    });
+    expect(tokens.firstExactTs).toBeUndefined();
+    expect(reads.hasPendingReads).toBe(false);
+
+    expect(executeOp.mock.calls).toEqual([
+      [
+        "read_thread_runtime_page",
+        { threadId: "thread-1", limit: 10, targetTimelineEntryCount: 40 },
+      ],
+      ["read_thread_runtime_page", { threadId: "thread-1", beforePosition: 7, limit: 10 }],
+      ["read_committed_runtime_snapshot", { threadId: "thread-1", options: {} }],
+      ["read_conversation_search", { query: searchQuery }],
+      ["read_conversation_search_batch", {}],
+      ["read_profile_core_rollup", { offset: 60 }],
+      ["read_profile_token_rollup", { offset: 60, todayIndex: 100 }],
+    ]);
+  });
+
+  it("raises the typed search cursor error returned by the writer", async () => {
+    const executeOp = vi.fn<() => Promise<unknown>>(async () => ({
+      $poracodeCursorError: "The search cursor does not match this query or index version.",
+    }));
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    await expect(
+      reads.read("conversationSearch", [{ version: "1", query: "hello", cursor: "cs1.mismatch" }]),
+    ).rejects.toMatchObject({
+      name: "ConversationSearchCursorError",
+      message: "The search cursor does not match this query or index version.",
+    });
+  });
+
+  it("falls back to the worker when the Rust reader refuses a provider-owned payload", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => ({ $poracodeRustReadFallback: "inline-image" }),
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
+      dbReadThreadRuntimeItems("thread-1"),
+    );
+    expect(await reads.read("runtimeSnapshot", ["thread-1", {}])).toEqual(
+      readCommittedRuntimeSnapshot("thread-1", {}),
+    );
+    expect(await reads.read("conversationSearchBatch", [])).toEqual(readConversationSearchBatch());
+    expect(executeOp).toHaveBeenCalledTimes(3);
+  });
+
+  it("routes every database read operation to the Rust writer", () => {
+    expect(Object.keys(RUST_READ_ROUTES).sort()).toEqual(
+      Object.keys(databaseReadOperations).sort(),
+    );
+    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(30);
+  });
+
+  it("routes legacy shell and bounded history reads and falls back on refusal", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => ({ $poracodeRustReadFallback: "test-refusal" }),
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    const caps = resolveCatalogEffectiveCaps({});
+
+    expect(await reads.read("legacyShellCatalog", [{ threadListLimit: 2 }])).toEqual(
+      readLegacyShellCatalog({ threadListLimit: 2 }),
+    );
+    const snapshot = await reads.read("boundedSnapshot", [
+      "fast",
+      {
+        compactDetails: false,
+        includeTerminalScrollback: false,
+        completedTurnsLimit: 10,
+        targetTimelineEntryCount: 40,
+        caps,
+      },
+    ]);
+    expect(snapshot.keptMeta).toEqual([]);
+    expect(
+      typeof (await reads.read("boundedItems", [
+        { threadId: "fast", limit: 20 },
+        caps,
+        undefined,
+        false,
+      ])),
+    ).toBe("string");
+    expect(
+      typeof (await reads.read("completedTurnPage", [{ threadId: "fast", limit: 20, caps }])),
+    ).toBe("string");
+
+    expect(executeOp).toHaveBeenCalledWith("read_legacy_shell_catalog", {
+      query: { threadListLimit: 2 },
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_bounded_snapshot", {
+      threadId: "fast",
+      input: expect.objectContaining({ completedTurnsLimit: 10 }),
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_bounded_history_items", {
+      input: { threadId: "fast", limit: 20 },
+      caps,
+      compactDetails: false,
+    });
+    expect(executeOp).toHaveBeenCalledWith("read_completed_turn_page", {
+      input: { threadId: "fast", limit: 20, caps },
+    });
+  });
+
+  it("serves bounded catalog pages from the Rust writer", async () => {
+    const threadBody = '{"reads":"bounded-v1","nextCursor":null,"threads":[]}\n';
+    const projectBody = '{"projects":[],"projectsNextCursor":null,"reads":"bounded-v1"}\n';
+    const shellBody = { jsonPrefix: '{"snapshotSeq":0', contentHash: "hash" };
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async (op: string) => {
+        switch (op) {
+          case "read_catalog_thread_page":
+            return threadBody;
+          case "read_catalog_project_page":
+            return projectBody;
+          case "read_catalog_shell":
+            return shellBody;
+          default:
+            throw new Error(`Unexpected Rust read op: ${op}`);
+        }
+      },
+    );
+    const reads = new AsyncDatabaseReads(dbPath, workerPath, false, 60_000, () =>
+      rustWriter(executeOp),
+    );
+    pools.push(reads);
+    const negotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/threads?reads=bounded-v1&cursor=tp1.abc"),
+      "thread-list",
+    );
+    const projectNegotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/projects?reads=bounded-v1"),
+      "project-list",
+    );
+    const shellNegotiation = parseCatalogReadNegotiation(
+      new URL("http://host/api/snapshot?reads=bounded-v1"),
+      "shell-snapshot",
+    );
+    const projection = { seq: 0, gitSummaries: {} };
+
+    expect(await reads.read("catalogThreadPage", [projection, negotiation, "tp1.abc"])).toBe(
+      threadBody,
+    );
+    expect(await reads.read("catalogProjectPage", [projectNegotiation, undefined])).toBe(
+      projectBody,
+    );
+    expect(await reads.read("catalogShell", [projection, shellNegotiation])).toEqual(shellBody);
+    expect(executeOp.mock.calls).toEqual([
+      ["read_catalog_thread_page", { projection, negotiation, cursor: "tp1.abc" }],
+      ["read_catalog_project_page", { negotiation: projectNegotiation }],
+      ["read_catalog_shell", { projection, negotiation: shellNegotiation }],
+    ]);
+    expect(reads.hasPendingReads).toBe(false);
+  });
+
+  it("keeps the worker and direct paths when no Rust writer is ready", async () => {
+    const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+      async () => {
+        throw new Error("an unready writer must not serve reads");
+      },
+    );
+    const reads = new AsyncDatabaseReads(
+      dbPath,
+      workerPath,
+      false,
+      60_000,
+      () => ({ isReady: false, executeOp }) as unknown as RustReadWriter,
+    );
+    pools.push(reads);
+    expect(await reads.read("projects", [])).toEqual(dbGetProjects());
+    expect(await reads.read("threads", [])).toEqual(dbGetThreads());
+    expect(await reads.readTraySnapshot(() => ({ projects: [], threads: [] }))).toEqual({
+      projects: [],
+      threads: [],
+    });
+    expect(await reads.readSchedules(() => [])).toEqual([]);
+    expect(executeOp).not.toHaveBeenCalled();
   });
 });

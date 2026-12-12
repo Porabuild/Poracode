@@ -36,7 +36,7 @@ import {
   makeCommandCodeWatchSessionRef,
   snapshotCommandCodePreSpawnSessions,
 } from "./sessionFiles";
-import { detectCommandCodeTerminalStatus } from "./terminal";
+import { COMMANDCODE_TERMINAL_STATUS_RULES, detectCommandCodeTerminalStatus } from "./terminal";
 
 export { detectCommandCodeInvalidSessionRef } from "./session";
 
@@ -243,6 +243,7 @@ export function createCommandCodeAdapter(): AgentAdapter {
     },
 
     detectTerminalStatus: detectCommandCodeTerminalStatus,
+    terminalStatusRules: COMMANDCODE_TERMINAL_STATUS_RULES,
     shouldApplyTerminalStatusWhileHookActive: commandCodeHookActiveTerminalFallback,
     // Command Code emits no turn-START hook (only PreToolUse/PostToolUse/Stop),
     // so a pure-text turn would otherwise show no `working`. Flip to working on

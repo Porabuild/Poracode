@@ -7,13 +7,18 @@ import {
   HYDRATED_STREAM_HEAD_CHARS,
   appendRuntimeStream,
   hydrateRuntimeStream,
+  materializeRetainedStreamText,
+  readRetainedStreamTail,
   replaceRuntimeStream,
   type RetainedRuntimeStream,
 } from "./runtimeStreamRetention";
 
 const LIVE_SOURCE_BUDGET = HEAD_CHARS + TAIL_CHARS;
 
-function sourceParts(stream: RetainedRuntimeStream): { head: string; tail: string } {
+function sourceParts(stream: RetainedRuntimeStream): {
+  head: string;
+  tail: string;
+} {
   const retention = stream.retention;
   if (!retention || retention.elidedChars === 0) return { head: "", tail: stream.text };
   return {
@@ -24,9 +29,18 @@ function sourceParts(stream: RetainedRuntimeStream): { head: string; tail: strin
 
 function expectBound(stream: RetainedRuntimeStream, headLimit = HEAD_CHARS): void {
   expect(stream.text.length).toBeLessThanOrEqual(headLimit + TAIL_CHARS + 128);
-  expect(Object.values(stream.retention ?? {}).every((value) => typeof value === "number")).toBe(
-    true,
-  );
+  // Scalar metadata stays numeric. The past-cap append buffer holds only the
+  // same bounded projection content (`headText`, `tailText`, `tailPending`).
+  const buffers = new Set(["headText", "tailText", "tailPending"]);
+  expect(
+    Object.entries(stream.retention ?? {}).every(
+      ([key, value]) => buffers.has(key) || typeof value === "number",
+    ),
+  ).toBe(true);
+  expect((stream.retention?.headText ?? "").length).toBeLessThanOrEqual(headLimit);
+  expect(
+    (stream.retention?.tailText ?? "").length + (stream.retention?.tailPending ?? "").length,
+  ).toBeLessThanOrEqual(TAIL_CHARS + 1);
   const { head, tail } =
     (stream.retention?.elidedChars ?? 0) > 0 ? sourceParts(stream) : { head: "", tail: "" };
   expect(head.length).toBeLessThanOrEqual(headLimit);
@@ -91,6 +105,50 @@ describe("runtime stream retention", () => {
       expect(stream.retention?.elidedChars).toBe(sourceChars - LIVE_SOURCE_BUDGET);
     }
     expect(stream.text.endsWith("01234567890123456789012345678901")).toBe(true);
+  });
+
+  it("never rebuilds the projection on past-cap appends and keeps the newest tail exact", () => {
+    const initial = replaceRuntimeStream(`${"h".repeat(HEAD_CHARS)}${"t".repeat(TAIL_CHARS)}`);
+    let stream = initial;
+    let sourceChars = HEAD_CHARS + TAIL_CHARS;
+    const appended: string[] = [];
+    // Cross many compaction windows so the buffered path, not one lucky slice,
+    // is what keeps the tail exact.
+    for (let index = 0; index < 2_000; index += 1) {
+      const delta = `${index % 10}${"x".repeat(255)}`;
+      appended.push(delta);
+      sourceChars += delta.length;
+      const before = stream.retention!;
+      stream = appendRuntimeStream(stream.text, delta, before);
+      expect(stream.text.length).toBeLessThanOrEqual(HEAD_CHARS + TAIL_CHARS + 128);
+      expect(stream.text.endsWith(delta)).toBe(true);
+      expect(stream.retention!.elidedChars).toBe(sourceChars - HEAD_CHARS - TAIL_CHARS);
+      // Buffer pieces stay bounded; only the newest tail window is retained.
+      expect(
+        stream.retention!.tailText!.length + (stream.retention!.tailPending ?? "").length,
+      ).toBeLessThanOrEqual(TAIL_CHARS);
+    }
+    const expectedTail = `${"t".repeat(TAIL_CHARS)}${appended.join("")}`.slice(-TAIL_CHARS);
+    expect(stream.text.slice(stream.retention!.tailStart)).toBe(expectedTail);
+    expect(readRetainedStreamTail(stream, 1_000)).toBe(expectedTail.slice(-1_000));
+    expect(readRetainedStreamTail(stream, 0)).toBe("");
+    // Materialization is a flat copy of exactly the same bounded projection.
+    const flat = materializeRetainedStreamText(stream);
+    expect(flat).toBe(stream.text);
+    expect(flat).toHaveLength(stream.text.length);
+  });
+
+  it("provides the retained tail and materialized text for hydrated and uncapped streams", () => {
+    const uncapped = hydrateRuntimeStream("small history");
+    expect(materializeRetainedStreamText(uncapped)).toBe("small history");
+    expect(readRetainedStreamTail(uncapped, 7)).toBe("history");
+    expect(readRetainedStreamTail(uncapped, 100)).toBe("small history");
+    const seed = hydrateRuntimeStream(
+      `${"h".repeat(HYDRATED_STREAM_HEAD_CHARS)}${"t".repeat(TAIL_CHARS)}`,
+    );
+    const appended = appendRuntimeStream(seed.text, "NEWEST", seed.retention);
+    expect(readRetainedStreamTail(appended, 6)).toBe("NEWEST");
+    expect(materializeRetainedStreamText(appended)).toBe(appended.text);
   });
 
   it("never trims partial lines silently around the local gap", () => {

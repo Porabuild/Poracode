@@ -27,6 +27,25 @@ const WINDOW_BOUND_MIN_GROWTH_ITEMS = 400;
 const WINDOW_BOUND_PASS_INTERVAL_MS = 5_000;
 export const MAX_CACHED_COMPLETED_TURN_RECORDS = 500;
 
+/** Payload sizes are stable while content deltas stream; cache by identity. */
+const payloadByteEstimates = new WeakMap<object, number>();
+
+function estimatePayloadBytes(payload: unknown): number {
+  if (payload === undefined) return 0;
+  if (payload === null) return 4;
+  if (typeof payload !== "object") return 8;
+  const cached = payloadByteEstimates.get(payload);
+  if (cached !== undefined) return cached;
+  let bytes = 1024;
+  try {
+    bytes = JSON.stringify(payload)?.length ?? 0;
+  } catch {
+    bytes = 1024;
+  }
+  payloadByteEstimates.set(payload, bytes);
+  return bytes;
+}
+
 interface ThreadWindowLedger {
   measuredCount: number;
   lastPassAtMs: number;
@@ -50,14 +69,7 @@ const threadWindowLedgers = new Map<string, ThreadWindowLedger>();
 
 function estimateRuntimeItemBytes(item: RuntimeChatItem | undefined): number {
   if (!item) return 0;
-  let bytes = 96;
-  if (item.payload !== undefined) {
-    try {
-      bytes += JSON.stringify(item.payload)?.length ?? 0;
-    } catch {
-      bytes += 1024;
-    }
-  }
+  let bytes = 96 + estimatePayloadBytes(item.payload);
   for (const value of Object.values(item.streams)) bytes += value.length;
   return bytes;
 }
@@ -166,7 +178,12 @@ function isLiveItem(item: RuntimeChatItem, index: number, context: ThreadLivenes
       return !run || isWorkflowRunLive(run);
     }
     if (payload && isDelegatedAgentTool(payload)) {
-      return item.state !== "completed" || payload.status === "running";
+      // A sub-agent row outlives canonical completion only while its run is
+      // observable AND the thread is still alive. Thread termination settles
+      // every delegated row, exactly like other live items.
+      return (
+        !context.threadTerminated && (item.state !== "completed" || payload.status === "running")
+      );
     }
     if (item.state === "completed" && payload?.status !== "running") {
       return false;
@@ -284,40 +301,98 @@ export function boundThreadRuntimeWindows(threadIds: readonly string[]): void {
         tailFull = true;
       }
     }
+    for (const id of retainedPlanIds) keep.add(id);
+    if (currentGoalId) keep.add(currentGoalId);
+    // An explicit reader page keeps its whole contiguous window: the rows
+    // between the paged item and the tail are the transcript the reader is
+    // looking at, and older paging cannot restore a middle hole. Live-pinned
+    // suffixes still drop completed interior rows below; only reader
+    // protections extend the contiguous suffix.
+    let firstProtected = -1;
+    for (const id of ledger.pagedProtectedSizes.keys()) {
+      const index = indices.get(id);
+      if (index !== undefined && (firstProtected < 0 || index < firstProtected)) {
+        firstProtected = index;
+      }
+    }
+    if (boundary.scan?.boundaryItemId) {
+      const index = indices.get(boundary.scan.boundaryItemId);
+      if (index !== undefined && (firstProtected < 0 || index < firstProtected)) {
+        firstProtected = index;
+      }
+    }
+    if (firstProtected >= 0) {
+      for (let index = firstProtected; index < itemIds.length; index += 1) {
+        keep.add(itemIds[index]!);
+      }
+    }
+    // A live row or the bounded tail no longer pins every completed interior
+    // row up to the end. Ancestors travel with their retained row (a running
+    // sub-agent keeps its parent tool row); ancestors always precede children,
+    // so one backward pass closes the chain.
+    for (let index = itemIds.length - 1; index >= 0; index -= 1) {
+      const item = items[itemIds[index]!];
+      if (!item || !keep.has(item.id)) continue;
+      const parentId = item.parentItemId;
+      if (parentId && items[parentId]) keep.add(parentId);
+    }
     let firstKept = itemIds.findIndex((id) => keep.has(id));
+    if (firstKept < 0) firstKept = 0;
     const firstUnpinnedKept = itemIds.findIndex((id) => unpinnedKeep.has(id));
     ledger.pinnedLiveItemId =
       firstKept >= 0 && (firstUnpinnedKept < 0 || firstKept < firstUnpinnedKept)
         ? earliestLiveId
         : null;
-    // Close ancestry over the entire retained suffix, including intervening
-    // completed children. Expanding the start extends this same backward walk.
-    for (let index = itemIds.length - 1; index >= Math.max(0, firstKept); index -= 1) {
-      const item = items[itemIds[index]!];
-      const parentIndex = item?.parentItemId ? indices.get(item.parentItemId) : undefined;
-      if (parentIndex !== undefined && parentIndex < firstKept) firstKept = parentIndex;
-      // Renderer error rows have generated, non-durable IDs; out-of-window
-      // goals may be pinned independently. Retain a durable predecessor so
-      // the rebase has an ordered boundary before either kind of row.
-      if (index === firstKept && firstKept > 0 && !isRuntimeHistoryAnchor(item)) firstKept -= 1;
+    // Goals and plans are hidden dock controls, not page anchors. They stay
+    // before the first retained ordinary row and are marked sparse so the
+    // rebase boundary is an item canonical history can locate.
+    const isControl = (id: string) => {
+      const type = items[id]?.type;
+      return type === "goal" || type === "plan";
+    };
+    let firstOrdinaryKept = itemIds.findIndex((id) => keep.has(id) && !isControl(id));
+    if (firstOrdinaryKept < 0) firstOrdinaryKept = firstKept;
+    // Renderer error rows have generated, non-durable IDs; out-of-window
+    // goals may be pinned independently. Retain a durable predecessor so the
+    // rebase has an ordered boundary before either kind of row.
+    if (firstOrdinaryKept > 0 && !isRuntimeHistoryAnchor(items[itemIds[firstOrdinaryKept]!])) {
+      firstOrdinaryKept -= 1;
+      keep.add(itemIds[firstOrdinaryKept]!);
     }
-    const prefix = itemIds.slice(0, Math.max(0, firstKept));
-    const controls = new Set(
-      prefix.filter((id) => id === currentGoalId || retainedPlanIds.has(id)),
-    );
-    const removedIds = new Set(prefix.filter((id) => !controls.has(id)));
+    const prefix = itemIds.slice(0, firstOrdinaryKept);
+    const controls = new Set(prefix.filter((id) => keep.has(id) && isControl(id)));
+    const removedIds = new Set(itemIds.filter((id) => !keep.has(id)));
     if (removedIds.size > 0) {
       const removedOrdinaryAnchor = prefix.some(
         (id) => !controls.has(id) && !boundary.sparseControlIds.has(id),
       );
-      // Remove the ordinary prefix, retaining hidden controls in place and
-      // preserving surviving objects, requests and replay state.
+      // Hidden controls stay in place before the retained rows; everything
+      // else outside the live set, ancestry and bounded tail is history.
       boundary.sparseControlIds = controls;
       if (removedOrdinaryAnchor) {
         boundary.needsRebase = true;
         boundary.scan = null;
       }
-      useAppStore.getState().trimThreadRuntimeItems(threadId, 0, prefix.length, controls);
+      // Drop every non-kept run, from the end so earlier indices stay valid.
+      // The old contiguous suffix trim left completed interior rows pinned
+      // for as long as a sub-agent or workflow kept running.
+      const runs: Array<{ start: number; count: number }> = [];
+      let runStart = -1;
+      for (let index = 0; index < itemIds.length; index += 1) {
+        if (keep.has(itemIds[index]!)) {
+          if (runStart >= 0) {
+            runs.push({ start: runStart, count: index - runStart });
+            runStart = -1;
+          }
+        } else if (runStart < 0) {
+          runStart = index;
+        }
+      }
+      if (runStart >= 0) runs.push({ start: runStart, count: itemIds.length - runStart });
+      for (let index = runs.length - 1; index >= 0; index -= 1) {
+        const run = runs[index]!;
+        useAppStore.getState().trimThreadRuntimeItems(threadId, run.start, run.count);
+      }
       clearRuntimeItemStoreSelectorCacheForThread(threadId);
     }
     ledger.measuredCount = itemIds.length - removedIds.size;

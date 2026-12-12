@@ -22,6 +22,7 @@ import {
 } from "./models";
 import { detectAntigravityInvalidSessionRef } from "./session";
 import {
+  ANTIGRAVITY_TERMINAL_STATUS_RULES,
   detectAntigravityStatusLineState,
   detectAntigravityTerminalStatus,
   syncAntigravityConfigFromTerminalState,
@@ -1403,5 +1404,22 @@ describe("Antigravity utility control policy", () => {
         });
       }
     }
+  });
+});
+
+describe("ANTIGRAVITY_TERMINAL_STATUS_RULES", () => {
+  it("declares unique compilable rules and wires them onto the adapter", () => {
+    const rules = ANTIGRAVITY_TERMINAL_STATUS_RULES;
+    expect(rules.length).toBeGreaterThan(0);
+    const ids = rules.map((rule) => rule.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const rule of rules) {
+      expect(rule.id.length).toBeGreaterThan(0);
+      expect(rule.pattern.length).toBeGreaterThan(0);
+      // execd compiles the pattern as Rust regex. JS cannot parse the `(?i)`
+      // inline flag, so drop that supported prefix before checking the body.
+      expect(() => new RegExp(rule.pattern.replace(/^\(\?i\)/, ""))).not.toThrow();
+    }
+    expect(createAntigravityAdapter().terminalStatusRules).toBe(rules);
   });
 });

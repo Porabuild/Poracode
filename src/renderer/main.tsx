@@ -211,10 +211,7 @@ const localeBootstrapPromise = bootstrapAppLocaleFromCache().then(() => {
 });
 
 void Promise.all([appModulePromise, providerBootstrapPromise, localeBootstrapPromise])
-  .then(async ([{ App }]) => {
-    const { initializeClientDraftRecovery } =
-      await import("./state/composerDrafts/initializeRecovery");
-    await initializeClientDraftRecovery();
+  .then(([{ App }]) => {
     logRendererBootstrap("rendering React app");
     reactRoot?.render(
       <RendererErrorBoundary captureCaughtErrors={false}>
@@ -222,7 +219,17 @@ void Promise.all([appModulePromise, providerBootstrapPromise, localeBootstrapPro
       </RendererErrorBoundary>,
     );
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => logRendererBootstrap("first React frame painted"));
+      requestAnimationFrame(() => {
+        logRendererBootstrap("first React frame painted");
+        // Draft recovery reads persisted drafts and can wait on host storage;
+        // run it after first paint so it never delays the shell.
+        void import("./state/composerDrafts/initializeRecovery")
+          .then(({ initializeClientDraftRecovery }) => initializeClientDraftRecovery())
+          .catch((error: unknown) => {
+            console.error("[renderer-bootstrap] composer draft recovery failed:", error);
+            captureRendererException(error, { featureArea: "composer-drafts" });
+          });
+      });
     });
     installDevBridgeAfterPaint();
   })

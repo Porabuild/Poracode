@@ -46,6 +46,9 @@ export default defineConfig({
         },
         test: {
           name: "perf-node",
+          // Heap benchmarks collect before each sample. Without an explicit
+          // collection, reclaiming a previous sample can mask new allocations.
+          execArgv: ["--expose-gc"],
           include: ["src/**/*.perf.test.{ts,tsx}", "protocol/**/*.perf.test.ts"],
           exclude: ["src/renderer/**/*.perf.test.{ts,tsx}"],
           environment: "node",

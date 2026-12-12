@@ -1,0 +1,922 @@
+//! OpenCode loopback HTTP/1.1 and SSE client (performance-plan Phase 6.5).
+//!
+//! OpenCode's local server exposes a small JSON API and an SSE event stream.
+//! This client speaks HTTP/1.1 over [`std::net::TcpStream`] directly, so it
+//! adds no dependency beyond `serde`, `serde_json`, and `std`. It covers
+//! `POST /api/session`, `POST /api/session/{id}/prompt`, and
+//! `GET /api/event`.
+//!
+//! The SSE parser is incremental: it accepts any [`Read`], dispatches an
+//! `event:`/`data:` block at each blank line, ignores comments and unknown
+//! fields, and joins multi-line `data:` values with `\n`. A chunked response
+//! is decoded by [`ChunkedReader`] before the same parser sees it.
+//!
+//! ## Example
+//!
+//! ```no_run
+//! use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+//! use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
+//!
+//! let client = OpenCodeClient::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4096));
+//! let session = client
+//!     .create_session(&OpenCodeCreateSession::new().with_title("poracode"))
+//!     .expect("create session");
+//! client.send_prompt(&session.id, "Hello").expect("prompt");
+//! ```
+
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// Default connect and read/write timeout.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Hard cap on an HTTP response body read by this client.
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Hard cap on an HTTP response head read by this client.
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+/// One `POST /api/session` request.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OpenCodeCreateSession {
+    /// Session title.
+    pub title: Option<String>,
+    /// Directory the session is scoped to.
+    pub directory: Option<String>,
+}
+
+impl OpenCodeCreateSession {
+    /// Empty session parameters.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the session title.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set the session's directory location.
+    pub fn with_directory(mut self, directory: impl Into<String>) -> Self {
+        self.directory = Some(directory.into());
+        self
+    }
+
+    fn to_json(&self) -> Value {
+        let mut body = json!({});
+        if let Some(title) = &self.title {
+            body["title"] = json!(title);
+        }
+        if let Some(directory) = &self.directory {
+            body["location"] = json!({ "directory": directory });
+        }
+        body
+    }
+}
+
+/// A created OpenCode session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenCodeSession {
+    /// `ses_...` session id.
+    pub id: String,
+    /// The raw response object, so callers can reach vendor fields.
+    pub raw: Value,
+}
+
+/// Why an OpenCode HTTP/SSE call failed.
+#[derive(Debug)]
+pub enum OpenCodeClientError {
+    /// The transport failed.
+    Io(io::Error),
+    /// The response head was not valid HTTP/1.x.
+    MalformedResponse(String),
+    /// The server answered with a non-2xx status.
+    HttpStatus {
+        /// HTTP status code.
+        status: u16,
+        /// Lossy UTF-8 response body, for diagnostics.
+        body: String,
+    },
+    /// A JSON response body was not valid JSON.
+    MalformedJson {
+        /// What was being parsed.
+        context: &'static str,
+        /// Lossy UTF-8 response body.
+        body: String,
+        /// JSON parser message.
+        message: String,
+    },
+    /// The JSON was valid but not the shape the endpoint requires.
+    InvalidMessage(String),
+}
+
+impl fmt::Display for OpenCodeClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "OpenCode transport error: {error}"),
+            Self::MalformedResponse(message) => {
+                write!(f, "malformed OpenCode HTTP response: {message}")
+            }
+            Self::HttpStatus { status, body } => {
+                write!(f, "OpenCode HTTP status {status}: {body}")
+            }
+            Self::MalformedJson {
+                context, message, ..
+            } => write!(f, "malformed JSON in {context}: {message}"),
+            Self::InvalidMessage(message) => {
+                write!(f, "invalid OpenCode response: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OpenCodeClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for OpenCodeClientError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A blocking OpenCode client for a loopback server address.
+pub struct OpenCodeClient {
+    address: SocketAddr,
+    authorization: Option<String>,
+    timeout: Duration,
+}
+
+impl OpenCodeClient {
+    /// Build a client for the server at `address`.
+    pub fn new(address: SocketAddr) -> Self {
+        Self {
+            address,
+            authorization: None,
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
+    /// Send a pre-encoded `Authorization` header on every request.
+    pub fn with_authorization(mut self, authorization: impl Into<String>) -> Self {
+        self.authorization = Some(authorization.into());
+        self
+    }
+
+    /// Change the connect and read/write timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Create a session and return its id.
+    pub fn create_session(
+        &self,
+        params: &OpenCodeCreateSession,
+    ) -> Result<OpenCodeSession, OpenCodeClientError> {
+        let body = params.to_json();
+        let response = self
+            .request_json("POST", "/api/session", Some(&body))?
+            .ok_or_else(|| invalid("session create response is empty"))?;
+        let id = response
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| invalid("session create response is missing a string id"))?;
+        Ok(OpenCodeSession {
+            id: id.to_owned(),
+            raw: response,
+        })
+    }
+
+    /// Send one prompt to a session.
+    pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        if text.trim().is_empty() {
+            return Err(invalid("prompt text must not be empty"));
+        }
+        let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
+        let body = json!({ "text": text });
+        self.request_json("POST", &path, Some(&body))?;
+        Ok(())
+    }
+
+    /// Open the server-wide SSE event stream.
+    pub fn subscribe_events(&self) -> Result<OpenCodeEventStream, OpenCodeClientError> {
+        let mut reader =
+            self.send_http_request("GET", "/api/event", None, Some("text/event-stream"))?;
+        let head = read_response_head(&mut reader)?;
+        if !(200..300).contains(&head.status) {
+            let body = read_response_body(&mut reader, &head)?;
+            return Err(OpenCodeClientError::HttpStatus {
+                status: head.status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        let body = if header_contains_token(&head.headers, "transfer-encoding", "chunked") {
+            OpenCodeEventBody::Chunked(ChunkedReader::new(reader))
+        } else {
+            OpenCodeEventBody::Full(reader)
+        };
+        Ok(OpenCodeEventStream {
+            sse: SseReader::new(body),
+        })
+    }
+
+    fn request_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, OpenCodeClientError> {
+        let encoded = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|error| invalid(format!("could not encode request body: {error}")))?;
+        let mut reader =
+            self.send_http_request(method, path, encoded.as_deref(), Some("application/json"))?;
+        let head = read_response_head(&mut reader)?;
+        let body = read_response_body(&mut reader, &head)?;
+        if !(200..300).contains(&head.status) {
+            return Err(OpenCodeClientError::HttpStatus {
+                status: head.status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        if body.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_slice(&body).map(Some).map_err(|error| {
+            OpenCodeClientError::MalformedJson {
+                context: "OpenCode HTTP response",
+                body: String::from_utf8_lossy(&body).into_owned(),
+                message: error.to_string(),
+            }
+        })
+    }
+
+    fn send_http_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        accept: Option<&str>,
+    ) -> Result<BufReader<TcpStream>, OpenCodeClientError> {
+        let mut stream = TcpStream::connect_timeout(&self.address, self.timeout)?;
+        stream.set_read_timeout(Some(self.timeout))?;
+        stream.set_write_timeout(Some(self.timeout))?;
+
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.address
+        );
+        if let Some(accept) = accept {
+            head.push_str(&format!("Accept: {accept}\r\n"));
+        }
+        if let Some(authorization) = &self.authorization {
+            head.push_str(&format!("Authorization: {authorization}\r\n"));
+        }
+        if let Some(body) = body {
+            head.push_str("Content-Type: application/json\r\n");
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        head.push_str("\r\n");
+
+        stream.write_all(head.as_bytes())?;
+        if let Some(body) = body {
+            stream.write_all(body)?;
+        }
+        stream.flush()?;
+        Ok(BufReader::new(stream))
+    }
+}
+
+/// The body of one SSE response, identity- or chunked-encoded.
+enum OpenCodeEventBody {
+    /// The response body is delimited by connection close.
+    Full(BufReader<TcpStream>),
+    /// The response body uses `Transfer-Encoding: chunked`.
+    Chunked(ChunkedReader<BufReader<TcpStream>>),
+}
+
+impl Read for OpenCodeEventBody {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Full(reader) => reader.read(buffer),
+            Self::Chunked(reader) => reader.read(buffer),
+        }
+    }
+}
+
+/// A live OpenCode SSE stream.
+pub struct OpenCodeEventStream {
+    sse: SseReader<OpenCodeEventBody>,
+}
+
+impl OpenCodeEventStream {
+    /// Read the next SSE event.
+    ///
+    /// Returns `None` when the server closes the stream. Comment-only
+    /// keepalives are skipped.
+    pub fn next_event(&mut self) -> Result<Option<SseEvent>, OpenCodeClientError> {
+        self.sse.next_event()
+    }
+}
+
+/// One Server-Sent Event.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SseEvent {
+    /// Value of the `event:` field, when present.
+    pub event: Option<String>,
+    /// Joined `data:` lines. Empty when the event carried no data.
+    pub data: String,
+    /// Value of the `id:` field, when present.
+    pub id: Option<String>,
+    /// Value of the `retry:` field, when present and numeric.
+    pub retry: Option<u64>,
+}
+
+/// Incremental SSE parser over any [`Read`].
+///
+/// Lines are read until a blank line dispatches the accumulated event. A final
+/// event without a trailing blank line is dispatched at end of stream.
+pub struct SseReader<R: Read> {
+    reader: BufReader<R>,
+}
+
+impl<R: Read> SseReader<R> {
+    /// Parse events from `reader`.
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+        }
+    }
+
+    /// Read the next event, or `None` at end of stream.
+    pub fn next_event(&mut self) -> Result<Option<SseEvent>, OpenCodeClientError> {
+        let mut event: Option<String> = None;
+        let mut data_lines: Vec<String> = Vec::new();
+        let mut id: Option<String> = None;
+        let mut retry: Option<u64> = None;
+
+        loop {
+            let mut line = String::new();
+            let read = self.reader.read_line(&mut line)?;
+            if read == 0 {
+                if event.is_none() && data_lines.is_empty() && id.is_none() && retry.is_none() {
+                    return Ok(None);
+                }
+                return Ok(Some(SseEvent {
+                    event,
+                    data: data_lines.join("\n"),
+                    id,
+                    retry,
+                }));
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if event.is_none() && data_lines.is_empty() && id.is_none() && retry.is_none() {
+                    continue;
+                }
+                return Ok(Some(SseEvent {
+                    event,
+                    data: data_lines.join("\n"),
+                    id,
+                    retry,
+                }));
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (field, value) = match line.split_once(':') {
+                Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+                None => (line, ""),
+            };
+            match field {
+                "event" => event = Some(value.to_owned()),
+                "data" => data_lines.push(value.to_owned()),
+                "id" => id = Some(value.to_owned()),
+                "retry" => retry = value.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A `Read` adapter that decodes HTTP/1.1 chunked transfer encoding.
+pub struct ChunkedReader<R: BufRead> {
+    reader: R,
+    remaining: usize,
+    finished: bool,
+}
+
+impl<R: BufRead> ChunkedReader<R> {
+    /// Decode the chunked body read from `reader`.
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            remaining: 0,
+            finished: false,
+        }
+    }
+
+    fn read_chunk_size(&mut self) -> io::Result<Option<usize>> {
+        loop {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line)? == 0 {
+                return Ok(None);
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                continue;
+            }
+            let size = line.split(';').next().unwrap_or("").trim();
+            let size = usize::from_str_radix(size, 16).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid chunk size: {line}"),
+                )
+            })?;
+            if size == 0 {
+                loop {
+                    let mut trailer = String::new();
+                    if self.reader.read_line(&mut trailer)? == 0 {
+                        break;
+                    }
+                    if trailer.trim().is_empty() {
+                        break;
+                    }
+                }
+                return Ok(Some(0));
+            }
+            return Ok(Some(size));
+        }
+    }
+}
+
+impl<R: BufRead> Read for ChunkedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.finished {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            match self.read_chunk_size()? {
+                Some(0) | None => {
+                    self.finished = true;
+                    return Ok(0);
+                }
+                Some(size) => self.remaining = size,
+            }
+        }
+        let limit = self.remaining.min(buffer.len());
+        let read = self.reader.read(&mut buffer[..limit])?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "chunked body ended mid-chunk",
+            ));
+        }
+        self.remaining -= read;
+        if self.remaining == 0 {
+            let mut terminator = [0u8; 2];
+            self.reader.read_exact(&mut terminator)?;
+            if terminator != *b"\r\n" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "chunked body chunk is not followed by CRLF",
+                ));
+            }
+        }
+        Ok(read)
+    }
+}
+
+#[derive(Debug)]
+struct ResponseHead {
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, OpenCodeClientError> {
+    let mut status_line = String::new();
+    let mut total = reader.read_line(&mut status_line)?;
+    if total == 0 {
+        return Err(OpenCodeClientError::MalformedResponse(
+            "server closed before the status line".to_owned(),
+        ));
+    }
+    let status_line = status_line.trim_end_matches(['\r', '\n']).to_owned();
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    let status = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/1.") {
+        return Err(OpenCodeClientError::MalformedResponse(format!(
+            "unsupported status line: {status_line}"
+        )));
+    }
+    let status = status.parse::<u16>().map_err(|_| {
+        OpenCodeClientError::MalformedResponse(format!("bad status: {status_line}"))
+    })?;
+
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line)?;
+        total += read;
+        if total > MAX_HEADER_BYTES {
+            return Err(OpenCodeClientError::MalformedResponse(
+                "response head exceeds the size limit".to_owned(),
+            ));
+        }
+        if read == 0 {
+            return Err(OpenCodeClientError::MalformedResponse(
+                "server closed before the header terminator".to_owned(),
+            ));
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(OpenCodeClientError::MalformedResponse(format!(
+                "invalid header line: {line}"
+            )));
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    Ok(ResponseHead { status, headers })
+}
+
+fn read_response_body<R: BufRead>(
+    reader: &mut R,
+    head: &ResponseHead,
+) -> Result<Vec<u8>, OpenCodeClientError> {
+    if head.status == 204 || head.status == 304 {
+        return Ok(Vec::new());
+    }
+    if header_contains_token(&head.headers, "transfer-encoding", "chunked") {
+        let mut chunked = ChunkedReader::new(reader);
+        return read_limited(&mut chunked);
+    }
+    if let Some(length) = content_length(&head.headers)? {
+        if length > MAX_BODY_BYTES {
+            return Err(invalid(format!(
+                "HTTP response body length {length} exceeds the size limit"
+            )));
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body)?;
+        return Ok(body);
+    }
+    read_limited(reader)
+}
+
+fn content_length(headers: &[(String, String)]) -> Result<Option<usize>, OpenCodeClientError> {
+    let Some(value) = header_value(headers, "content-length") else {
+        return Ok(None);
+    };
+    value
+        .parse::<usize>()
+        .map(Some)
+        .map_err(|_| invalid(format!("invalid Content-Length header: {value}")))
+}
+
+fn read_limited<R: Read>(reader: &mut R) -> Result<Vec<u8>, OpenCodeClientError> {
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(body);
+        }
+        if body.len() + read > MAX_BODY_BYTES {
+            return Err(invalid("HTTP response body exceeds the size limit"));
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(header_name, _)| header_name == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn header_contains_token(headers: &[(String, String)], name: &str, token: &str) -> bool {
+    header_value(headers, name).is_some_and(|value| {
+        value
+            .split(',')
+            .any(|candidate| candidate.trim().eq_ignore_ascii_case(token))
+    })
+}
+
+fn encode_path_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn invalid(message: impl Into<String>) -> OpenCodeClientError {
+    OpenCodeClientError::InvalidMessage(message.into())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::thread;
+
+    fn serve_once(handler: impl FnOnce(TcpStream) + Send + 'static) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let address = listener.local_addr().expect("listener address");
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            handler(stream);
+        });
+        address
+    }
+
+    fn read_request(stream: &mut TcpStream) -> (String, Vec<(String, String)>, Vec<u8>) {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).expect("request line");
+        let mut headers = Vec::new();
+        loop {
+            let mut line = String::new();
+            let read = reader.read_line(&mut line).expect("header line");
+            assert!(read > 0, "request headers ended unexpectedly");
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            let (name, value) = line
+                .trim_end_matches(['\r', '\n'])
+                .split_once(':')
+                .expect("header colon");
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
+        let length = headers
+            .iter()
+            .find(|(name, _)| name == "content-length")
+            .map(|(_, value)| value.parse::<usize>().expect("content length"))
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).expect("request body");
+        (request_line.trim_end().to_owned(), headers, body)
+    }
+
+    fn write_response(
+        stream: &mut TcpStream,
+        status: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) {
+        let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+        if let Some(content_type) = content_type {
+            head.push_str(&format!("Content-Type: {content_type}\r\n"));
+        }
+        head.push_str("Connection: close\r\n\r\n");
+        stream.write_all(head.as_bytes()).expect("response head");
+        stream.write_all(body).expect("response body");
+        stream.flush().expect("flush response");
+    }
+
+    fn write_chunk(stream: &mut TcpStream, payload: &[u8]) {
+        stream
+            .write_all(format!("{:X}\r\n", payload.len()).as_bytes())
+            .expect("chunk size");
+        stream.write_all(payload).expect("chunk body");
+        stream.write_all(b"\r\n").expect("chunk terminator");
+    }
+
+    #[test]
+    fn create_session_posts_the_title_and_location() {
+        let address =
+            serve_once(|mut stream| {
+                let (request_line, headers, body) = read_request(&mut stream);
+                assert_eq!(request_line, "POST /api/session HTTP/1.1");
+                assert!(headers.iter().any(|(name, value)| {
+                    name == "content-type" && value == "application/json"
+                }));
+                let body: Value = serde_json::from_slice(&body).expect("request JSON");
+                assert_eq!(body["title"], "Poracode");
+                assert_eq!(body["location"]["directory"], "/repo");
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    Some("application/json"),
+                    br#"{"id":"ses_abc","title":"Poracode"}"#,
+                );
+            });
+        let client = OpenCodeClient::new(address);
+        let params = OpenCodeCreateSession::new()
+            .with_title("Poracode")
+            .with_directory("/repo");
+
+        let session = client.create_session(&params).expect("create session");
+
+        assert_eq!(session.id, "ses_abc");
+        assert_eq!(session.raw["title"], "Poracode");
+    }
+
+    #[test]
+    fn send_prompt_posts_text_and_accepts_no_content() {
+        let address = serve_once(|mut stream| {
+            let (request_line, _, body) = read_request(&mut stream);
+            assert_eq!(request_line, "POST /api/session/ses_abc/prompt HTTP/1.1");
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(body, json!({ "text": "Hello" }));
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+            stream.flush().expect("flush response");
+        });
+        let client = OpenCodeClient::new(address);
+
+        client.send_prompt("ses_abc", "Hello").expect("send prompt");
+    }
+
+    #[test]
+    fn sse_stream_parses_chunked_events_and_skips_keepalives() {
+        let address = serve_once(|mut stream| {
+            let (request_line, headers, _) = read_request(&mut stream);
+            assert_eq!(request_line, "GET /api/event HTTP/1.1");
+            assert!(
+                headers
+                    .iter()
+                    .any(|(name, value)| { name == "accept" && value == "text/event-stream" })
+            );
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .expect("SSE head");
+            write_chunk(
+                &mut stream,
+                b"event: session.text.delta\ndata: {\"delta\":\"Hi\"}\n\n",
+            );
+            write_chunk(&mut stream, b": keepalive\n\n");
+            write_chunk(
+                &mut stream,
+                b"data: {\"type\":\"session.idle\"}\ndata: second\n\n",
+            );
+            stream.write_all(b"0\r\n\r\n").expect("chunked terminator");
+            stream.flush().expect("flush SSE");
+        });
+        let client = OpenCodeClient::new(address);
+        let mut events = client.subscribe_events().expect("subscribe");
+
+        let first = events.next_event().expect("first event").expect("event");
+        assert_eq!(first.event.as_deref(), Some("session.text.delta"));
+        assert_eq!(first.data, "{\"delta\":\"Hi\"}");
+
+        let second = events.next_event().expect("second event").expect("event");
+        assert_eq!(second.event, None);
+        assert_eq!(second.data, "{\"type\":\"session.idle\"}\nsecond");
+
+        assert!(events.next_event().expect("stream end").is_none());
+    }
+
+    #[test]
+    fn http_errors_surface_the_status_and_body() {
+        let address = serve_once(|mut stream| {
+            let _ = read_request(&mut stream);
+            write_response(
+                &mut stream,
+                "401 Unauthorized",
+                Some("application/json"),
+                br#"{"error":"unauthorized"}"#,
+            );
+        });
+        let client = OpenCodeClient::new(address);
+
+        match client.create_session(&OpenCodeCreateSession::new()) {
+            Err(OpenCodeClientError::HttpStatus { status, body }) => {
+                assert_eq!(status, 401);
+                assert!(body.contains("unauthorized"), "{body}");
+            }
+            other => panic!("expected an HTTP status error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_session_response_without_an_id_is_invalid() {
+        let address = serve_once(|mut stream| {
+            let _ = read_request(&mut stream);
+            write_response(&mut stream, "200 OK", Some("application/json"), b"{}");
+        });
+        let client = OpenCodeClient::new(address);
+
+        match client.create_session(&OpenCodeCreateSession::new()) {
+            Err(OpenCodeClientError::InvalidMessage(message)) => {
+                assert!(message.contains("id"), "{message}");
+            }
+            other => panic!("expected a missing-id rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_malformed_status_line_is_reported() {
+        let address = serve_once(|mut stream| {
+            let _ = read_request(&mut stream);
+            stream
+                .write_all(b"SSE/1.1 200 OK\r\n\r\n")
+                .expect("bad response");
+            stream.flush().expect("flush response");
+        });
+        let client = OpenCodeClient::new(address);
+
+        match client.create_session(&OpenCodeCreateSession::new()) {
+            Err(OpenCodeClientError::MalformedResponse(message)) => {
+                assert!(message.contains("status line"), "{message}");
+            }
+            other => panic!("expected a malformed-status rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chunked_reader_decodes_split_chunks_with_extensions() {
+        let encoded = b"4;name=value\r\nWiki\r\n5\r\npedia\r\n0\r\nTrailer: yes\r\n\r\n";
+        let mut reader = ChunkedReader::new(Cursor::new(encoded.to_vec()));
+        let mut decoded = Vec::new();
+        reader.read_to_end(&mut decoded).expect("decode chunks");
+        assert_eq!(decoded, b"Wikipedia");
+    }
+
+    #[test]
+    fn chunked_reader_reports_a_truncated_chunk() {
+        let encoded = b"5\r\nWiki";
+        let mut reader = ChunkedReader::new(Cursor::new(encoded.to_vec()));
+        let mut decoded = Vec::new();
+        assert!(reader.read_to_end(&mut decoded).is_err());
+    }
+
+    struct OneByteReader {
+        cursor: Cursor<Vec<u8>>,
+    }
+
+    impl Read for OneByteReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let limit = buffer.len().min(1);
+            self.cursor.read(&mut buffer[..limit])
+        }
+    }
+
+    #[test]
+    fn sse_reader_handles_incremental_crlf_and_multiline_data() {
+        let input = b"event: session.text.delta\r\ndata: one\r\ndata: two\r\n\r\n: comment\r\n\r\ndata: three\n\n";
+        let mut reader = SseReader::new(OneByteReader {
+            cursor: Cursor::new(input.to_vec()),
+        });
+
+        let first = reader.next_event().expect("first event").expect("event");
+        assert_eq!(first.event.as_deref(), Some("session.text.delta"));
+        assert_eq!(first.data, "one\ntwo");
+
+        let second = reader.next_event().expect("second event").expect("event");
+        assert_eq!(second.event, None);
+        assert_eq!(second.data, "three");
+
+        assert!(reader.next_event().expect("stream end").is_none());
+    }
+
+    #[test]
+    fn sse_reader_dispatches_an_unterminated_final_event() {
+        let input = b"event: session.idle\ndata: {}";
+        let mut reader = SseReader::new(Cursor::new(input.to_vec()));
+
+        let event = reader.next_event().expect("event").expect("final event");
+        assert_eq!(event.event.as_deref(), Some("session.idle"));
+        assert_eq!(event.data, "{}");
+        assert!(reader.next_event().expect("stream end").is_none());
+    }
+
+    #[test]
+    fn path_segments_are_percent_encoded() {
+        assert_eq!(encode_path_segment("ses_abc-1.2~"), "ses_abc-1.2~");
+        assert_eq!(encode_path_segment("a/b c"), "a%2Fb%20c");
+    }
+}

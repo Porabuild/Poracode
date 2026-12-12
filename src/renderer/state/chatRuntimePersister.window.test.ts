@@ -18,15 +18,17 @@ import { useWorkflowRunStore } from "./workflowRunStore";
 
 const { bridge } = vi.hoisted(() => ({
   bridge: {
-    dbGetThreadRuntimeItemsPage:
-      vi.fn<
-        (input: {
-          threadId: string;
-          beforePosition?: number;
-          limit: number;
-          targetTimelineEntryCount?: number;
-        }) => Promise<{ items: PersistedRuntimeItem[]; nextCursor: number | null }>
-      >(),
+    dbGetThreadRuntimeItemsPage: vi.fn<
+      (input: {
+        threadId: string;
+        beforePosition?: number;
+        limit: number;
+        targetTimelineEntryCount?: number;
+      }) => Promise<{
+        items: PersistedRuntimeItem[];
+        nextCursor: number | null;
+      }>
+    >(),
     dbGetThreadCompletedTurns: vi.fn<() => Promise<never[]>>().mockResolvedValue([]),
     dbGetThreadContextUsage: vi.fn<() => Promise<null>>().mockResolvedValue(null),
     dbGetLatestThreadGoalItem: vi.fn<() => Promise<null>>().mockResolvedValue(null),
@@ -45,7 +47,10 @@ function item(id: string, size = 10, patch: Partial<RuntimeChatItem> = {}): Runt
     type: "assistant_message",
     state: "completed",
     streams: {},
-    payload: { role: "assistant", content: [{ kind: "text", text: "x".repeat(size) }] },
+    payload: {
+      role: "assistant",
+      content: [{ kind: "text", text: "x".repeat(size) }],
+    },
     ...patch,
   };
 }
@@ -97,7 +102,10 @@ afterEach(() => {
 
 it("rebases a sparse goal and compacted tool run through its raw source boundary without duplicate tools", async () => {
   const id = thread();
-  const goal = item("goal", 0, { type: "goal", payload: { action: "set", objective: "Continue" } });
+  const goal = item("goal", 0, {
+    type: "goal",
+    payload: { action: "set", objective: "Continue" },
+  });
   const old = item("old", MIB);
   const tools = ["tool:a", "tool:b"].map((key) =>
     item(key, 0, {
@@ -135,9 +143,11 @@ it("retains a durable predecessor when an error would become the paging boundary
   const predecessor = item("predecessor", MIB);
   const newest = item("newest", 6 * MIB - 2_000);
   const id = thread([prefix, predecessor]);
-  useAppStore
-    .getState()
-    .applyRuntimeEvent(id, { type: "error", threadId: id, message: "transient" });
+  useAppStore.getState().applyRuntimeEvent(id, {
+    type: "error",
+    threadId: id,
+    message: "transient",
+  });
   const errorId = useAppStore.getState().runtimeItemIdsByThread[id]!.at(-1)!;
   useAppStore.getState().applyRuntimeEvents(id, [
     {
@@ -185,9 +195,15 @@ it("closes ancestry over completed children in the intervening protected suffix"
   ];
   const id = thread(items);
   bound(id);
-  expect(useAppStore.getState().runtimeItemIdsByThread[id]).toEqual(
-    items.slice(1).map((row) => row.id),
-  );
+  const ids = useAppStore.getState().runtimeItemIdsByThread[id]!;
+  // The bounded tail no longer pins every completed interior row; the child
+  // and its ancestor survive, the unrelated head and the tail's oldest rows do not.
+  expect(ids.slice(0, 2)).toEqual(["parent", "goal"]);
+  expect(ids.at(-1)).toBe("child");
+  expect(ids).toContain("tail-29");
+  expect(ids).not.toContain("discard");
+  expect(ids).not.toContain("tail-0");
+  expect(ids.length).toBeLessThan(items.length);
   expect(useAppStore.getState().runtimeItemsByIdByThread[id]?.parent).toBe(items[1]);
 });
 
@@ -195,10 +211,14 @@ it("preserves completed background workflow rows until their manifest is termina
   const workflow = item("background-workflow", 0, {
     type: "tool_call",
     observedLive: true,
+    streams: { command_output: "x".repeat(MIB / 2) },
     payload: {
       name: "Workflow",
       status: "success",
-      workflow: { runId: "run", transcriptDir: "/tmp/workflow-fixture/subagents/workflows/run" },
+      workflow: {
+        runId: "run",
+        transcriptDir: "/tmp/workflow-fixture/subagents/workflows/run",
+      },
     },
   });
   const id = thread([item("discard", MIB), workflow, ...longTail()]);
@@ -210,7 +230,13 @@ it("preserves completed background workflow rows until their manifest is termina
         manifestPath: "/tmp/workflow-fixture/workflows/run.json",
         loading: false,
         error: null,
-        run: { runId: "run", status: "completed", agentCount: 0, phases: [], unphasedAgents: [] },
+        run: {
+          runId: "run",
+          status: "completed",
+          agentCount: 0,
+          phases: [],
+          unphasedAgents: [],
+        },
       },
     },
   });
@@ -223,6 +249,7 @@ it("preserves canonical running tools despite item completion", () => {
     item("discard", MIB),
     item("background-tool", 0, {
       type: "tool_call",
+      streams: { command_output: "x".repeat(MIB / 2) },
       payload: { name: "Delegate", status: "running", isSubAgent: true },
     }),
     ...longTail(),
@@ -237,6 +264,59 @@ it("preserves canonical running tools despite item completion", () => {
   });
   bound(id);
   expect(useAppStore.getState().runtimeItemIdsByThread[id]).not.toContain("background-tool");
+});
+
+it("drops completed interior rows between a running sub-agent and the bounded tail", () => {
+  const running = item("running-subagent", 0, {
+    type: "tool_call",
+    payload: { name: "Delegate", status: "running", isSubAgent: true },
+  });
+  const id = thread([
+    item("discard", MIB),
+    running,
+    item("interior-1", 10),
+    item("interior-2", 10),
+    ...longTail(),
+  ]);
+  bound(id);
+  const ids = useAppStore.getState().runtimeItemIdsByThread[id]!;
+  // The live row stays; the completed rows it used to pin up to the tail do not.
+  expect(ids[0]).toBe("running-subagent");
+  expect(ids).not.toContain("interior-1");
+  expect(ids).not.toContain("interior-2");
+  expect(ids).not.toContain("discard");
+  expect(ids).not.toContain("tail-0");
+  expect(ids).toContain("tail-29");
+  expect(useAppStore.getState().runtimeItemsByIdByThread[id]?.["running-subagent"]).toBe(running);
+});
+
+it("stops pinning delegated-agent rows after the thread terminates", () => {
+  const delegated = item("terminated-subagent", 0, {
+    type: "tool_call",
+    streams: { command_output: "x".repeat(MIB / 2) },
+    payload: { name: "Delegate", status: "running", isSubAgent: true },
+  });
+  const id = thread([item("discard", MIB), delegated, ...longTail()]);
+  bound(id);
+  expect(useAppStore.getState().runtimeItemIdsByThread[id]![0]).toBe("terminated-subagent");
+
+  useAppStore.setState((state) => ({
+    threads: [
+      ...state.threads,
+      {
+        id,
+        projectId: "window-policy-project",
+        title: "terminated",
+        status: "inactive",
+        presentationMode: "gui",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      } as unknown as (typeof state.threads)[number],
+    ],
+  }));
+  bound(id);
+  // The row no longer counts as live once its thread is terminated.
+  expect(useAppStore.getState().runtimeItemIdsByThread[id]).not.toContain("terminated-subagent");
 });
 
 it("evicts historical handoffs and goals while preserving the latest cleared marker", () => {
@@ -270,7 +350,11 @@ it("evicts historical handoffs and goals while preserving the latest cleared mar
         itemType: row.type,
         payload: row.payload,
       } as const,
-      { type: "item.completed", threadId: id, itemId: `new-${row.id}` } as const,
+      {
+        type: "item.completed",
+        threadId: id,
+        itemId: `new-${row.id}`,
+      } as const,
     ]),
   );
   bound(id);
@@ -298,7 +382,10 @@ it("keeps only the latest authoritative completed goal among many historical goa
 it("charges newly paged protection before measurement and keeps one oversized requested row", async () => {
   const id = thread([item("newest", 6 * MIB - 2_000)]);
   const page = Array.from({ length: 10 }, (_, index) => item(`page-${index}`, MIB / 4));
-  bridge.dbGetThreadRuntimeItemsPage.mockResolvedValueOnce({ items: page, nextCursor: 20 });
+  bridge.dbGetThreadRuntimeItemsPage.mockResolvedValueOnce({
+    items: page,
+    nextCursor: 20,
+  });
   expect(await loadOlderThreadRuntimeItems(id)).toBe(true);
   bound(id);
   expect(useAppStore.getState().runtimeItemIdsByThread[id]).toEqual([
@@ -358,7 +445,10 @@ it("yields after 16 duplicate pages and continues at a stationary top without an
   bridge.dbGetThreadRuntimeItemsPage.mockImplementation(async ({ beforePosition }) => {
     reads += 1;
     return reads <= 17
-      ? { items: [item(`newer-page-${reads}`)], nextCursor: beforePosition! - 10 }
+      ? {
+          items: [item(`newer-page-${reads}`)],
+          nextCursor: beforePosition! - 10,
+        }
       : { items: [item("restored"), item(boundary)], nextCursor: 1 };
   });
   let settled = false;
