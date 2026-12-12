@@ -42,6 +42,8 @@ function fixture(name) {
     "native/rust-toolchain.toml",
     "native/execd/Cargo.toml",
     "native/execd/src/main.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/crates/poracode-terminal/src/lib.rs",
     "scripts/lib/native-helper-prepare.mjs",
     "scripts/prepare-execd.mjs",
     "src/build/nativeLauncherIdentity.ts",
@@ -339,14 +341,7 @@ void test("reuses same-source targets, retries a missing cross target and never 
       return fakeCompiler(command, args, options);
     },
   });
-  assert.deepEqual(commands, [
-    "hello",
-    "aarch64-pc-windows-msvc",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-  ]);
+  assert.deepEqual(commands, ["hello", "aarch64-pc-windows-msvc"]);
   assert.deepEqual(full.targets["win32-x64"], first.targets["win32-x64"]);
   const before = stagedFiles(f);
   assert.deepEqual(
@@ -368,7 +363,7 @@ for (const [protocolVersion, hostOnly] of [
   [2, true],
   [2, false],
 ]) {
-  void test(`replaces valid v${protocolVersion} staging with v3 through pending publication (hostOnly=${hostOnly})`, () => {
+  void test(`replaces valid v${protocolVersion} staging with v5 through pending publication (hostOnly=${hostOnly})`, () => {
     const f = fixture(`legacy-replace-${protocolVersion}-${hostOnly}`);
     const old = legacyStaging(
       f,
@@ -398,17 +393,9 @@ for (const [protocolVersion, hostOnly] of [
       commands,
       hostOnly
         ? ["x86_64-pc-windows-msvc", "hello"]
-        : [
-            "x86_64-pc-windows-msvc",
-            "hello",
-            "aarch64-pc-windows-msvc",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-          ],
+        : ["x86_64-pc-windows-msvc", "hello", "aarch64-pc-windows-msvc"],
     );
-    assert.equal(renames, hostOnly ? 2 : 7);
+    assert.equal(renames, hostOnly ? 2 : 3);
     assert.equal(manifest.sourceSha256, old.sourceSha256);
     assert.equal(manifest.protocolVersion, 5);
     assert.equal(manifest.helperVersion, "0.5.0");

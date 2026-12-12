@@ -120,10 +120,10 @@ pub fn parse_record(value: &Value, spec: &FieldSpec) -> Option<ParsedRecord> {
     if !value.is_object() {
         return None;
     }
-    if let Some(filter) = &spec.record_type {
-        if json_path(value, &filter.field) != Some(&filter.value) {
-            return None;
-        }
+    if let Some(filter) = &spec.record_type
+        && json_path(value, &filter.field) != Some(&filter.value)
+    {
+        return None;
     }
     if let Some(path) = &spec.usage_field {
         if !json_path(value, path).is_some_and(Value::is_object) {

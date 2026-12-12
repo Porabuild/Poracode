@@ -451,6 +451,7 @@ impl Read for CappedReader<'_> {
 enum ScanState {
     Start,
     BeforeValue,
+    AfterComma,
     AfterValue,
     Done,
 }
@@ -524,28 +525,28 @@ impl<'a> ItemScanner<'a> {
                         ));
                     }
                 },
-                ScanState::BeforeValue => match self.next_non_whitespace()? {
-                    Some(b']') => {
-                        self.state = ScanState::Done;
-                        return Ok(None);
+                ScanState::BeforeValue | ScanState::AfterComma => {
+                    match self.next_non_whitespace()? {
+                        Some(b']') if self.state == ScanState::BeforeValue => {
+                            self.state = ScanState::Done;
+                        }
+                        Some(first) => {
+                            self.state = ScanState::AfterValue;
+                            self.scan_value(first, out)?;
+                            return Ok(Some(()));
+                        }
+                        None => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "unexpected end of transcript",
+                            ));
+                        }
                     }
-                    Some(first) => {
-                        self.state = ScanState::AfterValue;
-                        self.scan_value(first, out)?;
-                        return Ok(Some(()));
-                    }
-                    None => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "unexpected end of transcript",
-                        ));
-                    }
-                },
+                }
                 ScanState::AfterValue => match self.next_non_whitespace()? {
-                    Some(b',') => self.state = ScanState::BeforeValue,
+                    Some(b',') => self.state = ScanState::AfterComma,
                     Some(b']') => {
                         self.state = ScanState::Done;
-                        return Ok(None);
                     }
                     Some(_) => {
                         return Err(io::Error::new(
@@ -682,7 +683,7 @@ fn stream_items(
             break;
         }
     }
-    let digest = format!("{:x}", hashing.hash.finalize());
+    let digest = hex::encode(hashing.hash.finalize());
     if digest != part.sha256 {
         return Err(ImportError::invalid(format!(
             "part {} is corrupt",
@@ -1510,6 +1511,21 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "invalid-package");
         assert!(error.message.contains("corrupt"), "{}", error.message);
+    }
+
+    #[test]
+    fn rejects_trailing_commas_and_bytes_after_the_transcript() {
+        let dir = TempDir::new().unwrap();
+        for suffix in [", ]", "] {}", "] not-json"] {
+            let json = format!("[{}{suffix}", item("a1"));
+            let package = write_package_with_items_bytes(dir.path(), &json, "a1");
+            let result = import_transfer(
+                &package,
+                ImportMode::ParseOnly { items_out: None },
+                &mut Vec::new(),
+            );
+            assert_eq!(result.unwrap_err().code, "invalid-package", "{suffix}");
+        }
     }
 
     #[test]

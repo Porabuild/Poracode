@@ -16,18 +16,20 @@ name = "poracode-hostdb-writer"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.23"
+base64.workspace = true
 flate2 = "1"
-libc = "0.2"
-rusqlite = { version = "0.41", features = ["bundled", "blob"] }
+rusqlite = { workspace = true, features = ["blob"] }
 # ECMAScript Number-to-String, so persisted JSON matches JSON.stringify bytes.
 ryu-js = "=1.0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
-# Unicode 17 matches Node 26 / ICU 78, same as git-helper's search normalization.
-unicode-normalization = "=0.1.25"
+hex.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

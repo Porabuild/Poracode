@@ -114,6 +114,8 @@ describe.runIf(process.platform === "darwin" && SYSTEM_PI !== undefined)("Pi CLI
     mkdirSync(projectDir, { recursive: true });
     mkdirSync(join(projectDir, ".pi", "skills", "fixture-skill"), { recursive: true });
     writeFileSync(join(agentDir, "auth.json"), "{}\n");
+    // Pi's first-launch animation can cover the interactive reply until Escape.
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
     writeFileSync(
       join(agentDir, "models.json"),
       JSON.stringify({

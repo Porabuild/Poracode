@@ -6,7 +6,6 @@ use std::io::{Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,15 +26,8 @@ const GEMINI_SPEC: &str =
 const GROK_SPEC: &str = include_str!("../../../src/supervisor/agents/grok/plugin/hook-spec.json");
 const QODER_SPEC: &str = include_str!("../../../src/supervisor/agents/qoder/plugin/hook-spec.json");
 
-fn spec(raw: &str) -> HookSpec {
-    match HookSpec::from_json(raw) {
-        Ok(spec) => spec,
-        Err(error) => panic!("spec did not parse: {error}"),
-    }
-}
-
 #[test]
-fn all_seven_provider_specs_parse() {
+fn all_seven_provider_specs_parse() -> Result<(), Box<dyn std::error::Error>> {
     for (kind, raw) in [
         ("claude", CLAUDE_SPEC),
         ("codex", CODEX_SPEC),
@@ -45,16 +37,17 @@ fn all_seven_provider_specs_parse() {
         ("grok", GROK_SPEC),
         ("qoder", QODER_SPEC),
     ] {
-        let parsed = spec(raw);
+        let parsed = HookSpec::from_json(raw)?;
         assert_eq!(parsed.agent_kind, kind);
         assert!(!parsed.plugin_version.is_empty());
         assert!(!parsed.rules.is_empty());
     }
+    Ok(())
 }
 
 #[test]
-fn claude_rules_match_forwarder() {
-    let spec = spec(CLAUDE_SPEC);
+fn claude_rules_match_forwarder() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(CLAUDE_SPEC)?;
     assert_eq!(
         spec.intent_for("SessionStart", None, false),
         Some("session.started")
@@ -117,11 +110,12 @@ fn claude_rules_match_forwarder() {
     assert_eq!(extra.get("message"), Some(&json!("hi")));
     assert_eq!(extra.get("matcher"), Some(&json!("m")));
     assert_eq!(spec.stdout_for("PostToolUse"), None);
+    Ok(())
 }
 
 #[test]
-fn codex_rules_prefer_payload_event_and_debug_gate() {
-    let spec = spec(CODEX_SPEC);
+fn codex_rules_prefer_payload_event_and_debug_gate() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(CODEX_SPEC)?;
     let payload = json!({"hook_event_name": "SessionStart"});
     let event = spec.resolve_event("ignored-argv", Some(&payload));
     assert_eq!(
@@ -171,11 +165,12 @@ fn codex_rules_prefer_payload_event_and_debug_gate() {
         Some(&json!(format!("{}...", "y".repeat(500))))
     );
     assert_eq!(extra.get("stopHookActive"), Some(&json!(true)));
+    Ok(())
 }
 
 #[test]
-fn commandcode_rules_match_forwarder() {
-    let spec = spec(COMMANDCODE_SPEC);
+fn commandcode_rules_match_forwarder() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(COMMANDCODE_SPEC)?;
     assert_eq!(
         spec.intent_for(
             "PreToolUse",
@@ -204,11 +199,12 @@ fn commandcode_rules_match_forwarder() {
     );
     assert_eq!(spec.session_id_for(Some(&payload)), Some("s3"));
     assert_eq!(spec.stdout_for("Stop"), None);
+    Ok(())
 }
 
 #[test]
-fn copilot_rules_match_forwarder() {
-    let spec = spec(COPILOT_SPEC);
+fn copilot_rules_match_forwarder() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(COPILOT_SPEC)?;
     assert_eq!(
         spec.intent_for("sessionStart", None, false),
         Some("session.started")
@@ -244,11 +240,12 @@ fn copilot_rules_match_forwarder() {
         Some(&json!(format!("{}...", "p".repeat(200))))
     );
     assert_eq!(extra.get("agentTimestamp"), Some(&json!(1700000000000_i64)));
+    Ok(())
 }
 
 #[test]
-fn gemini_rules_match_forwarder_and_suppress_output() {
-    let spec = spec(GEMINI_SPEC);
+fn gemini_rules_match_forwarder_and_suppress_output() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(GEMINI_SPEC)?;
     assert_eq!(
         spec.intent_for(
             "SessionStart",
@@ -311,11 +308,12 @@ fn gemini_rules_match_forwarder_and_suppress_output() {
         spec.stdout_for("BeforeAgent"),
         Some("{\"suppressOutput\":true}\n")
     );
+    Ok(())
 }
 
 #[test]
-fn grok_rules_lowercase_events_and_notifications() {
-    let spec = spec(GROK_SPEC);
+fn grok_rules_lowercase_events_and_notifications() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(GROK_SPEC)?;
     assert_eq!(
         spec.intent_for(
             "sessionstart",
@@ -357,11 +355,12 @@ fn grok_rules_lowercase_events_and_notifications() {
     let extra = spec.build_extra("Stop", Some(&payload));
     assert_eq!(extra.get("tool"), Some(&json!("bash")));
     assert_eq!(extra.get("agentTimestamp"), Some(&json!("2026-01-01")));
+    Ok(())
 }
 
 #[test]
-fn qoder_rules_match_forwarder() {
-    let spec = spec(QODER_SPEC);
+fn qoder_rules_match_forwarder() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(QODER_SPEC)?;
     assert_eq!(
         spec.intent_for("PostToolUseFailure", None, false),
         Some("session.turn_started")
@@ -398,6 +397,7 @@ fn qoder_rules_match_forwarder() {
     assert_eq!(spec.session_id_for(Some(&payload)), Some("s7"));
     let extra = spec.build_extra("PostToolUse", Some(&payload));
     assert_eq!(extra.get("tool"), Some(&json!("grep")));
+    Ok(())
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn bounded_stdin_treats_truncation_invalid_and_empty_as_undefined() {
     assert_eq!(cursor.position(), MAX_STDIN_BYTES + 1);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Recorded {
     authorization: Option<String>,
     content_type: Option<String>,
@@ -429,78 +429,55 @@ struct Recorded {
 
 struct TestServer {
     url: String,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    handle: Option<JoinHandle<()>>,
+    handle: JoinHandle<std::io::Result<Vec<Recorded>>>,
 }
 
 impl TestServer {
-    fn start(responses: Vec<u16>, delay: Duration) -> Self {
-        let listener = match TcpListener::bind("127.0.0.1:0") {
-            Ok(listener) => listener,
-            Err(error) => panic!("test listener did not bind: {error}"),
-        };
-        let address = match listener.local_addr() {
-            Ok(address) => address,
-            Err(error) => panic!("test listener has no address: {error}"),
-        };
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&requests);
+    fn start(responses: Vec<u16>, delay: Duration) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
         let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
             for status in responses {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
-                let request = read_request(&stream);
-                if let Ok(mut recorded) = recorded.lock() {
-                    recorded.push(request);
-                }
+                let (mut stream, _) = listener.accept()?;
+                requests.push(read_request(&mut stream)?);
                 if !delay.is_zero() {
                     thread::sleep(delay);
                 }
                 let response = format!(
                     "HTTP/1.1 {status} OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
+                // The timeout test deliberately closes the client first.
                 let _ = stream.write_all(response.as_bytes());
             }
+            Ok(requests)
         });
-        Self {
+        Ok(Self {
             url: format!("http://{address}/hook"),
-            requests,
-            handle: Some(handle),
-        }
+            handle,
+        })
     }
 
-    fn finish(mut self) -> Vec<Recorded> {
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-        match self.requests.lock() {
-            Ok(requests) => requests.clone(),
-            Err(error) => panic!("request log was poisoned: {error}"),
-        }
+    fn finish(self) -> std::io::Result<Vec<Recorded>> {
+        self.handle
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
     }
 }
 
-fn read_request(stream: &TcpStream) -> Recorded {
-    let mut reader = match stream.try_clone() {
-        Ok(reader) => reader,
-        Err(error) => panic!("test stream clone failed: {error}"),
-    };
+fn read_request(reader: &mut TcpStream) -> std::io::Result<Recorded> {
     let mut raw = Vec::new();
     let mut chunk = [0_u8; 4096];
     let mut header_end = None;
     while header_end.is_none() {
-        let read = match reader.read(&mut chunk) {
-            Ok(read) => read,
-            Err(error) => panic!("test request read failed: {error}"),
-        };
+        let read = reader.read(&mut chunk)?;
         if read == 0 {
             break;
         }
         raw.extend_from_slice(&chunk[..read]);
         header_end = raw.windows(4).position(|window| window == b"\r\n\r\n");
     }
-    let header_end = header_end.unwrap_or(0) + 4;
+    let header_end = header_end.ok_or(std::io::ErrorKind::UnexpectedEof)? + 4;
     let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
     let content_length = headers
         .lines()
@@ -512,10 +489,7 @@ fn read_request(stream: &TcpStream) -> Recorded {
         })
         .unwrap_or(0);
     while raw.len() < header_end + content_length {
-        let read = match reader.read(&mut chunk) {
-            Ok(read) => read,
-            Err(error) => panic!("test body read failed: {error}"),
-        };
+        let read = reader.read(&mut chunk)?;
         if read == 0 {
             break;
         }
@@ -531,11 +505,11 @@ fn read_request(stream: &TcpStream) -> Recorded {
         name.eq_ignore_ascii_case("content-type")
             .then(|| value.trim().to_string())
     });
-    Recorded {
+    Ok(Recorded {
         authorization,
         content_type,
         body: String::from_utf8_lossy(&raw[header_end..]).to_string(),
-    }
+    })
 }
 
 fn post(url: &str, attempts: usize, timeout: Duration) -> PostOutcome {
@@ -550,12 +524,12 @@ fn post(url: &str, attempts: usize, timeout: Duration) -> PostOutcome {
 }
 
 #[test]
-fn http_success_statuses_include_2xx_and_426() {
+fn http_success_statuses_include_2xx_and_426() -> Result<(), Box<dyn std::error::Error>> {
     for status in [200_u16, 202, 204, 426] {
-        let server = TestServer::start(vec![status], Duration::ZERO);
+        let server = TestServer::start(vec![status], Duration::ZERO)?;
         let outcome = post(&server.url, 2, Duration::from_secs(1));
         assert!(outcome.ok, "status {status} should be success: {outcome:?}");
-        let requests = server.finish();
+        let requests = server.finish()?;
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].authorization.as_deref(), Some("Bearer secret"));
         assert_eq!(
@@ -564,34 +538,38 @@ fn http_success_statuses_include_2xx_and_426() {
         );
         assert_eq!(requests[0].body, "{\"a\":1}");
     }
+    Ok(())
 }
 
 #[test]
-fn http_retries_after_failure_then_succeeds() {
-    let server = TestServer::start(vec![500, 204], Duration::ZERO);
+fn http_retries_after_failure_then_succeeds() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![500, 204], Duration::ZERO)?;
     let outcome = post(&server.url, 2, Duration::from_secs(1));
     assert!(outcome.ok);
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests.len(), 2);
+    Ok(())
 }
 
 #[test]
-fn http_gives_up_after_two_attempts() {
-    let server = TestServer::start(vec![500, 503], Duration::ZERO);
+fn http_gives_up_after_two_attempts() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![500, 503], Duration::ZERO)?;
     let outcome = post(&server.url, 2, Duration::from_secs(1));
     assert!(!outcome.ok);
     assert_eq!(outcome.status, Some(503));
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests.len(), 2);
+    Ok(())
 }
 
 #[test]
-fn http_times_out_a_silent_server() {
-    let server = TestServer::start(vec![204], Duration::from_millis(400));
+fn http_times_out_a_silent_server() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![204], Duration::from_millis(400))?;
     let outcome = post(&server.url, 1, Duration::from_millis(100));
     assert!(!outcome.ok);
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests.len(), 1);
+    Ok(())
 }
 
 #[test]
@@ -684,8 +662,8 @@ fn forward(
 }
 
 #[test]
-fn run_posts_envelope_with_auth_and_static_stdout() {
-    let server = TestServer::start(vec![204], Duration::ZERO);
+fn run_posts_envelope_with_auth_and_static_stdout() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![204], Duration::ZERO)?;
     let mut env = HashMap::new();
     env.insert("PORACODE_HOOK_URL".into(), server.url.clone());
     env.insert("PORACODE_HOOK_SECRET".into(), "secret".into());
@@ -700,12 +678,9 @@ fn run_posts_envelope_with_auth_and_static_stdout() {
     });
     let result = forward(CLAUDE_SPEC, "PostToolUse", &payload.to_string(), &env);
     assert!(result.stdout.is_empty());
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests.len(), 1);
-    let envelope: Value = match serde_json::from_str(&requests[0].body) {
-        Ok(value) => value,
-        Err(error) => panic!("posted body was not JSON: {error}"),
-    };
+    let envelope: Value = serde_json::from_str(&requests[0].body)?;
     assert_eq!(envelope["protocolVersion"], json!(HOOK_PROTOCOL_VERSION));
     assert_eq!(envelope["agentKind"], json!("claude"));
     assert_eq!(envelope["pluginVersion"], json!("1.1.4"));
@@ -721,6 +696,7 @@ fn run_posts_envelope_with_auth_and_static_stdout() {
             .is_some_and(|ts| ts > 1_600_000_000_000)
     );
     assert!(result.envelope.is_null());
+    Ok(())
 }
 
 #[test]
@@ -737,36 +713,36 @@ fn run_emits_static_stdout_even_when_post_fails() {
 }
 
 #[test]
-fn run_skips_post_without_url_or_secret_but_keeps_stdout() {
+fn run_skips_post_without_url_or_secret_but_keeps_stdout() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut missing_url = HashMap::new();
     missing_url.insert("PORACODE_HOOK_SECRET".into(), "secret".into());
     let result = forward(CODEX_SPEC, "Stop", "{}", &missing_url);
     assert_eq!(result.stdout, "{}");
 
-    let server = TestServer::start(vec![], Duration::ZERO);
+    let server = TestServer::start(vec![], Duration::ZERO)?;
     let mut missing_secret = HashMap::new();
     missing_secret.insert("PORACODE_HOOK_URL".into(), server.url.clone());
     let result = forward(CODEX_SPEC, "Stop", "{}", &missing_secret);
     assert_eq!(result.stdout, "{}");
-    assert!(server.finish().is_empty());
+    assert!(server.finish()?.is_empty());
+    Ok(())
 }
 
 #[test]
-fn run_accepts_nonce_fallback_and_clamps_protocol() {
-    let server = TestServer::start(vec![204], Duration::ZERO);
+fn run_accepts_nonce_fallback_and_clamps_protocol() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![204], Duration::ZERO)?;
     let mut env = HashMap::new();
     env.insert("PORACODE_HOOK_URL".into(), server.url.clone());
     env.insert("PORACODE_HOOK_NONCE".into(), "nonce".into());
     env.insert("PORACODE_HOOK_PROTOCOL_VERSION".into(), "999".into());
     let result = forward(CLAUDE_SPEC, "SessionStart", "{}", &env);
     assert!(result.stdout.is_empty());
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests[0].authorization.as_deref(), Some("Bearer nonce"));
-    let envelope: Value = match serde_json::from_str(&requests[0].body) {
-        Ok(value) => value,
-        Err(error) => panic!("posted body was not JSON: {error}"),
-    };
+    let envelope: Value = serde_json::from_str(&requests[0].body)?;
     assert_eq!(envelope["protocolVersion"], json!(1));
+    Ok(())
 }
 
 #[test]
@@ -810,13 +786,10 @@ fn binary() -> &'static str {
 }
 
 #[test]
-fn binary_hello_matches_prepare_contract() {
-    let output = Command::new(binary())
-        .arg("--hello")
-        .output()
-        .expect("hello binary ran");
+fn binary_hello_matches_prepare_contract() -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new(binary()).arg("--hello").output()?;
     assert!(output.status.success());
-    let hello: Value = serde_json::from_slice(&output.stdout).expect("hello JSON");
+    let hello: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(hello["helper"], json!("poracode-hook"));
     assert_eq!(hello["protocolVersion"], json!(HOOK_PROTOCOL_VERSION));
     assert!(
@@ -832,6 +805,7 @@ fn binary_hello_matches_prepare_contract() {
             .as_str()
             .is_some_and(|value| !value.is_empty())
     );
+    Ok(())
 }
 
 fn run_binary(
@@ -839,7 +813,7 @@ fn run_binary(
     event: &str,
     payload: &str,
     url: &str,
-) -> (std::process::Output, String) {
+) -> std::io::Result<(std::process::Output, String)> {
     let mut child = Command::new(binary())
         .arg(event)
         .arg("--config")
@@ -853,19 +827,18 @@ fn run_binary(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("binary spawned");
+        .spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(payload.as_bytes());
     }
-    let output = child.wait_with_output().expect("binary completed");
+    let output = child.wait_with_output()?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    (output, stdout)
+    Ok((output, stdout))
 }
 
 #[test]
-fn binary_end_to_end_posts_and_writes_static_stdout() {
-    let server = TestServer::start(vec![202], Duration::ZERO);
+fn binary_end_to_end_posts_and_writes_static_stdout() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![202], Duration::ZERO)?;
     let temp = TempDir::new("binary");
     let config = temp.write("hook-spec.json", CODEX_SPEC);
     let payload = json!({
@@ -873,24 +846,26 @@ fn binary_end_to_end_posts_and_writes_static_stdout() {
         "session_id": "s9",
         "last_assistant_message": "done",
     });
-    let (output, stdout) = run_binary(&config, "Stop", &payload.to_string(), &server.url);
+    let (output, stdout) = run_binary(&config, "Stop", &payload.to_string(), &server.url)?;
     assert!(output.status.success());
     assert_eq!(stdout, "{}");
-    let requests = server.finish();
+    let requests = server.finish()?;
     assert_eq!(requests.len(), 1);
-    let envelope: Value = serde_json::from_str(&requests[0].body).expect("posted JSON");
+    let envelope: Value = serde_json::from_str(&requests[0].body)?;
     assert_eq!(envelope["intent"], json!("session.turn_finished"));
     assert_eq!(envelope["agentKind"], json!("codex"));
     assert_eq!(envelope["sessionId"], json!("s9"));
+    Ok(())
 }
 
 #[test]
-fn binary_retries_and_survives_failures() {
-    let server = TestServer::start(vec![500, 500], Duration::ZERO);
+fn binary_retries_and_survives_failures() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::start(vec![500, 500], Duration::ZERO)?;
     let temp = TempDir::new("binary-retry");
     let config = temp.write("hook-spec.json", CLAUDE_SPEC);
-    let (output, stdout) = run_binary(&config, "Stop", "{}", &server.url);
+    let (output, stdout) = run_binary(&config, "Stop", "{}", &server.url)?;
     assert!(output.status.success());
     assert!(stdout.is_empty());
-    assert_eq!(server.finish().len(), 2);
+    assert_eq!(server.finish()?.len(), 2);
+    Ok(())
 }

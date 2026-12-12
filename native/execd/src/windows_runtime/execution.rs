@@ -35,6 +35,7 @@ pub(super) struct Event {
     pub kind: EventKind,
 }
 pub(super) struct Controller {
+    pub terminal: Option<super::LiveTerminal>,
     pub execution: Execution,
     pub tx: mpsc::SyncSender<(Action, Option<InputPermit>, u64)>,
     pub gate: Arc<LaunchGate>,
@@ -99,7 +100,7 @@ impl LaunchGate {
 impl Controller {
     pub fn spawn(
         execution: Execution,
-        start: Start,
+        launch: (Start, crate::protocol::StartRules),
         job: Owned,
         events: mpsc::SyncSender<Event>,
         active_connection: Arc<AtomicU64>,
@@ -109,6 +110,7 @@ impl Controller {
             Arc<Mutex<()>>,
         ),
     ) -> Self {
+        let (start, rules) = launch;
         let (retention_budget, output_fence) = retention_sync;
         let (tx, rx) = mpsc::sync_channel(4096);
         let gate = Arc::new(LaunchGate {
@@ -171,6 +173,7 @@ impl Controller {
         });
         let stream_ids = HashSet::from([execution.stream_id.to_ascii_lowercase()]);
         Self {
+            terminal: super::LiveTerminal::new(rules),
             execution,
             tx,
             gate,
@@ -647,6 +650,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(capacity);
         (
             Controller {
+                terminal: None,
                 execution: Execution {
                     operation_id: "operation".into(),
                     operation_seq: 1,

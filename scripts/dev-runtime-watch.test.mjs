@@ -40,6 +40,8 @@ async function fixture() {
     "native/Cargo.lock",
     "native/rust-toolchain.toml",
     "native/execd/src/main.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/crates/poracode-terminal/src/lib.rs",
     "scripts/lib/native-helper-prepare.mjs",
     "scripts/prepare-execd.mjs",
     "src/build/nativeLauncherIdentity.ts",
@@ -239,6 +241,8 @@ await test(
     await runtime.ready;
     for (const path of [
       "native/execd/src/main.rs",
+      "native/crates/poracode-framing/src/lib.rs",
+      "native/crates/poracode-terminal/src/lib.rs",
       "native/Cargo.lock",
       "scripts/prepare-execd.mjs",
       "scripts/lib/native-helper-prepare.mjs",

@@ -26,6 +26,7 @@ import {
   EXECD_INPUT_MAX_BYTES,
   EXECD_SERVICE_PROTOCOL_VERSION,
   EXECD_SERVICE_HELPER_VERSION,
+  encodeExecdBinaryPtyOutputFrame,
   execdRequestSchema,
   type ExecdAuthority,
   type ExecdServiceReply,
@@ -77,6 +78,7 @@ process.on("message", (msg) => {
   if (msg.op === "raw") (socket || process.stdout).write(msg.value + "\n");
   if (msg.op === "started") started();
   if (msg.op === "retire") retired();
+  if (msg.op === "binary") socket.write(Buffer.from(msg.bytes, "base64"));
   if (msg.op === "orphan-output") {
     executions.get(msg.executionGenerationId).retained=Buffer.from(msg.data,"utf8");
     if (process.send) process.send({orphanStored:true});
@@ -600,100 +602,121 @@ it("renews each live execution with its current lease and stream", async () => {
   await f.service.shutdown();
 });
 
-it("reconnects an orphan with a new incarnation and lease and continues input sequences", async () => {
-  const f = await opened();
-  const original = launch(f);
-  await original.ready;
-  original.write("before disconnect");
-  await waitForFrame(f, "input");
-  const oldStart = f.frames.find((frame) => frame.type === "start")!;
-  const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
-  const closed = once(f.control, "close");
-  f.control.destroy();
-  await closed;
-  const stored = new Promise<void>((finish) => {
-    f.child.on("message", (value: { orphanStored?: boolean }) => {
-      if (value.orphanStored) finish();
+it.each(["legacy", "binary"] as const)(
+  "reconnects an orphan with a new incarnation and lease and continues input sequences (%s)",
+  async (framing) => {
+    const f = await opened();
+    const original = launch(f);
+    await original.ready;
+    original.write("before disconnect");
+    await waitForFrame(f, "input");
+    const oldStart = f.frames.find((frame) => frame.type === "start")!;
+    const directive = (f.service as unknown as { directive: ExecdServiceDirective }).directive;
+    const closed = once(f.control, "close");
+    f.control.destroy();
+    await closed;
+    const stored = new Promise<void>((finish) => {
+      f.child.on("message", (value: { orphanStored?: boolean }) => {
+        if (value.orphanStored) finish();
+      });
     });
-  });
-  const retainedData = "x".repeat(4 * 1024 * 1024);
-  f.send({
-    op: "orphan-output",
-    executionGenerationId: oldStart.executionGenerationId,
-    data: retainedData,
-  });
-  await stored;
-  const next = new ExecdExecutorService(() => process.execPath);
-  const reconnect = {
-    ...directive,
-    incarnation: directive.incarnation + 1,
-    reconnect: true,
-    expected: {
+    const retainedData = framing === "legacy" ? "x".repeat(4 * 1024 * 1024) : "recovered";
+    f.send({
+      op: "orphan-output",
+      executionGenerationId: oldStart.executionGenerationId,
+      data: framing === "legacy" ? retainedData : "",
+    });
+    await stored;
+    const next = new ExecdExecutorService(() => process.execPath);
+    const reconnect = {
+      ...directive,
+      incarnation: directive.incarnation + 1,
+      reconnect: true,
+      expected: {
+        executorStoreId: f.ready.executorStoreId,
+        pid: f.ready.pid,
+        creationTicks: f.ready.creationTicks,
+        bootId: f.ready.bootId,
+      },
+    };
+    await next.prepare(f.authority, "open", {
+      ...reconnect,
+      provisioning: { ...reconnect.provisioning, storeMode: "open" },
+    });
+    const barrier = await next.offer(f.authority);
+    const row = barrier.items.find(
+      (item) => item.executionGenerationId === oldStart.executionGenerationId,
+    )!;
+    expect(row).toMatchObject({ state: "orphaned", remainingLeaseMs: 30000 });
+    await next.open(f.authority);
+    const request: Extract<ExecdServiceRequest, { type: "readopt" }> = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      type: "readopt",
+      ...f.authority,
+      executorInstanceId: f.ready.executorInstanceId,
       executorStoreId: f.ready.executorStoreId,
-      pid: f.ready.pid,
-      creationTicks: f.ready.creationTicks,
-      bootId: f.ready.bootId,
-    },
-  };
-  await next.prepare(f.authority, "open", {
-    ...reconnect,
-    provisioning: { ...reconnect.provisioning, storeMode: "open" },
-  });
-  const barrier = await next.offer(f.authority);
-  const row = barrier.items.find(
-    (item) => item.executionGenerationId === oldStart.executionGenerationId,
-  )!;
-  expect(row).toMatchObject({ state: "orphaned", remainingLeaseMs: 30000 });
-  await next.open(f.authority);
-  const request: Extract<ExecdServiceRequest, { type: "readopt" }> = {
-    v: EXECD_SERVICE_PROTOCOL_VERSION,
-    type: "readopt",
-    ...f.authority,
-    executorInstanceId: f.ready.executorInstanceId,
-    executorStoreId: f.ready.executorStoreId,
-    operationId: randomUUID(),
-    operationSeq: 2,
-    executionGenerationId: row.executionGenerationId,
-    leaseId: row.leaseId,
-    newLeaseId: randomUUID(),
-    streamGenerationId: randomUUID(),
-    committedHighWaterByte: 0,
-    preservedStreamGenerationId: randomUUID(),
-    pid: row.pid!,
-    creationTicks: row.creationTicks!,
-    incarnation: reconnect.incarnation,
-  };
-  const result = await next.readopt(request);
-  expect(result).toMatchObject({ leaseId: request.newLeaseId, highestInputSeq: 1 });
-  const pending = (next as unknown as { pendingAdoptions: Map<string, { bytes: number }> })
-    .pendingAdoptions;
-  await vi.waitFor(
-    () => expect(pending.get(row.executionGenerationId)?.bytes).toBeGreaterThan(5 * 1024 * 1024),
-    { timeout: 5_000 },
-  );
-  const recovered = next.adoption(row.executionGenerationId);
-  const pty = next.attachPty(
-    "fixture.exe",
-    { cwd: tempRoot, env: {} },
-    recovered.execution,
-    result,
-    row.pid!,
-    row.creationTicks!,
-  );
-  const replay: string[] = [];
-  pty.onData((data) => replay.push(data));
-  next.releaseAdoption(row.executionGenerationId);
-  expect(replay.join("")).toBe(retainedData);
-  pty.write("after disconnect");
-  await waitForFrame(f, "input", 2);
-  expect(f.frames.filter((frame) => frame.type === "input").at(-1)).toMatchObject({
-    inputSeq: 2,
-    leaseId: request.newLeaseId,
-    streamGenerationId: request.streamGenerationId,
-  });
-  await pty.close();
-  await next.shutdown();
-});
+      operationId: randomUUID(),
+      operationSeq: 2,
+      executionGenerationId: row.executionGenerationId,
+      leaseId: row.leaseId,
+      newLeaseId: randomUUID(),
+      streamGenerationId: randomUUID(),
+      committedHighWaterByte: 0,
+      preservedStreamGenerationId:
+        framing === "binary" ? String(oldStart.streamGenerationId) : randomUUID(),
+      pid: row.pid!,
+      creationTicks: row.creationTicks!,
+      incarnation: reconnect.incarnation,
+    };
+    const result = await next.readopt(request);
+    expect(result.continuity).toBe(framing === "binary" ? "preserved" : "replaced");
+    if (framing === "binary") {
+      const bytes = encodeExecdBinaryPtyOutputFrame(
+        row.executionGenerationId,
+        0,
+        retainedData.length,
+        Buffer.from(retainedData),
+      );
+      f.send({ op: "binary", bytes: bytes.toString("base64") });
+    }
+    expect(result).toMatchObject({ leaseId: request.newLeaseId, highestInputSeq: 1 });
+    type ReplayBuffer = { bytes: number; frames: { toByte: number }[] };
+    const pending = (next as unknown as { pendingAdoptions: Map<string, ReplayBuffer> })
+      .pendingAdoptions;
+    await vi.waitFor(
+      () =>
+        expect(pending.get(row.executionGenerationId)?.frames.at(-1)?.toByte).toBe(
+          retainedData.length,
+        ),
+      { timeout: 5_000 },
+    );
+    expect(pending.get(row.executionGenerationId)?.bytes).toBeGreaterThan(
+      framing === "legacy" ? 5 * 1024 * 1024 : 0,
+    );
+    const recovered = next.adoption(row.executionGenerationId);
+    const pty = next.attachPty(
+      "fixture.exe",
+      { cwd: tempRoot, env: {} },
+      recovered.execution,
+      result,
+      row.pid!,
+      row.creationTicks!,
+    );
+    const replay: string[] = [];
+    pty.onData((data) => replay.push(data));
+    next.releaseAdoption(row.executionGenerationId);
+    expect(replay.join("")).toBe(retainedData);
+    pty.write("after disconnect");
+    await waitForFrame(f, "input", 2);
+    expect(f.frames.filter((frame) => frame.type === "input").at(-1)).toMatchObject({
+      inputSeq: 2,
+      leaseId: request.newLeaseId,
+      streamGenerationId: result.streamGenerationId,
+    });
+    await pty.close();
+    await next.shutdown();
+  },
+);
 
 it("keeps other executions live when a re-adoption is rejected", async () => {
   const f = await opened({ rejectReadopt: true });

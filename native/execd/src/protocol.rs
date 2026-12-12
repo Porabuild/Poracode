@@ -348,6 +348,7 @@ pub struct StartRules {
     pub auto_response: Option<AutoResponseTable>,
 }
 
+#[cfg(any(windows, test))]
 impl StartRules {
     pub fn is_empty(&self) -> bool {
         self.status.is_none() && self.auto_response.is_none()

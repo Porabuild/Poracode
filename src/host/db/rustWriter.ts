@@ -1,3 +1,4 @@
+import { writerResponseLines } from "./writerResponseLines";
 /**
  * Drive the Rust `native/hostdb-writer` child process: one-shot `--migrate`
  * runs and the long-lived `--serve` NDJSON RPC loop used by the Slice 5c
@@ -361,7 +362,6 @@ export class RustHostDbWriterClient {
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #pending = new Map<number, PendingRequest>();
   #nextId = 1;
-  #buffer = "";
   #exitPromise: Promise<{ readonly code: number | null; readonly signal: string | null }>;
   #stderr = "";
   #shuttingDown = false;
@@ -390,16 +390,10 @@ export class RustHostDbWriterClient {
       this.#stderr = (this.#stderr + chunk).slice(-8192);
     });
     this.#child.stdout.setEncoding("utf8");
-    this.#child.stdout.on("data", (chunk: string) => {
-      this.#buffer += chunk;
-      let newline = this.#buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = this.#buffer.slice(0, newline);
-        this.#buffer = this.#buffer.slice(newline + 1);
-        if (line.trim()) this.#handleLine(line);
-        newline = this.#buffer.indexOf("\n");
-      }
-    });
+    this.#child.stdout.on(
+      "data",
+      writerResponseLines((line) => this.#handleLine(line)),
+    );
   }
 
   #handleLine(line: string): void {

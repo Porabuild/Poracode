@@ -1,3 +1,4 @@
+import { writerResponseLines } from "./writerResponseLines";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { extractAdmittedBatchOriginTuples } from "@/shared/runtimePayloadOriginProtocol";
@@ -123,7 +124,6 @@ export class AsyncDatabaseWrites {
   private closing = false;
   private closePromise: Promise<void> | null = null;
   private nextId = 1;
-  private buffer = "";
   private stderrTail = "";
   private exitPromise: Promise<void> = Promise.resolve();
   private readonly pending = new Map<number, PendingJob>();
@@ -315,16 +315,10 @@ export class AsyncDatabaseWrites {
       this.stderrTail = (this.stderrTail + chunk).slice(-8192);
     });
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      let newline = this.buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = this.buffer.slice(0, newline);
-        this.buffer = this.buffer.slice(newline + 1);
-        if (line.trim()) this.handleLine(line);
-        newline = this.buffer.indexOf("\n");
-      }
-    });
+    child.stdout.on(
+      "data",
+      writerResponseLines((line) => this.handleLine(line)),
+    );
     this.updateRef();
     void this.request("ping", {}, "ping")
       .then((response) => {

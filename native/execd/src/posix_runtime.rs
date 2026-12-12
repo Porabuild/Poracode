@@ -7,10 +7,8 @@ use crate::protocol::{
     Action, Authority, Execution, Identity, Request, Start, StartMode, StartRules, v3,
 };
 use crate::store::{Readoption, Store, StoreOpenError};
-use poracode_terminal::{
-    AnsiStripper, AutoResponseMatch, AutoResponseTable, OscEvent, StatusMatch, StatusMatcher,
-    TerminalStatus, TextCursor, Utf8StreamDecoder,
-};
+use crate::terminal_events::{ScannedOutput, TerminalOsc, TerminalRules, live_frames};
+use poracode_terminal::{TextCursor, Utf8StreamDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CString;
@@ -693,128 +691,6 @@ impl Retained {
     }
 }
 
-// ---------------------------------------------------------------------------
-// OSC extraction (per controller).
-// ---------------------------------------------------------------------------
-
-/// Per-controller OSC extraction state. The stripper scans the same decoded
-/// stream retention counts, so escape sequences split across PTY chunks are
-/// handled once, in order, without re-parsing retained bytes.
-struct TerminalOsc {
-    stripper: AnsiStripper,
-    latest_title: Option<String>,
-    latest_cwd: Option<String>,
-}
-
-/// One scanned output chunk: the OSC events it carried and the ANSI-stripped
-/// text that data-driven status rules evaluate.
-struct ScannedOutput {
-    events: Vec<OscEvent>,
-    text: String,
-}
-
-impl TerminalOsc {
-    fn new() -> Self {
-        Self {
-            stripper: AnsiStripper::new(),
-            latest_title: None,
-            latest_cwd: None,
-        }
-    }
-
-    /// Scan one decoded chunk, returning its events and stripped text, and
-    /// recording the latest title and cwd for controller state.
-    fn scan(&mut self, units: &[u16]) -> ScannedOutput {
-        if units.is_empty() {
-            return ScannedOutput {
-                events: Vec::new(),
-                text: String::new(),
-            };
-        }
-        let text = String::from_utf16_lossy(units);
-        let chunk = self.stripper.push(&text);
-        for event in &chunk.events {
-            match event {
-                OscEvent::Title { text, .. } => self.latest_title = Some(text.clone()),
-                OscEvent::Cwd { path } => self.latest_cwd = Some(path.clone()),
-                _ => {}
-            }
-        }
-        ScannedOutput {
-            events: chunk.events,
-            text: chunk.text,
-        }
-    }
-}
-
-/// Per-controller data-driven rule state. Both tables come from the `start`
-/// request; when unset, output evaluation costs one emptiness check.
-struct TerminalRules {
-    matcher: Option<StatusMatcher>,
-    auto_response: Option<AutoResponseTable>,
-}
-
-impl TerminalRules {
-    fn new(rules: StartRules) -> Self {
-        Self {
-            matcher: rules.status.map(StatusMatcher::new),
-            auto_response: rules.auto_response,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.matcher.is_none() && self.auto_response.is_none()
-    }
-
-    /// Evaluate one ANSI-stripped chunk. The auto-response table observes the
-    /// status the status table established for this chunk.
-    fn evaluate(&mut self, text: &str) -> (Option<StatusMatch>, Option<AutoResponseMatch>) {
-        if text.is_empty() {
-            return (None, None);
-        }
-        let status_match = self
-            .matcher
-            .as_mut()
-            .and_then(|matcher| matcher.evaluate(text));
-        let status = match &self.matcher {
-            Some(matcher) => matcher.status(),
-            None => TerminalStatus::Inactive,
-        };
-        let auto_response = self
-            .auto_response
-            .as_ref()
-            .and_then(|table| table.first_match(text, status));
-        (status_match, auto_response)
-    }
-}
-
-/// Encode the additive `terminal-status` / `terminal-auto-response` frames for
-/// one output chunk. Kept beside `handle_output` so the live-PTY test drives
-/// exactly the frames the daemon emits.
-fn rule_frames(
-    identity: &Identity,
-    framing: crate::protocol::Framing,
-    execution: &Execution,
-    status: Option<&StatusMatch>,
-    auto_response: Option<&AutoResponseMatch>,
-) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    if let Some(matched) = status
-        && let Ok(frame) =
-            crate::protocol::encode_terminal_status_frame(identity, framing, execution, matched)
-    {
-        frames.push(frame);
-    }
-    if let Some(matched) = auto_response
-        && let Ok(frame) = crate::protocol::encode_terminal_auto_response_frame(
-            identity, framing, execution, matched,
-        )
-    {
-        frames.push(frame);
-    }
-    frames
-}
-
 /// Append one raw PTY chunk to retention and scan its decoded text for OSC
 /// events. `handle_output` and the live-PTY tests share this path.
 fn append_and_scan(
@@ -1297,30 +1173,9 @@ impl Daemon {
         if frame_data.is_empty() {
             return;
         }
-        let osc_frame = if crate::protocol::terminal_osc_enabled() && !osc_events.is_empty() {
-            crate::protocol::encode_terminal_osc_frame(
-                &self.identity,
-                crate::protocol::framing(),
-                &controller.execution,
-                &osc_events,
-                controller.osc.latest_title.as_deref(),
-                controller.osc.latest_cwd.as_deref(),
-            )
-            .ok()
-        } else {
-            None
-        };
-        let rule_output = if status_match.is_some() || auto_response_match.is_some() {
-            rule_frames(
-                &self.identity,
-                crate::protocol::framing(),
-                &controller.execution,
-                status_match.as_ref(),
-                auto_response_match.as_ref(),
-            )
-        } else {
-            Vec::new()
-        };
+        let osc_frame = controller
+            .osc
+            .frame(&self.identity, &controller.execution, &osc_events);
         let Ok(bytes) = crate::protocol::encode_output_frame(
             &self.identity,
             crate::protocol::framing(),
@@ -1330,11 +1185,16 @@ impl Daemon {
         ) else {
             return;
         };
-        if let Some(osc_bytes) = osc_frame {
-            let _ = self.send_encoded(osc_bytes);
-        }
-        let _ = self.send_encoded(bytes);
-        for frame in rule_output {
+        let frames = live_frames(
+            &self.identity,
+            crate::protocol::framing(),
+            &controller.execution,
+            osc_frame,
+            bytes,
+            status_match.as_ref(),
+            auto_response_match.as_ref(),
+        );
+        for frame in frames.into_iter().flatten() {
             let _ = self.send_encoded(frame);
         }
     }
@@ -1807,6 +1667,7 @@ impl Daemon {
         controller.skip_before = Some(retained_to);
         let highest_input_seq = controller.next_input - 1;
         let (cols, rows) = (controller.cols, controller.rows);
+        let replay_execution = controller.execution.clone();
         let frame = merge(
             reply.fields(),
             json!({"retainedFromByte":retained_from,"retainedToByte":retained_to,
@@ -1820,7 +1681,7 @@ impl Daemon {
         }
         if replay_from < retained_to {
             self.replays.push_back(Replay {
-                execution: reply,
+                execution: replay_execution,
                 position: replay_from,
                 end: retained_to,
             });
@@ -1947,13 +1808,12 @@ impl Daemon {
             if replay.position >= replay.end {
                 continue;
             }
+            let limit = (replay.end - replay.position).min(REPLAY_CHUNK as u64) as usize;
             let key = replay.execution.generation_id.to_ascii_lowercase();
             let chunk = if let Some(controller) = self.controllers.get(&key) {
-                controller
-                    .retained
-                    .copy_chunk(replay.position, REPLAY_CHUNK)
+                controller.retained.copy_chunk(replay.position, limit)
             } else if let Some(record) = self.finals.get(&key) {
-                record.output.copy_chunk(replay.position, REPLAY_CHUNK)
+                record.output.copy_chunk(replay.position, limit)
             } else {
                 (replay.position, Vec::new())
             };
@@ -2685,6 +2545,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use poracode_terminal::{OscEvent, TerminalStatus};
 
     #[test]
     fn hmac_matches_an_independent_sha256_vector() {
@@ -2908,14 +2769,20 @@ mod tests {
             .expect("auto-response observes the new status");
         assert_eq!(auto_matched.rule_id, "confirm");
 
-        let frames = rule_frames(
+        let frames: Vec<_> = live_frames(
             &identity,
             crate::protocol::Framing::Ndjson,
             &execution,
+            None,
+            b"raw output".to_vec(),
             status_match.as_ref(),
             auto_response_match.as_ref(),
-        );
-        assert_eq!(frames.len(), 2, "one additive frame per matched rule table");
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1], b"raw output");
         let status_frame: Value =
             serde_json::from_slice(&frames[0][..frames[0].len() - 1]).unwrap();
         assert_eq!(status_frame["type"], "terminal-status");
@@ -2927,7 +2794,7 @@ mod tests {
         assert_eq!(status_frame["status"], "needs_reply");
         assert_eq!(status_frame["attention"], "needs_reply");
         assert_eq!(status_frame["corroborated"], true);
-        let auto_frame: Value = serde_json::from_slice(&frames[1][..frames[1].len() - 1]).unwrap();
+        let auto_frame: Value = serde_json::from_slice(&frames[2][..frames[2].len() - 1]).unwrap();
         assert_eq!(auto_frame["type"], "terminal-auto-response");
         assert_eq!(auto_frame["ruleId"], "confirm");
         assert_eq!(auto_frame["response"], "yes\n");

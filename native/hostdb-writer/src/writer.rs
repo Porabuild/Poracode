@@ -68,7 +68,7 @@ pub(crate) fn failed(message: impl Into<String>) -> OpError {
 /// provides one and fall back to the primary code for unknown future variants.
 fn sqlite_result_code_name(error: &rusqlite::ffi::Error) -> &'static str {
     use rusqlite::ffi;
-    match error.extended_code {
+    match error.extended_code.get() {
         ffi::SQLITE_ERROR_MISSING_COLLSEQ => "SQLITE_ERROR_MISSING_COLLSEQ",
         ffi::SQLITE_ERROR_RETRY => "SQLITE_ERROR_RETRY",
         ffi::SQLITE_ERROR_SNAPSHOT => "SQLITE_ERROR_SNAPSHOT",

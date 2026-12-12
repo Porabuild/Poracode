@@ -150,7 +150,7 @@ describe("B3 transcript read peak", () => {
     mkdirSync(dir, { recursive: true });
     const dbPath = template.copyInto(dir);
     if (!hostDbWriter) throw new Error("poracode-hostdb-writer is not available.");
-    const writer = new AsyncDatabaseWrites(dbPath, hostDbWriter);
+    let writerToClose: AsyncDatabaseWrites | undefined;
     try {
       if (nativeBindingEnv) {
         process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -159,6 +159,9 @@ describe("B3 transcript read peak", () => {
       seedTranscript();
       const thread = { ...testThread(), id: THREAD_ID, projectId: project.id } as Thread;
       const fullIds = dbReadThreadRuntimeItems(THREAD_ID).map((item) => item.id);
+      // Start the separate writer after migration and fixture writes release SQLite.
+      const writer = new AsyncDatabaseWrites(dbPath, hostDbWriter);
+      writerToClose = writer;
       await vi.waitUntil(() => writer.isReady, { timeout: 10_000 });
 
       let boundedResult: BoundedTranscriptResult | undefined;
@@ -204,7 +207,7 @@ describe("B3 transcript read peak", () => {
       expect(bounded.heap.median).toBeLessThan(baseline.heap.median);
       expect(bounded.time.median).toBeLessThan(baseline.time.median);
     } finally {
-      await writer.close();
+      await writerToClose?.close();
       closeDatabase();
       delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
       rmSync(dir, { recursive: true, force: true });

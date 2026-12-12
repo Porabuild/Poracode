@@ -58,7 +58,7 @@ pub struct Options {
     pub hello: bool,
 }
 
-/// Parse CLI arguments (already excluding argv[0]).
+/// Parse CLI arguments (already excluding `argv[0]`).
 #[must_use]
 pub fn parse_args(args: &[String]) -> Options {
     let mut options = Options::default();

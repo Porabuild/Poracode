@@ -353,21 +353,20 @@ mod tests {
     }
 
     #[test]
-    fn splits_lines_across_chunk_boundaries_without_buffering_the_stream() {
+    fn splits_lines_across_chunk_boundaries_without_buffering_the_stream() -> Result<(), String> {
         assert_eq!(
-            collect(&[b"src/a.ts\nsrc/b", b".ts\nsrc/c.ts", b"\nsrc/last.ts",]).expect("lines"),
+            collect(&[b"src/a.ts\nsrc/b", b".ts\nsrc/c.ts", b"\nsrc/last.ts",])?,
             ["src/a.ts", "src/b.ts", "src/c.ts", "src/last.ts"]
         );
-        assert_eq!(collect(&[b"a\n\nb\n"]).expect("lines"), ["a", "", "b"]);
-        assert_eq!(collect(&[b"a\nb"]).expect("lines"), ["a", "b"]);
+        assert_eq!(collect(&[b"a\n\nb\n"])?, ["a", "", "b"]);
+        assert_eq!(collect(&[b"a\nb"])?, ["a", "b"]);
+        Ok(())
     }
 
     #[test]
-    fn keeps_valid_utf8_in_the_streamed_bytes() {
-        assert_eq!(
-            collect(&["src/café.ts\n".as_bytes()]).expect("lines"),
-            ["src/café.ts"]
-        );
+    fn keeps_valid_utf8_in_the_streamed_bytes() -> Result<(), String> {
+        assert_eq!(collect(&["src/café.ts\n".as_bytes()])?, ["src/café.ts"]);
+        Ok(())
     }
 
     #[test]

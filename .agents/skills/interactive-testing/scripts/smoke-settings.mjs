@@ -54,17 +54,18 @@ export async function runSettingsScenario({
     // Context is independent of whether the launcher already dismissed Welcome.
     await evaluate(
       client,
-      `(() => {
+      `(async () => {
       const d = window.__poracodeDev;
       const app = d.stores.app.getState();
       const project = app.projects.find(candidate => candidate.id === "smoke-project");
       if (!project) throw new Error("Settings smoke fixture project is missing");
       window.__settingsSmokeOriginal = {
-        servers: d.stores.sharedSettings.getState().mcpServers,
+        servers: await (await d.loadMcpPersistence()).loadServers(),
         view: app.view,
       };
       app.openDraft(project.id);
     })()`,
+      true,
     );
 
     const configuredMcpServers = [
@@ -87,7 +88,13 @@ export async function runSettingsScenario({
     ];
     await evaluate(
       client,
-      `window.__poracodeDev.stores.sharedSettings.getState().setMcpServers(${JSON.stringify(configuredMcpServers)})`,
+      `(async () => {
+        const persistence = await window.__poracodeDev.loadMcpPersistence();
+        const original = window.__settingsSmokeOriginal;
+        await persistence.saveServers(${JSON.stringify(configuredMcpServers)}, original.servers);
+        original.committed = true;
+      })()`,
+      true,
     );
     const sections = [
       "profile",
@@ -200,16 +207,20 @@ export async function runSettingsScenario({
     try {
       await evaluate(
         client,
-        `(() => {
+        `(async () => {
         const d = window.__poracodeDev;
         const original = window.__settingsSmokeOriginal;
         d.closeSettings();
         if (original) {
-          d.stores.sharedSettings.getState().setMcpServers(original.servers);
+          if (original.committed) {
+            const persistence = await d.loadMcpPersistence();
+            await persistence.saveServers(original.servers, await persistence.loadServers());
+          }
           d.stores.app.setState({ view: original.view });
           delete window.__settingsSmokeOriginal;
         }
       })()`,
+        true,
       );
     } finally {
       await mcpFixture.close();

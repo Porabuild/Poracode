@@ -263,13 +263,12 @@ pub fn run(options: &DoctorOptions) -> i32 {
     0
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn protocol_version_accepts_relay_config_version() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -279,7 +278,6 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' '{\"helper\":\"poracode-mcp-relay\",\"helperVersion\":\"1.2.3\",\"relayConfigVersion\":1}'\n",
         )
         .expect("write fake helper");
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();

@@ -13,7 +13,7 @@
 //! [`PiEvent::Other`] so a newer Pi build cannot abort a turn.
 
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use serde_json::{Value, json};
 
@@ -268,21 +268,9 @@ impl<R: Read, W: Write> PiClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, PiClientError> {
-        loop {
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
-            if read == 0 {
-                return Err(PiClientError::Closed);
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            return serde_json::from_str(trimmed).map_err(|error| PiClientError::MalformedJson {
-                line: trimmed.to_owned(),
-                message: error.to_string(),
-            });
-        }
+        crate::json_lines::read_message(&mut self.reader, PiClientError::Closed, |line, message| {
+            PiClientError::MalformedJson { line, message }
+        })
     }
 
     fn reserve_id(&mut self) -> Result<u64, PiClientError> {

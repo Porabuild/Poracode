@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1065,21 +1065,11 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, MuseClientError> {
-        loop {
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
-            if read == 0 {
-                return Err(MuseClientError::Closed);
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            return serde_json::from_str(trimmed).map_err(|error| MuseClientError::MalformedJson {
-                line: trimmed.to_owned(),
-                message: error.to_string(),
-            });
-        }
+        crate::json_lines::read_message(
+            &mut self.reader,
+            MuseClientError::Closed,
+            |line, message| MuseClientError::MalformedJson { line, message },
+        )
     }
 
     fn reserve_id(&mut self) -> Result<u64, MuseClientError> {
@@ -1306,7 +1296,7 @@ fn belongs_to_session(params: &Value, session_id: &str) -> bool {
 ///
 /// The verdict must be `kind: "modelError"` with an explicit
 /// `retryable: false`, and the message must be the exact
-/// `model \`<selected id>\` does not exist or you lack access` sentence
+/// ``model `<selected id>` does not exist or you lack access`` sentence
 /// (optional backtick/quote delimiters, `[request_id=...]` suffix, and final
 /// period). The named id must be the selected model, its Standard base, or its
 /// own `-contributor` alias — never another model quoted inside some other

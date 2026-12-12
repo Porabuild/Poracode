@@ -304,7 +304,9 @@ fn assemble_streams(
         for row in mapped {
             let data = row.map_err(sql_failed)?;
             units.extend(
-                data.chunks_exact(2)
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
             );
         }
@@ -1168,7 +1170,8 @@ pub fn op_read_token_usage(conn: &Connection, params: &Value) -> OpResult<Value>
 /// the raw stored tuple, matching `rowRevision` byte-for-byte.
 pub fn op_read_project_notes(conn: &Connection, params: &Value) -> OpResult<Value> {
     let project_id = req_str(params, "projectId")?;
-    let row: Option<(Option<String>, Option<String>, String, Option<String>)> = conn
+    type ProjectNotesRow = (Option<String>, Option<String>, String, Option<String>);
+    let row: Option<ProjectNotesRow> = conn
         .query_row(
             "SELECT doc, todos, updated_at, revision FROM project_notes WHERE project_id = ?",
             [project_id.as_str()],
@@ -1950,7 +1953,9 @@ fn assemble_streams_exact(
             for row in mapped {
                 let data = row.map_err(sql_failed)?;
                 units.extend(
-                    data.chunks_exact(2)
+                    data.as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
                 );
             }
@@ -3464,16 +3469,14 @@ fn legacy_history_reservation_exceeds(
                 bind_int(LEGACY_RUNTIME_PAGE_LIMIT + 1),
             ],
         )? + scalar(
-            &format!(
-                "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
+            "SELECT COALESCE(SUM(length(CAST(thread_id AS BLOB)) + \
                    length(CAST(item_id AS BLOB)) + length(CAST(stream_key AS BLOB)) + \
                    (SELECT COALESCE(SUM(length(b.data)), 0) \
                       FROM thread_runtime_item_stream_head_blocks b \
                       WHERE b.head_id = h.head_id)), 0) AS bytes \
                  FROM thread_runtime_item_stream_heads h WHERE h.thread_id = ? \
                  AND h.item_id IN (SELECT item_id FROM thread_runtime_items \
-                   WHERE thread_id = ? ORDER BY position DESC LIMIT ?)"
-            ),
+                   WHERE thread_id = ? ORDER BY position DESC LIMIT ?)",
             &[bind_text(thread_id), bind_text(thread_id), bind_int(target)],
         )?
     } else {
@@ -3566,7 +3569,9 @@ fn thread_terminal_scrollback(conn: &Connection, thread_id: &str) -> OpResult<St
     for row in rows {
         let data = row.map_err(sql_failed)?;
         units.extend(
-            data.chunks_exact(2)
+            data.as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
         );
     }
@@ -4221,8 +4226,8 @@ fn add_cost_sample(totals: &mut CostTotals, value: i64, details: Option<&Value>)
     let categories = tokens.and_then(tokens_categories);
     if let Some(categories) = categories {
         totals.categorized_tokens += value;
-        for index in 0..4 {
-            totals.categories[index] += categories[index];
+        for (total, count) in totals.categories.iter_mut().zip(categories) {
+            *total += count;
         }
     }
     if let Some(observed) = observed {
@@ -4462,9 +4467,7 @@ fn cost_details_with_dated_estimate(
     occurred_at: i64,
     lead_model: Option<&str>,
 ) -> Option<Value> {
-    let Some(mut details) = details else {
-        return None;
-    };
+    let mut details = details?;
     let Some(tokens_value) = details.get("tokens").cloned() else {
         return Some(details);
     };
@@ -8396,15 +8399,13 @@ mod tests {
         Ok(())
     }
 
-    fn insert_runtime_row(
+    fn insert_completed_item(
         conn: &Connection,
         thread_id: &str,
         item_id: &str,
         position: i64,
         item_type: &str,
-        state: &str,
-        payload: Option<&str>,
-        streams: &str,
+        content: (Option<&str>, &str),
         parent_item_id: Option<&str>,
     ) -> Result<(), String> {
         conn.execute(
@@ -8416,9 +8417,9 @@ mod tests {
                 item_id,
                 position,
                 item_type,
-                state,
-                payload,
-                streams,
+                "completed",
+                content.0,
+                content.1,
                 parent_item_id
             ],
         )
@@ -8460,81 +8461,46 @@ mod tests {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
         let user = Some(r#"{"content":[{"kind":"text","text":"hi"}]}"#);
-        insert_runtime_row(
-            &conn,
-            "t1",
-            "u1",
-            0,
-            "user_message",
-            "completed",
-            user,
-            "{}",
-            None,
-        )?;
-        insert_runtime_row(
+        insert_completed_item(&conn, "t1", "u1", 0, "user_message", (user, "{}"), None)?;
+        insert_completed_item(
             &conn,
             "t1",
             "a1",
             1,
             "assistant_message",
-            "completed",
-            None,
-            "{}",
+            (None, "{}"),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "tool1",
             2,
             "tool_call",
-            "completed",
-            Some(r#"{"name":"Bash"}"#),
-            "{}",
+            (Some(r#"{"name":"Bash"}"#), "{}"),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "tool2",
             3,
             "tool_call",
-            "completed",
-            Some(r#"{"name":"Read"}"#),
-            "{}",
+            (Some(r#"{"name":"Read"}"#), "{}"),
             None,
         )?;
-        insert_runtime_row(
-            &conn,
-            "t1",
-            "plan1",
-            4,
-            "plan",
-            "completed",
-            None,
-            "{}",
-            None,
-        )?;
-        insert_runtime_row(
-            &conn,
-            "t1",
-            "u2",
-            5,
-            "user_message",
-            "completed",
-            user,
-            "{}",
-            None,
-        )?;
-        insert_runtime_row(
+        insert_completed_item(&conn, "t1", "plan1", 4, "plan", (None, "{}"), None)?;
+        insert_completed_item(&conn, "t1", "u2", 5, "user_message", (user, "{}"), None)?;
+        insert_completed_item(
             &conn,
             "t1",
             "sub:1",
             6,
             "tool_call",
-            "completed",
-            Some(r#"{"name":"Task — Codex · gpt-5 · gpt-5 · high","isCrossagent":true}"#),
-            "{}",
+            (
+                Some(r#"{"name":"Task — Codex · gpt-5 · gpt-5 · high","isCrossagent":true}"#),
+                "{}",
+            ),
             None,
         )?;
 
@@ -8613,37 +8579,23 @@ mod tests {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
         let user = Some(r#"{"content":[{"kind":"text","text":"hi"}]}"#);
-        insert_runtime_row(
-            &conn,
-            "t1",
-            "u1",
-            0,
-            "user_message",
-            "completed",
-            user,
-            "{}",
-            None,
-        )?;
-        insert_runtime_row(
+        insert_completed_item(&conn, "t1", "u1", 0, "user_message", (user, "{}"), None)?;
+        insert_completed_item(
             &conn,
             "t1",
             "a1",
             1,
             "assistant_message",
-            "completed",
-            None,
-            "{}",
+            (None, "{}"),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "goal1",
             2,
             "goal",
-            "completed",
-            Some(r#"{"text":"ship it"}"#),
-            "{}",
+            (Some(r#"{"text":"ship it"}"#), "{}"),
             None,
         )?;
         conn.execute(
@@ -8748,85 +8700,89 @@ mod tests {
     fn conversation_search_batch_extracts_index_text() -> Result<(), String> {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "u1",
             0,
             "user_message",
-            "completed",
-            Some(
-                r#"{"content":[{"kind":"text","text":"first line"},{"kind":"image","text":"ignored"},{"kind":"text","text":"second line"}]}"#,
+            (
+                Some(
+                    r#"{"content":[{"kind":"text","text":"first line"},{"kind":"image","text":"ignored"},{"kind":"text","text":"second line"}]}"#,
+                ),
+                "{}",
             ),
-            "{}",
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a1",
             1,
             "assistant_message",
-            "completed",
-            Some(r#"{"content":[{"kind":"text","text":"payload text"}]}"#),
-            r#"{"assistant_text":"streamed answer"}"#,
+            (
+                Some(r#"{"content":[{"kind":"text","text":"payload text"}]}"#),
+                r#"{"assistant_text":"streamed answer"}"#,
+            ),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a2",
             2,
             "assistant_message",
-            "completed",
-            Some(
-                r#"{"content":[{"kind":"text","text":"Q1\n- A"}],"replyForm":{"questions":[{"id":"q1","question":"Q1","options":[{"optionId":"a","label":"A"}]}]}}"#,
+            (
+                Some(
+                    r#"{"content":[{"kind":"text","text":"Q1\n- A"}],"replyForm":{"questions":[{"id":"q1","question":"Q1","options":[{"optionId":"a","label":"A"}]}]}}"#,
+                ),
+                "{}",
             ),
-            "{}",
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a3",
             3,
             "assistant_message",
-            "completed",
-            Some(r#"{"content":[{"kind":"text","text":""}],"displayAuthoritative":true}"#),
-            "{}",
+            (
+                Some(r#"{"content":[{"kind":"text","text":""}],"displayAuthoritative":true}"#),
+                "{}",
+            ),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a4",
             4,
             "assistant_message",
-            "completed",
-            None,
-            r#"{"assistant_text":"before\n```poracode-html-v1 Chart title\n<html>\n```\nafter"}"#,
+            (
+                None,
+                r#"{"assistant_text":"before\n```poracode-html-v1 Chart title\n<html>\n```\nafter"}"#,
+            ),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a5",
             5,
             "assistant_message",
-            "completed",
-            None,
-            r#"{"assistant_text":"kept[... poracode elided 100 characters of earlier output ...]"}"#,
+            (
+                None,
+                r#"{"assistant_text":"kept[... poracode elided 100 characters of earlier output ...]"}"#,
+            ),
             None,
         )?;
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "a6",
             6,
             "assistant_message",
-            "completed",
-            None,
-            r#"{"assistant_text":"elided"}"#,
+            (None, r#"{"assistant_text":"elided"}"#),
             None,
         )?;
         conn.execute(
@@ -8837,15 +8793,16 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         // Child rows and non-completed rows never produce index text.
-        insert_runtime_row(
+        insert_completed_item(
             &conn,
             "t1",
             "u2",
             7,
             "user_message",
-            "completed",
-            Some(r#"{"content":[{"kind":"text","text":"child text"}]}"#),
-            "{}",
+            (
+                Some(r#"{"content":[{"kind":"text","text":"child text"}]}"#),
+                "{}",
+            ),
             Some("a1"),
         )?;
 
@@ -8874,7 +8831,7 @@ mod tests {
             "the assembled elision notice truncates the indexed text"
         );
         assert!(
-            texts.get("u2").is_none(),
+            !texts.contains_key("u2"),
             "child rows are never pending search documents"
         );
         assert_eq!(texts.len(), 7);
@@ -8905,39 +8862,17 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         let user = Some(r#"{"content":[{"kind":"text","text":"hello world"}]}"#);
-        insert_runtime_row(
-            &conn,
-            "t1",
-            "u1",
-            0,
-            "user_message",
-            "completed",
-            user,
-            "{}",
-            None,
-        )?;
-        insert_runtime_row(
+        insert_completed_item(&conn, "t1", "u1", 0, "user_message", (user, "{}"), None)?;
+        insert_completed_item(
             &conn,
             "t1",
             "a1",
             1,
             "assistant_message",
-            "completed",
-            None,
-            "{}",
+            (None, "{}"),
             None,
         )?;
-        insert_runtime_row(
-            &conn,
-            "t2",
-            "u2",
-            0,
-            "user_message",
-            "completed",
-            user,
-            "{}",
-            None,
-        )?;
+        insert_completed_item(&conn, "t2", "u2", 0, "user_message", (user, "{}"), None)?;
         conn.execute("DELETE FROM conversation_search_pending", [])
             .map_err(|error| error.to_string())?;
         conn.execute(

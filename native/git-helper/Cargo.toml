@@ -3,10 +3,10 @@ name = "poracode-git-helper"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/versioning.md).
 version = "0.7.0"
-edition = "2024"
-rust-version = "1.98"
-license = "Apache-2.0"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Poracode native parallel Git status and worktree batch helper"
 
 [lib]
@@ -20,22 +20,14 @@ path = "src/main.rs"
 [dependencies]
 poracode-paths = { path = "../crates/poracode-paths" }
 git2 = { version = "=0.21.0", default-features = false, features = ["vendored-libgit2"] }
-gix-config = { version = "=0.62.2", default-features = false, features = ["sha1"] }
-gix-glob = { version = "=0.29.1", default-features = false }
+gix-config = { version = "=0.63.0", default-features = false, features = ["sha1"] }
+gix-glob = { version = "=0.30.0", default-features = false }
 libgit2-sys = { version = "=0.18.8", default-features = false }
 # Includes Windows OS-overflow rescan and watch shutdown fixes absent from 8.x.
-notify = "=9.0.0-rc.8"
+notify = "=9.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Unicode 17 matches Node 26 / ICU 78; 0.1.26 uses Unicode 18 tables.
-unicode-normalization = "=0.1.25"
+unicode-normalization.workspace = true
 
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
-unimplemented = "deny"
-
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
+[lints]
+workspace = true

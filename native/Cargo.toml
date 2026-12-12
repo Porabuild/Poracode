@@ -51,14 +51,22 @@ default-members = [
   "crates/poracode-supervisor",
   "crates/poracode-terminal",
 ]
-exclude = ["git-helper/vendor/gix-hash"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "Apache-2.0"
 publish = false
+
+[workspace.dependencies]
+base64 = "0.23"
+hex = "0.4"
+rusqlite = { version = "0.44", features = ["bundled"] }
+sha2 = "0.11"
+# Keep search and persisted JSON on the same Unicode tables as Node 26 / ICU 78.
+unicode-normalization = "=0.1.25"
+windows = "0.101"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -69,11 +77,6 @@ unimplemented = "deny"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-
-[patch.crates-io]
-# Backport the upstream faster-hex upgrade to drop heapless 0.8.
-# Remove once the released gitoxide stack includes the fix.
-gix-hash = { path = "git-helper/vendor/gix-hash" }
 
 [profile.release]
 opt-level = "s"

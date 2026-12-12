@@ -167,7 +167,7 @@ describe("B7 scrollback flush", () => {
       mkdirSync(dir, { recursive: true });
       const dbPath = template.copyInto(dir);
       if (!hostDbWriter) throw new Error("poracode-hostdb-writer is not available.");
-      const writer = new AsyncDatabaseWrites(dbPath, hostDbWriter);
+      let writerToClose: AsyncDatabaseWrites | undefined;
       try {
         if (nativeBindingEnv) {
           process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -177,6 +177,9 @@ describe("B7 scrollback flush", () => {
         dbUpsertProject(project, 0);
         dbUpsertThread(thread, 0);
         const store = terminalScrollbackStore(getSqlite());
+        // Start the separate writer after migration and fixture writes release SQLite.
+        const writer = new AsyncDatabaseWrites(dbPath, hostDbWriter);
+        writerToClose = writer;
         await vi.waitUntil(() => writer.isReady, { timeout: 10_000 });
         const persistence = new TerminalScrollbackPersistence({
           // Any synchronous fallback here would throw: the async writer must
@@ -218,7 +221,7 @@ describe("B7 scrollback flush", () => {
         expect(record?.transcript.length).toBeGreaterThan(CHUNK_BYTES);
         expect(record?.outputLength).toBe(outputLength);
       } finally {
-        await writer.close();
+        await writerToClose?.close();
         closeDatabase();
         delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
         rmSync(dir, { recursive: true, force: true });

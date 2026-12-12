@@ -155,7 +155,7 @@ impl From<std::io::Error> for OwnershipError {
 fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> OwnershipError {
     match &error {
         rusqlite::Error::SqliteFailure(failure, _) => {
-            let primary_code = failure.extended_code & 0xff;
+            let primary_code = failure.extended_code.get() & 0xff;
             if primary_code == SQLITE_BUSY || primary_code == SQLITE_LOCKED {
                 OwnershipError::Busy(format!(
                     "{label} lease for {} is held by another owner",
@@ -188,7 +188,7 @@ fn rollback_quietly(conn: &Connection) {
 fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => {
-            let primary_code = failure.extended_code & 0xff;
+            let primary_code = failure.extended_code.get() & 0xff;
             primary_code == SQLITE_BUSY || primary_code == SQLITE_LOCKED
         }
         _ => false,

@@ -23,7 +23,7 @@
 //! [`ClaudeStreamClient::interrupt`] and settles as a normal `result` frame.
 
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use serde_json::{Value, json};
 
@@ -490,23 +490,11 @@ impl<R: Read, W: Write> ClaudeStreamClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, ClaudeStreamError> {
-        loop {
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
-            if read == 0 {
-                return Err(ClaudeStreamError::Closed);
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            return serde_json::from_str(trimmed).map_err(|error| {
-                ClaudeStreamError::MalformedJson {
-                    line: trimmed.to_owned(),
-                    message: error.to_string(),
-                }
-            });
-        }
+        crate::json_lines::read_message(
+            &mut self.reader,
+            ClaudeStreamError::Closed,
+            |line, message| ClaudeStreamError::MalformedJson { line, message },
+        )
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), ClaudeStreamError> {

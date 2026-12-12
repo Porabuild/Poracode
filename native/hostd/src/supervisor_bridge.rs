@@ -50,6 +50,8 @@ const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const READ_POLL: Duration = Duration::from_millis(100);
 /// Bound on the peer hello exchange.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Match the relay HTTP deadline so stalled RPCs release their handler slots.
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// Reader buffer per `read` call.
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 const REQUEST_ID_PREFIX: &str = "hostd";
@@ -170,6 +172,14 @@ impl Stream {
             Self::Tcp(stream) => stream.set_read_timeout(timeout),
             #[cfg(unix)]
             Self::Unix(stream) => stream.set_read_timeout(timeout),
+        }
+    }
+
+    fn set_write_timeout(&self, timeout: Duration) -> io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.set_write_timeout(Some(timeout)),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_write_timeout(Some(timeout)),
         }
     }
 
@@ -450,6 +460,7 @@ impl SupervisorBridgeClient {
         }
         let mut stream = Stream::connect(&address)?;
         stream.prepare();
+        stream.set_write_timeout(RPC_TIMEOUT)?;
         let decoder = match perform_handshake(&mut stream, &token) {
             Ok(decoder) => decoder,
             Err(error) => {
@@ -498,13 +509,22 @@ impl SupervisorBridgeClient {
         lock_unpoisoned(&self.event_receiver).take()
     }
 
-    /// Send one correlated request and block until its reply arrives.
+    /// Send one correlated request and wait up to 30 seconds for its reply.
     ///
     /// Replies may arrive in any order; correlation keys on the generated
     /// request id. A supervisor `ok: false` reply becomes
     /// [`SupervisorBridgeError::Reply`], and a closed or broken connection
     /// becomes [`SupervisorBridgeError::Closed`] for every pending request.
     pub fn request(&self, method: &str, payload: Value) -> Result<Value, SupervisorBridgeError> {
+        self.request_with_timeout(method, payload, RPC_TIMEOUT)
+    }
+
+    fn request_with_timeout(
+        &self,
+        method: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, SupervisorBridgeError> {
         if self.state.is_closed() {
             return Err(SupervisorBridgeError::Closed(
                 "supervisor bridge is closed".to_owned(),
@@ -536,11 +556,15 @@ impl SupervisorBridgeClient {
             return Err(error);
         }
         drop(writer);
-        match receiver.recv() {
+        match receiver.recv_timeout(timeout) {
             Ok(ReplyOutcome::Data(value)) => Ok(value),
             Ok(ReplyOutcome::Refused(message)) => Err(SupervisorBridgeError::Reply(message)),
             Ok(ReplyOutcome::Closed(detail)) => Err(SupervisorBridgeError::Closed(detail)),
-            Err(_) => Err(SupervisorBridgeError::Closed(
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock_unpoisoned(&self.state.pending).remove(&id);
+                Err(io::Error::new(io::ErrorKind::TimedOut, "supervisor reply timed out").into())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(SupervisorBridgeError::Closed(
                 "supervisor bridge closed before the reply arrived".to_owned(),
             )),
         }
@@ -765,6 +789,36 @@ mod tests {
             "ok": true,
             "data": data,
         }));
+    }
+
+    #[test]
+    fn a_missing_reply_releases_the_request_and_late_replies_are_ignored() {
+        let stalled = Mutex::new(None);
+        let handler: Arc<TestHandler> = Arc::new(move |peer, request| {
+            if request["type"] == "stall" {
+                *lock_unpoisoned(&stalled) = Some(request);
+            } else {
+                let late = lock_unpoisoned(&stalled).take().expect("stalled request");
+                reply(peer, &late, json!("late"));
+                reply(peer, &request, json!("current"));
+            }
+        });
+        let supervisor = TestSupervisor::start(
+            FRAMED_IPC_ROLE_SUPERVISOR,
+            FRAMED_IPC_PROTOCOL_VERSION,
+            handler,
+        );
+        let client = connect(&supervisor, TEST_TOKEN).expect("connect");
+        assert!(matches!(
+            client.request_with_timeout("stall", Value::Null, Duration::from_millis(50)),
+            Err(SupervisorBridgeError::Transport(FramedIpcError::Io(error)))
+                if error.kind() == io::ErrorKind::TimedOut
+        ));
+        assert!(lock_unpoisoned(&client.state.pending).is_empty());
+        assert_eq!(
+            client.request("ping", Value::Null).expect("reply"),
+            json!("current")
+        );
     }
 
     #[test]

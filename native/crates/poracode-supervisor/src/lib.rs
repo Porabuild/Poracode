@@ -18,8 +18,7 @@
 //! It is the **only** constructor of [`ExecdSpawnSpec`], so "only the
 //! supervisor runtime spawns agent processes" is enforced by the crate
 //! boundary: callers hold a [`SupervisorAdmissionGuard`], and the guard mints
-//! the typed request that a future `execd` client consumes. The crate names no
-//! provider and contains no client or presentation logic.
+//! the typed request that a future `execd` client consumes. Provider protocol handling stays in the individual client modules.
 
 pub mod acp_client;
 pub mod acp_manifest;
@@ -32,6 +31,7 @@ pub mod dispatcher;
 pub mod event_buffer;
 pub mod grok_client;
 pub mod hook_coordinator;
+mod json_lines;
 pub mod muse_client;
 pub mod opencode_client;
 pub mod pi_client;

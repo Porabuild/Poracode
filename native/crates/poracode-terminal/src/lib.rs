@@ -520,12 +520,9 @@ impl AnsiStripper {
                     1
                 } else {
                     self.csi_params
-                        .parse::<u64>()
-                        .map_or(MAX_CUF_SPACES, |value| {
-                            usize::try_from(value).map_or(MAX_CUF_SPACES, |value| value)
-                        })
-                        .max(1)
-                        .min(MAX_CUF_SPACES)
+                        .parse::<usize>()
+                        .unwrap_or(MAX_CUF_SPACES)
+                        .clamp(1, MAX_CUF_SPACES)
                 };
                 output.text.extend(std::iter::repeat_n(' ', count));
             }
@@ -543,10 +540,10 @@ impl AnsiStripper {
 
     fn finish_osc(&mut self, output: &mut AnsiChunk) {
         let body = std::mem::take(&mut self.osc_body);
-        if !self.osc_overflowed {
-            if let Some(event) = parse_osc_body(&body) {
-                output.events.push(event);
-            }
+        if !self.osc_overflowed
+            && let Some(event) = parse_osc_body(&body)
+        {
+            output.events.push(event);
         }
         self.osc_overflowed = false;
         self.state = AnsiState::Ground;

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
-import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { createClosedDatabaseTemplate } from "@/host/db/migratedDatabase.testFixtures";
 import {
   dbGetThreads,
@@ -77,11 +77,13 @@ describe("B6 thread status sort order", () => {
       initDatabase(template.copyInto(dir));
       dbUpsertProject(project, 0);
       const ids: string[] = [];
-      for (let index = 0; index < threadCount; index += 1) {
-        const thread = realisticThread(index);
-        ids.push(thread.id);
-        dbUpsertThread(thread, Math.floor(((index * 7) % threadCount) / 3));
-      }
+      getSqlite().transaction(() => {
+        for (let index = 0; index < threadCount; index += 1) {
+          const thread = realisticThread(index);
+          ids.push(thread.id);
+          dbUpsertThread(thread, Math.floor(((index * 7) % threadCount) / 3));
+        }
+      })();
       const targets = Array.from(
         { length: calls },
         (_, index) => ids[(index * 7919) % ids.length]!,

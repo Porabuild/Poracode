@@ -174,7 +174,7 @@ fn skips_records_outside_the_window_and_wrong_record_types() {
     let response = scan(&request(&[root], None));
 
     assert_eq!(totals(response.per_model.get("model-sonnet")), 16);
-    assert!(response.per_model.get("model-opus").is_none());
+    assert!(!response.per_model.contains_key("model-opus"));
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn retries_a_partial_trailing_line_on_the_next_scan() {
         .append(true)
         .open(&path)
         .expect("append partial tail");
-    write!(file, "{}\n", &second[split..]).expect("complete partial line");
+    writeln!(file, "{}", &second[split..]).expect("complete partial line");
     drop(file);
 
     let warm = scan(&request(&[root], Some(&cache_path)));
@@ -299,7 +299,7 @@ fn drops_totals_for_deleted_files() {
 
     fs::remove_file(&first).expect("remove fixture");
     let response = scan(&request(&[root], Some(&cache_path)));
-    assert!(response.per_model.get("model-sonnet").is_none());
+    assert!(!response.per_model.contains_key("model-sonnet"));
     assert_eq!(totals(response.per_model.get("model-opus")), 206);
 }
 
@@ -425,7 +425,7 @@ fn widening_a_cached_empty_window_recounts_newly_visible_records() {
     shifted.now_ms = ms("2026-01-02T00:00:00Z");
     let response = scan(&shifted);
     assert_eq!(totals(response.per_model.get("model-sonnet")), 106);
-    assert!(response.per_model.get("model-opus").is_none());
+    assert!(!response.per_model.contains_key("model-opus"));
     assert_eq!(response.files_scanned, 1);
     assert_eq!(response.files_cached, 0);
 }

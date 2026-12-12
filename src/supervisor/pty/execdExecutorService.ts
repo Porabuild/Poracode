@@ -52,6 +52,7 @@ type Inventory = Extract<ExecdServiceReply, { type: "inventory" }>;
 export type ExecdPtyOutputFrame = Omit<Extract<ExecdServiceReply, { type: "output" }>, "data"> & {
   data: string | Uint8Array;
 };
+type BinaryOutput = Extract<ExecdBinaryFrame, { kind: "pty-output" }>;
 type ExecutionReply =
   | Exclude<Extract<ExecdServiceReply, { executionGenerationId: string }>, { type: "output" }>
   | ExecdPtyOutputFrame;
@@ -90,7 +91,7 @@ export class ExecdExecutorService {
   private readonly pendingAdoptions = new Map<
     string,
     {
-      frames: ExecutionReply[];
+      frames: (ExecutionReply | BinaryOutput)[];
       bytes: number;
       request: ReadoptionRequest;
       result?: Readopted | undefined;
@@ -488,7 +489,7 @@ export class ExecdExecutorService {
     )
       throw new Error("Executor re-adoption does not match the authenticated inventory.");
     const pending = {
-      frames: [] as ExecutionReply[],
+      frames: [] as (ExecutionReply | BinaryOutput)[],
       bytes: 0,
       request,
       result: undefined as Readopted | undefined,
@@ -502,7 +503,10 @@ export class ExecdExecutorService {
         reply.operationSeq !== request.operationSeq ||
         reply.executionGenerationId !== request.executionGenerationId ||
         reply.leaseId !== request.newLeaseId ||
-        reply.streamGenerationId !== request.streamGenerationId
+        reply.streamGenerationId !==
+          (reply.continuity === "preserved"
+            ? request.preservedStreamGenerationId
+            : request.streamGenerationId)
       )
         throw new Error("Executor re-adoption identity differs.");
       pending.result = reply;
@@ -572,7 +576,13 @@ export class ExecdExecutorService {
     const pty = this.children.get(executionGenerationId);
     if (!pending || !pty) throw new Error("Executor re-adoption is unavailable.");
     this.pendingAdoptions.delete(executionGenerationId);
-    for (const frame of pending.frames) if (pty.matches(frame)) pty.receive(frame);
+    // Binary frames carry only the execution generation. Resolve the actual
+    // launch, rotated lease and chosen stream after attachment, even if the
+    // reply and replay arrived together in one socket read.
+    for (const frame of pending.frames) {
+      if ("kind" in frame) this.deliverBinaryOutput(frame);
+      else if (pty.matches(frame)) pty.receive(frame);
+    }
   }
 
   openPty(
@@ -949,31 +959,18 @@ export class ExecdExecutorService {
     }
     this.receiveBinaryOutput(decoded, frame);
   }
-  private receiveBinaryOutput(
-    decoded: Extract<ExecdBinaryFrame, { kind: "pty-output" }>,
-    bytes: Buffer,
-  ): void {
-    const { executionGenerationId, fromByte, toByte, data } = decoded;
-    const pending = this.pendingAdoptions.get(executionGenerationId);
+  private receiveBinaryOutput(decoded: BinaryOutput, bytes: Buffer): void {
+    const pending = this.pendingAdoptions.get(decoded.executionGenerationId);
     if (pending) {
-      const request = pending.request;
-      const frame = this.outputFrame(
-        {
-          operationId: request.operationId,
-          operationSeq: request.operationSeq,
-          executionGenerationId,
-          leaseId: request.leaseId,
-        },
-        request.streamGenerationId,
-        fromByte,
-        toByte,
-        data,
-      );
       pending.bytes += bytes.length;
       if (pending.bytes > 8 * 1024 * 1024) throw new Error("Executor replay exceeds its limit.");
-      pending.frames.push(frame);
+      pending.frames.push(decoded);
       return;
     }
+    this.deliverBinaryOutput(decoded);
+  }
+  private deliverBinaryOutput(decoded: BinaryOutput): void {
+    const { executionGenerationId, fromByte, toByte, data } = decoded;
     const execution = this.executions.get(executionGenerationId);
     const streamGenerationId = this.streams.get(executionGenerationId);
     // Legacy routing silently drops output for an execution this service no

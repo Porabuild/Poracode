@@ -1,7 +1,6 @@
-//! Linux mutation fixture matrix — runs behaviorally inside WSL distros
-//! and any Linux host. Symlinks need no privilege here, so the link matrix
+//! Mutation fixtures for Linux (including WSL) and macOS. Symlinks need no privilege here, so the link matrix
 //! is the full one: contained, escaping, and racing fixtures all execute.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
@@ -370,4 +369,26 @@ fn traversal_unaffected_by_mutation_support() {
         .read_to_string(&mut content)
         .unwrap();
     assert_eq!(content, "x");
+}
+
+#[test]
+fn contained_walk_follows_links_only_under_the_authorized_root() {
+    let fx = Fixture::new("links");
+    let outside = Fixture::new("outside");
+    fx.mkdir("sub");
+    fx.write("inside", "local");
+    outside.write("secret", "outside");
+    fx.link("../inside", "sub/relative");
+    symlink(fx.path("sub/relative"), fx.path("absolute")).unwrap();
+    symlink(outside.path("secret"), fx.path("escape")).unwrap();
+    fx.link("loop", "loop");
+    let root = open(&fx);
+    let link = Path::new("absolute");
+    assert!(root.stat_no_follow(link).unwrap().is_symlink());
+    assert!(root.open_file(link).is_err());
+    let file = root.open_file_follow_contained(link).unwrap();
+    assert_eq!(std::io::read_to_string(file).unwrap(), "local");
+    for path in ["escape", "loop"] {
+        assert!(root.open_file_follow_contained(Path::new(path)).is_err());
+    }
 }

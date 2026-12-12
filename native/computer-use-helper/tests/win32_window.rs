@@ -10,7 +10,7 @@ use poracode_computer_use::backend::{
     Backend, CancelToken, InputOptions, KeyboardAction, PointerAction,
 };
 use poracode_computer_use::protocol::actions::{
-    FindElementsInput, FindElementsResult, InputMode, MouseButton, Verify,
+    FindElementsInput, FindElementsResult, InputMode, MouseButton, Route, Verify,
 };
 use poracode_computer_use::protocol::keys::parse_chord;
 use poracode_computer_use::protocol::window::WindowRef;
@@ -120,8 +120,8 @@ impl TestWindow {
                     PCWSTR(class_name.as_ptr()),
                     w!("Poracode Computer Use Test Window"),
                     WS_OVERLAPPEDWINDOW,
-                    600,
-                    100,
+                    64,
+                    64,
                     420,
                     260,
                     None,
@@ -181,8 +181,8 @@ impl TestWindow {
                     PCWSTR(class_name.as_ptr()),
                     w!("Poracode Secondary Test Window"),
                     WS_OVERLAPPEDWINDOW,
-                    100,
-                    100,
+                    520,
+                    64,
                     320,
                     180,
                     None,
@@ -746,8 +746,8 @@ fn drives_a_window_in_the_background_without_changing_foreground() {
         SetWindowPos(
             HWND(test.secondary as isize as *mut _),
             Some(HWND_TOPMOST),
-            100,
-            100,
+            frame.left,
+            frame.top,
             320,
             180,
             SWP_NOACTIVATE,
@@ -771,6 +771,11 @@ fn drives_a_window_in_the_background_without_changing_foreground() {
         )
         .unwrap();
     assert!(overlapped.ok);
+    assert_eq!(
+        overlapped.delivery.as_ref().map(|delivery| delivery.route),
+        Some(Route::Message),
+        "the secondary button must cover the primary UIA target"
+    );
     let deadline = Instant::now() + Duration::from_secs(2);
     while PRIMARY_COMMANDS.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));

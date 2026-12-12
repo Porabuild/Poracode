@@ -10,6 +10,41 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink as fixture_link;
+
+#[cfg(windows)]
+fn fixture_link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let (target, link) = (target.as_ref(), link.as_ref());
+    let result = if target.is_dir() {
+        symlink_dir(target, link)
+    } else {
+        symlink_file(target, link)
+    };
+    // Standard Windows accounts can lack SeCreateSymbolicLinkPrivilege.
+    // A junction exercises the same reparse-point classification with the
+    // original target, including dangling targets. Never copy the target.
+    if result
+        .as_ref()
+        .is_err_and(|err| err.raw_os_error() == Some(1314))
+    {
+        let output = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()?;
+        if !output.status.success() {
+            return Err(std::io::Error::other(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        fs::read_link(link)?;
+        return Ok(());
+    }
+    result
+}
+
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
 struct TempDir {
@@ -125,7 +160,7 @@ fn previous_protocol_cannot_accept_list_tree() {
 }
 
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     ignore = "poracode-paths containment has no backend on this platform"
 )]
 #[test]
@@ -183,7 +218,7 @@ fn lists_directories_without_git_and_refuses_traversal() {
 }
 
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     ignore = "poracode-paths containment has no backend on this platform"
 )]
 #[test]
@@ -255,7 +290,7 @@ fn concurrent_tree_requests_keep_ids_and_child_presence_isolated() {
 }
 
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     ignore = "poracode-paths containment has no backend on this platform"
 )]
 #[test]
@@ -268,13 +303,9 @@ fn contained_symlinks_and_root_replacement_are_resolved_on_each_listing() {
     fs::create_dir_all(&outside).expect("outside");
     fs::write(root.join("inside/visible.txt"), "").expect("file");
     fs::write(outside.join("outside.txt"), "").expect("file");
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink as link;
-    #[cfg(windows)]
-    use std::os::windows::fs::symlink_dir as link;
-    link(root.join("inside"), root.join("link")).expect("inside link");
-    link(&outside, root.join("escape")).expect("escape link");
-    link(&root, fixture.path.join("alias")).expect("root link");
+    fixture_link(root.join("inside"), root.join("link")).expect("inside link");
+    fixture_link(&outside, root.join("escape")).expect("escape link");
+    fixture_link(&root, fixture.path.join("alias")).expect("root link");
     let service = GitHelperService::new();
     let root_str = root.to_str().expect("root path");
     let entries = service.list_tree(root_str, "", 10_000).expect("list");
@@ -305,7 +336,7 @@ fn contained_symlinks_and_root_replacement_are_resolved_on_each_listing() {
     fs::remove_file(&alias).expect("remove link");
     #[cfg(windows)]
     fs::remove_dir(&alias).expect("remove link");
-    link(&outside, &alias).expect("retarget link");
+    fixture_link(&outside, &alias).expect("retarget link");
     let entries = service
         .list_tree(alias_str, "", 10_000)
         .expect("refreshed root");
@@ -392,7 +423,7 @@ fn native_status_succeeds_without_git_in_path() {
 }
 
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     ignore = "poracode-paths containment has no backend on this platform"
 )]
 #[test]
@@ -405,22 +436,10 @@ fn walk_lists_symlinks_as_files_without_traversing_targets() {
     fs::write(root.join("target.txt"), "test\n").expect("write target");
     fs::write(outside.join("linked-nested.txt"), "outside\n").expect("write outside");
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        symlink(root.join("target.txt"), root.join("linked-file.txt")).expect("file symlink");
-        symlink(root.join("missing.txt"), root.join("linked-missing.txt"))
-            .expect("dangling symlink");
-        symlink(&outside, root.join("linked-directory")).expect("directory symlink");
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::{symlink_dir, symlink_file};
-        symlink_file(root.join("target.txt"), root.join("linked-file.txt")).expect("file symlink");
-        symlink_file(root.join("missing.txt"), root.join("linked-missing.txt"))
-            .expect("dangling symlink");
-        symlink_dir(&outside, root.join("linked-directory")).expect("directory symlink");
-    }
+    fixture_link(root.join("target.txt"), root.join("linked-file.txt")).expect("file symlink");
+    fixture_link(root.join("missing.txt"), root.join("linked-missing.txt"))
+        .expect("dangling symlink");
+    fixture_link(&outside, root.join("linked-directory")).expect("directory symlink");
 
     let mut child = Command::new(bin_path())
         .arg("--serve-v3")
@@ -642,7 +661,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
 }
 
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     ignore = "poracode-paths containment has no backend on this platform"
 )]
 #[test]

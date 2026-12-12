@@ -932,10 +932,10 @@ fn merge_changed(
         target.entry(model.clone()).or_default().add(tokens);
     }
     for (key, record) in &result.keyed {
-        if seen.contains(key) {
-            if let Some(tokens) = target.get_mut(&record.model) {
-                tokens.subtract(&record.tokens);
-            }
+        if seen.contains(key)
+            && let Some(tokens) = target.get_mut(&record.model)
+        {
+            tokens.subtract(&record.tokens);
         }
     }
     seen.extend(result.keyed.keys().cloned());

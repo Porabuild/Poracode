@@ -296,8 +296,10 @@ export class TerminalScrollbackPersistence {
       const joinsSurrogatePair =
         data.length > 0 &&
         existing.data.length > 0 &&
-        isHighSurrogate(existing.data.charCodeAt(existing.data.length - 1)) &&
-        isLowSurrogate(data.charCodeAt(0));
+        // Inspect the incoming chunk first. Indexing the accumulated string
+        // can flatten the entire pending batch while a write is in flight.
+        isLowSurrogate(data.charCodeAt(0)) &&
+        isHighSurrogate(existing.data.charCodeAt(existing.data.length - 1));
       const chunkBytes = Buffer.byteLength(data, "utf8");
       const addedBytes = joinsSurrogatePair ? chunkBytes - 2 : chunkBytes;
       existing.data += data;
@@ -476,8 +478,8 @@ export class TerminalScrollbackPersistence {
     // persisted cursor (boundary ordering reads it).
     if ((this.clearEpochs.get(threadId) ?? 0) === clearEpoch) {
       this.notePersisted(threadId, output.outputLength);
+      this.notifyStreamCommitted(threadId, commit);
     }
-    this.notifyStreamCommitted(threadId, commit);
     this.flushBoundaries(threadId);
     this.continueFlush(threadId);
   }
@@ -493,6 +495,8 @@ export class TerminalScrollbackPersistence {
     // A reset after this append was posted supersedes its bytes.
     if ((this.clearEpochs.get(threadId) ?? 0) !== clearEpoch) {
       this.pendingBytes -= output.bytes;
+      this.flushBoundaries(threadId);
+      this.continueFlush(threadId);
       return;
     }
     if (!this.failedAsyncThreads.has(threadId)) {

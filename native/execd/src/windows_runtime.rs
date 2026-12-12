@@ -12,6 +12,7 @@ use crate::protocol::{
     encode_output_frame, framing, v3,
 };
 use crate::store::{Readoption, Store, StoreOpenError};
+use crate::terminal_events::{TerminalOsc, TerminalRules, live_frames};
 use execution::{Controller, Event, EventKind};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -63,6 +64,65 @@ fn queue(
     });
     Ok(())
 }
+/// Only the live output path can trigger status and response events.
+/// The retained replay queue must remain byte-only.
+struct LiveTerminal {
+    decoder: poracode_terminal::Utf8StreamDecoder,
+    osc: TerminalOsc,
+    rules: TerminalRules,
+    next: u64,
+}
+
+impl LiveTerminal {
+    fn new(rules: crate::protocol::StartRules) -> Option<Self> {
+        if rules.is_empty() && !crate::protocol::terminal_osc_enabled() {
+            return None;
+        }
+        Some(Self {
+            decoder: poracode_terminal::Utf8StreamDecoder::new(),
+            osc: TerminalOsc::new(),
+            rules: TerminalRules::new(rules),
+            next: 0,
+        })
+    }
+
+    fn queue(
+        &mut self,
+        pending: &mut VecDeque<WriteItem>,
+        identity: &Identity,
+        execution: &Execution,
+        from: u64,
+        data: &[u8],
+    ) -> Result<(), ()> {
+        if from != self.next {
+            // Orphaned bytes are retained without live events. Never join an
+            // incomplete code point or escape sequence across that gap.
+            self.decoder = poracode_terminal::Utf8StreamDecoder::new();
+            self.osc = TerminalOsc::new();
+            self.rules.reset_status();
+        }
+        self.next = from + data.len() as u64;
+        let scanned = self.osc.scan(&self.decoder.push(data));
+        let control = self.osc.frame(identity, execution, &scanned.events);
+        let (status, response) = self.rules.evaluate(&scanned.text);
+        let output = encode_output_frame(identity, framing(), execution, from, data)?;
+        let frames = live_frames(
+            identity,
+            framing(),
+            execution,
+            control,
+            output,
+            status.as_ref(),
+            response.as_ref(),
+        );
+        if pending.len() + frames.iter().flatten().count() > 16 {
+            return Err(());
+        }
+        pending.extend(frames.into_iter().flatten().map(WriteItem::Frame));
+        Ok(())
+    }
+}
+
 fn queue_output(
     pending: &mut VecDeque<WriteItem>,
     identity: &Identity,
@@ -830,7 +890,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             execution,
                             scope,
                             start,
-                            rules: _,
+                            rules,
                         } => {
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -927,7 +987,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                                                 id,
                                                                 Controller::spawn(
                                                                     execution,
-                                                                    start,
+                                                                    (start, rules),
                                                                     job_handle,
                                                                     events_tx.clone(),
                                                                     active_connection.clone(),
@@ -1524,18 +1584,24 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             }
                             controller.skip_before = None;
                         }
-                        if queue_output(
-                            &mut pending,
-                            &identity,
-                            framing(),
-                            &controller.execution,
-                            from,
-                            &data,
-                        )
-                        .is_err()
-                        {
-                            failed = true;
+                        failed = match &mut controller.terminal {
+                            Some(terminal) => terminal.queue(
+                                &mut pending,
+                                &identity,
+                                &controller.execution,
+                                from,
+                                &data,
+                            ),
+                            None => queue_output(
+                                &mut pending,
+                                &identity,
+                                framing(),
+                                &controller.execution,
+                                from,
+                                &data,
+                            ),
                         }
+                        .is_err();
                     }
                 }
                 EventKind::Exited(code) => {
@@ -1769,6 +1835,58 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn live_terminal_sends_status_before_output_and_resets_across_replay_gaps() {
+        let identity = Identity::new(Uuid::new_v4().to_string()).unwrap();
+        let execution = Execution {
+            operation_id: Uuid::new_v4().to_string(),
+            operation_seq: 1,
+            generation_id: Uuid::new_v4().to_string(),
+            lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
+        };
+        let mut fields = json!({
+            "statusRules": [{"id":"ready","status":"needs_reply","attention":"needs_reply",
+                "priority":1,"condition":"always","kind":"substring","pattern":"ready"}],
+            "autoResponseRules": [{"id":"answer","response":"ok","priority":1,
+                "condition":"needs_reply","kind":"substring","pattern":"prompt"}]
+        });
+        let rules = crate::protocol::take_start_rules(fields.as_object_mut().unwrap()).unwrap();
+        let mut terminal = LiveTerminal::new(rules).unwrap();
+        let mut pending = VecDeque::new();
+        terminal
+            .queue(
+                &mut pending,
+                &identity,
+                &execution,
+                0,
+                b"\x1b[32mready prompt",
+            )
+            .unwrap();
+        // Missing live bytes may have changed status. Never act on stale state.
+        terminal
+            .queue(&mut pending, &identity, &execution, 100, b"prompt")
+            .unwrap();
+        let kinds: Vec<_> = pending
+            .into_iter()
+            .map(|item| {
+                let WriteItem::Frame(bytes) = item else {
+                    return Value::Null;
+                };
+                serde_json::from_slice::<Value>(&bytes).unwrap()["type"].clone()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "terminal-status",
+                "output",
+                "terminal-auto-response",
+                "output"
+            ]
+        );
     }
 
     #[test]

@@ -423,8 +423,9 @@ export class RuntimeWriteQueue {
           refusalReason = "global-events";
           refusalScope = "global";
         }
-        for (let rest = index; rest < events.length; rest += 1) {
-          refusedEvents += 1;
+        refusedEvents = events.length - index;
+        refusedBytes = bytes;
+        for (let rest = index + 1; rest < events.length; rest += 1) {
           refusedBytes += estimates?.[rest] ?? estimateRuntimeEventBytes(events[rest]!);
         }
         break;

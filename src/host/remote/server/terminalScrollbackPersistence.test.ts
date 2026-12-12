@@ -681,6 +681,22 @@ describe("TerminalScrollbackPersistence async writer flush", () => {
     expect(append).not.toHaveBeenCalled();
   });
 
+  it("does not acknowledge an in-flight append after a thread reset", async () => {
+    const writer = new FakeAsyncWriter();
+    writer.hold = true;
+    const onStreamCommitted = vi.fn<(threadId: string, commit: unknown) => void>();
+    const persistence = new TerminalScrollbackPersistence({
+      resolveAsyncWriter: () => writer,
+      onStreamCommitted,
+    });
+    persistence.handle({ ...output("thread-1", "hello", 5), streamCommit: commit });
+    persistence.flush();
+    persistence.handle({ type: "thread-reset", threadId: "thread-1" });
+    writer.release();
+    await vi.waitFor(() => expect(persistence.getPendingBytes()).toBe(0));
+    expect(onStreamCommitted).not.toHaveBeenCalled();
+  });
+
   it("does not acknowledge a commit superseded while the append is in flight", async () => {
     const writer = new FakeAsyncWriter();
     writer.hold = true;
