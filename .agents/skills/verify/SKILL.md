@@ -69,6 +69,7 @@ Other worktrees may be verifying on the same machine. The full suite (`bun run t
 
 Add these when the change touches the matching area:
 
+- **Windows terminal recovery and nightly server builds**: the normal unit run skips the real Windows executor cases. In an isolated Windows checkout with the full source and frozen dependencies, run `node scripts/prepare-execd.mjs --host-only` using the same architecture as Node (x64 for the release). In PowerShell set `$env:PORACODE_EXECD_TEST_EXECUTABLE = (Resolve-Path resources/execd/win32-x64/execd-v1.exe).Path` and run `node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts`. Confirm the “real Windows” tests ran. The Rust-only VM export above cannot exercise this gate.
 - **Native foundation** (included in verify and finalize): `bun run verify:foundation --affected` uses CI’s native shared classification against `origin/master` including local edits. Omit `--affected` to force the PR job. It builds the production server and checks non-skipped smoke, observable effects and concurrency evidence. Report skipped and platform-only jobs separately.
 - **Renderer strings** (`src/renderer`): `bun run i18n:extract` reports 0 missing for every locale and every new `msgstr` is filled in all 12 non-English catalogs. See `.agents/docs/i18n.md`.
 - **Persisted state, caches, manifests, wire/IPC protocols, deployed helpers**: complete the audit in `.agents/docs/versioning.md` ("Required check for every change") and add the pre-upgrade regression test it calls for.

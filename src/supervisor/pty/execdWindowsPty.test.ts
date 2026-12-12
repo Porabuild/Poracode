@@ -665,10 +665,20 @@ it("reconnects an orphan with a new incarnation and lease and continues input se
   };
   const result = await next.readopt(request);
   expect(result).toMatchObject({ leaseId: request.newLeaseId, highestInputSeq: 1 });
-  const pending = (next as unknown as { pendingAdoptions: Map<string, { bytes: number }> })
-    .pendingAdoptions;
+  const pending = (
+    next as unknown as {
+      pendingAdoptions: Map<string, { bytes: number; frames: ExecdServiceReply[] }>;
+    }
+  ).pendingAdoptions;
   await vi.waitFor(
-    () => expect(pending.get(row.executionGenerationId)?.bytes).toBeGreaterThan(5 * 1024 * 1024),
+    () => {
+      const adoption = pending.get(row.executionGenerationId);
+      expect(adoption?.bytes).toBeGreaterThan(5 * 1024 * 1024);
+      expect(adoption?.frames.at(-1)).toMatchObject({
+        type: "output",
+        toByte: Buffer.byteLength(retainedData),
+      });
+    },
     { timeout: 5_000 },
   );
   const recovered = next.adoption(row.executionGenerationId);
@@ -2232,7 +2242,8 @@ it.runIf(realExecutor !== undefined)(
       expect(snapshot).toMatchObject({
         generation: streamGenerationId,
         processState: "running",
-        data: expect.stringContaining("Terminal reconnected; output may be missing"),
+        // The renderer displays the localized reconnect warning at this boundary.
+        generationBoundaries: [{ fromCursor: 0, generation: streamGenerationId }],
       });
       const heartbeat = join(directory, "heartbeat");
       const previousHeartbeat = statSync(heartbeat).size;
