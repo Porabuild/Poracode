@@ -201,11 +201,17 @@ void test("portable Swift suites run concurrently, join every suite, and propaga
         `const events = process.env.RUNNER_TEMP + '/events.log';\n` +
         `fs.appendFileSync(events, Date.now() + ' ' + suite + ' start\\n');\n` +
         `console.log(suite + ' start');\n` +
-        `setTimeout(() => {\n` +
+        // Wait for a second start instead of assuming another Node process
+        // can start within 100 ms on a busy runner.
+        `const deadline = Date.now() + 5000;\n` +
+        `const timer = setInterval(() => {\n` +
+        `  if (Date.now() > deadline) process.exit(10);\n` +
+        `  if (fs.readFileSync(events, "utf8").split(" start").length < 3) return;\n` +
+        `  clearInterval(timer);\n` +
         `  fs.appendFileSync(events, Date.now() + ' ' + suite + ' end\\n');\n` +
         `  console.log(suite + ' end');\n` +
         `  process.exit(process.env.FAIL_SUITE === suite ? 9 : 0);\n` +
-        `}, 100);\n`,
+        `}, 20);\n`,
       { mode: 0o755 },
     );
     for (const failSuite of ["", "BrowserMirror"]) {
@@ -233,6 +239,7 @@ void test("portable Swift suites run concurrently, join every suite, and propaga
         active += phase === "start" ? 1 : -1;
         maximum = Math.max(maximum, active);
       }
+      assert.equal(active, 0, `unfinished suites:\n${events}`);
       assert.ok(maximum >= 2, `suites did not overlap:\n${events}`);
       for (const suite of [
         "PortForwarding",
@@ -263,9 +270,32 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
     (item) => item.name === "Test, assemble, and lint Android",
   );
   assert.doesNotMatch(androidBuild.run, /\bclean\b/u);
-  assert.equal(androidBuild.env.FULL_QUALIFICATION, "${{ needs.changes.outputs.full }}");
-  assert.match(androidBuild.run, /testDebugUnitTest assembleDebug/u);
-  assert.match(androidBuild.run, /lintDebug/u);
+  assert.equal(
+    workflow.jobs.android["timeout-minutes"],
+    "${{ github.event_name == 'pull_request' && 20 || 30 }}",
+  );
+  assert.equal(androidBuild.env.ANDROID_RUNTIME, "${{ needs.changes.outputs.android_runtime }}");
+  assert.equal(androidBuild.env.ANDROID_CHECK, "${{ matrix.shard }}");
+  assert.deepEqual(workflow.jobs.android.strategy.matrix.shard, ["build", "lint"]);
+  const upload = workflow.jobs.android.steps.find(
+    (item) => item.name === "Upload Android evidence",
+  );
+  assert.ok(upload.with.name.includes("${{ matrix.shard }}"));
+  for (const [check, runtime, expected] of [
+    ["build", "false", "testDebugUnitTest assembleDebug assembleDebugAndroidTest"],
+    ["build", "true", "testDebugUnitTest assembleDebug"],
+    ["lint", "false", "lintDebug"],
+    ["lint", "true", "lintDebug"],
+  ]) {
+    const result = spawnSync("bash", ["-ec", androidBuild.run.replace("./gradlew ", "echo ")], {
+      env: { ...process.env, ANDROID_RUNTIME: runtime, ANDROID_CHECK: check },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.split(" --no-daemon")[0], expected);
+    assert.match(result.stdout, /-Pkotlin\.compiler\.execution\.strategy=in-process/u);
+    assert.match(result.stdout, /-Dorg\.gradle\.jvmargs=-Xmx4096m/u);
+  }
   const iosBuild = workflow.jobs.ios.steps.find(
     (item) => item.name === "Build iOS tests for Simulator",
   );
@@ -278,11 +308,15 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
   assert.match(iosSimulator.run, /simctl create/u);
   assert.match(iosSimulator.run, /SimRuntime\.iOS-26-5/u);
   assert.match(iosSimulator.run, /IOS_DESTINATION=platform=iOS Simulator,id=%s/u);
-  assert.match(iosSimulator.run, /simctl bootstatus/u);
+  assert.doesNotMatch(iosSimulator.run, /simctl bootstatus/u);
   assert.match(iosBuild.run, /-only-testing:AppTests/u);
   assert.match(iosBuild.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosBuild.run, /COMPILER_INDEX_STORE_ENABLE=NO/u);
   const iosTest = workflow.jobs.ios.steps.find((item) => item.name === "Run AppTests");
+  assert.match(
+    iosTest.run,
+    /simctl bootstatus "\$IOS_SIMULATOR_ID" -b[\s\S]*xcodebuild test-without-building/u,
+  );
   assert.match(iosTest.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosTest.run, /-parallel-testing-enabled NO/u);
   const iosCleanup = workflow.jobs.ios.steps.find(
@@ -349,7 +383,22 @@ void test("AppTests create and clean up their own simulator", async () => {
       const calls = await readFile(callsFile, "utf8");
       assert.match(calls, /simctl create Poracode AppTests 42 .*iPhone-17 .*iOS-26-5/u);
       assert.match(calls, /simctl boot test-simulator-id/u);
-      if (failBoot === "0") assert.match(calls, /simctl bootstatus test-simulator-id -b/u);
+      if (failBoot === "0") {
+        const testStep = steps.find((step) => step.name === "Run AppTests");
+        const run = spawnSync(
+          "bash",
+          ["-e", "-c", 'xcodebuild() { echo test >> "$CALLS_FILE"; }\n' + testStep.run],
+          {
+            env: { ...env, IOS_SIMULATOR_ID: "test-simulator-id" },
+            encoding: "utf8",
+          },
+        );
+        assert.equal(run.status, 0, run.stderr);
+        assert.match(
+          await readFile(callsFile, "utf8"),
+          /simctl bootstatus test-simulator-id -b\ntest/u,
+        );
+      }
       const deleted = spawnSync("bash", ["-c", cleanup.run], {
         env: { ...env, IOS_SIMULATOR_ID: "test-simulator-id" },
         encoding: "utf8",
@@ -400,23 +449,20 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
         `#!/bin/sh
 case "$*" in
   'pull /data/local/tmp/poracode-background-task-details.png '*) if [ "$FAILURE_STAGE" = screenshot ]; then printf 'not-a-png' > "$3"; else printf '\\211PNG\\r\\n\\032\\n' > "$3"; fi;;
-  'get-serialno') if [ "$FAILURE_STAGE" = physical ]; then echo phone; else echo emulator-5554; fi;;
-  'shell pm list packages -u') echo package:android; if [ "$FAILURE_STAGE" = existing ]; then echo package:com.poracode.mobile; fi;;
-  'install '*) if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/smoke-installed";;
-  '-s emulator-5554 uninstall com.poracode.mobile')
-    if [ "$FAILURE_STAGE" = uninstall ]; then exit 8; fi
-    test -f "$RUNNER_TEMP/launched" || exit 9
-    rm "$RUNNER_TEMP/smoke-installed";;
+  'install '*) test "$ANDROID_SERIAL" = emulator-5554 || exit 13; if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/installed";;
+  '-s emulator-5554 uninstall com.poracode.mobile') test -f "$RUNNER_TEMP/android-api37-launch.txt" || exit 10; if [ "$FAILURE_STAGE" = uninstall ]; then exit 11; fi; rm "$RUNNER_TEMP/installed";;
   'logcat -d -t '*) if [ "$FAILURE_STAGE" = instrumentation-logcat ]; then echo fixture-logcat-error >&2; exit 8; fi; echo fixture-logcat;;
   'logcat -d '*) echo fixture-logcat;;
   'shell getprop sys.boot_completed') echo 1;;
+  'get-serialno') if [ "$FAILURE_STAGE" = physical ]; then echo phone; else echo emulator-5554; fi;;
+  'shell pm list packages -u') echo package:android; if [ "$FAILURE_STAGE" = existing ]; then echo package:com.poracode.mobile; fi;;
   'shell getprop ro.build.version.release') echo 17;;
   'shell getprop ro.build.version.sdk') echo 37;;
   'shell getprop ro.build.version.codename') echo REL;;
   'shell pm path '*) echo 'package:/data/app/android.apk';;
   'shell am get-current-user') echo 0;;
   'shell dumpsys package '*) echo 'minSdk=34 targetSdk=37';;
-  'shell am start '*) touch "$RUNNER_TEMP/launched"; echo 'Status: ok';;
+  'shell am start '*) echo 'Status: ok';;
   'shell pidof '*) echo 1234;;
   'shell dumpsys activity activities'*) echo 'mResumedActivity=ComponentInfo{com.poracode.app.MainActivity}'};;
 esac
@@ -456,14 +502,11 @@ if (process.argv[2] === 'assembleDebug') {
   if (process.env.FAILURE_STAGE === 'build') process.exit(5);
   fs.writeFileSync(root + '/built', 'yes');
 } else {
+  if (fs.existsSync(root + '/installed')) process.exit(12);
   fs.writeFileSync(root + '/instrumentation.json', JSON.stringify({
     cwd: process.cwd(), args: process.argv.slice(2),
     harnessStopped: fs.existsSync(root + '/harness-stopped'),
   }));
-  if (fs.existsSync(root + '/smoke-installed')) {
-    console.error('INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match');
-    process.exit(10);
-  }
   if (process.env.FAILURE_STAGE.startsWith('instrumentation')) process.exit(7);
 }
 `,
@@ -476,7 +519,7 @@ if (process.argv[2] === 'assembleDebug') {
       ["physical", 1],
       ["existing", 1],
       ["install", 6],
-      ["uninstall", 8],
+      ["uninstall", 11],
       ["harness", 1],
       ["instrumentation", 7],
       ["instrumentation-logcat", 7],
@@ -524,8 +567,11 @@ if (process.argv[2] === 'assembleDebug') {
         }
       }
       if (["build", "physical", "existing", "install", "uninstall"].includes(failureStage)) {
-        if (failureStage !== "uninstall") {
-          await assert.rejects(readFile(join(evidence, "launched")), { code: "ENOENT" });
+        if (failureStage === "physical" || failureStage === "existing") {
+          await assert.rejects(readFile(join(evidence, "installed")), { code: "ENOENT" });
+          await assert.rejects(readFile(join(evidence, "android-api37-launch.txt")), {
+            code: "ENOENT",
+          });
         }
         await assert.rejects(readFile(join(evidence, "harness.json")), { code: "ENOENT" });
         await assert.rejects(readFile(join(evidence, "instrumentation.json")), { code: "ENOENT" });

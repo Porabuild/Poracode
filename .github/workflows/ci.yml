@@ -23,9 +23,15 @@ env:
 jobs:
   changes:
     name: Classify changes
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      tree: ${{ steps.scope.outputs.tree }}
+      rust_helper_runners: ${{ steps.scope.outputs.rust_helper_runners }}
       core: ${{ steps.scope.outputs.core }}
       tui: ${{ steps.scope.outputs.tui }}
       test_perf: ${{ steps.scope.outputs.test_perf }}
@@ -48,7 +54,9 @@ jobs:
         id: scope
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          CI_HEAD_SHA: ${{ github.sha }}
+          CI_WORKFLOW: ci
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
         run: node scripts/ci-change-scope.mjs
 
   # The web build and TUI checks share the typecheck runner's pinned workspace install.
@@ -244,7 +252,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.rust_helper_runners) }}
     defaults:
       run:
         working-directory: native
@@ -741,12 +749,16 @@ jobs:
         # causes behind the former ~80 s dev start, plus a warmup time budget.
         run: bun run test:perf:dev-server
 
+  browser_layout:
+    uses: ./.github/workflows/browser-layout.yml
+
   ci_gate:
     name: Test
     if: ${{ always() }}
     needs:
       [
         changes,
+        browser_layout,
         typecheck,
         lint,
         fmt,
@@ -761,7 +773,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require all core checks
+      - name: Require all core checks ${{ github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) || github.sha }}
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           CORE_REQUIRED: ${{ needs.changes.outputs.core }}
@@ -785,7 +797,7 @@ jobs:
           ]) {
             if (!["true", "false"].includes(process.env[key])) throw new Error(`${key} change scope is missing`);
           }
-          const required = new Set(["changes", "fmt"]);
+          const required = new Set(["changes", "fmt", "browser_layout"]);
           if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true") required.add("typecheck");
           if (process.env.CORE_REQUIRED === "true") {
             required.add("lint");
@@ -797,6 +809,9 @@ jobs:
           if (process.env.MCP_RELAY_REQUIRED === "true") required.add("mcp_relay");
           if (process.env.GIT_HELPER_REQUIRED === "true") required.add("git_helper");
           if (process.env.HOST_SERVICES_REQUIRED === "true") required.add("host_services");
+          for (const name of required) {
+            if (!jobs[name]) throw new Error(`Missing required job: ${name}`);
+          }
           for (const [name, job] of Object.entries(jobs)) {
             const expected = required.has(name) ? "success" : "skipped";
             if (job.result !== expected) throw new Error(`${name}: expected ${expected}, received ${job.result}`);

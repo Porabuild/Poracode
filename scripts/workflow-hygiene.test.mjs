@@ -117,8 +117,14 @@ void test("every workflow declares top-level permissions, valid job timeouts, an
         );
         continue;
       }
+      // A PR-specific budget must give both paths a positive, literal timeout.
+      const timeout = job["timeout-minutes"];
       assert.ok(
-        typeof job["timeout-minutes"] === "number" && job["timeout-minutes"] > 0,
+        (typeof timeout === "number" && timeout > 0) ||
+          (typeof timeout === "string" &&
+            /^\$\{\{ github\.event_name == 'pull_request' && [1-9]\d* \|\| [1-9]\d* \}\}$/u.test(
+              timeout,
+            )),
         `${file} job "${jobId}" must declare a positive timeout-minutes`,
       );
       const labels = extractRunnerLabels(job["runs-on"]);
