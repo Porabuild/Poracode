@@ -7,28 +7,56 @@
  * stays in this provider module so shared ACP code never sees those fields.
  */
 
+import { antigravityRunTitleFor, antigravityRunningTitleFor } from "./acpSubagents";
+import { asRecord, readNonEmptyString } from "./acpSubagentTranscripts";
+
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const TASK_NUM_RE = /task-\d+/i;
 const CONTIGUOUS_TASK_ID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/task-\d+/i;
 const WAIT_FOR_TASK_RE = /\bwait(?:ing)?\s+for\b/i;
 const BACKGROUND_WORD_RE = /\bbackground\b/i;
-const BACKGROUND_LAUNCH_RECEIPT_RE = /\bbackground\s+task\b/i;
+/** Producer signal that a command launched or runs as a background task. */
+export const BACKGROUND_TASK_SIGNAL_RE = /\bbackground\s+task\b/i;
+/** Maximum length permitted by `backgroundTaskSchema.command`. */
+export const MAX_BACKGROUND_COMMAND_CHARS = 16_384;
 const NATIVE_OUTPUT_KEYS = ["combinedOutput", "formatted_output", "output"] as const;
-const SCHEDULE_TOOL_TITLES = new Set(["schedule", "run schedule", "running schedule"]);
+const SCHEDULE_RUN_TITLE = antigravityRunTitleFor("schedule").toLowerCase();
+const SCHEDULE_TOOL_TITLES = new Set([
+  "schedule",
+  SCHEDULE_RUN_TITLE,
+  `${SCHEDULE_RUN_TITLE}?`,
+  antigravityRunningTitleFor("schedule").toLowerCase(),
+]);
 const MAX_SCHEDULE_DESCRIPTION_LEN = 200;
 
-export function readFlashLaunchFields(rawInput: unknown): {
+export interface AntigravityLaunchFields {
   waitMsBeforeAsync?: number;
   isDaemon?: boolean;
   action: string;
   summary: string;
   commandLine: string;
-} {
-  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) {
+}
+
+export type AntigravityCommandLaunchKind = "wait" | "daemon" | "flash" | "async" | "none";
+
+/** Trim and cap a background command to `MAX_BACKGROUND_COMMAND_CHARS` without splitting surrogates. */
+export function boundBackgroundCommand(command: string): string | undefined {
+  const trimmed = command.trim();
+  if (!trimmed) return undefined;
+  let bounded = trimmed.slice(0, MAX_BACKGROUND_COMMAND_CHARS);
+  const lastUnit = bounded.charCodeAt(bounded.length - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    bounded = bounded.slice(0, -1);
+  }
+  return bounded.length > 0 ? bounded : undefined;
+}
+
+export function readFlashLaunchFields(rawInput: unknown): AntigravityLaunchFields {
+  const record = asRecord(rawInput);
+  if (!record) {
     return { action: "", summary: "", commandLine: "" };
   }
-  const record = rawInput as Record<string, unknown>;
   const waitMsBeforeAsync =
     typeof record.WaitMsBeforeAsync === "number" && Number.isFinite(record.WaitMsBeforeAsync)
       ? record.WaitMsBeforeAsync
@@ -42,10 +70,33 @@ export function readFlashLaunchFields(rawInput: unknown): {
   };
 }
 
+/** Single-pass classification of Antigravity `run_command` launch metadata. */
+export function classifyAntigravityCommandLaunch(rawInput: unknown): {
+  kind: AntigravityCommandLaunchKind;
+  fields: AntigravityLaunchFields;
+} {
+  const fields = readFlashLaunchFields(rawInput);
+  if (fields.isDaemon === true) {
+    return { kind: "daemon", fields };
+  }
+  const meta = `${fields.action} ${fields.summary}`;
+  if (WAIT_FOR_TASK_RE.test(meta)) {
+    return { kind: "wait", fields };
+  }
+  if (fields.waitMsBeforeAsync !== undefined) {
+    if (BACKGROUND_WORD_RE.test(meta)) {
+      return { kind: "flash", fields };
+    }
+    if (fields.waitMsBeforeAsync >= 0) {
+      return { kind: "async", fields };
+    }
+  }
+  return { kind: "none", fields };
+}
+
 /** Sleep/poll tool whose only job is to wait on already-backgrounded work. */
 export function isWaitingForBackgroundTask(rawInput: unknown): boolean {
-  const fields = readFlashLaunchFields(rawInput);
-  return WAIT_FOR_TASK_RE.test(`${fields.action} ${fields.summary}`);
+  return classifyAntigravityCommandLaunch(rawInput).kind === "wait";
 }
 
 /**
@@ -54,16 +105,12 @@ export function isWaitingForBackgroundTask(rawInput: unknown): boolean {
  * `WaitMsBeforeAsync` value (wait/sleep polls also set it).
  */
 export function isFlashBackgroundLaunch(rawInput: unknown): boolean {
-  if (isWaitingForBackgroundTask(rawInput)) return false;
-  const fields = readFlashLaunchFields(rawInput);
-  if (fields.waitMsBeforeAsync === undefined) return false;
-  return BACKGROUND_WORD_RE.test(`${fields.action} ${fields.summary}`);
+  return classifyAntigravityCommandLaunch(rawInput).kind === "flash";
 }
 
 /** Daemon command (`run_command` with `IsDaemon: true`) intended to stay running in background. */
 export function isAntigravityDaemonLaunch(rawInput: unknown): boolean {
-  if (isWaitingForBackgroundTask(rawInput)) return false;
-  return readFlashLaunchFields(rawInput).isDaemon === true;
+  return classifyAntigravityCommandLaunch(rawInput).kind === "daemon";
 }
 
 /**
@@ -72,11 +119,7 @@ export function isAntigravityDaemonLaunch(rawInput: unknown): boolean {
  * command overflows into background work.
  */
 export function isAntigravityAsyncCommandLaunch(rawInput: unknown): boolean {
-  if (isWaitingForBackgroundTask(rawInput)) return false;
-  const fields = readFlashLaunchFields(rawInput);
-  if (fields.waitMsBeforeAsync === undefined || fields.waitMsBeforeAsync < 0) return false;
-  if (fields.isDaemon === true) return false;
-  return !isFlashBackgroundLaunch(rawInput);
+  return classifyAntigravityCommandLaunch(rawInput).kind === "async";
 }
 
 function formatScheduleDuration(seconds: number): string {
@@ -109,31 +152,23 @@ export function readAntigravityScheduleLaunch(
   payload: Record<string, unknown>,
   rawInput: unknown,
 ): { description: string } | undefined {
-  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const record = asRecord(rawInput);
+  if (!record) return undefined;
   const candidates = [payload.name, payload.title]
     .filter((v): v is string => typeof v === "string")
     .map((v) => v.trim().toLowerCase());
   if (!candidates.some((name) => SCHEDULE_TOOL_TITLES.has(name))) return undefined;
 
-  const record = rawInput as Record<string, unknown>;
   const durationSeconds =
     typeof record.DurationSeconds === "number" &&
     Number.isFinite(record.DurationSeconds) &&
     record.DurationSeconds > 0
       ? record.DurationSeconds
       : undefined;
-  const cronExpression =
-    typeof record.CronExpression === "string" && record.CronExpression.trim().length > 0
-      ? normalizeSingleLine(record.CronExpression)
-      : undefined;
-  const prompt =
-    typeof record.Prompt === "string" && record.Prompt.trim().length > 0
-      ? normalizeSingleLine(record.Prompt)
-      : undefined;
-
-  if (durationSeconds === undefined && cronExpression === undefined && prompt === undefined) {
-    return undefined;
-  }
+  const rawCron = readNonEmptyString(record, "CronExpression");
+  const cronExpression = rawCron ? normalizeSingleLine(rawCron) : undefined;
+  const rawPrompt = readNonEmptyString(record, "Prompt");
+  const prompt = rawPrompt ? normalizeSingleLine(rawPrompt) : undefined;
 
   let description: string;
   if (durationSeconds !== undefined) {
@@ -142,8 +177,10 @@ export function readAntigravityScheduleLaunch(
   } else if (cronExpression !== undefined) {
     const label = `Cron (${cronExpression})`;
     description = prompt ? `${label}: ${prompt}` : label;
+  } else if (prompt !== undefined) {
+    description = prompt;
   } else {
-    description = prompt ?? "Scheduled task";
+    return undefined;
   }
 
   return { description: capDescription(description) };
@@ -152,29 +189,29 @@ export function readAntigravityScheduleLaunch(
 /** Extract text strings from string, `{ output | combinedOutput | formatted_output }`, or ACP content blocks. */
 export function collectBackgroundTextSources(source: unknown): string[] {
   if (typeof source === "string") return source.length > 0 ? [source] : [];
-  if (!source || typeof source !== "object") return [];
   if (Array.isArray(source)) {
     const out: string[] = [];
     for (const block of source) {
-      if (!block || typeof block !== "object" || Array.isArray(block)) continue;
-      const rec = block as Record<string, unknown>;
+      const rec = asRecord(block);
+      if (!rec) continue;
       if (rec.type === "text" && typeof rec.text === "string" && rec.text.length > 0) {
         out.push(rec.text);
-      } else if (
-        rec.type === "content" &&
-        rec.content &&
-        typeof rec.content === "object" &&
-        !Array.isArray(rec.content)
-      ) {
-        const inner = rec.content as Record<string, unknown>;
-        if (inner.type === "text" && typeof inner.text === "string" && inner.text.length > 0) {
+      } else if (rec.type === "content") {
+        const inner = asRecord(rec.content);
+        if (
+          inner &&
+          inner.type === "text" &&
+          typeof inner.text === "string" &&
+          inner.text.length > 0
+        ) {
           out.push(inner.text);
         }
       }
     }
     return out;
   }
-  const record = source as Record<string, unknown>;
+  const record = asRecord(source);
+  if (!record) return [];
   const out: string[] = [];
   for (const key of NATIVE_OUTPUT_KEYS) {
     const value = record[key];
@@ -208,21 +245,22 @@ export function extractFlashBackgroundTaskId(source: unknown): string | undefine
 /** True when ACP completed the tool with real command output, not a launch receipt. */
 export function hasFlashNativeCommandOutput(rawOutput: unknown): boolean {
   if (typeof rawOutput === "string") {
-    return rawOutput.trim().length > 0 && !BACKGROUND_WORD_RE.test(rawOutput);
+    return rawOutput.trim().length > 0 && !BACKGROUND_TASK_SIGNAL_RE.test(rawOutput);
   }
-  if (!rawOutput || typeof rawOutput !== "object" || Array.isArray(rawOutput)) return false;
-  const record = rawOutput as Record<string, unknown>;
+  const record = asRecord(rawOutput);
+  if (!record) return false;
+  let hasReceiptText = false;
   for (const key of NATIVE_OUTPUT_KEYS) {
     const value = record[key];
-    if (
-      typeof value === "string" &&
-      value.trim().length > 0 &&
-      !BACKGROUND_LAUNCH_RECEIPT_RE.test(value)
-    ) {
+    if (typeof value !== "string" || value.trim().length === 0) continue;
+    if (BACKGROUND_TASK_SIGNAL_RE.test(value)) {
+      hasReceiptText = true;
+    } else {
       return true;
     }
   }
-  return false;
+  if (hasReceiptText) return false;
+  return typeof record.exitCode === "number" || typeof record.exit_code === "number";
 }
 
 function collectStrings(source: unknown): string[] {

@@ -43,6 +43,7 @@ const SEARCH_WEB_RUN_TITLE = antigravityRunTitleFor("search_web").toLowerCase();
 
 interface OrchestratorPhaseToolRemap {
   rawName: string;
+  pascalName: string;
   canonicalName: string;
   title: string;
   titles: ReadonlySet<string>;
@@ -50,19 +51,25 @@ interface OrchestratorPhaseToolRemap {
 
 const ORCHESTRATOR_PHASE_TOOL_REMAPS: readonly OrchestratorPhaseToolRemap[] = (
   [
-    ["exit_plan_mode", "plan_handoff", "Plan handoff"],
-    ["enter_plan_mode", "plan_review", "Plan review"],
+    ["exit_plan_mode", "ExitPlanMode", "plan_handoff", "Plan handoff"],
+    ["enter_plan_mode", "EnterPlanMode", "plan_review", "Plan review"],
   ] as const
-).map(([rawName, canonicalName, title]) => ({
-  rawName,
-  canonicalName,
-  title,
-  titles: new Set([
+).map(([rawName, pascalName, canonicalName, title]) => {
+  const runTitle = antigravityRunTitleFor(rawName).toLowerCase();
+  return {
     rawName,
-    antigravityRunTitleFor(rawName).toLowerCase(),
-    antigravityRunningTitleFor(rawName).toLowerCase(),
-  ]),
-}));
+    pascalName: pascalName.toLowerCase(),
+    canonicalName,
+    title,
+    titles: new Set([
+      rawName,
+      pascalName.toLowerCase(),
+      runTitle,
+      `${runTitle}?`,
+      antigravityRunningTitleFor(rawName).toLowerCase(),
+    ]),
+  };
+});
 
 function resolveOrchestratorPhaseToolRemap(
   lowerName: string | undefined,
@@ -73,6 +80,7 @@ function resolveOrchestratorPhaseToolRemap(
   return ORCHESTRATOR_PHASE_TOOL_REMAPS.find(
     (entry) =>
       lowerName === entry.rawName ||
+      lowerName === entry.pascalName ||
       lowerKind === entry.rawName ||
       (normalizedTitle !== undefined && entry.titles.has(normalizedTitle)),
   );
@@ -276,11 +284,12 @@ export function transformAntigravityToolCall(
   }
 
   const isCommandUpdate =
-    lowerKind === "execute" ||
-    lowerName === "run_command" ||
-    (raw.sessionUpdate === "tool_call_update" &&
-      lowerKind === undefined &&
-      lowerName === undefined);
+    !phaseToolRemap &&
+    (lowerKind === "execute" ||
+      lowerName === "run_command" ||
+      (raw.sessionUpdate === "tool_call_update" &&
+        lowerKind === undefined &&
+        lowerName === undefined));
   const exitCode = isCommandUpdate ? readRawExitCode(raw.rawOutput) : undefined;
   const nextRawOutput = isCommandUpdate ? normalizeCommandRawOutput(raw.rawOutput) : raw.rawOutput;
 

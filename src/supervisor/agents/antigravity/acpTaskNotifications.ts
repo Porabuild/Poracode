@@ -88,16 +88,16 @@ import {
   type AcpTextStreamExtension,
 } from "../acp/canonicalMapping/textStreamExtension";
 import {
+  BACKGROUND_TASK_SIGNAL_RE,
+  boundBackgroundCommand,
+  classifyAntigravityCommandLaunch,
   collectBackgroundTextSources,
   extractFlashBackgroundTaskId,
   hasFlashNativeCommandOutput,
-  isAntigravityAsyncCommandLaunch,
-  isAntigravityDaemonLaunch,
   isFlashBackgroundLaunch,
-  isWaitingForBackgroundTask,
   readAntigravityScheduleLaunch,
-  readFlashLaunchFields,
 } from "./acpBackgroundLaunch";
+import { asRecord, readNonEmptyString } from "./acpSubagentTranscripts";
 import { isSubAgentActivity } from "./acpReadCompletion";
 
 const EXTENSION_ID = "antigravity.taskNotifications";
@@ -163,20 +163,45 @@ function store(state: AcpMapperState): AntigravityTaskNotificationStore {
   }));
 }
 
-function isParentModelActivityForBackgroundPromotion(
-  update: SessionNotification["update"],
+function findTrackedTaskByToolCallId(
+  s: AntigravityTaskNotificationStore,
+  toolCallId: string,
+): { taskId: string; entry: TrackedBackgroundTaskEntry } | undefined {
+  for (const [taskId, entry] of s.backgroundTasks) {
+    if (entry.toolCallId === toolCallId) {
+      return { taskId, entry };
+    }
+  }
+  return undefined;
+}
+
+function upsertTrackedBackgroundTask(
+  s: AntigravityTaskNotificationStore,
+  toolCallId: string,
+  explicitTaskId: string | undefined,
+  buildEntry: (previous: TrackedBackgroundTaskEntry | undefined) => TrackedBackgroundTaskEntry,
 ): boolean {
-  if (isSubAgentActivity(update as { _meta?: unknown })) return false;
-  if (update.sessionUpdate === "agent_thought_chunk") return true;
-  if (update.sessionUpdate === "agent_message_chunk") {
-    const content = (update as { content?: { type?: string; text?: string } }).content;
-    return content?.type !== "text" || (content.text?.length ?? 0) > 0;
+  const existingByToolCall = findTrackedTaskByToolCallId(s, toolCallId);
+  const targetTaskId = explicitTaskId ?? existingByToolCall?.taskId ?? toolCallId;
+  const existingAtTarget = s.backgroundTasks.get(targetTaskId);
+  if (
+    existingAtTarget &&
+    existingAtTarget.toolCallId !== toolCallId &&
+    !existingAtTarget.toolCallId.startsWith("bg:")
+  ) {
+    return false;
   }
-  if (update.sessionUpdate === "usage_update") {
-    const used = (update as { used?: unknown }).used;
-    return typeof used === "number" && Number.isFinite(used) && used > 0;
+  if (existingByToolCall && existingByToolCall.taskId !== targetTaskId) {
+    s.backgroundTasks.delete(existingByToolCall.taskId);
   }
-  return false;
+  const previous = existingAtTarget ?? existingByToolCall?.entry;
+  s.backgroundTasks.set(targetTaskId, buildEntry(previous));
+  return true;
+}
+
+function clearTrackedToolCall(state: AcpMapperState, toolCallId: string): RuntimeEvent[] {
+  store(state).pendingAsyncCommands.delete(toolCallId);
+  return drainBackgroundCommandIfTracked(state, toolCallId);
 }
 
 function promotePendingAsyncCommands(state: AcpMapperState, onlyDetached = false): RuntimeEvent[] {
@@ -188,8 +213,7 @@ function promotePendingAsyncCommands(state: AcpMapperState, onlyDetached = false
     if (onlyDetached && live?.detached !== true) continue;
     s.pendingAsyncCommands.delete(toolCallId);
     if (live) live.detached = true;
-    const existing = s.backgroundTasks.get(toolCallId);
-    s.backgroundTasks.set(toolCallId, {
+    upsertTrackedBackgroundTask(s, toolCallId, undefined, (existing) => ({
       toolCallId,
       itemId: entry.itemId,
       kind: "command",
@@ -198,7 +222,7 @@ function promotePendingAsyncCommands(state: AcpMapperState, onlyDetached = false
       ...(entry.command ? { command: entry.command } : {}),
       startedAt: existing?.startedAt ?? entry.startedAt,
       payload: entry.payload,
-    });
+    }));
     promoted = true;
   }
   return promoted ? backgroundTasksChangedEvents(state) : [];
@@ -221,30 +245,41 @@ export function createAntigravityTaskNotificationExtension(): AcpTextStreamExten
       const events = handled.notifications.flatMap((notification) =>
         emitTaskNotificationEvents(notification, input.state),
       );
+      if (!input.parentToolCallId && !input.suppressOutput && handled.text.trim().length > 0) {
+        events.push(...promotePendingAsyncCommands(input.state, false));
+      }
       return { events, text: handled.text };
     },
     observeSessionUpdate({ state, update }): RuntimeEvent[] {
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-        const status = (update as { status?: string }).status;
-        if (status === "completed" || status === "failed") {
-          const toolCallId = (update as { toolCallId: string }).toolCallId;
-          store(state).pendingAsyncCommands.delete(toolCallId);
-          return drainBackgroundCommandIfTracked(state, toolCallId);
+        if (update.status === "completed" || update.status === "failed") {
+          return clearTrackedToolCall(state, update.toolCallId);
         }
         return [];
       }
-      if (isParentModelActivityForBackgroundPromotion(update)) {
+      if (isSubAgentActivity(update)) return [];
+      if (update.sessionUpdate === "agent_thought_chunk") {
+        if (update.content.type !== "text" || update.content.text.trim().length > 0) {
+          return promotePendingAsyncCommands(state, false);
+        }
+        return [];
+      }
+      if (update.sessionUpdate === "agent_message_chunk" && update.content.type !== "text") {
         return promotePendingAsyncCommands(state, false);
       }
       return [];
     },
     trackToolCall(input: AcpExtensionToolCallInput): RuntimeEvent[] {
-      if (input.payload.isSubAgent === true) return [];
-      if (isWaitingForBackgroundTask(input.toolCall.rawInput)) return [];
+      if (
+        input.payload.isSubAgent === true ||
+        isSubAgentActivity(input.toolCall as { _meta?: unknown })
+      ) {
+        return [];
+      }
       const status = input.toolCall.status;
-      if (status === "completed" || status === "failed" || status === "pending") {
-        store(input.state).pendingAsyncCommands.delete(input.toolCall.toolCallId);
-        return drainBackgroundCommandIfTracked(input.state, input.toolCall.toolCallId);
+      if (status === "pending") return [];
+      if (status === "completed" || status === "failed") {
+        return clearTrackedToolCall(input.state, input.toolCall.toolCallId);
       }
       trackBackgroundCommandFromToolCall(
         input.state,
@@ -301,9 +336,6 @@ const BACKGROUND_TASK_UPDATE_PREFIX = `# ${BACKGROUND_TASK_UPDATE_HEADING}`;
  *  `# ` / `# B` are ordinary markdown and must still stream. */
 const BACKGROUND_TASK_UPDATE_PREFIX_MIN = 5;
 
-/** Command output that merely mentions a "task id" is not a background task;
- *  only register when the producer said the command runs as one. */
-const BACKGROUND_SIGNAL_RE = /background\s+task/i;
 /** Shape a truncated `<task_notification>` or `<SYSTEM_MESSAGE>` body must have to be completed
  *  leniently at a turn boundary instead of streaming as plain text. */
 const TRUNCATED_BODY_SHAPE_RE =
@@ -687,6 +719,32 @@ export function extractBackgroundTaskId(output: unknown): string | undefined {
   return undefined;
 }
 
+function extractSignaledBackgroundTaskId(source: unknown): string | undefined {
+  const rec = asRecord(source);
+  if (rec) {
+    const direct = readNonEmptyString(rec, "taskId") ?? readNonEmptyString(rec, "task_id");
+    if (direct) return direct;
+  }
+  const texts = collectBackgroundTextSources(source);
+  if (!texts.some((text) => BACKGROUND_TASK_SIGNAL_RE.test(text))) return undefined;
+  for (const text of texts) {
+    const extracted = extractBackgroundTaskId(text);
+    if (extracted) return extracted;
+  }
+  return undefined;
+}
+
+function findSignaledTaskIdInOutputs(
+  payload: Record<string, unknown>,
+  toolCall: Pick<AcpExtensionToolCallSource, "rawOutput" | "content">,
+): string | undefined {
+  for (const source of [payload.result, toolCall.rawOutput, toolCall.content] as const) {
+    const taskId = extractSignaledBackgroundTaskId(source);
+    if (taskId) return taskId;
+  }
+  return undefined;
+}
+
 /**
  * Register a command-execution or scheduled monitor item for Background tasks
  * dock tracking and `<task_notification>` correlation.
@@ -702,102 +760,102 @@ export function trackBackgroundCommandFromToolCall(
   payload: Record<string, unknown>,
   toolCall: AcpExtensionToolCallSource,
 ): void {
-  if (payload.isSubAgent === true) return;
+  if (payload.isSubAgent === true || isSubAgentActivity(toolCall as { _meta?: unknown })) return;
   const s = store(state);
+  const effectiveRawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : payload.args;
+  const outputTaskIdSource = {
+    locations: toolCall.locations,
+    rawOutput: toolCall.rawOutput,
+    content: toolCall.content,
+  };
 
   const schedule =
     itemType === "tool_call" || itemType === "command_execution"
-      ? readAntigravityScheduleLaunch(payload, toolCall.rawInput)
+      ? readAntigravityScheduleLaunch(payload, effectiveRawInput)
       : undefined;
   if (schedule) {
-    const taskId = extractFlashBackgroundTaskId(toolCall) ?? toolCall.toolCallId;
-    const existing = s.backgroundTasks.get(taskId);
-    if (
-      existing &&
-      existing.toolCallId !== toolCall.toolCallId &&
-      !existing.toolCallId.startsWith("bg:")
-    ) {
-      return;
+    const explicitTaskId =
+      findSignaledTaskIdInOutputs(payload, toolCall) ??
+      extractFlashBackgroundTaskId(outputTaskIdSource);
+    const updated = upsertTrackedBackgroundTask(
+      s,
+      toolCall.toolCallId,
+      explicitTaskId,
+      (existing) => ({
+        toolCallId: toolCall.toolCallId,
+        itemId,
+        kind: "other",
+        category: "monitor",
+        description: schedule.description,
+        startedAt: existing?.startedAt ?? Date.now(),
+        payload,
+      }),
+    );
+    if (updated) {
+      const liveItem = state.toolCallItems.get(toolCall.toolCallId);
+      if (liveItem) liveItem.detached = true;
     }
-    const liveItem = state.toolCallItems.get(toolCall.toolCallId);
-    if (liveItem) liveItem.detached = true;
-    s.backgroundTasks.set(taskId, {
-      toolCallId: toolCall.toolCallId,
-      itemId,
-      kind: "other",
-      category: "monitor",
-      description: schedule.description,
-      startedAt: existing?.startedAt ?? Date.now(),
-      payload,
-    });
     return;
   }
 
   if (itemType !== "command_execution") return;
-  if (isWaitingForBackgroundTask(toolCall.rawInput)) return;
+  const launch = classifyAntigravityCommandLaunch(effectiveRawInput);
+  if (launch.kind === "wait") return;
 
-  let taskId: string | undefined;
-  for (const source of [payload.result, toolCall.rawOutput, toolCall.content] as const) {
-    const texts = collectBackgroundTextSources(source);
-    if (texts.some((text) => BACKGROUND_SIGNAL_RE.test(text))) {
-      taskId = extractBackgroundTaskId(source);
-      if (taskId) break;
-    }
-    if (!taskId && typeof source === "object" && source !== null) {
-      const rec = source as Record<string, unknown>;
-      if (typeof rec.taskId === "string" || typeof rec.task_id === "string") {
-        taskId = extractBackgroundTaskId(rec);
-        if (taskId) break;
-      }
-    }
-  }
-  const flashLaunch = isFlashBackgroundLaunch(toolCall.rawInput);
-  const daemonLaunch = isAntigravityDaemonLaunch(toolCall.rawInput);
-  if (!taskId && (flashLaunch || daemonLaunch)) {
-    taskId = extractFlashBackgroundTaskId(toolCall) ?? toolCall.toolCallId;
+  let explicitTaskId = findSignaledTaskIdInOutputs(payload, toolCall);
+  const isImmediateLaunch = launch.kind === "flash" || launch.kind === "daemon";
+  if (!explicitTaskId && isImmediateLaunch) {
+    explicitTaskId = extractFlashBackgroundTaskId(outputTaskIdSource);
   }
 
-  const command = resolveCommand(payload, toolCall);
-  const summary = readFlashLaunchFields(toolCall.rawInput).summary.trim();
+  const command = resolveCommand(payload, effectiveRawInput);
+  const summary = launch.fields.summary.trim();
 
-  if (taskId) {
+  if (explicitTaskId || isImmediateLaunch) {
     s.pendingAsyncCommands.delete(toolCall.toolCallId);
-    const existing = s.backgroundTasks.get(taskId);
-    if (existing && existing.toolCallId !== toolCall.toolCallId) {
-      if (!existing.toolCallId.startsWith("bg:")) return;
-    }
-    const resolvedCommand = command || existing?.command || "";
-    if (flashLaunch || daemonLaunch) {
+    const updated = upsertTrackedBackgroundTask(
+      s,
+      toolCall.toolCallId,
+      explicitTaskId,
+      (existing) => {
+        const resolvedCommand = command || existing?.command || "";
+        // Preserve exact command string as description for receipt/Flash rows so
+        // existing UI & correlation tests remain unchanged; daemons prefer toolSummary.
+        const description =
+          launch.kind === "daemon"
+            ? summary || existing?.description || resolvedCommand || ""
+            : launch.kind === "async"
+              ? existing?.description || resolvedCommand || summary
+              : resolvedCommand || existing?.description || summary;
+        return {
+          toolCallId: toolCall.toolCallId,
+          itemId,
+          kind: "command",
+          category: "command",
+          description,
+          ...(resolvedCommand ? { command: resolvedCommand } : {}),
+          startedAt: existing?.startedAt ?? Date.now(),
+          payload,
+        };
+      },
+    );
+    if (updated && isImmediateLaunch) {
       const liveItem = state.toolCallItems.get(toolCall.toolCallId);
       if (liveItem) liveItem.detached = true;
     }
-    // Preserve exact command string as description for receipt/Flash rows so
-    // existing UI & correlation tests remain unchanged; daemons prefer toolSummary.
-    const description = daemonLaunch
-      ? summary || resolvedCommand || existing?.description || ""
-      : resolvedCommand || existing?.description || summary;
-    s.backgroundTasks.set(taskId, {
-      toolCallId: toolCall.toolCallId,
-      itemId,
-      kind: "command",
-      category: "command",
-      description,
-      ...(resolvedCommand ? { command: resolvedCommand } : {}),
-      startedAt: existing?.startedAt ?? Date.now(),
-      payload,
-    });
     return;
   }
 
-  if (isAntigravityAsyncCommandLaunch(toolCall.rawInput)) {
-    const existing = s.pendingAsyncCommands.get(toolCall.toolCallId);
-    const liveTask = s.backgroundTasks.get(toolCall.toolCallId);
-    const resolvedCommand = command || existing?.command || liveTask?.command || "";
-    const description = summary || resolvedCommand || existing?.description || "";
-    if (liveTask && liveTask.toolCallId === toolCall.toolCallId) {
-      liveTask.description = description;
-      if (resolvedCommand) liveTask.command = resolvedCommand;
-      liveTask.payload = payload;
+  if (launch.kind === "async") {
+    const existingPending = s.pendingAsyncCommands.get(toolCall.toolCallId);
+    const existingLive = findTrackedTaskByToolCallId(s, toolCall.toolCallId)?.entry;
+    const resolvedCommand = command || existingPending?.command || existingLive?.command || "";
+    const description =
+      summary || existingPending?.description || existingLive?.description || resolvedCommand;
+    if (existingLive) {
+      existingLive.description = description;
+      if (resolvedCommand) existingLive.command = resolvedCommand;
+      existingLive.payload = payload;
       return;
     }
     s.pendingAsyncCommands.set(toolCall.toolCallId, {
@@ -805,7 +863,7 @@ export function trackBackgroundCommandFromToolCall(
       itemId,
       command: resolvedCommand,
       description,
-      startedAt: existing?.startedAt ?? Date.now(),
+      startedAt: existingPending?.startedAt ?? Date.now(),
       payload,
     });
   }
@@ -827,14 +885,17 @@ function drainBackgroundCommandIfTracked(
 }
 
 function reportedBackgroundTasks(state: AcpMapperState): BackgroundTask[] {
-  return [...store(state).backgroundTasks.entries()].map(([taskId, tracked]) => ({
-    taskId,
-    kind: tracked.kind,
-    category: tracked.category,
-    description: tracked.description,
-    ...(tracked.command ? { command: tracked.command } : {}),
-    startedAt: tracked.startedAt,
-  }));
+  return [...store(state).backgroundTasks.entries()].map(([taskId, tracked]) => {
+    const command = tracked.command ? boundBackgroundCommand(tracked.command) : undefined;
+    return {
+      taskId,
+      kind: tracked.kind,
+      category: tracked.category,
+      description: tracked.description,
+      ...(command ? { command } : {}),
+      startedAt: tracked.startedAt,
+    };
+  });
 }
 
 function backgroundTasksKey(tasks: readonly BackgroundTask[]): string {
@@ -854,27 +915,12 @@ function backgroundTasksChangedEvents(state: AcpMapperState): RuntimeEvent[] {
   return [{ type: "background_tasks.changed", threadId: state.threadId, tasks }];
 }
 
-function resolveCommand(
-  payload: Record<string, unknown>,
-  toolCall: AcpExtensionToolCallSource,
-): string {
-  const fromPayload = typeof payload.command === "string" ? payload.command.trim() : "";
+function resolveCommand(payload: Record<string, unknown>, rawInput: unknown): string {
+  const fromPayload = readNonEmptyString(payload, "command");
   if (fromPayload) return fromPayload;
-  if (
-    toolCall.rawInput &&
-    typeof toolCall.rawInput === "object" &&
-    !Array.isArray(toolCall.rawInput)
-  ) {
-    const rec = toolCall.rawInput as Record<string, unknown>;
-    const fromRawInput =
-      typeof rec.CommandLine === "string"
-        ? rec.CommandLine
-        : typeof rec.command === "string"
-          ? rec.command
-          : "";
-    if (fromRawInput.trim()) return fromRawInput.trim();
-  }
-  return "";
+  const rec = asRecord(rawInput);
+  if (!rec) return "";
+  return readNonEmptyString(rec, "CommandLine") ?? readNonEmptyString(rec, "command") ?? "";
 }
 
 /**
@@ -890,13 +936,10 @@ export function transformAntigravityBackgroundToolCall(
   }
   if (update.status !== "completed" && update.status !== "failed") return notification;
   if (hasFlashNativeCommandOutput(update.rawOutput)) return notification;
-  const sources = [update.rawOutput, update.content, update.rawInput];
-  const backgrounded = sources.some((source) => {
-    const texts = collectBackgroundTextSources(source);
-    if (!texts.some((text) => BACKGROUND_SIGNAL_RE.test(text))) return false;
-    return extractBackgroundTaskId(source) !== undefined;
-  });
-  const flashLaunch = isFlashBackgroundLaunch(update.rawInput);
+  const backgrounded = [update.rawOutput, update.content].some(
+    (source) => extractSignaledBackgroundTaskId(source) !== undefined,
+  );
+  const flashLaunch = update.status === "completed" && isFlashBackgroundLaunch(update.rawInput);
   if (!backgrounded && !flashLaunch) return notification;
   return {
     ...notification,

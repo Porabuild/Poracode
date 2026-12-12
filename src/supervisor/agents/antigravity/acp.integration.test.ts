@@ -829,7 +829,16 @@ describe("Antigravity official ACP runtime", () => {
   }, 30_000);
 
   it("tracks daemon, schedule, and overflow WaitMsBeforeAsync background tasks and drains on completion", async () => {
-    const adapter = createAntigravityAcpRuntime(acpInstance({ FAKE_MODELS: "gemini-4-neon" }))!;
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-bg-tasks-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-4-neon",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
     const session = await adapter.createStructuredSession?.({
       threadId: "antigravity-bg-tasks",
       projectLocation: projectLocation(),
@@ -848,20 +857,13 @@ describe("Antigravity official ACP runtime", () => {
         handleSessionUpdate(n: unknown): void;
       };
 
-      const startTurn = (
-        session as unknown as {
-          startTurn: (p: string, c: { model: string }) => Promise<void>;
-        }
-      ).startTurn("launch daemon, schedule timer, and overflow async command", {
-        model: "gemini-4-neon",
-      });
-
-      await vi.waitFor(() => {
-        const events = sessionListener.onRuntimeEvent.mock.calls.map(
-          ([e]) => e as { type?: string },
-        );
-        expect(events.some((e) => e.type === "turn.started")).toBe(true);
-      });
+      const startTurn = session!.startTurn?.(
+        "launch daemon, schedule timer, and overflow async command",
+        {
+          model: "gemini-4-neon",
+        },
+      );
+      await waitForFile(promptMarker);
 
       internal.handleSessionUpdate({
         sessionId: "fake-session-1",
@@ -983,6 +985,68 @@ describe("Antigravity official ACP runtime", () => {
         .map(([event]) => event as { type?: string; tasks?: unknown[] })
         .filter((event) => event.type === "background_tasks.changed");
       expect(bgEvents.at(-1)?.tasks).toEqual([]);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("emits zero context.updated events while recording usage.spent when usage_update is omitted", async () => {
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-4-hydrogen",
+        FAKE_PROMPT_RESPONSE_USAGES: JSON.stringify([
+          {
+            inputTokens: 1_200,
+            outputTokens: 300,
+            thoughtTokens: 50,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            totalTokens: 1_500,
+          },
+        ]),
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-usage-no-update",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-4-hydrogen" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({ model: "gemini-4-hydrogen" });
+      await session!.startTurn?.("short turn without usage_update", {
+        model: "gemini-4-hydrogen",
+      });
+
+      const events = sessionListener.onRuntimeEvent.mock.calls.map(
+        ([event]) => event as { type?: string; usage?: Record<string, unknown> },
+      );
+      expect(events.filter((event) => event.type === "context.updated")).toEqual([]);
+      expect(
+        events
+          .filter((event) => event.type === "usage.spent")
+          .map((event) => ({
+            counterKind: event.usage?.counterKind,
+            counter: event.usage?.counter,
+            tokens: event.usage?.tokens,
+          })),
+      ).toEqual([
+        {
+          counterKind: "per-call",
+          counter: 1_500,
+          tokens: {
+            input: 1_200,
+            output: 300,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
+        },
+      ]);
     } finally {
       await session!.dispose();
     }

@@ -569,5 +569,62 @@ describe("transformAntigravityToolCall", () => {
       kind: "other",
       _meta: { poracodeToolName: "plan_review" },
     });
+
+    const pendingQuestionVariant = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "exit-plan-pending-q",
+        title: "Run exit_plan_mode?",
+        kind: "other",
+        status: "pending",
+      }),
+    );
+    expect(pendingQuestionVariant.update).toMatchObject({
+      title: "Plan handoff",
+      kind: "other",
+      _meta: { poracodeToolName: "plan_handoff" },
+    });
+
+    const pascalExit = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "exit-plan-pascal",
+        name: "ExitPlanMode",
+        kind: "other",
+        status: "completed",
+      }),
+    );
+    expect(pascalExit.update).toMatchObject({
+      name: "plan_handoff",
+      title: "Plan handoff",
+      kind: "other",
+    });
+
+    const pascalEnter = transformAntigravitySessionUpdate(
+      toolNotification({
+        toolCallId: "enter-plan-pascal",
+        name: "EnterPlanMode",
+        kind: "other",
+        status: "completed",
+      }),
+    );
+    expect(pascalEnter.update).toMatchObject({
+      name: "plan_review",
+      title: "Plan review",
+      kind: "other",
+    });
+
+    const titleOnlyPhaseUpdate = transformAntigravitySessionUpdate(
+      toolNotification({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "exit-plan-title-only-update",
+        title: "Run exit_plan_mode",
+        rawOutput: { output: "Plan ok", exit_code: 0 },
+      }),
+    );
+    expect(titleOnlyPhaseUpdate.update).toMatchObject({
+      title: "Plan handoff",
+      kind: "other",
+      rawOutput: { output: "Plan ok", exit_code: 0 },
+      _meta: { poracodeToolName: "plan_handoff" },
+    });
   });
 });
