@@ -105,7 +105,11 @@ function box(selector: string): HTMLElement {
   return element;
 }
 
-function assertFillsBody(editorSelector: string) {
+async function assertFillsBody(editorSelector: string) {
+  // Bounding rectangles include the modal's entrance transform. Compare
+  // short and long content only once the dialog has reached its final size.
+  await waitFor(() => expect(box(".modal__body").closest('[data-entering="true"]')).toBeNull());
+  await document.fonts.ready;
   const body = box(".modal__body");
   const shell = box(".poracode-composer-shell");
   const host = box("[data-composer-input-anchor]");
@@ -140,7 +144,7 @@ it("fills the compact dialog body with a textarea composer and scrolls long text
     </CompactDialog>,
   );
   await screen.findByPlaceholderText("Tell the agent what to do next");
-  assertFillsBody("textarea");
+  await assertFillsBody("textarea");
   const before = box(".poracode-composer-shell").getBoundingClientRect().height;
   view.rerender(
     <CompactDialog>
@@ -163,7 +167,7 @@ it("fills the compact dialog body with a MentionInput composer and scrolls long 
     </CompactDialog>,
   );
   await waitFor(() => box(".poracode-mention-input"));
-  assertFillsBody(".poracode-mention-input");
+  await assertFillsBody(".poracode-mention-input");
   const before = box(".poracode-composer-shell").getBoundingClientRect().height;
   const editor = box(".poracode-mention-input");
   editor.textContent = LONG_TEXT.replaceAll("\n", " / ").repeat(12);

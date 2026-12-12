@@ -129,6 +129,10 @@ function fakeCompiler(command, args, options) {
   assert.equal(args[args.indexOf("--profile") + 1], "launcher");
   assert(args.includes("--locked"));
   const target = args[args.indexOf("--target") + 1];
+  assert.deepEqual(
+    args.slice(args.indexOf("--") + 1),
+    target.includes("-linux-") ? ["-C", "strip=symbols", "-D", "warnings"] : ["-D", "warnings"],
+  );
   assert.equal(
     options.env.CARGO_ENCODED_RUSTFLAGS,
     target.endsWith("windows-msvc")

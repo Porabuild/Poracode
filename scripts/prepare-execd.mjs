@@ -304,6 +304,9 @@ export function prepareExecd({
             "--profile",
             "launcher",
             "--",
+            // Keep the Linux ELF executable inside the artifact budget without
+            // changing the profile shared by other launchers.
+            ...(target.startsWith("linux-") ? ["-C", "strip=symbols"] : []),
             "-D",
             "warnings",
           ],
