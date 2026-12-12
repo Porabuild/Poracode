@@ -204,36 +204,7 @@ jobs:
         env:
           ASSETS: ${{ runner.temp }}/release-assets
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          METADATA=("$ASSETS"/server-artifact-*.json)
-          if [ "${#METADATA[@]}" -eq 0 ]; then
-            echo "::error::no qualified server metadata in the release assets"
-            exit 1
-          fi
-          for metadata in "${METADATA[@]}"; do
-            NAME=$(node -p "require('$metadata').tarball.name")
-            EXPECTED=$(node -p "require('$metadata').tarball.sha256")
-            test -f "$ASSETS/$NAME" || { echo "::error::missing qualified tarball $NAME"; exit 1; }
-            ACTUAL=$(sha256sum "$ASSETS/$NAME" | cut -d' ' -f1)
-            test "$ACTUAL" = "$EXPECTED" || { echo "::error::$NAME sha256 mismatch"; exit 1; }
-            VERSION=$(node -p "require('$metadata').version")
-            test "$VERSION" = "$RELEASE_VERSION" || {
-              echo "::error::$NAME version $VERSION does not match $RELEASE_VERSION"
-              exit 1
-            }
-          done
-          # The launcher manifest pins the self-contained archives; each one is
-          # re-hashed against its sidecar before the manifest is verified.
-          SIDECARS=$(node scripts/ci-server-artifact-meta.mjs verify-standalone-release)
-          ARGS=()
-          while IFS= read -r sidecar; do
-            ARGS+=(--standalone "$sidecar")
-          done <<< "$SIDECARS"
-          node scripts/generate-runtime-manifest.mjs --verify "${ARGS[@]}" \
-            --manifest "$ASSETS/poracode-runtime-manifest.json"
-        shell: bash
+        run: node scripts/ci-server-artifact-meta.mjs verify-release
 
       # One-line installers resolve the release, then verify the archive against
       # SHA256SUMS. Both scripts ship from the release commit, and the checksums
@@ -265,6 +236,7 @@ jobs:
       # Upload every asset to a draft associated with the non-semver staging tag.
       # Clients ignore that tag, and the final semver tag does not exist yet.
       - name: Create GitHub prerelease (draft)
+        id: draft
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: release-draft-${{ github.run_id }}
@@ -282,18 +254,16 @@ jobs:
       # final tag and complete release therefore become visible together.
       - name: Publish release atomically
         env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          ASSETS: ${{ runner.temp }}/release-assets
           DRAFT_TAG: release-draft-${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_COMMIT: ${{ steps.stage_release.outputs.release_commit }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          release_id=$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$DRAFT_TAG\") | .id")
-          if [ -z "$release_id" ]; then
-            echo "::error::Draft release for $DRAFT_TAG was not found."
-            exit 1
-          fi
-          gh api --method PATCH "repos/${{ github.repository }}/releases/$release_id" \
+          set -euo pipefail
+          node scripts/release-checksums.mjs "$ASSETS" --verify-draft "$RELEASE_ID"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
             -f tag_name="$RELEASE_TAG" \
             -f target_commitish="$RELEASE_COMMIT" \
             -F draft=false \

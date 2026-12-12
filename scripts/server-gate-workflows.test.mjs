@@ -96,6 +96,45 @@ async function readWorkflow(name) {
   return parse(await readFile(workflowUrl(name), "utf8"));
 }
 
+void test("both release channels verify their own draft before promoting it", async () => {
+  for (const [name, prerelease] of [
+    ["release.yml", false],
+    ["release-nightly.yml", true],
+  ]) {
+    const workflow = await readWorkflow(name);
+    const steps = workflow.jobs.release.steps;
+    const draft = steps.find((step) => step.id === "draft");
+    assert.match(draft.uses, /^softprops\/action-gh-release@/u);
+    assert.equal(draft.with.draft, true);
+    const promote = steps.find((step) => step.name === "Publish release atomically");
+    assert.ok(steps.indexOf(draft) < steps.indexOf(promote));
+    assert.equal(promote.env.RELEASE_ID, "${{ steps.draft.outputs.id }}");
+    assert.equal(promote.env.DRAFT_TAG, draft.with.tag_name);
+    assert.equal(promote.env.ASSETS, "${{ runner.temp }}/release-assets");
+    const verify = promote.run.indexOf(
+      'node scripts/release-checksums.mjs "$ASSETS" --verify-draft "$RELEASE_ID"',
+    );
+    const publish = promote.run.indexOf(
+      'gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"',
+    );
+    assert.ok(verify >= 0 && publish > verify);
+    assert.ok(promote.run.includes(`-F prerelease=${prerelease}`));
+    assert.ok(promote.run.includes(`-f make_latest=${!prerelease}`));
+  }
+});
+
+void test("only stable preparation requires the local changelog check", async () => {
+  const resolver = async (name) =>
+    (await readWorkflow(name)).jobs.prepare.steps.find((step) => step.id === "resolve");
+  const stable = await resolver("release.yml");
+  assert.equal(stable.env.INPUT_VERSION, "${{ inputs.version }}");
+  assert.ok(
+    stable.run.includes('node scripts/resolve-release-version.mjs --check-stable "$INPUT_VERSION"'),
+  );
+  const nightly = await resolver("release-nightly.yml");
+  assert.ok(nightly.run.includes("BASE=$(node scripts/resolve-release-version.mjs)"));
+});
+
 void test("cleanup for a failed publication only removes the run's staging release and tag", async () => {
   for (const name of ["release.yml", "release-nightly.yml"]) {
     const workflow = await readWorkflow(name);
@@ -889,11 +928,9 @@ void test("release promotes the qualified bytes and never rebuilds the tarball",
     assert.ok(verifyIndex >= 0, `${releaseName} must verify the qualified artifacts`);
     assert.ok(publishIndex > verifyIndex, `${releaseName} must verify before publishing`);
     const verify = releaseSteps[verifyIndex];
-    assert.match(verify.run, /sha256sum/u);
-    assert.match(verify.run, /server-artifact-\*\.json/u);
-    assert.match(verify.run, /ci-server-artifact-meta\.mjs verify-standalone-release/u);
-    assert.match(verify.run, /ARGS\+=\(--standalone/u);
-    assert.match(verify.run, /generate-runtime-manifest\.mjs --verify/u);
+    assert.equal(verify.run, "node scripts/ci-server-artifact-meta.mjs verify-release");
+    assert.equal(verify.env.ASSETS, "${{ runner.temp }}/release-assets");
+    assert.equal(verify.env.RELEASE_VERSION, "${{ needs.prepare.outputs.version }}");
     // The installers and SHA256SUMS are added after verification and before
     // the draft upload, so the checksums cover every uploaded asset.
     const checksumsIndex = releaseSteps.findIndex(
@@ -952,10 +989,10 @@ void test("release promotes the qualified bytes and never rebuilds the tarball",
   }
 
   const publish = await readWorkflow("publish-npm.yml");
-  assert.match(
-    String(publish["run-name"]),
-    /for run \$\{\{ inputs\.source_run_id \}\}$/u,
-    "the dispatch lookup finds this run by its run-name suffix",
+  assert.equal(
+    publish["run-name"],
+    "Publish poracode ${{ inputs.version }} (${{ inputs.dist_tag }}) for run ${{ inputs.source_run_id }}",
+    "the dispatch lookup matches the exact version, channel and source run",
   );
   const publishJob = publish.jobs.publish;
   assert.match(String(publishJob.if), /NPM_PUBLISH_ENABLED/u);
@@ -968,9 +1005,20 @@ void test("release promotes the qualified bytes and never rebuilds the tarball",
   );
   assert.match(
     verifySource.run,
-    /\.github\/workflows\/release\.yml \| \.github\/workflows\/release-nightly\.yml/u,
+    /\.github\/workflows\/release\.yml:latest \| \.github\/workflows\/release-nightly\.yml:nightly/u,
   );
   assert.match(verifySource.run, /isDraft/u);
+  assert.equal(verifySource.env.DIST_TAG, "${{ inputs.dist_tag }}");
+  const checkout = steps.find((step) => step.name === "Checkout the release source");
+  assert.equal(checkout.with.ref, "refs/tags/v${{ inputs.version }}");
+  assert.equal(checkout.with["fetch-depth"], 2);
+  const source = steps.find((step) => step.name === "Verify the release source commit");
+  assert.equal(source.env.SOURCE_REF, "${{ inputs.source_ref }}");
+  assert.ok(
+    steps.indexOf(source) > steps.indexOf(checkout) &&
+      steps.indexOf(source) < steps.findIndex((step) => step.run?.includes("node scripts/")),
+  );
+  assert.match(source.run, /git diff --exit-code --quiet/u);
   const download = steps.find((step) => step.name === "Download the aggregate qualified artifact");
   assert.equal(download.with["run-id"], "${{ inputs.source_run_id }}");
   const compare = steps.findIndex(
