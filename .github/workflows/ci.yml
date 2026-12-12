@@ -564,15 +564,15 @@ jobs:
       - name: Lint host services
         run: >-
           cargo clippy --locked --all-targets --all-features
-          -p poracode-hostdb-writer -p poracode-hostd -- -D warnings
+          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner -- -D warnings
 
       - name: Test host services
-        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd
+        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
 
       - name: Check documentation
         run: >-
           cargo doc --locked --no-deps --all-features
-          -p poracode-hostdb-writer -p poracode-hostd
+          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
         env:
           RUSTDOCFLAGS: -D warnings
 

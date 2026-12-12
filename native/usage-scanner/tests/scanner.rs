@@ -504,7 +504,14 @@ fn cli_handshake_and_scan_round_trip() {
     let hello: Value = serde_json::from_slice(&hello.stdout).expect("hello JSON");
     assert_eq!(hello["helper"], "poracode-usage-scanner");
     assert_eq!(hello["protocolVersion"], 1);
-    assert!(hello["platform"].is_string());
+    let expected_platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    assert_eq!(hello["platform"], expected_platform);
 
     let directory = tempfile::tempdir().expect("tempdir");
     let root = directory.path().join("root");
