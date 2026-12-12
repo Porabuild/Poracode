@@ -54,9 +54,9 @@ void test("markdown that ships or feeds tests runs the core lanes", () => {
 
 void test("platform-only changes run only the affected native clients", () => {
   assert.deepEqual(classifyChanges(["android/app/build.gradle.kts", "docs/MOBILE_DEV.md"]), {
-    core: false,
-    tui: false,
-    testPerf: false,
+    core: true,
+    tui: true,
+    testPerf: true,
     testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
@@ -68,9 +68,9 @@ void test("platform-only changes run only the affected native clients", () => {
     nativeShared: false,
   });
   assert.deepEqual(classifyChanges(["ios/App/App/App.swift"]), {
-    core: false,
-    tui: false,
-    testPerf: false,
+    core: true,
+    tui: true,
+    testPerf: true,
     testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
@@ -82,9 +82,9 @@ void test("platform-only changes run only the affected native clients", () => {
     nativeShared: false,
   });
   assert.deepEqual(classifyChanges(["android/app/build.gradle.kts", "ios/App/App/App.swift"]), {
-    core: false,
-    tui: false,
-    testPerf: false,
+    core: true,
+    tui: true,
+    testPerf: true,
     testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
@@ -133,9 +133,9 @@ void test("native jobs include the assets, build drivers and harnesses they cons
 void test("protocol and native workflow changes run native contract, foundation, and mobile clients", () => {
   assert.deepEqual(classifyChanges(["protocol/remote/v3/generated/schema.json"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -147,8 +147,8 @@ void test("protocol and native workflow changes run native contract, foundation,
   });
   assert.deepEqual(classifyChanges([".github/workflows/native-ci.yml"]), {
     core: true,
-    tui: false,
-    testPerf: false,
+    tui: true,
+    testPerf: true,
     testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
@@ -164,9 +164,9 @@ void test("protocol and native workflow changes run native contract, foundation,
 void test("server, provider, shared, and lockfile changes scope native, perf, TUI, and test projects", () => {
   assert.deepEqual(classifyChanges(["src/server/server.ts"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -178,9 +178,9 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
   });
   assert.deepEqual(classifyChanges(["src/supervisor/agents/devin/adapter.ts"]), {
     core: true,
-    tui: false,
+    tui: true,
     testPerf: true,
-    testProjects: "node",
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -192,9 +192,9 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
   });
   assert.deepEqual(classifyChanges(["src/main/window.ts"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -295,9 +295,9 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   }
   assert.deepEqual(classifyChanges(["native/computer-use-helper/src/lib.rs"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: true,
     mcpRelay: false,
     gitHelper: false,
@@ -309,9 +309,9 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   });
   assert.deepEqual(classifyChanges(["native/mcp-relay/src/main.rs"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: true,
     gitHelper: false,
@@ -323,9 +323,9 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   });
   assert.deepEqual(classifyChanges(["src/supervisor/mcp/mcpHttpRelay.ts"]), {
     core: true,
-    tui: false,
+    tui: true,
     testPerf: true,
-    testProjects: "node",
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: true,
     gitHelper: false,
@@ -337,9 +337,9 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   });
   assert.deepEqual(classifyChanges(["native/git-helper/src/lib.rs"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: true,
@@ -351,9 +351,9 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   });
   assert.deepEqual(classifyChanges(["src/supervisor/git/gitNativeHelperClient.ts"]), {
     core: true,
-    tui: false,
+    tui: true,
     testPerf: true,
-    testProjects: "node",
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: true,
@@ -399,9 +399,9 @@ void test("host service source and preparation changes run only the host service
   }
   assert.deepEqual(classifyChanges(["native/hostd/src/main.rs"]), {
     core: true,
-    tui: false,
-    testPerf: false,
-    testProjects: "node",
+    tui: true,
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -424,9 +424,9 @@ void test("renderer and separately shipped surfaces do not start native clients 
       classifyChanges([path]),
       {
         core: true,
-        tui: false,
-        testPerf: false,
-        testProjects: "renderer",
+        tui: true,
+        testPerf: true,
+        testProjects: "all",
         rustHelper: false,
         mcpRelay: false,
         gitHelper: false,
@@ -441,8 +441,8 @@ void test("renderer and separately shipped surfaces do not start native clients 
   }
   assert.deepEqual(classifyChanges(["website/package.json"]), {
     core: true,
-    tui: false,
-    testPerf: false,
+    tui: true,
+    testPerf: true,
     testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
@@ -456,8 +456,8 @@ void test("renderer and separately shipped surfaces do not start native clients 
   assert.deepEqual(classifyChanges(["tui/src/index.ts"]), {
     core: true,
     tui: true,
-    testPerf: false,
-    testProjects: "node",
+    testPerf: true,
+    testProjects: "all",
     rustHelper: false,
     mcpRelay: false,
     gitHelper: false,
@@ -498,7 +498,8 @@ void test("required gates remain present and validate intentionally skipped jobs
 
   for (const [name, output] of [
     ["android", "android"],
-    ["ios", "ios"],
+    ["ios", "ios_app_tests"],
+    ["ios_swift_contracts", "ios"],
     ["remote_v3_contract", "contract"],
     ["native_e2e_foundation", "shared"],
   ]) {
@@ -837,19 +838,33 @@ void test("the native gate consumes the same qualification decisions as its jobs
   assert.equal(native.jobs.ios_ui.if, "${{ needs.changes.outputs.ios_ui == 'true' }}");
 
   for (const name of ["android_api34_runtime", "android_api37_runtime"]) {
-    assert.match(native.jobs[name].if, /needs\.changes\.outputs\.full == 'true'/u, name);
+    const condition = native.jobs[name].if;
+    assert.match(
+      condition,
+      /!cancelled\(\) && needs\.changes\.outputs\.android_runtime == 'true'/u,
+      name,
+    );
+    assert.match(
+      condition,
+      /needs\.android\.result == 'success' \|\| \(needs\.changes\.outputs\.android == 'false' && needs\.android\.result == 'skipped'\)/u,
+      name,
+    );
   }
 
   assert.equal(
     native.jobs.server_install_qualification.if,
     "${{ needs.changes.outputs.server_install == 'true' }}",
   );
-  assert.equal(native.jobs.ios_swift_contracts.if, native.jobs.ios.if);
+  assert.equal(native.jobs.ios_swift_contracts.if, "${{ needs.changes.outputs.ios == 'true' }}");
+  assert.equal(native.jobs.ios.if, "${{ needs.changes.outputs.ios_app_tests == 'true' }}");
   const loadStep = native.jobs.native_e2e_foundation.steps.find(
     (step) => step.name === "Run isolated native load qualifications",
   );
   assert.match(loadStep.if, /needs\.changes\.outputs\.full == 'true'/u);
   const gate = native.jobs.native_gate.steps.at(-1);
+  assert.equal(gate.env.ANDROID_RUNTIME_REQUIRED, "${{ needs.changes.outputs.android_runtime }}");
+  assert.equal(gate.env.IOS_REQUIRED, "${{ needs.changes.outputs.ios }}");
+  assert.equal(gate.env.IOS_APP_TESTS_REQUIRED, "${{ needs.changes.outputs.ios_app_tests }}");
   assert.equal(gate.env.SERVER_INSTALL_REQUIRED, "${{ needs.changes.outputs.server_install }}");
   assert.equal(gate.env.IOS_UI_REQUIRED, "${{ needs.changes.outputs.ios_ui }}");
   assert.equal(gate.env.FULL_REQUIRED, "${{ needs.changes.outputs.full }}");
@@ -928,7 +943,7 @@ void test("native compiler fixtures run only in the scoped contract lane", async
   }
 });
 
-void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-layer PRs", async () => {
+void test("Vitest collects each renderer-fast file exactly once and respects node and renderer scope", async () => {
   const collect = promisify(execFile);
   const repository = fileURLToPath(new URL("../", import.meta.url));
   const vitest = fileURLToPath(new URL("../node_modules/vitest/vitest.mjs", import.meta.url));
@@ -937,6 +952,9 @@ void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-laye
   const rendererSample = "src/renderer/state/remoteServersStore.test.ts";
   const nodeSample = "src/build/durationShardSequencer.test.ts";
 
+  // One inventory per scope covers both regular and fast renderer files.
+  // Avoid starting Vitest a second time with hundreds of individual filters.
+  assert.ok(rendererFastTestFiles.length > 0, "renderer-fast file list must not be empty");
   const runs = [
     { scope: "renderer", expectRenderer: true, expectNode: false },
     { scope: "node", expectRenderer: false, expectNode: true },
@@ -945,7 +963,7 @@ void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-laye
   for (const { scope, expectRenderer, expectNode } of runs) {
     const { stdout } = await collect(
       process.execPath,
-      [vitest, "list", "--configLoader", "runner", "--filesOnly", rendererSample, nodeSample],
+      [vitest, "list", "--configLoader", "runner", "--filesOnly"],
       {
         cwd: repository,
         env: { ...baseEnv, PORACODE_TEST_PROJECTS: scope },
@@ -954,47 +972,13 @@ void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-laye
     );
     assert.equal(stdout.includes(rendererSample), expectRenderer, `${scope}: renderer`);
     assert.equal(stdout.includes(nodeSample), expectNode, `${scope}: node`);
-  }
-});
-
-void test("renderer-fast pilot files stay renderer-scoped, unique, and out of node scope", async () => {
-  const collect = promisify(execFile);
-  const repository = fileURLToPath(new URL("../", import.meta.url));
-  const vitest = fileURLToPath(new URL("../node_modules/vitest/vitest.mjs", import.meta.url));
-  const baseEnv = { ...process.env };
-  delete baseEnv.PORACODE_TEST_PROJECTS;
-  assert.ok(rendererFastTestFiles.length > 0, "renderer-fast file list must not be empty");
-
-  const runs = [
-    { scope: "all", expectPilot: true },
-    { scope: "renderer", expectPilot: true },
-    { scope: "node", expectPilot: false },
-  ];
-  for (const { scope, expectPilot } of runs) {
-    const { stdout } = await collect(
-      process.execPath,
-      [
-        vitest,
-        "list",
-        "--configLoader",
-        "runner",
-        "--filesOnly",
-        "--passWithNoTests",
-        ...rendererFastTestFiles,
-      ],
-      {
-        cwd: repository,
-        env: { ...baseEnv, PORACODE_TEST_PROJECTS: scope },
-        timeout: 30_000,
-      },
-    );
     const labels = new Map();
     for (const line of stdout.split("\n")) {
       const match = /^\[([^\]]+)\] (.+)$/.exec(line.trim());
       if (!match || !rendererFastTestFiles.includes(match[2])) continue;
       labels.set(match[2], [...(labels.get(match[2]) ?? []), match[1]]);
     }
-    if (!expectPilot) {
+    if (!expectRenderer) {
       assert.equal(labels.size, 0, `${scope}: renderer-fast leaked into node scope`);
       continue;
     }
