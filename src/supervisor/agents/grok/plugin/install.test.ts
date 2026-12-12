@@ -12,6 +12,7 @@ import {
   installGrokPlugin,
   isGrokPluginInstalled,
   renderGrokHookConfig,
+  uninstallGrokPlugin,
 } from "./install";
 
 const testTempDirs = new Set<string>();
@@ -170,6 +171,29 @@ describe("installGrokPlugin (native, global hook write)", () => {
     expect(result.ok).toBe(true);
 
     expect(existsSync(join(projectDir, ".grok", "hooks"))).toBe(false);
+  });
+});
+
+describe("uninstallGrokPlugin", () => {
+  it("removes hook files that point at a staged native hook binary", async () => {
+    const baseDir = makeTestDir("poracode-grok-uninstall-");
+    const grokDir = makeTestDir("poracode-grok-uninstall-home-");
+    const hookDir = join(grokDir, GLOBAL_HOOK_DIR_NAME);
+    const hookPath = join(hookDir, GLOBAL_HOOK_FILENAME);
+    mkdirSync(hookDir, { recursive: true });
+
+    for (const binary of ["poracode-hook", "poracode-hook.exe"]) {
+      writeFileSync(
+        hookPath,
+        JSON.stringify(
+          renderGrokHookConfig({
+            command: `'/home/u/.poracode/agent-plugins/grok/${binary}'`,
+          }),
+        ),
+      );
+      await uninstallGrokPlugin({ envKind: "posix", baseDir }, { globalGrokDirOverride: grokDir });
+      expect(existsSync(hookPath)).toBe(false);
+    }
   });
 });
 

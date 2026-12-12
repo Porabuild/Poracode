@@ -94,7 +94,7 @@ jobs:
         if: ${{ needs.changes.outputs.core == 'true' }}
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
 
       - name: Cache Rust build
         if: ${{ needs.changes.outputs.core == 'true' }}
@@ -185,6 +185,9 @@ jobs:
       - name: Architecture boundary audit and analyzer tests
         run: bun run architecture:check
 
+      - name: Rust migration closure audit
+        run: bun run closure:audit
+
       - name: Managed smoke harness regression tests
         run: |
           node --test .agents/skills/interactive-testing/scripts/*.test.mjs
@@ -263,7 +266,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -375,7 +378,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -457,7 +460,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -540,7 +543,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -561,15 +564,15 @@ jobs:
       - name: Lint host services
         run: >-
           cargo clippy --locked --all-targets --all-features
-          -p poracode-hostdb-writer -p poracode-hostd -- -D warnings
+          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner -- -D warnings
 
       - name: Test host services
-        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd
+        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
 
       - name: Check documentation
         run: >-
           cargo doc --locked --no-deps --all-features
-          -p poracode-hostdb-writer -p poracode-hostd
+          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -608,7 +611,6 @@ jobs:
           src/host/db/shadow/slice5cParity.test.ts
           src/host/db/asyncWrites.test.ts
           src/host/db/asyncWrites.lifecycle.test.ts
-          src/host/db/writerHandoffExecutor.test.ts
           src/backend/quiesce/writerQuiesce.test.ts
 
   test_native_helpers:
@@ -624,7 +626,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

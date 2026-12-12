@@ -25,7 +25,12 @@ function makeStore() {
 }
 
 function start(threadId = "thread", itemId = "item:one"): RuntimeEvent {
-  return { type: "item.started", threadId, itemId, itemType: "assistant_message" };
+  return {
+    type: "item.started",
+    threadId,
+    itemId,
+    itemType: "assistant_message",
+  };
 }
 
 function delta(
@@ -52,7 +57,12 @@ function current(store: ReturnType<typeof makeStore>, threadId = "thread", itemI
 }
 
 function seeded(text: string, id = "item:one"): RuntimeChatItem {
-  return { id, type: "assistant_message", state: "completed", streams: { assistant_text: text } };
+  return {
+    id,
+    type: "assistant_message",
+    state: "completed",
+    streams: { assistant_text: text },
+  };
 }
 
 describe("reducer stream retention", () => {
@@ -76,8 +86,22 @@ describe("reducer stream retention", () => {
       expect(stream.endsWith(` newest:${index}`)).toBe(true);
       expect(retained.elidedChars).toBe(total - HEAD_CHARS - TAIL_CHARS);
       expect(stream).toContain(elisionNotice(retained.elidedChars));
-      // Only scalar metadata is retained; no input/delta/head/tail history is hidden here.
-      expect(Object.values(retained).every((value) => typeof value === "number")).toBe(true);
+      // Scalar metadata only; the past-cap append buffer holds no source
+      // history beyond the bounded projection it already displays.
+      expect(
+        Object.entries(retained).every(
+          ([key, value]) =>
+            key === "headText" ||
+            key === "tailText" ||
+            key === "tailPending" ||
+            typeof value === "number",
+        ),
+      ).toBe(true);
+      expect(
+        (retained.headText ?? "").length +
+          (retained.tailText ?? "").length +
+          (retained.tailPending ?? "").length,
+      ).toBeLessThanOrEqual(BUDGET + 256);
       expect(store.getState().runtimeItemsByIdByThread.thread).toBe(itemIndex);
       expect(store.getState().runtimeStructuralVersionByThread.thread).toBe(structuralVersion);
       expect(store.getState().runtimeItemIdsByThread.thread).toEqual(["item:one"]);
@@ -163,7 +187,10 @@ describe("reducer stream retention", () => {
     for (const event of events) sequential.getState().applyRuntimeEvent("thread", event);
     batched.getState().applyRuntimeEventBatches([
       { threadId: "thread", events },
-      { threadId: "other", events: [start("other"), delta("other text", { threadId: "other" })] },
+      {
+        threadId: "other",
+        events: [start("other"), delta("other text", { threadId: "other" })],
+      },
     ]);
     expect(current(batched)).toEqual(current(sequential));
     expect(current(batched, "other").streams.assistant_text).toBe("other text");
@@ -271,6 +298,21 @@ describe("reducer stream retention", () => {
     },
   );
 
+  it("keeps a running item byte total and drops it with the window", () => {
+    const store = makeStore();
+    store.getState().applyRuntimeEvents("thread", [start(), delta("hello")]);
+    const afterStart = store.getState().runtimeBytesByThread.thread!;
+    expect(afterStart).toBeGreaterThan(0);
+    store.getState().applyRuntimeEvent("thread", delta(" world"));
+    const afterAppend = store.getState().runtimeBytesByThread.thread!;
+    expect(afterAppend).toBeGreaterThan(afterStart);
+    store.getState().applyRuntimeEvent("thread", delta("x".repeat(BUDGET + 7)));
+    expect(store.getState().runtimeBytesByThread.thread!).toBeGreaterThan(afterAppend);
+    store.getState().evictThreadRuntimeItems("thread");
+    expect(store.getState().runtimeBytesByThread.thread).toBeUndefined();
+    expect(store.getState().runtimeBytesByThread).toEqual({});
+  });
+
   it("keeps retained display/copy and find text in agreement with an explicit gap", () => {
     const store = makeStore();
     store
@@ -308,7 +350,10 @@ describe("reducer stream retention", () => {
       type: "item.updated",
       threadId: "thread",
       itemId: item.id,
-      payload: { displayAuthoritative: true, content: [{ kind: "text", text: "final display" }] },
+      payload: {
+        displayAuthoritative: true,
+        content: [{ kind: "text", text: "final display" }],
+      },
     });
     expect(assistantDisplayText(current(store))).toBe("final display");
     expect(getChatItemSearchText(current(store))).toBe("final display");

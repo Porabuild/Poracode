@@ -26,6 +26,11 @@ import {
   type StaleSubAgentReconcileOptions,
 } from "./staleSubAgents";
 import { hydrateRuntimeStream } from "./runtimeStreamRetention";
+import {
+  estimateRuntimeChatItemEntryBytes,
+  estimateThreadRuntimeItemBytes,
+  withThreadRuntimeBytes,
+} from "../inactiveRuntimeRetention";
 import type { RuntimeChatItem } from "./runtimeChatItem";
 import {
   clearThreadStreamRevealProgress,
@@ -105,6 +110,12 @@ export interface RuntimeEventSlice {
   runtimeItemIdsByThread: Record<string, readonly string[]>;
   /** O(1) item lookup by id for each thread. */
   runtimeItemsByIdByThread: Record<string, Record<string, RuntimeChatItem>>;
+  /**
+   * Running admission estimate of the ids and items above, updated by every
+   * reducer item mutation and slice trim/hydrate/evict. Session-local; never
+   * persisted. Drives the inactive-thread retention budget.
+   */
+  runtimeBytesByThread: Record<string, number>;
   /** Open approval / user-input requests per thread. */
   runtimeRequestsByThread: Record<string, OpenRuntimeRequest[]>;
   /** Latest provider-reported context usage per GUI thread. */
@@ -165,7 +176,11 @@ export interface RuntimeEventSlice {
   ): void;
   clearThreadRuntimeEvents(
     threadId: string,
-    options?: { keepOpenRequests?: boolean; keepTranscript?: boolean; keepPromptIndex?: boolean },
+    options?: {
+      keepOpenRequests?: boolean;
+      keepTranscript?: boolean;
+      keepPromptIndex?: boolean;
+    },
   ): void;
   /**
    * Force-terminate any still-running sub-agent tool_call items in a thread.
@@ -194,7 +209,9 @@ export interface RuntimeEventSlice {
    */
   reconcileAllStaleSubAgents(
     options?: Readonly<
-      StaleSubAgentReconcileOptions & { matchesThread?: (threadId: string) => boolean }
+      StaleSubAgentReconcileOptions & {
+        matchesThread?: (threadId: string) => boolean;
+      }
     >,
   ): void;
   /** Replace the persisted item list for a thread (used during DB hydration). */
@@ -272,6 +289,7 @@ export function createInitialRuntimeEventState(): Pick<
   RuntimeEventSlice,
   | "runtimeItemIdsByThread"
   | "runtimeItemsByIdByThread"
+  | "runtimeBytesByThread"
   | "runtimeRequestsByThread"
   | "runtimeContextByThread"
   | "runtimeBackgroundTasksByThread"
@@ -287,6 +305,7 @@ export function createInitialRuntimeEventState(): Pick<
   return {
     runtimeItemIdsByThread: {},
     runtimeItemsByIdByThread: {},
+    runtimeBytesByThread: {},
     runtimeRequestsByThread: {},
     runtimeContextByThread: {},
     runtimeBackgroundTasksByThread: {},
@@ -319,7 +338,10 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       }
       if (state.runtimeHydrationStatus[threadId] === status) return {};
       return {
-        runtimeHydrationStatus: { ...state.runtimeHydrationStatus, [threadId]: status },
+        runtimeHydrationStatus: {
+          ...state.runtimeHydrationStatus,
+          [threadId]: status,
+        },
       };
     }),
 
@@ -387,6 +409,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       if (
         !(threadId in state.runtimeItemIdsByThread) &&
         !(threadId in state.runtimeItemsByIdByThread) &&
+        !(threadId in state.runtimeBytesByThread) &&
         !(threadId in state.runtimeRequestsByThread) &&
         !(threadId in state.runtimeContextByThread) &&
         !(threadId in state.runtimeBackgroundTasksByThread) &&
@@ -403,6 +426,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         state.runtimeItemIdsByThread;
       const { [threadId]: _droppedItems, ...runtimeItemsByIdByThread } =
         state.runtimeItemsByIdByThread;
+      const { [threadId]: _droppedBytes, ...runtimeBytesByThread } = state.runtimeBytesByThread;
       const { [threadId]: _droppedReqs, ...runtimeRequestsByThread } =
         state.runtimeRequestsByThread;
       const { [threadId]: _droppedContext, ...runtimeContextByThread } =
@@ -421,6 +445,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           : {
               runtimeItemIdsByThread,
               runtimeItemsByIdByThread,
+              runtimeBytesByThread,
               runtimeStructuralVersionByThread,
               runtimeCompletedTurnsByThread,
             }),
@@ -442,6 +467,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeItemsByIdByThread,
           [threadId]: nextItems,
         },
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          estimateThreadRuntimeItemBytes(state.runtimeItemIdsByThread[threadId], nextItems),
+        ),
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
@@ -452,6 +482,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
   reconcileAllStaleSubAgents: (options) =>
     set((state) => {
       let runtimeItemsByIdByThread = state.runtimeItemsByIdByThread;
+      let runtimeBytesByThread = state.runtimeBytesByThread;
       let runtimeStructuralVersionByThread = state.runtimeStructuralVersionByThread;
       let changed = false;
       for (const [threadId, items] of Object.entries(state.runtimeItemsByIdByThread)) {
@@ -459,14 +490,26 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
         const nextItems = terminateStaleSubAgentItems(threadId, items, options);
         if (!nextItems) continue;
         changed = true;
-        runtimeItemsByIdByThread = { ...runtimeItemsByIdByThread, [threadId]: nextItems };
+        runtimeItemsByIdByThread = {
+          ...runtimeItemsByIdByThread,
+          [threadId]: nextItems,
+        };
+        runtimeBytesByThread = withThreadRuntimeBytes(
+          runtimeBytesByThread,
+          threadId,
+          estimateThreadRuntimeItemBytes(state.runtimeItemIdsByThread[threadId], nextItems),
+        );
         runtimeStructuralVersionByThread = {
           ...runtimeStructuralVersionByThread,
           [threadId]: (runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
         };
       }
       if (!changed) return {};
-      return { runtimeItemsByIdByThread, runtimeStructuralVersionByThread };
+      return {
+        runtimeItemsByIdByThread,
+        runtimeBytesByThread,
+        runtimeStructuralVersionByThread,
+      };
     }),
 
   hydrateThreadRuntimeItems: (threadId, items) =>
@@ -488,6 +531,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeItemsByIdByThread,
           [threadId]: itemsById,
         },
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          estimateThreadRuntimeItemBytes(itemIds, itemsById),
+        ),
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
@@ -513,20 +561,25 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       );
       const tail = existingIds.filter((id) => !sparseControlIds?.has(id));
       clearRuntimeStructuralChangeHint(threadId);
+      const nextItemIds = [...controls, ...incoming.map((item) => item.id), ...tail];
+      const nextItems = {
+        ...Object.fromEntries(incoming.map((item) => [item.id, retainHydratedItemStreams(item)])),
+        ...existingItems,
+      };
       return {
         runtimeItemIdsByThread: {
           ...state.runtimeItemIdsByThread,
-          [threadId]: [...controls, ...incoming.map((item) => item.id), ...tail],
+          [threadId]: nextItemIds,
         },
         runtimeItemsByIdByThread: {
           ...state.runtimeItemsByIdByThread,
-          [threadId]: {
-            ...Object.fromEntries(
-              incoming.map((item) => [item.id, retainHydratedItemStreams(item)]),
-            ),
-            ...existingItems,
-          },
+          [threadId]: nextItems,
         },
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          estimateThreadRuntimeItemBytes(nextItemIds, nextItems),
+        ),
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
@@ -542,6 +595,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       if (!(threadId in state.runtimeItemIdsByThread)) return {};
       const { [threadId]: _itemIds, ...runtimeItemIdsByThread } = state.runtimeItemIdsByThread;
       const { [threadId]: _items, ...runtimeItemsByIdByThread } = state.runtimeItemsByIdByThread;
+      const { [threadId]: _bytes, ...runtimeBytesByThread } = state.runtimeBytesByThread;
       const { [threadId]: _context, ...runtimeContextByThread } = state.runtimeContextByThread;
       const { [threadId]: _backgroundTasks, ...runtimeBackgroundTasksByThread } =
         state.runtimeBackgroundTasksByThread;
@@ -553,6 +607,7 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       return {
         runtimeItemIdsByThread,
         runtimeItemsByIdByThread,
+        runtimeBytesByThread,
         runtimeContextByThread,
         runtimeBackgroundTasksByThread,
         runtimeStructuralVersionByThread,
@@ -570,7 +625,10 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       next.splice(next.indexOf(beforeItemId), 0, itemId);
       clearRuntimeStructuralChangeHint(threadId);
       return {
-        runtimeItemIdsByThread: { ...state.runtimeItemIdsByThread, [threadId]: next },
+        runtimeItemIdsByThread: {
+          ...state.runtimeItemIdsByThread,
+          [threadId]: next,
+        },
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
@@ -591,6 +649,10 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       const itemsById = state.runtimeItemsByIdByThread[threadId] ?? {};
       const nextItemsById = { ...itemsById };
       for (const id of removedIds) delete nextItemsById[id];
+      const currentBytes =
+        state.runtimeBytesByThread[threadId] ?? estimateThreadRuntimeItemBytes(itemIds, itemsById);
+      let removedBytes = 0;
+      for (const id of removedIds) removedBytes += estimateRuntimeChatItemEntryBytes(itemsById[id]);
       clearRuntimeStructuralChangeHint(threadId);
       forgetThreadGalleryCache(threadId);
       return {
@@ -606,6 +668,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeItemsByIdByThread,
           [threadId]: nextItemsById,
         },
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          Math.max(0, currentBytes - removedBytes),
+        ),
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,
@@ -619,6 +686,8 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       const itemsById = state.runtimeItemsByIdByThread[threadId];
       if (!itemIds || !itemsById?.[itemId]) return {};
       const { [itemId]: _removed, ...nextItemsById } = itemsById;
+      const currentBytes =
+        state.runtimeBytesByThread[threadId] ?? estimateThreadRuntimeItemBytes(itemIds, itemsById);
       invalidateThreadPromptIndex(threadId);
       clearRuntimeStructuralChangeHint(threadId);
       forgetThreadGalleryCache(threadId);
@@ -631,6 +700,11 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
           ...state.runtimeItemsByIdByThread,
           [threadId]: nextItemsById,
         },
+        runtimeBytesByThread: withThreadRuntimeBytes(
+          state.runtimeBytesByThread,
+          threadId,
+          Math.max(0, currentBytes - estimateRuntimeChatItemEntryBytes(itemsById[itemId])),
+        ),
         runtimeStructuralVersionByThread: {
           ...state.runtimeStructuralVersionByThread,
           [threadId]: (state.runtimeStructuralVersionByThread[threadId] ?? 0) + 1,

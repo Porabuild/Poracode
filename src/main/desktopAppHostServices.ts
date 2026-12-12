@@ -12,7 +12,6 @@ import { app, session as electronSession } from "electron";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { ShellStateStore } from "./backend/BackendStateStore";
 import type { BackendHostClient } from "./backend/BackendHostClient";
-import { BrowserPanelManager, BrowserMcpIngress } from "./browser";
 import { BROWSER_SESSION_PARTITION } from "@/shared/browserPartition";
 import { RemoteBrowserGateway } from "@/host/remote/RemoteBrowserGateway";
 import { ComputerUseDesktopOverlay } from "./computer-use";
@@ -77,7 +76,12 @@ function createDesktopSshEnvironment(dirs: DesktopResourceDirs): SshEnvironmentC
   });
 }
 
-export function createDesktopHostServices(deps: DesktopHostServicesDeps): DesktopHostServices {
+export async function createDesktopHostServices(
+  deps: DesktopHostServicesDeps,
+): Promise<DesktopHostServices> {
+  // M3: the browser panel (and the MCP tool modules behind its barrel) loads
+  // only when the desktop host reaches this seam, not when main boots.
+  const { BrowserPanelManager, BrowserMcpIngress } = await import("./browser");
   const panelManager = new BrowserPanelManager(
     deps.paths,
     desktopApp.browserUserAgent,
@@ -115,9 +119,14 @@ export function createDesktopHostServices(deps: DesktopHostServicesDeps): Deskto
     {
       baseDir: deps.paths.baseDir,
       getChatBootstrap: () =>
-        deps.backendHost.callService("getManagedLoopbackBootstrap", { browserExtension: true }),
+        deps.backendHost.callService("getManagedLoopbackBootstrap", {
+          browserExtension: true,
+        }),
       resolvePooledIdentity: (metadata, serverId) =>
-        deps.backendHost.call("resolveMcpSessionIdentity", { metadata, serverId }),
+        deps.backendHost.call("resolveMcpSessionIdentity", {
+          metadata,
+          serverId,
+        }),
       // Unpacked dev and smoke runs must not repoint the installed app's launcher.
       ...(chromeNativeHostEnabled(app.isPackaged, process.env)
         ? { chromeNativeHost: { homeDir: homedir() } }

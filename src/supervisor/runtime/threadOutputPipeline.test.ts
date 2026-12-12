@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { programStatusOscHint } from "../agents/base";
-import { ThreadOutputPipeline, resolveThreadStatusSource } from "./threadOutputPipeline";
+import type {
+  ExecdTerminalAutoResponseFrame,
+  ExecdTerminalOscFrame,
+  ExecdTerminalStatusFrame,
+} from "@/shared/contracts/execd";
+import type { OscProgramStatus, OscShellEvent, OscTitle } from "@/shared/osc";
+import { applyTerminalHintToConfig, programStatusOscHint } from "../agents/base";
+import {
+  EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS,
+  ThreadOutputPipeline,
+  resolveThreadStatusSource,
+} from "./threadOutputPipeline";
 import type { SessionRuntime } from "./sessionTypes";
 
 function pipeline(emit = vi.fn<() => void>()) {
@@ -564,6 +574,194 @@ describe("ThreadOutputPipeline / CLI hook disables L2", () => {
     expect(session.attention).toBe("needs_approval");
   });
 
+  it("uses executor-extracted OSC events without rescanning raw PTY data", () => {
+    const p = pipeline();
+    const handleOscNotification = vi.fn<
+      (notification: { code: number; body: string }) => {
+        status: "idle";
+        attention: "none";
+        corroborated: true;
+      }
+    >(() => ({ status: "idle", attention: "none", corroborated: true }));
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => [
+      {
+        type: "terminal-osc",
+        events: [
+          {
+            kind: "notification",
+            code: 9,
+            title: "",
+            body: "from-rust",
+            payload: null,
+          },
+        ],
+        latestTitle: null,
+        latestCwd: null,
+      } as unknown as ExecdTerminalOscFrame,
+    ]);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscNotification,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: true,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "text\x1b]9;raw-only\x07more");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    // The raw OSC 9 in `data` was not parsed again; only the executor event
+    // reached the adapter.
+    expect(handleOscNotification).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification.mock.calls[0]?.[0]).toMatchObject({
+      code: 9,
+      body: "from-rust",
+    });
+    expect(session.status).toBe("idle");
+  });
+
+  it("strips a split OSC carry on executor-extracted streams", () => {
+    const p = pipeline();
+    const detectTerminalStatus = vi.fn<(data: string) => null>(() => null);
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => []);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "\x1b]9;split-body-",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectTerminalStatus,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: true,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "tail\x07visible\n");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    // The carry's completion never reaches status detection or prevChunk.
+    expect(session.lastStrippedPtyChunk).toBe("visible\n");
+    expect(session.prevChunk).toBe("visible\n");
+    expect(detectTerminalStatus).toHaveBeenCalledWith("visible\n");
+    expect(session.ptyOscCarry).toBe("");
+  });
+
+  it("keeps raw-stream extraction for executors that never proved OSC extraction", () => {
+    const p = pipeline();
+    const handleOscNotification = vi.fn<
+      (notification: { code: number; body: string }) => {
+        status: "idle";
+        attention: "none";
+        corroborated: true;
+      }
+    >(() => ({ status: "idle", attention: "none", corroborated: true }));
+    const takeTerminalOscEvents = vi.fn<() => ExecdTerminalOscFrame[]>(() => []);
+    const session = {
+      threadId: "t1",
+      status: "working",
+      attention: "working",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscNotification,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: {
+        write: vi.fn<(data: string) => void>(),
+        terminalOscExtracted: false,
+        takeTerminalOscEvents,
+      },
+    } as unknown as SessionRuntime;
+
+    p.handlePtyData(session, "\x1b]9;from-node\x07");
+
+    expect(takeTerminalOscEvents).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification).toHaveBeenCalledTimes(1);
+    expect(handleOscNotification.mock.calls[0]?.[0]).toMatchObject({ code: 9, body: "from-node" });
+    expect(session.status).toBe("idle");
+  });
+
+  it("maps executor OSC frames into the shared hint handlers", () => {
+    const p = pipeline();
+    const handleOscTitle = vi.fn<(title: OscTitle) => null>(() => null);
+    const handleOscShellEvent = vi.fn<(event: OscShellEvent) => null>(() => null);
+    const handleOscProgramStatus = vi.fn<(status: OscProgramStatus) => null>(() => null);
+    const session = {
+      threadId: "t1",
+      status: "idle",
+      attention: "none",
+      config: {},
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        handleOscTitle,
+        handleOscShellEvent,
+        handleOscProgramStatus,
+      },
+      pty: { write: vi.fn<(data: string) => void>() },
+    } as unknown as SessionRuntime;
+
+    p.handlePreExtractedOscEvents(session, [
+      {
+        type: "terminal-osc",
+        events: [
+          { kind: "title", code: 0, text: "Build" },
+          {
+            kind: "shell",
+            code: 633,
+            event: { kind: "command-finished", exitCode: 0 },
+          },
+          {
+            kind: "program-status",
+            code: 7501,
+            state: "working",
+            reason: null,
+            app: "demo",
+          },
+        ],
+        latestTitle: "Build",
+        latestCwd: null,
+      } as unknown as ExecdTerminalOscFrame,
+    ]);
+
+    expect(handleOscTitle).toHaveBeenCalledWith({ code: 0, text: "Build" });
+    expect(handleOscShellEvent).toHaveBeenCalledWith({
+      code: 633,
+      kind: "command-finished",
+      exitCode: 0,
+    });
+    expect(handleOscProgramStatus).toHaveBeenCalledWith({
+      code: 7501,
+      state: "working",
+      kind: undefined,
+      app: "demo",
+    });
+  });
+
   it("uses Codex spinner titles as L2 fallback when hook env is present but hooks stay silent", async () => {
     vi.useFakeTimers();
     try {
@@ -1091,5 +1289,307 @@ describe("ThreadOutputPipeline / cut-off turn marker", () => {
     p.noteTurnFailed(session);
     expect(states(emit)).toHaveLength(1);
     expect(states(emit)[0]).toMatchObject({ status: "idle", interruptedTurn: "error" });
+  });
+});
+
+describe("ThreadOutputPipeline / executor-evaluated terminal rules", () => {
+  function executorSession(overrides: Record<string, unknown> = {}) {
+    return {
+      threadId: "t1",
+      status: "idle",
+      attention: "none",
+      config: { model: "gpt-4.1", effort: "low", mode: "agent", approvalPolicy: "default" },
+      prevChunk: "",
+      outputLength: 0,
+      ptyOscCarry: "",
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write: vi.fn<(data: string) => void>() },
+      ...overrides,
+    } as unknown as SessionRuntime;
+  }
+
+  function statusFrame(overrides: Record<string, unknown> = {}) {
+    return {
+      type: "terminal-status",
+      ruleId: "working",
+      status: "working",
+      attention: "working",
+      line: "• Working (esc to interrupt)",
+      ...overrides,
+    } as unknown as ExecdTerminalStatusFrame;
+  }
+
+  function autoResponseFrame(overrides: Record<string, unknown> = {}) {
+    return {
+      type: "terminal-auto-response",
+      ruleId: "continue",
+      response: "\r",
+      line: "Press Enter to continue",
+      ...overrides,
+    } as unknown as ExecdTerminalAutoResponseFrame;
+  }
+
+  it("applies an executor terminal-status match with config sync and skips Node detection for its chunk", async () => {
+    vi.useFakeTimers();
+    try {
+      const detectTerminalStatus = vi.fn<(text: string) => null>(() => null);
+      const syncConfigFromTerminalState =
+        vi.fn<typeof applyTerminalHintToConfig>(applyTerminalHintToConfig);
+      const p = pipeline();
+      const session = executorSession({
+        adapter: {
+          capabilities: { presentationMode: "terminal" },
+          detectTerminalStatus,
+          syncConfigFromTerminalState,
+        },
+      });
+
+      p.handleExecutorTerminalStatus(
+        session,
+        statusFrame({
+          planMode: true,
+          approvalPolicy: "on-request",
+          model: "gpt-5.2",
+          effort: "high",
+          corroborated: true,
+        }),
+      );
+
+      // The match belongs to the output chunk that follows it on the wire.
+      expect(session.status).toBe("idle");
+      p.handlePtyData(session, "• Working (esc to interrupt)\n");
+      await vi.advanceTimersByTimeAsync(150);
+
+      expect(syncConfigFromTerminalState).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hint: {
+            status: "working",
+            attention: "working",
+            planMode: true,
+            approvalPolicy: "on-request",
+            model: "gpt-5.2",
+            effort: "high",
+            corroborated: true,
+          },
+        }),
+      );
+      expect(session.config).toMatchObject({
+        model: "gpt-5.2",
+        effort: "high",
+        mode: "plan",
+        approvalPolicy: "on-request",
+      });
+      expect(session.status).toBe("working");
+      expect(session.attention).toBe("working");
+      expect(detectTerminalStatus).not.toHaveBeenCalled();
+
+      // The next chunk carries no executor match, so Node detection resumes.
+      p.handlePtyData(session, "plain output\n");
+      expect(detectTerminalStatus).toHaveBeenCalledExactlyOnceWith("plain output\n");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies an executor match after the launching→idle flip so its transition survives", async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pipeline();
+      const session = executorSession({ status: "launching" });
+
+      p.handleExecutorTerminalStatus(session, statusFrame({ corroborated: true }));
+      p.handlePtyData(session, "banner\n");
+      // The flip settled idle first; the buffered working hint is now pending.
+      expect(session.status).toBe("idle");
+
+      // The freshly-idle guard stretches the working delay to 800ms.
+      await vi.advanceTimersByTimeAsync(800);
+      expect(session.status).toBe("working");
+      expect(session.attention).toBe("working");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies executor matches while hooks own status only when the adapter opts the hint in", () => {
+    const p = pipeline();
+    const session = executorSession({
+      status: "working",
+      attention: "working",
+      hasCliHookPluginActivity: true,
+      cliHookEnvInjected: true,
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+        shouldApplyTerminalStatusWhileHookActive: (hint: { status: string }) =>
+          hint.status === "needs_reply",
+      },
+    });
+
+    p.handleExecutorTerminalStatus(session, statusFrame({ status: "idle", attention: "none" }));
+    p.handlePtyData(session, "chunk\n");
+    expect(session.status).toBe("working");
+
+    p.handleExecutorTerminalStatus(
+      session,
+      statusFrame({ status: "needs_reply", attention: "needs_reply" }),
+    );
+    p.handlePtyData(session, "next chunk\n");
+    expect(session.status).toBe("needs_reply");
+    expect(session.attention).toBe("needs_reply");
+  });
+
+  it("writes an executor auto-response once and latches the shared generation guard", () => {
+    const p = pipeline();
+    const write = vi.fn<(data: string) => void>();
+    const detectAutoResponse = vi.fn<(text: string) => string | null>(() => "\r");
+    const session = executorSession({
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectAutoResponse,
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write },
+    });
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame());
+    expect(write).toHaveBeenCalledExactlyOnceWith("\r");
+    expect(session.autoResponseEmitted).toBe(true);
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame({ ruleId: "continue-again" }));
+    expect(write).toHaveBeenCalledTimes(1);
+
+    p.handlePtyData(session, "Press Enter to continue\n");
+    expect(detectAutoResponse).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Node-detected auto-response latch authoritative over executor frames", () => {
+    const p = pipeline();
+    const write = vi.fn<(data: string) => void>();
+    const session = executorSession({
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        detectAutoResponse: () => "\r",
+        isReadyForInitialPrompt: () => false,
+      },
+      pty: { write },
+    });
+
+    p.handlePtyData(session, "Press Enter to continue\n");
+    expect(write).toHaveBeenCalledExactlyOnceWith("\r");
+
+    p.handleExecutorAutoResponse(session, autoResponseFrame());
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ThreadOutputPipeline / executor-owned transcript retention", () => {
+  function executorPty() {
+    return {
+      cols: 80,
+      write: vi.fn<(data: string) => void>(),
+      streamCommit: () => ({
+        executionGenerationId: "execution-1",
+        streamGenerationId: "stream-1",
+        scopeKey: "scope-1",
+        rootId: "root-1",
+        highWaterByte: 0,
+      }),
+    };
+  }
+
+  function legacyPty() {
+    return { cols: 80, write: vi.fn<(data: string) => void>() };
+  }
+
+  function transcriptSession(pty: object): SessionRuntime {
+    return {
+      threadId: "t1",
+      instanceId: "generation-1",
+      status: "idle",
+      attention: "none",
+      config: {},
+      hasCliHookPluginActivity: false,
+      prevChunk: "",
+      lastStrippedPtyChunk: "",
+      ptyOscCarry: "",
+      outputLength: 0,
+      adapter: {
+        capabilities: { presentationMode: "terminal" },
+        isReadyForInitialPrompt: () => false,
+      },
+      pty,
+    } as unknown as SessionRuntime;
+  }
+
+  /** `TranscriptBuffer` keeps its cap in a runtime-private field. */
+  function transcriptCapacity(session: SessionRuntime): number {
+    return (session.outputTranscript as unknown as { maxLength: number }).maxLength;
+  }
+
+  it("caps an executor-backed terminal transcript to the short tail budget", () => {
+    const p = pipeline();
+    const session = transcriptSession(executorPty());
+
+    p.handlePtyData(session, "x".repeat(20_000));
+
+    expect(transcriptCapacity(session)).toBe(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS);
+    expect(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS).toBe(16_384);
+    // 200 KB legacy tail minus the executor tail: the per-live-terminal saving.
+    expect(200_000 - EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS).toBe(183_616);
+    expect(session.outputTranscript?.readTail(100_000)).toBe(
+      "x".repeat(EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS),
+    );
+  });
+
+  it("keeps the full 200 KB transcript for a legacy PTY", () => {
+    const p = pipeline();
+    const session = transcriptSession(legacyPty());
+
+    p.handlePtyData(session, "x".repeat(20_000));
+
+    expect(transcriptCapacity(session)).toBe(200_000);
+    expect(session.outputTranscript?.readTail(100_000)).toBe("x".repeat(20_000));
+  });
+
+  it("releases transcript and parse carries when the session closes", () => {
+    const p = pipeline();
+    const session = transcriptSession(executorPty());
+    p.handlePtyData(session, "tail");
+    session.prevChunk = "previous";
+    session.lastStrippedPtyChunk = "stripped";
+    session.ptyOscCarry = "\x1b]777";
+    expect(session.outputTranscript).toBeDefined();
+
+    p.updateState(session, "inactive", "none");
+
+    expect(session.status).toBe("inactive");
+    expect(session.outputTranscript).toBeUndefined();
+    expect(session.prevChunk).toBe("");
+    expect(session.lastStrippedPtyChunk).toBe("");
+    expect(session.ptyOscCarry).toBe("");
+    expect(p.readTerminalScrollback(session)).toBe("");
+  });
+
+  it("releases the same state when a session is disposed directly", () => {
+    const p = pipeline();
+    const session = transcriptSession(legacyPty());
+    p.handlePtyData(session, "tail");
+    session.prevChunk = "previous";
+    session.lastStrippedPtyChunk = "stripped";
+    session.ptyOscCarry = "\x1b]777";
+
+    p.releaseSessionBuffers(session);
+    // A repeated release stays clean.
+    p.releaseSessionBuffers(session);
+
+    expect(session.outputTranscript).toBeUndefined();
+    expect(session.prevChunk).toBe("");
+    expect(session.lastStrippedPtyChunk).toBe("");
+    expect(session.ptyOscCarry).toBe("");
   });
 });

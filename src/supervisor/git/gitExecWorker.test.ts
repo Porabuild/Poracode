@@ -58,8 +58,8 @@ function writeFakeHelper(
 ): string {
   const path = join(artifactsDir, `fake-helper-${mode}-${Math.random().toString(36).slice(2)}.cjs`);
   const config = JSON.stringify(marker === undefined ? { mode } : { mode, marker });
-  const helperVersion = JSON.stringify(hello.helperVersion ?? "0.6.0");
-  const protocolVersion = hello.protocolVersion ?? 4;
+  const helperVersion = JSON.stringify(hello.helperVersion ?? "0.7.0");
+  const protocolVersion = hello.protocolVersion ?? 5;
   writeFileSync(
     path,
     [

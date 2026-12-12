@@ -2,6 +2,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const PROVIDER_RUNTIME_ASSETS = ["forward.mjs"];
+/** Declarative mapping consumed by the native `poracode-hook` next to the binary. */
+const OPTIONAL_PROVIDER_ASSETS = ["hook-spec.json"];
 
 export interface AgentPluginSource {
   kind: string;
@@ -24,7 +26,15 @@ export function discoverAgentPluginSources(sourceAgentsDir: string): AgentPlugin
         throw new Error(
           `[prepare-agent-plugins] ${kind} must provide exactly one runtime asset (${PROVIDER_RUNTIME_ASSETS.join(" or ")}): ${srcDir}`,
         );
-      return { kind, assets: ["plugin.json", runtimeAssets[0]!], srcDir };
+      return {
+        kind,
+        assets: [
+          "plugin.json",
+          runtimeAssets[0]!,
+          ...OPTIONAL_PROVIDER_ASSETS.filter((asset) => existsSync(join(srcDir, asset))),
+        ],
+        srcDir,
+      };
     })
     .sort((a, b) => a.kind.localeCompare(b.kind));
 }

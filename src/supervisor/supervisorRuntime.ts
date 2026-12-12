@@ -86,7 +86,13 @@ import { disposeGitExecWorker, disposeNativeGitHelper } from "./git/exec";
 import { gitProcessAdmissionUsage } from "./git/gitProcessAdmission";
 import { type SessionRuntime, type ShellSessionRuntime } from "./runtime/sessionTypes";
 import { ThreadSessionManager, writeSubmittedPrompt } from "./runtime/threadSessionManager";
-import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./pty/ptyFactory";
+import type { ThreadOutputPipeline } from "./runtime/threadOutputPipeline";
+import {
+  bindExecutorTerminalOsc,
+  createSupervisorPtyFactory,
+  resolveSupervisorExecdPath,
+  type ExecutorTerminalCallbacks,
+} from "./pty/ptyFactory";
 import { ExecdExecutorService } from "./pty/execdExecutorService";
 import { EXECD_CONTROL_VERSION, execdControlRequestSchema } from "@/shared/execdControl";
 import { CliHookPluginCoordinator } from "./runtime/cliHookPluginCoordinator";
@@ -181,6 +187,21 @@ function toPublicExperimentSnapshot(
     hash: snapshot.hash,
     candidates: snapshot.candidates.map(({ diff: _diff, ...candidate }) => candidate),
   };
+}
+
+type RecoveredTerminalPipeline = Pick<
+  ThreadOutputPipeline,
+  "handlePreExtractedOscEvents" | "handleExecutorTerminalStatus" | "handleExecutorAutoResponse"
+>;
+
+/**
+ * The manager owns the one `ThreadOutputPipeline` shared by fresh spawns.
+ * Recovered executor adoption happens outside the spawn pipeline, so keep the
+ * single private read here and route its executor callbacks into that same
+ * pipeline instead of creating a second one.
+ */
+function recoveredTerminalPipeline(manager: ThreadSessionManager): RecoveredTerminalPipeline {
+  return (manager as unknown as { outputPipeline: RecoveredTerminalPipeline }).outputPipeline;
 }
 
 export interface SupervisorRuntimeOptions {
@@ -1855,6 +1876,31 @@ export class SupervisorRuntime {
     };
   }
 
+  /**
+   * Executor terminal rules for a recovered PTY. The holder mirrors the
+   * fresh-spawn path: the re-adopted session is captured once, so a frame that
+   * arrives after a later replacement is dropped rather than applied to it.
+   */
+  private recoveredExecutorTerminalCallbacks(terminalSession: {
+    current?: SessionRuntime;
+  }): ExecutorTerminalCallbacks {
+    const pipeline = recoveredTerminalPipeline(this.threadSessionManager);
+    return {
+      onOscEvent: (frame) => {
+        const session = terminalSession.current;
+        if (session) pipeline.handlePreExtractedOscEvents(session, [frame]);
+      },
+      onTerminalStatus: (frame) => {
+        const session = terminalSession.current;
+        if (session) pipeline.handleExecutorTerminalStatus(session, frame);
+      },
+      onTerminalAutoResponse: (frame) => {
+        const session = terminalSession.current;
+        if (session) pipeline.handleExecutorAutoResponse(session, frame);
+      },
+    };
+  }
+
   async executionAuthority(input: unknown): Promise<unknown> {
     const parsed = execdControlRequestSchema.safeParse(input);
     if (!parsed.success) throw new Error("Invalid executor authority request version or shape.");
@@ -1942,6 +1988,8 @@ export class SupervisorRuntime {
           } finally {
             await argv.cleanup?.();
           }
+          const terminalSession: { current?: SessionRuntime } = {};
+          const terminalRules = this.recoveredExecutorTerminalCallbacks(terminalSession);
           const pty = this.executorService.attachPty(
             command.command,
             {
@@ -1955,6 +2003,7 @@ export class SupervisorRuntime {
             result,
             adoption.pid,
             adoption.creationTicks,
+            terminalRules,
           );
           this.threadSessionManager.attachRecoveredExecution(
             request.session,
@@ -1962,6 +2011,11 @@ export class SupervisorRuntime {
             execution,
             result.streamGenerationId,
           );
+          const recoveredSession = this.threadSessionManager.sessions.get(request.session.threadId);
+          if (recoveredSession) terminalSession.current = recoveredSession;
+          // Re-adopted PTYs bypass the spawn pipeline's factory wiring, so bind
+          // the handle's pre-extracted OSC batches before replay is released.
+          if (terminalRules.onOscEvent) bindExecutorTerminalOsc(pty, terminalRules.onOscEvent);
           this.executorService.releaseAdoption(request.executionGenerationId);
           return { version: EXECD_CONTROL_VERSION, attached: true };
         } catch {
