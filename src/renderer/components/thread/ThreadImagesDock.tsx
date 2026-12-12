@@ -76,8 +76,12 @@ export function ThreadImagesDock({
         </ThreadDockHeader>
         {!collapsed ? (
           <ThreadDockBody padding="media">
+            {/* Full-bleed strip: the negative margin cancels the body's side
+                padding so scrolled tiles run to the card edges, while the
+                matching padding keeps the resting inset. No stable gutter:
+                it would reserve a vertical-scrollbar strip on the right. */}
             <div
-              className="grid auto-cols-max grid-flow-col grid-rows-2 gap-1.5 overflow-x-auto pb-1 [scrollbar-gutter:stable]"
+              className="-mx-2.5 grid auto-cols-max grid-flow-col grid-rows-2 gap-1.5 overflow-x-auto overflow-y-hidden px-2.5 pb-1"
               role="list"
               aria-label={t`Thread media`}
             >
