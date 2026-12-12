@@ -313,7 +313,7 @@ void test("each portable Swift contract suite is required, isolated, and fails c
   const contracts = jobs.ios_swift_contracts;
   assert.equal(contracts.needs, "changes");
   assert.equal(jobs.ios.needs, "changes");
-  assert.equal(contracts["timeout-minutes"], 10);
+  assert.equal(contracts["timeout-minutes"], 20);
   const step = contracts.steps.find((item) => item.name === "Run portable Swift contract suites");
   assert.ok(step);
   assert.equal(step.shell, "bash");

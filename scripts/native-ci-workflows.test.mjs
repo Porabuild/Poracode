@@ -272,7 +272,7 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
   assert.doesNotMatch(androidBuild.run, /\bclean\b/u);
   assert.equal(
     workflow.jobs.android["timeout-minutes"],
-    "${{ github.event_name == 'pull_request' && 10 || 30 }}",
+    "${{ github.event_name == 'pull_request' && 20 || 30 }}",
   );
   assert.equal(androidBuild.env.ANDROID_RUNTIME, "${{ needs.changes.outputs.android_runtime }}");
   assert.equal(androidBuild.env.ANDROID_CHECK, "${{ matrix.shard }}");
