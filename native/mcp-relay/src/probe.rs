@@ -1664,9 +1664,12 @@ process.stdin.on("data", chunk => {
         // Allow the server to accept before the headers have all arrived.
         std::thread::sleep(Duration::from_millis(50));
         stream.write_all(b"Host: localhost\r\n\r\n").unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 405 "));
+        // A complete empty response ends at the header boundary. Waiting
+        // for EOF also tests platform-specific socket teardown on Windows.
+        let expected = b"HTTP/1.1 405 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let mut response = vec![0; expected.len()];
+        stream.read_exact(&mut response).unwrap();
+        assert_eq!(&response, expected);
     }
 
     #[test]
