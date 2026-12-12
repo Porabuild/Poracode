@@ -298,6 +298,15 @@ function makeProject(input: { id: string; name: string; location: Project["locat
   };
 }
 
+async function findAntigravityCard(): Promise<HTMLElement> {
+  await screen.findByRole("heading", { name: "Agent Registry" });
+  // The heading paints before the asynchronous registry listing settles.
+  const description = await screen.findByText(/First-class Antigravity integration/u);
+  const card = description.closest<HTMLElement>('[data-slot="card"]');
+  if (!card) throw new Error("Antigravity description is outside its card");
+  return card;
+}
+
 async function chooseCardInstall(card: HTMLElement, actionName: string): Promise<void> {
   const solo = within(card).queryByRole("button", { name: actionName });
   if (solo) {
@@ -656,17 +665,12 @@ describe("AcpRegistrySettings", () => {
     bridge.refreshAgentStatuses.mockResolvedValue(detected);
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const antigravityCard = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
+    const antigravityCard = await findAntigravityCard();
     expect(antigravityCard).toBeTruthy();
 
     // The CLI is the only runtime, so there is one solo install action — no
     // menu offering a separate Chat artifact.
-    fireEvent.click(
-      within(antigravityCard as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
-    );
+    fireEvent.click(within(antigravityCard).getByRole("button", { name: "Install Antigravity" }));
     expect(screen.queryByRole("menuitem", { name: "Install ACP" })).toBeNull();
     const installInput = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { command: (project: Project) => string; onCommandComplete: (code: number) => void }
@@ -690,7 +694,7 @@ describe("AcpRegistrySettings", () => {
     expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
     expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(within(antigravityCard as HTMLElement).queryByText("Installing")).toBeNull();
+      expect(within(antigravityCard).queryByText("Installing")).toBeNull();
     });
     expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
@@ -701,18 +705,15 @@ describe("AcpRegistrySettings", () => {
     ];
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
+    const card = await findAntigravityCard();
     expect(card).toBeTruthy();
     // The chat server is part of the CLI, not a separate artifact: the card
     // lists the CLI alone and offers nothing to install.
-    const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
+    const runtimeRows = within(card).getAllByRole("listitem");
     expect(runtimeRows).toHaveLength(1);
     expect(runtimeRows[0]).toHaveTextContent("Antigravityv1.2.0");
-    expect(within(card as HTMLElement).queryByText("Antigravity ACP")).toBeNull();
-    expect(within(card as HTMLElement).queryByRole("button", { name: /Install/u })).toBeNull();
+    expect(within(card).queryByText("Antigravity ACP")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /Install/u })).toBeNull();
     expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
     expect(runAgentInstallCommandMock).not.toHaveBeenCalled();
   });
@@ -723,21 +724,16 @@ describe("AcpRegistrySettings", () => {
     ];
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
+    const card = await findAntigravityCard();
     expect(card).toBeTruthy();
     // A status whose CLI is missing can only be a partial or corrupt install:
     // the one install action is the CLI installer itself, never a registry
     // artifact, and no ACP version row exists.
-    const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
+    const runtimeRows = within(card).getAllByRole("listitem");
     expect(runtimeRows).toHaveLength(1);
     expect(runtimeRows[0]).toHaveTextContent("Antigravity");
-    expect(within(card as HTMLElement).queryByText("Antigravity ACP")).toBeNull();
-    fireEvent.click(
-      within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
-    );
+    expect(within(card).queryByText("Antigravity ACP")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Install Antigravity" }));
 
     expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({ label: "Antigravity", command: expect.any(Function) }),
@@ -776,14 +772,9 @@ describe("AcpRegistrySettings", () => {
       });
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
+    const card = await findAntigravityCard();
     expect(card).toBeTruthy();
-    fireEvent.click(
-      within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
-    );
+    fireEvent.click(within(card).getByRole("button", { name: "Install Antigravity" }));
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { onCommandComplete: (code: number) => void }
       | undefined;
@@ -801,7 +792,7 @@ describe("AcpRegistrySettings", () => {
     expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
     expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(within(card as HTMLElement).queryByText("Installing")).toBeNull();
+      expect(within(card).queryByText("Installing")).toBeNull();
     });
     expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
@@ -830,11 +821,8 @@ describe("AcpRegistrySettings", () => {
     });
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    fireEvent.click(await within(card as HTMLElement).findByRole("button", { name: "Update" }));
+    const card = await findAntigravityCard();
+    fireEvent.click(await within(card).findByRole("button", { name: "Update" }));
 
     await waitFor(() => {
       expect(bridge.updateAgentBinary).toHaveBeenCalledWith({
@@ -871,16 +859,13 @@ describe("AcpRegistrySettings", () => {
     });
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    await within(card as HTMLElement).findByRole("button", { name: "Update" });
-    const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
+    const card = await findAntigravityCard();
+    await within(card).findByRole("button", { name: "Update" });
+    const runtimeRows = within(card).getAllByRole("listitem");
     expect(runtimeRows).toHaveLength(1);
     expect(runtimeRows[0]).toHaveTextContent("Antigravityv1.2.0 → v1.3.0");
 
-    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Update" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Update" }));
 
     await waitFor(() => {
       expect(bridge.updateAgentBinary).toHaveBeenCalledWith({
@@ -890,7 +875,7 @@ describe("AcpRegistrySettings", () => {
     });
     expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(within(card as HTMLElement).queryByRole("button", { name: "Update" })).toBeNull();
+      expect(within(card).queryByRole("button", { name: "Update" })).toBeNull();
     });
     expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
@@ -908,11 +893,8 @@ describe("AcpRegistrySettings", () => {
     bridge.refreshAgentStatuses.mockRejectedValueOnce(new Error("CLI detection failed"));
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    fireEvent.click(await within(card as HTMLElement).findByRole("button", { name: "Update" }));
+    const card = await findAntigravityCard();
+    fireEvent.click(await within(card).findByRole("button", { name: "Update" }));
 
     expect(await screen.findByText("CLI detection failed")).toBeInTheDocument();
   });
@@ -929,11 +911,8 @@ describe("AcpRegistrySettings", () => {
     bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    fireEvent.click(await within(card as HTMLElement).findByRole("button", { name: "Update" }));
+    const card = await findAntigravityCard();
+    fireEvent.click(await within(card).findByRole("button", { name: "Update" }));
 
     expect(await screen.findByText("Unable to refresh Antigravity status.")).toBeInTheDocument();
   });
@@ -958,13 +937,12 @@ describe("AcpRegistrySettings", () => {
   it("never surfaces the retired antigravity-acp registry artifact", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
+    expect(await findAntigravityCard()).toBeInTheDocument();
     // The artifact is retired: the upstream listing no longer serves it, the
     // settings migration strips its install records, and installs of it are
     // refused — the native card is the only Antigravity surface left.
     expect(screen.queryByText("Official Antigravity registry runtime")).not.toBeInTheDocument();
     expect(screen.queryByText(/antigravity-acp/u)).not.toBeInTheDocument();
-    expect(screen.getByText(/First-class Antigravity integration/u)).toBeInTheDocument();
   });
 
   it("routes Antigravity installation into the selected WSL distro", async () => {
@@ -999,13 +977,8 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
     selectMachine("local/wsl:Ubuntu");
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    // The heading paints before the mount's registry listing settles, so wait
-    // for the loaded Antigravity card instead of racing the pending state.
-    const card = (await screen.findByText(/First-class Antigravity integration/u)).closest(
-      '[data-slot="card"]',
-    );
-    await chooseCardInstall(card as HTMLElement, "Install Antigravity");
+    const card = await findAntigravityCard();
+    await chooseCardInstall(card, "Install Antigravity");
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { project?: Project; onCommandComplete: (code: number) => void }
       | undefined;
@@ -1024,13 +997,8 @@ describe("AcpRegistrySettings", () => {
   it("reports when the freshly installed CLI is not detected afterwards", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    fireEvent.click(
-      within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
-    );
+    const card = await findAntigravityCard();
+    fireEvent.click(within(card).getByRole("button", { name: "Install Antigravity" }));
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { onCommandComplete: (code: number) => void }
       | undefined;
