@@ -1422,8 +1422,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
-    println!("{ready}");
-    let _ = std::io::stdout().flush();
+    // Consumers may tail the log as soon as stdout announces readiness.
     host_log.write(&format!(
         "ready http://{}:{} ownerGeneration={} schemaVersion={}",
         addr.ip(),
@@ -1431,6 +1430,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         lease.generation(),
         db.schema_version()
     ));
+    println!("{ready}");
+    let _ = std::io::stdout().flush();
 
     server.serve(&SHUTDOWN_REQUESTED);
 
