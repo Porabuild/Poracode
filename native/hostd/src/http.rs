@@ -25,7 +25,7 @@
 //! handlers) so one slow or upgraded connection cannot starve the rest.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -158,7 +158,7 @@ impl ServerState {
 
     /// Attach the host data root: the descriptor's `desktopId` is persisted
     /// in `<base_dir>/remote-access-identity.json` (see
-    /// [`read_or_create_desktop_id`]) so it survives restarts.
+    /// `read_or_create_desktop_id`) so it survives restarts.
     pub fn with_base_dir(mut self, base_dir: PathBuf) -> Self {
         self.base_dir = Some(base_dir);
         self
@@ -280,6 +280,18 @@ impl ServerState {
     }
 }
 
+fn wake_addr_for(addr: SocketAddr) -> SocketAddr {
+    if addr.ip().is_unspecified() {
+        let loopback = match addr {
+            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        SocketAddr::new(loopback, addr.port())
+    } else {
+        addr
+    }
+}
+
 struct HandlerSlots {
     active: Mutex<usize>,
     freed: Condvar,
@@ -372,9 +384,10 @@ impl HttpServer {
         // Scoped watcher: poll the CALLER's shutdown flag (the one the
         // signal handler sets); on shutdown mirror it locally (for WS
         // handlers) and wake the blocking accept() with a loopback connect
-        // so serve() returns promptly (semantics unchanged). The scope
-        // keeps the caller's flag borrow valid for the watcher's lifetime.
-        let wake_addr = self.listener.local_addr().ok();
+        // so serve() returns promptly (semantics unchanged). On Windows,
+        // connecting to an unspecified bind address (`0.0.0.0` / `::`) fails
+        // with WSAEADDRNOTAVAIL, so translate it to the matching loopback IP.
+        let wake_addr = self.listener.local_addr().ok().map(wake_addr_for);
         let wake_local = Arc::clone(self.shutdown_flag());
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1808,5 +1821,21 @@ mod tests {
         ] {
             assert_eq!(wrap(malformed), Err(()));
         }
+    }
+
+    #[test]
+    fn wake_addr_translates_unspecified_bind_addresses_to_loopback() {
+        let v4_any: SocketAddr = "0.0.0.0:4321".parse().expect("v4 any");
+        assert_eq!(
+            wake_addr_for(v4_any),
+            "127.0.0.1:4321".parse().expect("v4 loopback")
+        );
+        let v6_any: SocketAddr = "[::]:4321".parse().expect("v6 any");
+        assert_eq!(
+            wake_addr_for(v6_any),
+            "[::1]:4321".parse().expect("v6 loopback")
+        );
+        let explicit: SocketAddr = "127.0.0.1:4321".parse().expect("v4 explicit");
+        assert_eq!(wake_addr_for(explicit), explicit);
     }
 }

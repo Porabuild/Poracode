@@ -185,7 +185,10 @@ describe("ThreadWindowApp", () => {
 
   it("waits for an attachment before a native close hands its draft back", async () => {
     const close = vi.spyOn(window, "close").mockImplementation(() => {});
-    render(<ThreadWindowApp />);
+    // Flush the async bootstrap and its beforeunload effect before dispatch.
+    await act(async () => {
+      render(<ThreadWindowApp />);
+    });
     await screen.findByRole("button", { name: "Send" });
     let finishImport!: () => void;
     const imported = trackThreadAttachmentImport(

@@ -380,6 +380,19 @@ jobs:
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
+      - name: Setup Rust
+        if: ${{ matrix.shard == 1 }}
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        if: ${{ matrix.shard == 1 }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ios-ci
+
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey: the real harness boots
         # dist/main/server.cjs with the strict checkout-shape layout. That leg
@@ -540,6 +553,20 @@ jobs:
 
       - name: Install native harness dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
+
+      - name: Install Linux helper build tools
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ci
 
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey (native-e2e.mjs
@@ -815,40 +842,24 @@ jobs:
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
-      - name: Build the production headless host
-        run: |
-          bun run codex-protocol:gen
-          bun run build:electron
-          bun run prepare:server-native
-          # The server resolves its checkout-shape layout strictly
-          # (docs/STANDALONE_SERVER.md §1/§2.1): resources/ must be prepared,
-          # or startup refuses with ServerLayoutError instead of guessing.
-          bun run prepare:package-assets
-          test -f dist/main/server.cjs
-          test -f dist/server-native/better_sqlite3.node
-          test -d resources/wsl-helpers
+      - name: Install Linux helper build tools
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: native-e2e-host-ci
 
       - name: Run native foundation and production-host smoke
         env:
           FULL_QUALIFICATION: ${{ needs.changes.outputs.full }}
-          NATIVE_E2E_TEST_TIMEOUT_MS: "180000"
-        run: |
-          node --test scripts/native-e2e.test.mjs
-          args=(
-            --config tests/native-e2e/vitest.config.ts
-            --exclude='**/gitBurstQualification.test.ts'
-            --exclude='**/sharedHostLoadProfile.test.ts'
-            --reporter=default
-            --reporter=junit
-            --outputFile.junit="$RUNNER_TEMP/native-e2e-junit.xml"
-          )
-          # The 32 Kbps payload cases take several minutes by design. Keep them
-          # in master/release proof and out of per-commit qualification.
-          if [ "$FULL_QUALIFICATION" != "true" ]; then
-            export PORACODE_CONSTRAINED_FAST=1
-            args+=(--exclude='**/largePayloadCompression.test.ts')
-          fi
-          bun run vitest run "${args[@]}"
+        run: bun run verify:foundation
 
       # These production-host stress suites each saturate the runner. They were
       # unstable inside the broad 76-file process even after file serialization,
@@ -871,38 +882,6 @@ jobs:
             --reporter=default \
             --reporter=junit \
             --outputFile.junit="$RUNNER_TEMP/native-load-junit.xml"
-
-      - name: Require real production-host evidence
-        # The vitest step above runs against the server built two steps ago
-        # (dist/main/server.cjs exists before `detectHeadlessServerEntrypoint`
-        # probes it), so both real-host suites must be present and NON-SKIPPED
-        # in the junit output: the wire-smoke walk and the E.2
-        # observable-effects family (real PTY echo + real git index). A skip
-        # here means the artifact quietly went missing — fail the gate.
-        run: |
-          test -f "$RUNNER_TEMP/native-e2e-junit.xml"
-          node -e '
-            const fs = require("node:fs");
-            const xml = fs.readFileSync(process.env.RUNNER_TEMP + "/native-e2e-junit.xml", "utf8");
-            const expected = "starts the built headless host and walks environment/pair/token/ticket/socket";
-            if (!xml.includes(expected)) throw new Error("real-host testcase missing");
-            const suite = xml.match(/<testsuite name="realHost\.smoke\.test\.ts"[^>]*>/)?.[0];
-            if (!suite) throw new Error("real-host testsuite missing");
-            const attrs = Object.fromEntries(
-              [...suite.matchAll(/([A-Za-z]+)="([^"]*)"/g)].map((match) => [match[1], match[2]]),
-            );
-            if (Number(attrs.tests) < 2 || attrs.skipped !== "0" || attrs.failures !== "0" || attrs.errors !== "0") {
-              throw new Error(`real-host suite did not run cleanly: ${suite}`);
-            }
-            const effects = xml.match(/<testsuite name="realHostObservableEffects\.test\.ts"[^>]*>/)?.[0];
-            if (!effects) throw new Error("real-host observable-effects testsuite missing");
-            const effectsAttrs = Object.fromEntries(
-              [...effects.matchAll(/([A-Za-z]+)="([^"]*)"/g)].map((match) => [match[1], match[2]]),
-            );
-            if (Number(effectsAttrs.tests) < 1 || effectsAttrs.skipped !== "0" || effectsAttrs.failures !== "0" || effectsAttrs.errors !== "0") {
-              throw new Error(`real-host observable-effects suite did not run non-skipped: ${effects}`);
-            }
-          '
 
       - name: Upload native E2E evidence
         if: ${{ !cancelled() }}

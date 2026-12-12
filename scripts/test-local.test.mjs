@@ -637,7 +637,12 @@ await test("package scripts keep test local, test:all exact, and verify on test:
     scripts["test:all"],
     "node scripts/heavy-run-gate.mjs -- node ./node_modules/vitest/vitest.mjs run --configLoader runner",
   );
-  assert.equal(scripts.verify, "bun run checks --force && bun run test:all");
+  assert.equal(
+    scripts["verify:pr"],
+    "bun run test:browser && bun run verify:foundation --affected",
+  );
+  assert.equal(scripts["verify:foundation"], "node scripts/native-foundation.mjs");
+  assert.equal(scripts.verify, "bun run checks --force && bun run test:all && bun run verify:pr");
 });
 
 function runCli(args, cwd, extraEnv = {}) {

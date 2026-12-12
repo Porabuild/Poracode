@@ -336,12 +336,18 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
     let opened = unsafe {
+        #[cfg(target_os = "linux")]
+        let ws_ptr: *const libc::winsize = &ws;
+        #[cfg(not(target_os = "linux"))]
+        let mut ws_copy = ws;
+        #[cfg(not(target_os = "linux"))]
+        let ws_ptr: *mut libc::winsize = &mut ws_copy;
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws.clone(),
+            ws_ptr,
         )
     };
     if opened != 0 || master < 0 || slave < 0 {

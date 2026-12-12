@@ -495,6 +495,21 @@ void test("writes the PATH line into a HOME containing spaces only", posixOnly, 
   );
 });
 
+void test("distinguishes glibc with musl tools from a musl host", posixOnly, () => {
+  const context = setup();
+  const tools = join(context.root, "tools");
+  mkdirSync(tools);
+  const tool = (name, command) =>
+    writeFileSync(join(tools, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
+  tool("uname", 'case "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac');
+  tool("ls", 'case "$1" in /lib/ld-musl-*) exit 0 ;; *) exec /bin/ls "$@" ;; esac');
+  const env = { PATH: tools + delimiter + process.env.PATH, PORACODE_VERSION: ".." };
+  tool("getconf", "echo 'glibc 2.39'");
+  assert.match(install(context, env).stderr, /invalid version/u);
+  tool("getconf", "exit 1");
+  assert.match(install(context, env).stderr, /musl-based Linux/u);
+});
+
 void test("rejects versions that are not plain release versions", posixOnly, () => {
   for (const version of ["..", "1.2"]) {
     const context = setup();

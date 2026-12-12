@@ -219,9 +219,9 @@ export function prepareExecd({
   const workspace = join(sourceRoot, "native");
   const sourceSha256 = nativeLauncherSourceFingerprint(sourceRoot, "execd");
   const hostTarget = `${hostPlatform}-${hostArch}`;
-  const ordered = [...targets].sort(
-    (a, b) => Number(b.target === hostTarget) - Number(a.target === hostTarget),
-  );
+  const ordered = targets
+    .filter(({ target }) => target.startsWith(`${hostPlatform}-`))
+    .sort((a, b) => Number(b.target === hostTarget) - Number(a.target === hostTarget));
   const manifestPath = join(root, "manifest.json");
   const pendingManifest = `${manifestPath}.pending`;
   assertOutputCustody(root);

@@ -61,6 +61,7 @@ export const SPAWN_ALIASES = [
 export const CROSSAGENT_CATALOG_NAMES = [
   "list_agents",
   "get_agent",
+  "crew_instructions",
   "spawn_agent",
   "run_workflow",
   "list_routing_preferences",

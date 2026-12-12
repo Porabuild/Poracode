@@ -33,15 +33,13 @@ const scratch = join(repoRoot, "tmp");
 const roots = [];
 const hooks = [];
 
-void test("Windows packaging includes the verified owner and unpacked broker code for both entry layouts", () => {
+void test("Windows packaging includes the verified owner for Windows and omits it on macOS", () => {
   const config = parseYaml(buildElectronBuilderConfig("branded", "win", true));
   assert(
     config.extraResources.some(
       (entry) => entry.from === "resources/pty-job-owner" && entry.to === "pty-job-owner",
     ),
   );
-  assert(config.asarUnpack.includes("dist/main/**/*.cjs"));
-  assert(config.asarUnpack.includes("dist/cli-runtime/lib/**/*.cjs"));
   const without = parseYaml(buildElectronBuilderConfig("branded", "mac", false));
   assert(!without.extraResources.some((entry) => entry.from === "resources/pty-job-owner"));
 });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { foundationOptions, requireHostEvidence } from "./native-foundation.mjs";
 
 void test("the remote-v3 contract and core lint jobs lock the committed operation map", async () => {
   const native = parse(
@@ -664,6 +665,27 @@ void test("iOS UI journeys keep the owned harness alive through a clean Xcode bu
   assert.ok(Number(mock.env.NATIVE_E2E_TEST_TIMEOUT_MS) < 60 * 60 * 1_000);
 });
 
+void test("native foundation rejects skipped production concurrency coverage", () => {
+  const report = `<testsuites>
+    <testsuite name="realHost.smoke.test.ts" tests="2" skipped="0" failures="0" errors="0">
+      <testcase name="starts the built headless host and walks environment/pair/token/ticket/socket"/>
+    </testsuite>
+    <testsuite name="realHostObservableEffects.test.ts" tests="1" skipped="0" failures="0" errors="0"/>
+    <testsuite name="sharedHostConcurrency.test.ts" tests="6" skipped="0" failures="0" errors="0">
+      <testcase name="stalled receiver and offline replayer leave the healthy client untouched"/>
+    </testsuite>
+  </testsuites>`;
+  requireHostEvidence(report);
+  assert.throws(
+    () => requireHostEvidence(report.replace('tests="6" skipped="0"', 'tests="6" skipped="6"')),
+    /sharedHostConcurrency/u,
+  );
+  assert.throws(
+    () => requireHostEvidence(report.replace("stalled receiver", "other")),
+    /Missing host testcase/u,
+  );
+});
+
 void test("native host load suites are isolated without serializing the whole foundation", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
@@ -676,12 +698,16 @@ void test("native host load suites are isolated without serializing the whole fo
   assert.ok(foundation && load);
   assert.equal(workflow.jobs.native_e2e_foundation.needs, "changes");
   assert.equal(workflow.jobs.native_e2e_foundation["timeout-minutes"], 35);
-  assert.doesNotMatch(foundation.run, /--no-file-parallelism/u);
-  assert.match(foundation.run, /--exclude='\*\*\/gitBurstQualification\.test\.ts'/u);
-  assert.match(foundation.run, /--exclude='\*\*\/sharedHostLoadProfile\.test\.ts'/u);
-  assert.match(foundation.run, /--exclude='\*\*\/largePayloadCompression\.test\.ts'/u);
-  assert.match(foundation.run, /PORACODE_CONSTRAINED_FAST=1/u);
-  assert.match(foundation.run, /FULL_QUALIFICATION/u);
+  assert.equal(foundation.run, "bun run verify:foundation");
+  const pr = foundationOptions(false);
+  const full = foundationOptions(true);
+  assert.deepEqual(full.args, [
+    "--exclude=**/gitBurstQualification.test.ts",
+    "--exclude=**/sharedHostLoadProfile.test.ts",
+  ]);
+  assert.deepEqual(pr.args, [...full.args, "--exclude=**/largePayloadCompression.test.ts"]);
+  assert.equal(pr.env.PORACODE_CONSTRAINED_FAST, "1");
+  assert.equal(full.env.PORACODE_CONSTRAINED_FAST, "0");
   assert.equal(foundation.env.FULL_QUALIFICATION, "${{ needs.changes.outputs.full }}");
   assert.match(load.run, /gitBurstQualification\.test\.ts/u);
   assert.match(load.run, /sharedHostLoadProfile\.test\.ts/u);
@@ -950,10 +976,9 @@ void test("iOS UI mock journey is sharded across twenty-eight jobs with a single
   const installHardwareInput = steps.find(
     (item) => item.name === "Install iOS simulator hardware input",
   );
-  const buildNative = steps.find((item) => item.name === "Build test native dependencies");
   const buildHost = steps.find((item) => item.name === "Build the production headless host");
   const upload = steps.find((item) => item.name === "Upload iOS journey evidence");
-  assert.ok(mock && real && installHardwareInput && buildNative && buildHost && upload);
+  assert.ok(mock && real && installHardwareInput && buildHost && upload);
 
   // Mock leg is sharded; the unchanged 30m XCTest budget stays.
   assert.equal(mock.env.NATIVE_E2E_IOS_SHARD, shardExpression);
@@ -963,8 +988,8 @@ void test("iOS UI mock journey is sharded across twenty-eight jobs with a single
   assert.equal(mock.env.NATIVE_E2E_TEST_TIMEOUT_MS, "1800000");
   assert.equal(mock.run, "node scripts/native-e2e.mjs ios-ui");
 
-  // The two builds and the real-peer leg run only on shard 1 (real peer once).
-  for (const step of [buildNative, buildHost, real]) {
+  // The production host build and the real-peer leg run only on shard 1 (real peer once).
+  for (const step of [buildHost, real]) {
     assert.equal(step.if, "${{ matrix.shard == 1 }}", `${step.name} must be gated to shard 1`);
   }
   // Real-peer leg never sets a shard and keeps its two selectors + 30m budget.

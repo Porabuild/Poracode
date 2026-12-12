@@ -94,10 +94,11 @@ final class ProjectWorkspaceRemoteAPITests: XCTestCase {
       )
     }
     defer { operation.cancel() }
+    let origin = RemoteRequestClassification.originKey(for: endpoint)
     var backgroundPaused = false
-    for _ in 0..<100 {
+    for _ in 0..<200 {
       if ProjectWorkspaceURLProtocol.requestCount > 0 {
-        if let lease = RemoteRequestScheduler.shared.tryAcquire(origin: endpoint, priority: .background) {
+        if let lease = RemoteRequestScheduler.shared.tryAcquire(origin: origin, priority: .background) {
           lease.release()
         } else {
           backgroundPaused = true

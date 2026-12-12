@@ -35,3 +35,24 @@ fun interface RichChatGatewayProvider {
     suspend fun bundleFor(lease: RichChatHostLease): RichChatGatewayBundle?
 }
 
+internal suspend fun <T> RichChatGatewayInvocation.invokeThreadProcedure(
+    lease: RichChatHostLease,
+    threadId: String,
+    payload: JsonObject,
+    capability: RichChatCapability,
+    mutation: Boolean,
+    operation: suspend RichChatGatewayBundle.() -> T,
+): T {
+    if ((payload["threadId"] as? kotlinx.serialization.json.JsonPrimitive)?.content != threadId) {
+        throw RichChatGatewayException(400, "invalid_request", false)
+    }
+    return invoke(lease, capability, mutation, operation)
+}
+
+internal fun RichChatGatewayBundle.noticeCore(): com.poracode.app.transport.RemoteHistoryNoticeGateway =
+    core as? com.poracode.app.transport.RemoteHistoryNoticeGateway
+        ?: throw RichChatGatewayException(501, "runtime_notice_transport", false)
+
+internal fun unavailableGateway(code: String): Nothing =
+    throw RichChatGatewayException(501, code, false)
+

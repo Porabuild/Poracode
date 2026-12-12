@@ -182,6 +182,7 @@ vi.mock("./ThreadComposer", () => ({
     onAttachFiles?: (paths: string[]) => void;
     onImportFiles?: (files: File[]) => void;
     onStop?: () => void;
+    stopPending?: boolean;
     onSubmit: () => void;
     submitDisabled?: boolean;
     resume?: { label: string; onPress: () => void };
@@ -228,7 +229,12 @@ vi.mock("./ThreadComposer", () => ({
           </button>
         ) : null}
         {props.onStop && props.submitDisabled ? (
-          <button type="button" aria-label="Stop response" onClick={props.onStop}>
+          <button
+            type="button"
+            aria-label="Stop response"
+            disabled={props.stopPending}
+            onClick={props.onStop}
+          >
             stop
           </button>
         ) : null}
@@ -4504,6 +4510,9 @@ describe("ThreadComposerSection", () => {
 
       // The row stays idle, so only releasing the successful request can make
       // the still-live work stoppable again.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Stop response" })).toBeEnabled(),
+      );
       fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
       await waitFor(() => expect(bridgeMock.interruptThread).toHaveBeenCalledTimes(2));
     });

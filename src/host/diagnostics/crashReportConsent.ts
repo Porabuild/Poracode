@@ -1,4 +1,4 @@
-import { createSharedSettingsFileReader } from "@/host/sharedSettingsFile";
+import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
 import {
   isCrashReportsDisabledByEnv,
   telemetryConsentFromPrivacy,
@@ -19,10 +19,9 @@ const DENIED_CRASH_REPORT_CONSENT: CrashReportConsent = {
 
 /**
  * Live crash-report consent for Node processes (main, supervisor). Reads the
- * shared settings file through the fingerprint-cached reader, so a Settings
- * toggle takes effect on the next event without a restart, and environment
- * hard-off switches always win. Any read problem fails closed to both streams
- * denied.
+ * shared settings file on every crash. Equal-length opt-in and opt-out
+ * writes can share a filesystem timestamp, so metadata alone cannot prove
+ * that consent is still current. Environment hard-off switches always win.
  *
  * Each call reads one snapshot and returns both decisions, so a caller that
  * needs ordinary reports and raw dumps for the same event cannot observe a
@@ -36,10 +35,9 @@ export function createCrashReportConsentReader(
   if (!settingsPath || isCrashReportsDisabledByEnv(env)) {
     return () => ({ ...DENIED_CRASH_REPORT_CONSENT });
   }
-  const readSettings = createSharedSettingsFileReader(settingsPath);
   return () => {
     try {
-      const consent = telemetryConsentFromPrivacy(readSettings().privacy);
+      const consent = telemetryConsentFromPrivacy(readSharedSettingsFile(settingsPath).privacy);
       return {
         crashReports: consent.crashReports,
         nativeCrashDumps: consent.nativeCrashDumps,

@@ -38,4 +38,21 @@ extension RichChatTerminalController {
   func resetQueryResponder() {
     queryResponder.reset()
   }
+
+  func scheduleFreshBaseline(
+    terminalID: String,
+    target: RichChatThreadTarget
+  ) {
+    let owner = currentRevision
+    resyncTask.launch { [weak self] in
+      do {
+        try await Task.sleep(for: .milliseconds(250))
+        try Task.checkCancellation()
+      } catch { return }
+      guard let self, self.owns(target: target, revision: owner),
+        self.state.terminalID == terminalID
+      else { return }
+      await self.watch(terminalID: terminalID)
+    }
+  }
 }

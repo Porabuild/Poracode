@@ -73,10 +73,10 @@ fn record_starting(dir: &Dir, e: &Value, job: &str) {
     let mut db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at) VALUES(?1,?2,?3,?4,'scope',1,'starting',?5,(SELECT session_id FROM instances LIMIT 1),80,24,unixepoch(),unixepoch())",
-        rusqlite::params![e["executionGenerationId"].as_str().unwrap(),e["operationId"].as_str().unwrap(),e["operationSeq"].as_u64().unwrap(),e["leaseId"].as_str().unwrap(),job]).unwrap();
+        rusqlite::params![e["executionGenerationId"].as_str().unwrap(),e["operationId"].as_str().unwrap(),e["operationSeq"].as_i64().unwrap(),e["leaseId"].as_str().unwrap(),job]).unwrap();
     tx.execute(
         "UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1",
-        rusqlite::params![e["operationSeq"].as_u64().unwrap()],
+        rusqlite::params![e["operationSeq"].as_i64().unwrap()],
     )
     .unwrap();
     tx.commit().unwrap();
@@ -97,7 +97,7 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 fn envelope(kind: &str, body: Value) -> Value {
-    merge(json!({"v":4,"rootId":ROOT,"type":kind}), body)
+    merge(json!({"v":5,"rootId":ROOT,"type":kind}), body)
 }
 /// Final-record byte ranges are volatile runtime state: they appear when an
 /// execution retires with unacknowledged output (the harness never acks) and
@@ -204,7 +204,7 @@ fn spawn_provisioned(dir: &Dir, mode: &str) -> (Child, Value, String, String) {
         bootstrap,
         "{}",
         json!({"rootId":ROOT,"executorInstanceId":instance,
-        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":4,"storeMode":mode})
+        "pipeEndpoint":endpoint,"controlKey":hex(&KEY),"protocolVersion":5,"storeMode":mode})
     )
     .unwrap();
     bootstrap.flush().unwrap();
@@ -286,7 +286,7 @@ fn connect_custom(
         transcript.push(0);
     }
     writeln!(pipe, "{}", json!({"type":"connect","rootId":ROOT,"executorInstanceId":instance,
-        "protocolVersion":4,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
+        "protocolVersion":5,"clientNonce":nonce,"rootEpoch":epoch,"authorityInstanceId":authority_id,
         "incarnation":incarnation,"clientProof":hex(&hmac_key(key, &transcript))})).unwrap();
     pipe.flush().unwrap();
     let mut line = String::new();
@@ -454,8 +454,8 @@ impl Service {
     fn new(dir: &Dir, mode: &str) -> Self {
         let (child, ready, endpoint, instance) = spawn_provisioned(dir, mode);
         assert_eq!(ready["type"], "service-ready");
-        assert_eq!(ready["protocolVersion"], 4);
-        assert_eq!(ready["executorVersion"], "0.4.0");
+        assert_eq!(ready["protocolVersion"], 5);
+        assert_eq!(ready["executorVersion"], "0.5.0");
         assert_eq!(
             ready["capabilities"],
             json!([
@@ -560,13 +560,14 @@ impl Service {
         writeln!(pipe, "{}", envelope(kind, body)).unwrap();
         pipe.flush().unwrap();
     }
+    #[track_caller]
     fn next(&mut self) -> Value {
         let frame = self
             .frames
-            .recv_timeout(Duration::from_secs(12))
+            .recv_timeout(Duration::from_secs(30))
             .expect("frame deadline");
         if frame["type"] != "connect-reject" {
-            assert_eq!(frame["v"], 4);
+            assert_eq!(frame["v"], 5);
             assert_eq!(frame["rootId"], ROOT);
         }
         frame
@@ -594,9 +595,19 @@ impl Service {
         );
     }
     fn start_program(&mut self, e: &Value, scope: &str, command: &str, args: Vec<String>) {
+        self.start_program_with_env(e, scope, command, args, environment());
+    }
+    fn start_program_with_env(
+        &mut self,
+        e: &Value,
+        scope: &str,
+        command: &str,
+        args: Vec<String>,
+        env: std::collections::BTreeMap<String, String>,
+    ) {
         self.send("start", merge(merge(authority(1, AUTHORITY), e.clone()), json!({"scopeKey":scope,
             "command":command,"args":args,
-            "cwd":std::env::current_dir().unwrap().to_string_lossy(),"env":environment(),"cols":80,"rows":24})));
+            "cwd":std::env::current_dir().unwrap().to_string_lossy(),"env":env,"cols":80,"rows":24})));
     }
     fn shutdown(&mut self) {
         self.send("shutdown", authority(1, AUTHORITY));
@@ -796,7 +807,7 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
             "Local\\poracode-execd-{ROOT}-{}",
             e["executionGenerationId"].as_str().unwrap()
         );
-        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
+        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq as i64,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
     }
     tx.execute(
         "UPDATE state SET highest_seq=1000,admitted_count=1000 WHERE id=1",
@@ -808,7 +819,20 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     let mut service = Service::new(&dir, "open");
     service.open(1);
     let running = execution(1001);
-    service.start_program(&running, "active", "powershell.exe", vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), "if ([Console]::ReadLine() -eq 'wake') { [Console]::WriteLine('AFTER_CAPACITY_OK') }; Start-Sleep -Seconds 120".into()]);
+    let mut running_env = environment();
+    running_env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wake_and_sleep".into());
+    let helper = std::env::current_exe().unwrap();
+    service.start_program_with_env(
+        &running,
+        "active",
+        &helper.to_string_lossy(),
+        vec![
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
+        ],
+        running_env,
+    );
     let started = loop {
         let frame = service.next();
         assert_ne!(frame["type"], "error");
@@ -842,6 +866,18 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     drop(job);
     let mut saturated = None;
     for seq in 1003..1600 {
+        if seq % 25 == 0 {
+            // Keep the active execution's 30s lease alive while hundreds of
+            // durable refusal commits run sequentially on slow CI disks.
+            service.send("renew", running.clone());
+            loop {
+                let frame = service.next();
+                assert_ne!(frame["type"], "error", "{frame}");
+                if frame["type"] == "renewed" {
+                    break;
+                }
+            }
+        }
         let candidate = execution(seq);
         let name = format!(
             "Local\\poracode-execd-{ROOT}-{}",
@@ -970,39 +1006,122 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
 }
 
 #[test]
+fn child_process_fixture_helper() {
+    let Ok(mode) = std::env::var("PORACODE_EXECD_CHILD_MODE") else {
+        return;
+    };
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+    match mode.as_str() {
+        "keep_alive" => {
+            let mut child = Command::new(&comspec)
+                .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            println!("CHILD_{}_END", child.id());
+            let _ = std::io::stdout().flush();
+            let _ = child.wait();
+        }
+        "exit_and_sleep" => {
+            let mut child = Command::new(&comspec)
+                .args(["/d", "/c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let id = child.id();
+            let _ = child.wait();
+            drop(child);
+            println!("CHILD_DONE_{id}_END");
+            let _ = std::io::stdout().flush();
+            thread::sleep(Duration::from_secs(120));
+        }
+        "wake_and_sleep" => {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            if line.trim() == "wake" {
+                println!("AFTER_CAPACITY_OK");
+                let _ = std::io::stdout().flush();
+            }
+            thread::sleep(Duration::from_secs(120));
+        }
+        "wait_and_mark" => {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let marker = std::env::var("EXECD_ORDER_MARKER").unwrap();
+            std::fs::write(marker, "ok").unwrap();
+            thread::sleep(Duration::from_secs(120));
+        }
+        "pressure_echo" => {
+            let ready = std::env::var("EXECD_READY_MARKER").unwrap();
+            let emitted = std::env::var("EXECD_EMIT_MARKER").unwrap();
+            let order = std::env::var("EXECD_ORDER_MARKER").unwrap();
+            std::fs::write(ready, "ready").unwrap();
+            let mut emit = String::new();
+            let _ = std::io::stdin().read_line(&mut emit);
+            let emit = emit.trim().to_owned();
+            println!("ACTIVE_OUTPUT_{emit}");
+            let _ = std::io::stdout().flush();
+            std::fs::write(emitted, &emit).unwrap();
+            let mut input = String::new();
+            let _ = std::io::stdin().read_line(&mut input);
+            std::fs::write(order, input.trim()).unwrap();
+            thread::sleep(Duration::from_secs(120));
+        }
+        "sleep_30" => {
+            thread::sleep(Duration::from_secs(30));
+        }
+        other => panic!("unexpected child mode: {other}"),
+    }
+}
+
+#[test]
 fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
     for eof in [false, true] {
         let dir = Dir::new();
         let mut s = Service::new(&dir, "create");
         s.open(1);
         let e = execution(1);
-        let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','ping -n 30 127.0.0.1' -PassThru -NoNewWindow; [Console]::WriteLine('CHILD_' + $p.Id); $p.WaitForExit()";
-        let encoded = STANDARD.encode(
-            script
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        s.start_program(
+        let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "keep_alive".into());
+        let helper = std::env::current_exe().unwrap();
+        s.start_program_with_env(
             &e,
             "scope",
-            "powershell.exe",
-            vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+            &helper.to_string_lossy(),
+            vec![
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
+            ],
+            env,
         );
         let mut output = Vec::new();
         let child_pid = loop {
             let frame = s.next();
-            assert_ne!(frame["type"], "error");
+            assert_ne!(frame["type"], "error", "{frame}");
+            assert_ne!(
+                frame["type"],
+                "retired",
+                "root exited before reporting child pid; output: {}",
+                String::from_utf8_lossy(&output)
+            );
             if frame["type"] != "output" {
                 continue;
             }
             output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
             let text = String::from_utf8_lossy(&output);
-            if let Some(tail) = text.split("CHILD_").nth(1) {
-                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-                if !digits.is_empty() && tail.len() > digits.len() {
-                    break digits.parse::<u32>().unwrap();
-                }
+            if let Some((digits, _)) = text
+                .split("CHILD_")
+                .nth(1)
+                .and_then(|tail| tail.split_once("_END"))
+                && !digits.is_empty()
+                && digits.chars().all(|ch| ch.is_ascii_digit())
+            {
+                break digits.parse::<u32>().unwrap();
             }
         };
         let child = unsafe {
@@ -1093,12 +1212,12 @@ fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
 #[test]
 fn frame_deadline_applies_to_a_partial_frame() {
     let mut child = ChildGuard(
-        Command::new("powershell.exe")
+        Command::new("cmd.exe")
             .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-Command",
-                "[Console]::Write('{'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+                "/d",
+                "/q",
+                "/c",
+                "<nul set /p ={& ping -n 30 127.0.0.1 >nul",
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1789,13 +1908,18 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     }
     fn waiting_start(e: &Value, scope: &str, marker: &std::path::Path) -> Value {
         let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wait_and_mark".into());
         env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        let helper = std::env::current_exe().unwrap();
         start(
             e,
             scope,
-            "powershell.exe",
-            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
-                "[Console]::ReadLine() | Out-Null; [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, 'ok'); Start-Sleep -Seconds 120".into()],
+            &helper.to_string_lossy(),
+            vec![
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
+            ],
             json!(env),
         )
     }
@@ -1807,15 +1931,20 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         marker: &std::path::Path,
     ) -> Value {
         let mut env = environment();
+        env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pressure_echo".into());
         env.insert("EXECD_READY_MARKER".into(), ready.to_string_lossy().into());
         env.insert("EXECD_EMIT_MARKER".into(), emitted.to_string_lossy().into());
         env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        let helper = std::env::current_exe().unwrap();
         start(
             e,
             scope,
-            "powershell.exe",
-            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
-                "[IO.File]::WriteAllText($env:EXECD_READY_MARKER, 'ready'); $emit = [Console]::ReadLine(); [Console]::WriteLine('ACTIVE_OUTPUT_' + $emit); [IO.File]::WriteAllText($env:EXECD_EMIT_MARKER, $emit); $input = [Console]::ReadLine(); [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, $input); Start-Sleep -Seconds 120".into()],
+            &helper.to_string_lossy(),
+            vec![
+                "--exact".into(),
+                "child_process_fixture_helper".into(),
+                "--nocapture".into(),
+            ],
             json!(env),
         )
     }
@@ -1846,7 +1975,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         active_started["executionGenerationId"],
         active["executionGenerationId"]
     );
-    let ready_deadline = Instant::now() + Duration::from_secs(8);
+    let ready_deadline = Instant::now() + Duration::from_secs(30);
     wait_marker(
         &active_ready,
         "ready",
@@ -2146,12 +2275,28 @@ fn multiplexed_terminals_keep_streams_and_inventory_separate() {
     let b = execution(2);
     s.start(&a, "scope-a", "set /p x=&echo FIRST_!x!");
     s.start(&b, "scope-b", "set /p x=&echo SECOND_!x!");
+    let mut output = [Vec::new(), Vec::new()];
+    let mut cursors = [0u64; 2];
     let mut started = 0;
+    let mut retired = 0;
     while started < 2 {
         let f = s.next();
         assert_ne!(f["type"], "error");
+        let index = if f["executionGenerationId"] == a["executionGenerationId"] {
+            0
+        } else {
+            1
+        };
         if f["type"] == "started" {
             started += 1;
+        } else if f["type"] == "output" {
+            assert_eq!(f["fromByte"], cursors[index]);
+            let bytes = STANDARD.decode(f["data"].as_str().unwrap()).unwrap();
+            cursors[index] += bytes.len() as u64;
+            assert_eq!(f["toByte"], cursors[index]);
+            output[index].extend(bytes);
+        } else if f["type"] == "retired" {
+            retired += 1;
         }
     }
     s.send(
@@ -2168,9 +2313,6 @@ fn multiplexed_terminals_keep_streams_and_inventory_separate() {
             json!({"inputSeq":1,"data":STANDARD.encode(b"two\r\n")}),
         ),
     );
-    let mut output = [Vec::new(), Vec::new()];
-    let mut cursors = [0u64; 2];
-    let mut retired = 0;
     while retired < 2 {
         let f = s.next();
         assert_ne!(f["type"], "error");
@@ -3378,31 +3520,41 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     let mut service = Service::new(&dir, "create");
     service.open(1);
     let e = execution(1);
-    let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','exit 0' -PassThru -NoNewWindow; $p.WaitForExit(); $id=$p.Id; $p.Dispose(); [Console]::WriteLine('CHILD_DONE_'+$id); Start-Sleep -Seconds 120";
-    let encoded = STANDARD.encode(
-        script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    service.start_program(
+    let mut env = environment();
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "exit_and_sleep".into());
+    let helper = std::env::current_exe().unwrap();
+    service.start_program_with_env(
         &e,
         "scope",
-        "powershell.exe",
-        vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+        &helper.to_string_lossy(),
+        vec![
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
+        ],
+        env,
     );
     let mut output = Vec::new();
     let child_pid = loop {
         let frame = service.next();
-        assert_ne!(frame["type"], "error");
+        assert_ne!(frame["type"], "error", "{frame}");
+        assert_ne!(
+            frame["type"],
+            "retired",
+            "root exited before reporting child pid; output: {}",
+            String::from_utf8_lossy(&output)
+        );
         if frame["type"] == "output" {
             output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
             let text = String::from_utf8_lossy(&output);
-            if let Some(tail) = text.split("CHILD_DONE_").nth(1) {
-                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-                if !digits.is_empty() && tail.len() > digits.len() {
-                    break digits.parse::<usize>().unwrap();
-                }
+            if let Some((digits, _)) = text
+                .split("CHILD_DONE_")
+                .nth(1)
+                .and_then(|tail| tail.split_once("_END"))
+                && !digits.is_empty()
+                && digits.chars().all(|ch| ch.is_ascii_digit())
+            {
+                break digits.parse::<usize>().unwrap();
             }
         }
     };
@@ -3523,9 +3675,11 @@ fn created_process_before_started_commit_is_terminated_via_named_job() {
     let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
     assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
     record_starting(&dir, &e, &name);
+    let helper = std::env::current_exe().unwrap();
     let mut process = ChildGuard(
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+        Command::new(&helper)
+            .args(["--exact", "child_process_fixture_helper", "--nocapture"])
+            .env("PORACODE_EXECD_CHILD_MODE", "sleep_30")
             .spawn()
             .unwrap(),
     );

@@ -18,6 +18,7 @@ enum BridgeEvent {
     Exited(u32, Option<i32>),
     Input(Vec<u8>),
     Resize(u16, u16),
+    #[cfg_attr(windows, allow(dead_code))]
     Kill(i32),
     StdinDone,
 }
@@ -277,7 +278,13 @@ pub fn run() -> bool {
     use crate::windows_runtime::execution::LaunchGate;
     use crate::windows_runtime::pty::{coord, create_job, launch, process_exit, terminate_job};
     use std::io::Read;
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Console::ResizePseudoConsole;
+
+    struct SendHandle(HANDLE);
+    // Safety: Windows process handles are kernel handles valid across threads
+    // within the owning process; `run.process` stays alive for the bridge call.
+    unsafe impl Send for SendHandle {}
 
     let Some(first) = read_line() else {
         return false;
@@ -334,9 +341,11 @@ pub fn run() -> bool {
     }
     {
         let events = tx.clone();
+        let watched_handle = SendHandle(process_handle);
         thread::spawn(move || {
+            let watched = watched_handle;
             loop {
-                match process_exit(process_handle) {
+                match process_exit(watched.0) {
                     Ok(Some(code)) => {
                         let _ = events.send(BridgeEvent::Exited(code, None));
                         break;

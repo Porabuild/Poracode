@@ -56,7 +56,7 @@ sqlite.exec(`
   INSERT INTO projects (id, name, location_kind, created_at)
     VALUES ('${PROJECT_ID}', 'ledger crash', 'local', '2026-01-01T00:00:00.000Z');
   INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
-    VALUES ('${THREAD_ID}', '${PROJECT_ID}', 'ledger crash', 'codex', '{}',
+    VALUES ('${THREAD_ID}', '${PROJECT_ID}', 'ledger crash', 'fixture-agent', '{}',
       'working', 'working', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
 `);
 // Keep the committed write in the WAL until the process is killed; the parent

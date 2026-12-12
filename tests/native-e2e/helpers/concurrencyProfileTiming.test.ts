@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { type RealHostHandle } from "../harness/realHost.ts";
 import { ProfileClient } from "./concurrencyProfileClient.ts";
+import { collectReplayWindow } from "./sharedHostImpairmentScenario.ts";
 import { summarizeLatencies } from "./profileMetrics.ts";
 import { renameProjectAndAwaitFanout, type WorkloadProject } from "./sharedHostWorkload.ts";
 
@@ -102,6 +103,18 @@ afterEach(async () => {
 });
 
 describe("ProfileClient timing clocks", () => {
+  it("waits for split replay frames through ready.seq and excludes live traffic", async () => {
+    vi.useFakeTimers();
+    const deliver = (seq: number) =>
+      receiveJson({ type: "event", seq, event: { type: "remote-projects-changed" } });
+    await deliver(38);
+    const replay = collectReplayWindow(client);
+    await vi.advanceTimersByTimeAsync(100);
+    for (const seq of [39, 40, 41, 42]) await deliver(seq);
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await replay).map((event) => event.seq)).toEqual([38, 39, 40, 41]);
+  });
+
   it("stamps event arrivals on the monotonic clock, never wall-clock epoch", async () => {
     await receiveJson({ type: "event", seq: 42, event: { type: "remote-projects-changed" } });
     const arrival = client.receivedEvents()[0]!.arrivedAtMs;

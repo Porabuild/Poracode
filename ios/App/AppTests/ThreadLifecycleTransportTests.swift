@@ -8,7 +8,7 @@ final class ThreadLifecycleTransportTests: XCTestCase {
     let http = RecordingThreadLifecycleHTTP()
     await http.advertiseRuntimeSelection()
     let api = GeneratedThreadLifecycleRemoteAPI(http: http)
-    XCTAssertEqual(ProtocolConstants.remoteProtocolVersion, 16)
+    XCTAssertEqual(ProtocolConstants.remoteProtocolVersion, 17)
     for (variant, mode) in [("cli", ThreadPresentationMode.terminal), ("acp", .gui), ("sdk", .gui)] {
       var resume = ThreadLifecycleTestValues.startExisting()
       resume.agentKind = "grok:work"

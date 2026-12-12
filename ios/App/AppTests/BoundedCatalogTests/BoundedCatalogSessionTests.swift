@@ -307,6 +307,8 @@ final class BoundedCatalogSessionTests: XCTestCase {
     fixture.releaseWalks()
     await harness.waitUntil("walks complete", timeout: 10) {
       harness.session.state.catalog.threadPass == nil
+        && !harness.session.state.catalog.pendingThreadsPass
+        && harness.session.snapshot?.threads.count == 300
     }
 
     let deletedRow = try XCTUnwrap(harness.session.snapshot?.threads.first { $0.id == outsidePage })

@@ -12,7 +12,7 @@ Universal AI agent orchestrator with Electron, web/PWA, and independent native i
 - Develop the full Electron app: `bun run dev`. Launch Electron against an existing renderer server: `bun run dev:electron`. Watch and rebuild host bundles without launching Electron: `bun run dev:runtime`.
 - Get quick feedback while editing: `bun run checks` (format, lint, and types; cached). Fix lint or formatting: `bun run lint --fix`; `bun run fmt`.
 - Validate a focused change before handoff: the [verify skill's focused gate](.agents/skills/verify/SKILL.md#focused-gate-default): touched-file lint/format, nearby tests, and `bun run typecheck --force`.
-- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the `finalize` CI substitution.
+- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the local CI workflow for `finalize`.
 - Build and package the desktop app: `bun run build`, then `bun run dist`.
 
 - Local renderer builds skip hidden source maps; set `PORACODE_SOURCEMAPS=1` to generate them. Release CI generates them on the Sentry upload job.
@@ -72,6 +72,7 @@ Commit or open a PR only when asked. The `commit`, `pull-request`, and `address-
 - Work tied to a GitHub issue puts the issue number first: `#123 fix(sidebar): show worktree identity while pending`, branch `123-short-slug`, PR body starting with `Closes #123`. Never invent an issue number.
 - Commit bodies explain why. Stage explicit paths. Never bypass hooks with `--no-verify`.
 - PRs target `master`, open as drafts unless the user says ready, and follow `.github/PULL_REQUEST_TEMPLATE.md`: Summary, Why, Benefits, How verified, Before / After (screenshots only when they help review a visible change), Risk & rollback.
+- **Never use GitHub CI as a test loop.** Verify locally that all affected checks pass before pushing; run OS-specific checks in a matching VM. A missing required run blocks the push. See `bun run ci:local list` and the verify skill. When CI fails, wait for the run's failures to surface, inspect all failing job logs, reproduce and fix every failure locally, verify locally that everything is green, and push one consolidated fix instead of speculative retries or repeated CI reruns.
 
 ## Skills
 

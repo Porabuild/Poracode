@@ -166,7 +166,11 @@ describe("Grok Build account profile", () => {
     ]);
     const logout = await work.buildAcpLogoutCommand?.();
     expect(logout?.env).toMatchObject(launched.env!);
-    expect(logout?.args).toContain("logout");
+    const logoutArgs = logout?.args ?? [];
+    const renderedLogout = logoutArgs.includes("-EncodedCommand")
+      ? Buffer.from(logoutArgs.at(-1) ?? "", "base64").toString("utf16le")
+      : `${logout?.command ?? ""} ${logoutArgs.join(" ")}`;
+    expect(renderedLogout).toContain("logout");
     const shared = {
       threadId: "work-thread",
       projectLocation: native,
