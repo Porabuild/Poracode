@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -193,5 +193,58 @@ void test("release identity uses the upload environment and blocks tag pushes on
       );
     if (identity === manifestExtensionId(manifest)) assert.doesNotThrow(run);
     else assert.throws(run);
+  }
+});
+
+void test("extension preparation rejects invalid overrides and incomplete configured stores before pushing", async (t) => {
+  const root = new URL("../", import.meta.url);
+  const { jobs } = parse(
+    await readFile(new URL(".github/workflows/release-chrome-extension.yml", root), "utf8"),
+  );
+  const resolve = jobs.prepare.steps.find((step) => step.id === "resolve");
+  assert.equal(resolve.env.INPUT_VERSION, "${{ inputs.version }}");
+  assert.ok(!resolve.run.includes("${{ inputs."));
+  const stores = jobs.preflight.steps.find((step) => step.id === "stores");
+  const secrets = {};
+  for (const job of [jobs.publish, jobs["publish-edge"]]) {
+    for (const step of job.steps) {
+      for (const value of Object.values(step.env ?? {})) {
+        const key = /^\$\{\{ secrets\.(\w+) \}\}$/u.exec(value)?.[1];
+        if (key) secrets[key] = "configured";
+      }
+    }
+  }
+  const dir = await mkdtemp(join(tmpdir(), "extension-check-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = (step, env) =>
+    spawnSync("bash", ["-ec", ' : > "$GITHUB_OUTPUT"\n' + step.run + '\ncat "$GITHUB_OUTPUT"'], {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: join(dir, "output"), ...env },
+    });
+  for (const version of ["1.2.3\nextra=1", "1.2.03", "1.2.3-rc"]) {
+    assert.equal(run(resolve, { INPUT_VERSION: version }).status, 1);
+  }
+  assert.match(
+    run(resolve, { INPUT_VERSION: "12.34.56" }).stdout,
+    /tag=chrome-extension-v12\.34\.56/u,
+  );
+  const check = (values) =>
+    run(
+      stores,
+      Object.fromEntries(
+        Object.entries(stores.env).map(([key, expression]) => [
+          key,
+          String(runInNewContext(expression.slice(3, -2), { secrets: values })),
+        ]),
+      ),
+    );
+  assert.match(check(secrets).stdout, /chrome=true\nedge=true/u);
+  for (const key of Object.keys(secrets)) {
+    const result = check({ ...secrets, [key]: "" });
+    if (key === "CHROME_EXTENSION_ID" || key === "EDGE_ADDONS_PRODUCT_ID") {
+      assert.equal(result.status, 0);
+      assert.match(result.stdout, key === "CHROME_EXTENSION_ID" ? /chrome=false/u : /edge=false/u);
+    } else assert.equal(result.status, 1, key);
   }
 });

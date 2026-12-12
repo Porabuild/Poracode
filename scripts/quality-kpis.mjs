@@ -14,10 +14,9 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const CONVENTIONAL = /^(?:#\d+\s+)?([a-z]+)(?:\(([^)]+)\))?!?:/u;
-const WATCHED_WORKFLOWS = [
+export const WATCHED_WORKFLOWS = [
   "CI",
   "Native clients",
-  "V2 performance qualification",
   "Windows WSL qualification",
   "Dependency audit",
   "Browser layout tests",

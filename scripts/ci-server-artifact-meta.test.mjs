@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { copyAggregateLeg, verifyNativeTarget } from "./ci-server-artifact-meta.mjs";
+import { copyAggregateLeg, verifyNativeTarget, verifyRelease } from "./ci-server-artifact-meta.mjs";
+import { buildStandaloneRuntimeManifest } from "./generate-runtime-manifest.mjs";
 import { standaloneArchiveName, STANDALONE_TARGETS } from "./standalone-runtime.mjs";
 
 const roots = [];
@@ -202,4 +203,95 @@ void test("release checksums cover every top-level asset except themselves", asy
     readFileSync(join(root, "SHA256SUMS"), "utf8"),
     `${sha("a")}  a.tar.gz\n${sha("b")}  b.zip\n`,
   );
+});
+
+void test("only a complete staging draft matching the local release checksums can be promoted", async () => {
+  const { writeReleaseChecksums, verifyDraftAssets } = await import("./release-checksums.mjs");
+  const root = mkdtempSync(join(tmpdir(), "release-draft-"));
+  roots.push(root);
+  writeFileSync(join(root, "installer.zip"), "verified");
+  writeReleaseChecksums(root);
+  const assets = readdirSync(root).map((name) => ({
+    name,
+    state: "uploaded",
+    digest:
+      "sha256:" +
+      createHash("sha256")
+        .update(readFileSync(join(root, name)))
+        .digest("hex"),
+  }));
+  const draft = { tag_name: "release-draft-42", draft: true, assets };
+  const check = (overrides) => verifyDraftAssets(root, { ...draft, ...overrides }, draft.tag_name);
+  check({ assets: assets.toReversed() });
+  assert.throws(() => check({ draft: false }), /staging draft/);
+  assert.throws(() => check({ tag_name: "release-draft-43" }), /staging draft/);
+  for (const asset of assets) {
+    assert.throws(
+      () => check({ assets: assets.filter((item) => item !== asset) }),
+      /Missing draft assets/,
+    );
+    assert.throws(() => check({ assets: [...assets, asset] }), /Unexpected draft asset/);
+    for (const invalid of [
+      { state: "starter" },
+      { digest: null },
+      { digest: "sha256:" + "0".repeat(64) },
+    ]) {
+      assert.throws(
+        () =>
+          check({
+            assets: assets.map((item) => (item === asset ? { ...item, ...invalid } : item)),
+          }),
+        /Incomplete upload or SHA-256 mismatch/,
+      );
+    }
+  }
+});
+
+void test("release promotion checks complete server coverage, exact bytes and launcher pins", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release with spaces-"));
+  roots.push(dir);
+  const version = "2.1.0";
+  const check = () => verifyRelease({ ASSETS: dir, RELEASE_VERSION: version });
+  const save = (file, data) => writeFileSync(join(dir, file), JSON.stringify(data));
+  const sidecars = STANDALONE_TARGETS.map((target) => {
+    const { root, name } = standaloneLeg({ target });
+    const file = `standalone-${target}.json`;
+    for (const asset of [name, file]) copyFileSync(join(root, asset), join(dir, asset));
+    return JSON.parse(readFileSync(join(root, file), "utf8"));
+  });
+  const manifest = buildStandaloneRuntimeManifest(sidecars, "https://example.invalid");
+  const manifestFile = "poracode-runtime-manifest.json";
+  save(manifestFile, manifest);
+  const add = (platform, arch, targets) => {
+    const host = `${platform}-${arch}`;
+    const name = `poracode-server-${version}-${host}.tar.gz`;
+    writeFileSync(join(dir, name), "ok");
+    save(`server-artifact-${host}.json`, {
+      platform,
+      arch,
+      targets,
+      version,
+      kind: "poracode-server-artifact",
+      formatVersion: 1,
+      runtime: { betterSqlite3: "1" },
+      tarball: { name, bytes: 2, sha256: createHash("sha256").update("ok").digest("hex") },
+    });
+    return join(dir, name);
+  };
+  add("linux", "x64", ["linux-x64", "linux-arm64"]);
+  add("darwin", "arm64", ["darwin-arm64", "darwin-x64"]);
+  assert.throws(check, /Missing server targets: win32-x64/u);
+  const windows = add("win32", "x64", ["win32-x64"]);
+  check();
+  assert.throws(
+    () => verifyRelease({ ASSETS: dir, RELEASE_VERSION: "2.1.1" }),
+    /expected 2\.1\.1/u,
+  );
+  writeFileSync(windows, "bad");
+  assert.throws(check, /hash mismatch/u);
+  add("win32", "x64", ["linux-x64"]);
+  assert.throws(check, /Invalid server artifact identity/u);
+  add("win32", "x64", ["win32-x64"]);
+  save(manifestFile, { ...manifest, targets: {} });
+  assert.throws(check, /runtime manifest targets/u);
 });
