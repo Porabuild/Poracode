@@ -79,7 +79,7 @@ actor RemoteAPIClient: PushRemoteAPI {
         historyDesktopID = descriptor.desktopId
         terminalCursorSyncV2Advertised = descriptor.capabilities?.terminalCursorSync?.versions.contains(2) == true
         chunkedAttachmentUpload = descriptor.capabilities?.chunkedAttachmentUpload.flatMap { capability in
-            capability.isV1 ? capability : nil
+            capability.isSupported ? capability : nil
         }
         noticesAdvertised = descriptor.advertisesRuntimeHistoryNotices
         catalogChangesAdvertised = descriptor.advertisesBoundedCatalogChanges

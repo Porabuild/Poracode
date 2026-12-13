@@ -2,10 +2,12 @@ import { getProviderManifest } from "@/renderer/components/providers/providerMan
 import {
   settleClientSubmission,
   materializeDraftSegments,
+  draftTargetCurrentGuard,
+  draftSubmissionUploadScope,
+  hasStagedClientDraftAsset,
   clientDraftRetirementError,
   markDraftLaunchErrorNotified,
 } from "./clientDraftSubmission";
-import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import {
   dropPendingThreadLaunch,
   peekPendingThreadLaunch,
@@ -41,6 +43,7 @@ import {
   appendOptimisticInitialInput,
   appendOptimisticInitialUserMessage,
   previousTurnModelForThread,
+  updateOptimisticUserMessageContent,
 } from "./optimisticThreadInput";
 export { appendOptimisticInitialUserMessage } from "./optimisticThreadInput";
 import { captureThreadPromptSubmitted, captureThreadStarted } from "@/renderer/analytics/posthog";
@@ -91,6 +94,16 @@ import {
   type ThreadLaunchRequest,
 } from "./threadDraftCreation";
 
+/** How a draft launch uploads its staged attachments once the new thread is visible. */
+interface DraftLaunchMaterialization {
+  readonly project: Project;
+  readonly attachmentThreadId: string;
+  readonly isTargetCurrent: () => boolean;
+  readonly options: Parameters<typeof materializeDraftSegments>[4];
+  /** Receives the uploaded segments so a retry never uploads the same bytes twice. */
+  readonly onMaterialized?: (segments: PromptSegment[]) => void;
+}
+
 export async function performInitialThreadLaunch(input: {
   thread: Thread;
   projectLocation: ProjectLocation;
@@ -112,6 +125,11 @@ export async function performInitialThreadLaunch(input: {
   automaticPrompt?: boolean;
   /** Per-turn context for the initial prompt (never painted or persisted). */
   clientContext?: TurnClientContext;
+  /**
+   * A draft launch uploads its staged attachments here, after the pane has
+   * already switched to the new thread, under the draft's own upload scope.
+   */
+  draftMaterialization?: DraftLaunchMaterialization;
   initialSize: TerminalSize;
 }): Promise<void> {
   const releasePendingInput =
@@ -124,19 +142,38 @@ export async function performInitialThreadLaunch(input: {
       ? retainPendingProviderSwitch(input.thread.id, input.providerSwitch.fromAgentKind)
       : undefined;
   try {
-    if (
-      input.segments?.some(
-        (segment) => segment.kind === "attachment" && isClientDraftAsset(segment.path),
-      )
-    ) {
-      input = {
-        ...input,
-        segments: await materializeDraftSegments(
+    if (hasStagedClientDraftAsset(input.segments)) {
+      const draft = input.draftMaterialization;
+      let segments: PromptSegment[];
+      if (draft) {
+        try {
+          segments = await materializeDraftSegments(
+            draft.project,
+            input.segments!,
+            draft.attachmentThreadId,
+            draft.isTargetCurrent,
+            draft.options,
+          );
+        } catch (error) {
+          throw definiteAttachmentUploadFailure(error);
+        }
+        draft.onMaterialized?.(segments);
+      } else {
+        segments = await materializeDraftSegments(
           input.thread,
-          input.segments,
+          input.segments!,
           entityHost(input.thread)?.hostId ?? input.thread.id,
-        ),
-      };
+        );
+      }
+      input = { ...input, segments };
+      if (input.userMessageItemId) {
+        updateOptimisticUserMessageContent(
+          input.thread.id,
+          input.userMessageItemId,
+          input.prompt,
+          segments,
+        );
+      }
     }
     await performInitialThreadLaunchPending(input, releasePendingInput, releasePendingSwitch);
   } catch (error) {
@@ -147,18 +184,41 @@ export async function performInitialThreadLaunch(input: {
   }
 }
 
+/**
+ * An upload failure happens before the launch has any effect, so it must stay
+ * a definite failure (retryable draft) even when the transport could not tell
+ * whether the upload request itself reached the host.
+ */
+function definiteAttachmentUploadFailure(error: unknown): unknown {
+  return isRemoteCommandOutcomeUncertainError(error) ? new Error(friendlyError(error)) : error;
+}
+
 /** Retry one confirmed draft refusal using the already-created thread and checkout. */
 async function performDraftInitialThreadLaunch(
   project: Project,
   input: Parameters<typeof performInitialThreadLaunch>[0],
 ): Promise<void> {
   const bridgeClient = entityHost(input.thread) ? null : getRemoteBridgeClient();
+  let uploadedSegments: PromptSegment[] | undefined;
+  const { draftMaterialization, ...launchInput } = input;
   try {
-    await performInitialThreadLaunch(input);
+    await performInitialThreadLaunch({
+      ...launchInput,
+      ...(draftMaterialization
+        ? {
+            draftMaterialization: {
+              ...draftMaterialization,
+              onMaterialized: (segments) => {
+                uploadedSegments = segments;
+              },
+            },
+          }
+        : {}),
+    });
   } catch (error) {
     const host = entityHost(input.thread);
     const pending = peekPendingThreadLaunch(input.thread.id);
-    const sourceSegments = pending?.replay?.segments ?? input.segments;
+    const sourceSegments = pending?.replay?.segments ?? uploadedSegments ?? input.segments;
     if (
       !(error instanceof RemoteClientError) ||
       error.status !== 422 ||
@@ -204,7 +264,7 @@ async function performDraftInitialThreadLaunch(
       });
     }
     await performInitialThreadLaunch({
-      ...input,
+      ...launchInput,
       ...(pending?.replay
         ? {
             prompt: pending.replay.prompt,
@@ -592,6 +652,19 @@ export async function startThreadFromDraft(
   return result;
 }
 
+function draftLaunchMaterialization(
+  project: Project,
+  input: DraftStartInput,
+): DraftLaunchMaterialization | undefined {
+  const submissionId = input.clientSubmissionId;
+  if (!submissionId || !hasStagedClientDraftAsset(input.segments)) return undefined;
+  return {
+    project,
+    isTargetCurrent: draftTargetCurrentGuard(project),
+    ...draftSubmissionUploadScope(submissionId),
+  };
+}
+
 async function startThreadFromDraftPending(
   project: Project,
   input: DraftStartInput,
@@ -622,6 +695,10 @@ async function startThreadFromDraftPending(
     markDraftLaunchErrorNotified(offlineError);
     throw offlineError;
   }
+
+  // A staged attachment of a durable draft submission uploads inside the launch,
+  // after the pane has switched to the new thread, never before it.
+  const draftMaterialization = draftLaunchMaterialization(project, input);
 
   const isHomeScope = isHomeProject(project);
   // The new row's identity on the project's host (a paired host's rows carry
@@ -768,6 +845,7 @@ async function startThreadFromDraftPending(
           ...(segments ? { segments } : {}),
           ...(pendingUserMessageItemId ? { userMessageItemId: pendingUserMessageItemId } : {}),
           ...(clientContext ? { clientContext } : {}),
+          ...(draftMaterialization ? { draftMaterialization } : {}),
           initialSize: DEFAULT_TERMINAL_SIZE,
         });
         if (!useAppStore.getState().threads.some((row) => row.id === pendingThread.id)) {
@@ -791,20 +869,23 @@ async function startThreadFromDraftPending(
       }
     }
   } else {
-    const result = await launchDraftThread({
-      ...rowIdentity,
-      project,
-      agentKind,
-      config,
-      prompt,
-      ...(segments ? { segments } : {}),
-      ...(presentationMode ? { presentationMode } : {}),
-      ...(worktreePath ? { worktreePath } : {}),
-      ...(worktreeBranch ? { worktreeBranch } : {}),
-      ...(clientContext ? { clientContext } : {}),
-      isNewWorktree,
-      options,
-    });
+    const result = await launchDraftThread(
+      {
+        ...rowIdentity,
+        project,
+        agentKind,
+        config,
+        prompt,
+        ...(segments ? { segments } : {}),
+        ...(presentationMode ? { presentationMode } : {}),
+        ...(worktreePath ? { worktreePath } : {}),
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(clientContext ? { clientContext } : {}),
+        isNewWorktree,
+        options,
+      },
+      draftMaterialization,
+    );
     if (result === "cancelled") return "cancelled";
   }
 
@@ -835,7 +916,10 @@ async function startThreadFromDraftPending(
  * created on the host, then its first runtime launches inline (never via the
  * view-consumed launch queue, so the launch never depends on a mounted pane).
  */
-async function launchDraftThread(launch: ThreadLaunchRequest): Promise<"started" | "cancelled"> {
+async function launchDraftThread(
+  launch: ThreadLaunchRequest,
+  draftMaterialization?: DraftLaunchMaterialization,
+): Promise<"started" | "cancelled"> {
   const thread = createDraftThread(launch);
   // Paint the first prompt before host persistence, exactly like the
   // worktree-provisioning path: a slow create round trip must not leave
@@ -859,6 +943,7 @@ async function launchDraftThread(launch: ThreadLaunchRequest): Promise<"started"
       ...(launch.segments ? { segments: launch.segments } : {}),
       ...(userMessageItemId ? { userMessageItemId } : {}),
       ...(launch.clientContext ? { clientContext: launch.clientContext } : {}),
+      ...(draftMaterialization ? { draftMaterialization } : {}),
       initialSize: DEFAULT_TERMINAL_SIZE,
     });
   } catch (error) {

@@ -1,6 +1,7 @@
 import {
   isClientDraftAsset,
   retainClientDraftAsset,
+  settleClientDraftAssetSaves,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { DraftRecoveryNotice } from "@/renderer/components/composer/DraftRecoveryNotice";
 import { composerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
@@ -251,6 +252,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   // still shown; otherwise park the files in that thread's saved draft so they
   // never leak into the thread the user switched to.
   function attachPickedFiles(originThreadId: string, paths: string[]) {
+    // Client imports resolve with reserved references while the device write
+    // continues; keep the thread's import guard held until those writes settle.
+    if (paths.some(isClientDraftAsset))
+      void trackThreadAttachmentImport(originThreadId, settleClientDraftAssetSaves(paths));
     if (composerMountedRef.current && composerSessionRef.current.threadId === originThreadId) {
       attachments.addFiles(paths);
       return;

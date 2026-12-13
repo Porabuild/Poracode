@@ -102,8 +102,12 @@ export function FileGroup(props: {
 
   return (
     <div>
+      {/* min-h-7 reserves the height of the hover action buttons, so revealing
+          them never shifts the rows below. */}
       <div
-        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${rowPadX}`}
+        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${
+          touch ? "" : "min-h-7"
+        } ${rowPadX}`}
         {...longPressHandlers}
       >
         <button

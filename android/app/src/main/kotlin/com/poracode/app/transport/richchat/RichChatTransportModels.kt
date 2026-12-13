@@ -175,7 +175,7 @@ internal fun validateAttachmentLength(length: Long) {
  * host's `maxBytes`.
  */
 fun attachmentUploadLimit(capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?): Long {
-    val advertised = capability?.takeIf { it.supportsV1() }?.maxBytes ?: return MAX_ATTACHMENT_BYTES
+    val advertised = capability?.takeIf { it.isSupported() }?.maxBytes ?: return MAX_ATTACHMENT_BYTES
     return maxOf(MAX_ATTACHMENT_BYTES, advertised)
 }
 

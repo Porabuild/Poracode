@@ -121,7 +121,10 @@ internal fun RichChatThreadScreen(
     }
     var attachments by rememberSaveable(threadId, stateSaver = attachmentSaver) { mutableStateOf(emptyList()) }
     var queuedSegments by rememberSaveable(threadId, stateSaver = promptSegmentsSaver) { mutableStateOf(emptyList()) }
-    var uploading by rememberSaveable(threadId) { mutableStateOf(false) }
+    // In-flight uploads run in this composition's scope, so the count is not saved: a
+    // restored non-zero count with no upload behind it would disable Send for good.
+    var pendingUploads by remember(threadId) { mutableStateOf(0) }
+    val uploading = pendingUploads > 0
     var attachmentError by rememberSaveable(threadId) { mutableStateOf<AttachmentUiError?>(null) }
     var workspaceFiles by remember(threadId) { mutableStateOf(emptyList<ProjectFileEntry>()) }
     val currentThreadForComposer = RichChatResumePlanner.threadForComposer(
@@ -391,8 +394,8 @@ internal fun RichChatThreadScreen(
                             context,
                             runtime,
                             scope,
-                            onStart = { uploading = true; attachmentError = null },
-                            onFinish = { uploading = false },
+                            onStart = { pendingUploads += 1; attachmentError = null },
+                            onFinish = { pendingUploads -= 1 },
                             onFailure = { attachmentError = it },
                             onSuccess = { attachments = attachments + it },
                         )

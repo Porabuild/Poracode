@@ -642,7 +642,10 @@ await test("package scripts keep test local, test:all exact, and verify on test:
     "bun run test:browser && bun run verify:foundation --affected",
   );
   assert.equal(scripts["verify:foundation"], "node scripts/native-foundation.mjs");
-  assert.equal(scripts.verify, "bun run checks --force && bun run test:all && bun run verify:pr");
+  assert.equal(
+    scripts.verify,
+    "bun run checks --force && bun run prepare:hostd && bun run test:all && bun run verify:pr",
+  );
 });
 
 function runCli(args, cwd, extraEnv = {}) {

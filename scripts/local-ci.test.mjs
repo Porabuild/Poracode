@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { checkReports, plan } from "./local-ci.mjs";
 import { jobKey, verifySnapshot } from "./local-ci-runner.mjs";
 
@@ -45,6 +47,33 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
     assert.doesNotMatch(iosCommands, /xcodebuild|simctl/u);
   }
   assert.ok(!plan(["README.md"]).some((job) => job.id === "native_e2e_foundation"));
+});
+
+void test("test shards receive their prebuilt native helpers on a clean runner", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
+  const upload = jobs.test_native_helpers.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  const download = jobs.test_shard.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.equal(download.with.name, upload.with.name);
+  const paths = upload.with.path.split(/\s+/u);
+  const shards = plan(["package.json"]).filter((job) => job.id.startsWith("test_shard-"));
+  assert.equal(shards.length, 6);
+  for (const [variable, binary] of Object.entries({
+    PORACODE_CREDSTORE_BIN: "poracode-credstore",
+    PORACODE_HOSTDB_WRITER_PROBE_BIN: "poracode-hostdb-writer-probe",
+    PORACODE_HOSTD_BIN: "poracode-hostd",
+  })) {
+    assert.ok(paths.includes("native/target/debug/" + binary), "missing artifact for " + binary);
+    for (const shard of shards) {
+      assert.equal(
+        shard.steps.at(-1).env[variable],
+        "@WORKSPACE@/" + download.with.path + "/" + binary,
+      );
+    }
+  }
 });
 
 void test("local helper matrices match the PR runner selection", () => {

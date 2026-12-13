@@ -173,7 +173,7 @@ export function PrChecksIndicator(props: {
         <button
           type="button"
           aria-label={triggerAriaLabel}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-0.5 py-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-3xl px-0.5 py-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
           onMouseEnter={handleMouseEnterTrigger}
           onMouseLeave={handleMouseLeave}
         >
