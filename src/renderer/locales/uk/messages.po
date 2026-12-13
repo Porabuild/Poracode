@@ -6736,10 +6736,6 @@ msgstr "Від'єднати оплачувані витрати"
 msgid "Disconnected"
 msgstr "Відключено"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "З’єднання розірвано — надішліть повідомлення, щоб підключитися знову"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Огляд"

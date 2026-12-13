@@ -6736,10 +6736,6 @@ msgstr "Desconectar gastos faturados"
 msgid "Disconnected"
 msgstr "Desconectado"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "Desconectado — envie uma mensagem para reconectar"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Descobrir"
