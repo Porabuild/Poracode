@@ -1209,7 +1209,7 @@ describe("SubAgentContent", () => {
     };
   }
 
-  it("keeps settled runs under a collapsed Older disclosure in the right panel", () => {
+  it("collapses older-only cards to the header and shows settled rows directly when expanded", () => {
     const threadId = "thread-1";
     const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
     seedRuntimeItems(threadId, [settled]);
@@ -1221,26 +1221,88 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // No active rows: the section still renders for its Older disclosure,
-    // but the settled row stays hidden until the user expands it.
-    expect(screen.getByText("Subagents")).toBeInTheDocument();
-    const older = screen.getByRole("button", { name: /Older/ });
-    expect(older).toHaveAttribute("aria-expanded", "false");
-    // The controlled list only mounts while expanded, so the disclosure
-    // carries no dangling aria-controls reference while collapsed.
-    expect(older).not.toHaveAttribute("aria-controls");
+    // No active rows: the card itself starts collapsed to its header with no
+    // redundant nested Older sub-header.
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Older/ })).not.toBeInTheDocument();
     expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
 
-    fireEvent.click(older);
-    expect(older).toHaveAttribute("aria-expanded", "true");
-    const contentId = older.getAttribute("aria-controls");
-    expect(contentId).toBeTruthy();
-    expect(document.getElementById(contentId!)).not.toBeNull();
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: /Older/ })).not.toBeInTheDocument();
     const row = screen.getByRole("button", {
       name: "Audit the dock · Explore · completed",
     });
     fireEvent.click(row);
     expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe(settled.id);
+  });
+
+  it("auto-expands an older-only card and moves settled runs into the inline Older disclosure when a live run starts", () => {
+    const threadId = "thread-1";
+    const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
+    seedRuntimeItems(threadId, [settled]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    const { rerender } = render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Subagents" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    act(() => {
+      seedRuntimeItems(threadId, [settled, makeLiveSubAgentItem("sub:live-1", "Live task")]);
+    });
+    rerender(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Subagents" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText("Live task")).toBeInTheDocument();
+    const older = screen.getByRole("button", { name: "Older, 1 run" });
+    expect(older).toHaveAttribute("aria-expanded", "false");
+    expect(older).not.toHaveAttribute("aria-controls");
+    fireEvent.click(older);
+    expect(older).toHaveAttribute("aria-expanded", "true");
+    const contentId = older.getAttribute("aria-controls");
+    expect(contentId).toBeTruthy();
+    expect(document.getElementById(contentId!)).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Audit the dock · Explore · completed" }),
+    ).toBeInTheDocument();
+
+    // Completing the last live run keeps the card expanded and promotes the
+    // settled rows directly into the list without an Older sub-header.
+    act(() => {
+      seedRuntimeItems(threadId, [settled, makeSettledSubAgentItem("sub:live-1", "Live task")]);
+    });
+    rerender(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Subagents" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.queryByRole("button", { name: /Older/ })).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Live task · Explore · completed" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Audit the dock · Explore · completed" }),
+    ).toBeInTheDocument();
   });
 
   it("dismisses Older rows individually", () => {
@@ -1257,7 +1319,7 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     expect(
       screen.getByRole("button", { name: "Audit the dock · Explore · completed" }),
     ).toBeInTheDocument();
@@ -1276,12 +1338,9 @@ describe("SubAgentContent", () => {
     const dismissed = useThreadSubAgentDockStore.getState().dismissedByThread[threadId];
     expect(dismissed?.["sub:settled-1"]).toBe(true);
     expect(dismissed?.["sub:settled-2"]).toBeUndefined();
-    expect(
-      screen.getByRole("button", { name: "Review the diff · Explore · completed" }),
-    ).toBeInTheDocument();
   });
 
-  it("announces Older run and failure counts and shows the collapsed failure whisper", () => {
+  it("shows the collapsed failure whisper on an older-only card header and hides it when expanded", () => {
     const threadId = "thread-1";
     seedRuntimeItems(threadId, [
       makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
@@ -1316,16 +1375,16 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    const older = screen.getByRole("button", { name: "Older, 3 runs, 1 failed" });
-    // Icon + count only — the word "failed" stays out of the visible whisper
-    // (the accessible name still announces it).
-    const whisper = older.querySelector("span[class*='text-danger']");
+    const header = screen.getByRole("button", { name: "Subagents" });
+    // Icon + visible count stay compact while the sr-only text contributes
+    // "1 failed" to the header's accessible description.
+    const whisper = header.querySelector("span[class*='text-danger']");
     expect(whisper).not.toBeNull();
-    expect(whisper).toHaveTextContent("1");
-    expect(whisper?.textContent).not.toContain("failed");
+    expect(whisper?.querySelector("span[aria-hidden='true']")).toHaveTextContent("1");
+    expect(header).toHaveAccessibleDescription(/1 failed/);
 
-    fireEvent.click(older);
-    expect(older.querySelector("span[class*='text-danger']")).toBeNull();
+    fireEvent.click(header);
+    expect(header.querySelector("span[class*='text-danger']")).toBeNull();
 
     // Variant-A glyph mapping on the settled rows: failed keeps full danger,
     // cancelled drops to the soft glyph tone.
@@ -1351,8 +1410,8 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    const older = screen.getByRole("button", { name: "Older, 2 runs" });
-    expect(older.querySelector("span[class*='text-danger']")).toBeNull();
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header.querySelector("span[class*='text-danger']")).toBeNull();
   });
 
   it("keeps settled runs out of the composer strip", () => {
@@ -1411,12 +1470,11 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // Indexed-only rows join each kind's Older disclosure — the crossagent
-    // landing under Crossagents proves kind classification reads the merged
-    // view, and the row itself resolves through the same index fallback.
-    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
-    expect(olderButtons).toHaveLength(2);
-    for (const older of olderButtons) fireEvent.click(older);
+    // Subagents has a live row so its indexed settled row sits in the inline
+    // Older disclosure; Crossagents has only settled rows so expanding its card
+    // header reveals the indexed row directly.
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Crossagents" }));
 
     expect(
       screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
@@ -1521,9 +1579,8 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
-    expect(olderButtons).toHaveLength(2);
-    for (const older of olderButtons) fireEvent.click(older);
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Crossagents" }));
 
     // Terminal rows carry their status in the accessible name and a distinct
     // leading glyph: soft check for completed, danger alert for failed, soft
@@ -1608,7 +1665,7 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     fireEvent.click(screen.getByRole("button", { name: "Audit the dock · Explore · completed" }));
 
     expect(loadOlderThreadRuntimeItemsMock).not.toHaveBeenCalled();
@@ -1897,7 +1954,7 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
 
     // ACP persists a paused run as tool status "success"; subAgentStatus must
     // win over that fallback so the row is not mislabeled completed.

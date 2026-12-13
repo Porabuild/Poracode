@@ -246,7 +246,7 @@ export function ActiveSubAgentTile({
             />
           ) : (
             <ActiveAgentSection
-              key={kind}
+              key={`${threadId}:${kind}`}
               kind={kind}
               threadId={threadId}
               ids={sectionIds}
@@ -259,7 +259,7 @@ export function ActiveSubAgentTile({
             />
           );
         return index > 0 ? (
-          <ThreadDockSortableScope key={kind} sortable={false}>
+          <ThreadDockSortableScope key={`${threadId}:${kind}`} sortable={false}>
             {section}
           </ThreadDockSortableScope>
         ) : (
@@ -294,8 +294,18 @@ function ActiveAgentSection({
   projectLocation?: ProjectLocation;
 }) {
   const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(false);
   const isRightCard = placement === "right";
+  const hasActive = ids.length > 0;
+  const isOlderOnly = isRightCard && !hasActive && olderIds.length > 0;
+  // Older-only cards collapse to their header by default so settled runs do not
+  // need a second nested "Older" disclosure bar. When a live run starts, expand
+  // automatically so active work is immediately visible.
+  const [collapsed, setCollapsed] = useState(isOlderOnly);
+  const [prevHasActive, setPrevHasActive] = useState(hasActive);
+  if (hasActive !== prevHasActive) {
+    setPrevHasActive(hasActive);
+    if (hasActive) setCollapsed(false);
+  }
   const isCollapsed = isRightCard && collapsed;
   const completedCount = useAppStore(
     (s) =>
@@ -316,12 +326,22 @@ function ActiveAgentSection({
         : t`Subagents`;
   // The fraction tracks live rows only; with nothing active the badge falls
   // back to the settled-row count so an Older-only section still shows a total.
-  const countContent =
-    ids.length > 0 ? (
-      <AnimatedFraction value={completedCount} total={ids.length} />
-    ) : (
-      olderIds.length
-    );
+  const countContent = hasActive ? (
+    <AnimatedFraction value={completedCount} total={ids.length} />
+  ) : (
+    olderIds.length
+  );
+  const showHeaderFailureWhisper = isOlderOnly && isCollapsed && olderFailedCount > 0;
+  const renderRow = (id: string) => (
+    <ActiveSubAgentRow
+      key={id}
+      threadId={threadId}
+      itemId={id}
+      placement={placement}
+      {...(crewBinding ? { crewBinding } : {})}
+      {...(projectLocation ? { projectLocation } : {})}
+    />
+  );
 
   return (
     <ThreadDockSection placement={placement} collapsed={isCollapsed}>
@@ -344,39 +364,40 @@ function ActiveAgentSection({
           </>
         }
       >
-        {isRightCard ? <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge> : null}
+        {isRightCard ? (
+          showHeaderFailureWhisper ? (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-danger/70">
+                <CircleAlert aria-hidden className="size-3" />
+                <span aria-hidden="true" className="tabular-nums">
+                  {olderFailedCount}
+                </span>
+                <span className="sr-only">{t`${String(olderFailedCount)} failed`}</span>
+              </span>
+              <ThreadDockCountBadge className="ml-0">{countContent}</ThreadDockCountBadge>
+            </span>
+          ) : (
+            <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge>
+          )
+        ) : null}
       </ThreadDockHeader>
-      {!isCollapsed ? (
-        <>
-          {ids.length > 0 ? (
-            <ThreadDockList placement={placement} collapsed={false} gap="1">
-              {ids.map((id) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement={placement}
-                  {...(crewBinding ? { crewBinding } : {})}
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              ))}
-            </ThreadDockList>
-          ) : null}
-          {olderIds.length > 0 ? (
-            <ThreadDockOlderRows count={olderIds.length} failedCount={olderFailedCount}>
-              {olderIds.map((id) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement={placement}
-                  {...(crewBinding ? { crewBinding } : {})}
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              ))}
-            </ThreadDockOlderRows>
-          ) : null}
-        </>
+      {!isCollapsed && (hasActive || olderIds.length > 0) ? (
+        <ThreadDockList placement={placement} collapsed={false} gap={hasActive ? "1" : "0.5"}>
+          {hasActive ? (
+            <>
+              {ids.map(renderRow)}
+              {olderIds.length > 0 ? (
+                <li className="list-none pt-1">
+                  <ThreadDockOlderRows count={olderIds.length} failedCount={olderFailedCount}>
+                    {olderIds.map(renderRow)}
+                  </ThreadDockOlderRows>
+                </li>
+              ) : null}
+            </>
+          ) : (
+            olderIds.map(renderRow)
+          )}
+        </ThreadDockList>
       ) : null}
     </ThreadDockSection>
   );
