@@ -6735,10 +6735,6 @@ msgstr "Faturalanan harcamayı ayır"
 msgid "Disconnected"
 msgstr "Bağlantı kesildi"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "Bağlantı kesildi — yeniden bağlanmak için bir mesaj gönderin"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Keşfet"

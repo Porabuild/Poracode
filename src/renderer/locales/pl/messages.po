@@ -6735,10 +6735,6 @@ msgstr "Odłącz rozliczane wydatki"
 msgid "Disconnected"
 msgstr "Rozłączono"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "Rozłączono — wyślij wiadomość, aby połączyć się ponownie"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Odkrywaj"
