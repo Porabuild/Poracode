@@ -144,7 +144,8 @@ export function getProviderManifest(kind: string): RendererProviderManifest | un
 /** Display the account name under its provider, including profiles of a renamed provider. */
 export function providerProfileDisplayName(label: string, kind: string): string {
   const trimmed = label.trim();
-  const manifest = getProviderManifest(kind);
+  const manifest =
+    getProviderManifest(kind) ?? getProviderManifest(canonicalSettingsAgentKind(kind));
   const providerName = manifest ? i18n._(manifest.label) : undefined;
   const hasProviderPrefix = providerName
     ? trimmed.toLowerCase().startsWith(`${providerName.toLowerCase()} `)

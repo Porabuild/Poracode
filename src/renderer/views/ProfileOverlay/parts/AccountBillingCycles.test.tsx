@@ -61,7 +61,7 @@ describe("AccountBillingCycles", () => {
     const now = Date.now();
     const snapshots: UsageSnapshot[] = [
       {
-        providerId: "cursor:work",
+        providerId: "grok:work",
         status: "ok",
         plan: "Team",
         fetchedAt: now,
@@ -125,7 +125,7 @@ describe("AccountBillingCycles", () => {
     render(
       <AccountBillingCycles
         snapshots={snapshots}
-        providerLabels={{ "cursor:work": "Work Account" }}
+        providerLabels={{ "grok:work": "Work Account" }}
       />,
     );
 
@@ -232,36 +232,39 @@ describe("ProfileAccountBillingCycles", () => {
   };
 
   it("hydrates local usage and filters strictly per-account without leaking sibling instances", () => {
+    const baseGrokSnap: UsageSnapshot = { ...baseCursorSnap, providerId: "grok" };
+    const workGrokSnap: UsageSnapshot = { ...workCursorSnap, providerId: "grok:work" };
     useProviderUsageStore.setState({
       snapshots: {
-        cursor: baseCursorSnap,
-        "cursor:work": workCursorSnap,
+        grok: baseGrokSnap,
+        "grok:work": workGrokSnap,
       },
     });
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Cursor Work", enabled: true },
+        work: { id: "work", driver: "grok", displayName: "Work", enabled: true },
       },
     });
 
     render(
       <ProfileAccountBillingCycles
-        selection={{ scope: "all", window: "30d", provider: "cursor" }}
+        selection={{ scope: "all", window: "30d", provider: "grok" }}
         currentDeviceId="dev-local"
       />,
     );
 
     expect(hydrationMock).toHaveBeenCalledWith(true);
     expect(hostUsageViewMock).toHaveBeenCalledWith("", 0, false, false);
-    expect(screen.getByTestId("account-cycle-cursor")).toBeInTheDocument();
-    expect(screen.queryByTestId("account-cycle-cursor:work")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-cycle-grok")).toBeInTheDocument();
+    expect(screen.queryByTestId("account-cycle-grok:work")).not.toBeInTheDocument();
   });
 
   it("uses remote host snapshots and remote agent labels when viewing a remote device, and respects canRead", () => {
+    const workGrokSnap: UsageSnapshot = { ...workCursorSnap, providerId: "grok:work" };
     hostUsageViewMock.mockReturnValue({
       canRead: true,
-      agents: { windows: [{ kind: "cursor:work", label: "Remote Cursor Work", available: true }] },
-      usage: { snapshots: [workCursorSnap], loading: false, refreshing: false, error: null },
+      agents: { windows: [{ kind: "grok:work", label: "Remote Grok Work", available: true }] },
+      usage: { snapshots: [workGrokSnap], loading: false, refreshing: false, error: null },
     });
 
     const { rerender } = render(
@@ -273,12 +276,12 @@ describe("ProfileAccountBillingCycles", () => {
 
     expect(hydrationMock).toHaveBeenCalledWith(false);
     expect(hostUsageViewMock).toHaveBeenCalledWith("conn-1", 0, false, true);
-    expect(screen.getByText("Remote Cursor Work")).toBeInTheDocument();
+    expect(screen.getByText("Remote Grok Work")).toBeInTheDocument();
 
     hostUsageViewMock.mockReturnValue({
       canRead: false,
-      agents: { windows: [{ kind: "cursor:work", label: "Remote Cursor Work", available: true }] },
-      usage: { snapshots: [workCursorSnap], loading: false, refreshing: false, error: null },
+      agents: { windows: [{ kind: "grok:work", label: "Remote Grok Work", available: true }] },
+      usage: { snapshots: [workGrokSnap], loading: false, refreshing: false, error: null },
     });
 
     rerender(
@@ -291,13 +294,15 @@ describe("ProfileAccountBillingCycles", () => {
     expect(screen.queryByTestId("profile-account-billing-cycles")).not.toBeInTheDocument();
   });
 
-  it("keeps a Grok profile's CLI and SDK billing distinct and honors exact account filters", () => {
+  it("filters canonical and legacy Grok profile accounts strictly without sibling leaks", () => {
+    const baseGrok = { ...baseCursorSnap, providerId: "grok" };
+    const workGrok = { ...workCursorSnap, providerId: "grok:work" };
+    const siblingGrok = { ...workCursorSnap, providerId: "grok:personal" };
     const windows = { ...workCursorSnap, providerId: "grok:work@native" };
     const wsl = { ...workCursorSnap, providerId: "grok:work@wsl:Team%20Linux" };
-    const sibling = { ...workCursorSnap, providerId: "grok:personal@native" };
     useProviderUsageStore.setState({
       snapshots: Object.fromEntries(
-        [windows, wsl, sibling, workCursorSnap, baseCursorSnap].map((snapshot) => [
+        [baseGrok, workGrok, siblingGrok, windows, wsl].map((snapshot) => [
           snapshot.providerId,
           snapshot,
         ]),
@@ -311,6 +316,7 @@ describe("ProfileAccountBillingCycles", () => {
           displayName: "Work",
           environment: { CURSOR_API_KEY: { value: "fixture-sdk-key", sensitive: true } },
         },
+        personal: { id: "personal", driver: "grok", displayName: "Personal" },
       },
     });
     const selection = (provider: string) => (
@@ -321,16 +327,13 @@ describe("ProfileAccountBillingCycles", () => {
     );
     const { rerender } = render(selection("grok:work"));
 
-    expect(screen.getByText("Grok Build Work (Windows)")).toBeInTheDocument();
-    expect(screen.getByText("Grok Build Work (WSL: Team Linux)")).toBeInTheDocument();
-    expect(screen.getByText("Grok Build Work SDK")).toBeInTheDocument();
-    expect(screen.queryByTestId(`account-cycle-${sibling.providerId}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("account-cycle-cursor")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-cycle-grok:work")).toBeInTheDocument();
+    expect(screen.queryByTestId("account-cycle-grok")).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`account-cycle-${siblingGrok.providerId}`)).not.toBeInTheDocument();
 
     rerender(selection(wsl.providerId));
     expect(screen.getByTestId(`account-cycle-${wsl.providerId}`)).toBeInTheDocument();
     expect(screen.queryByTestId(`account-cycle-${windows.providerId}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("account-cycle-cursor:work")).not.toBeInTheDocument();
   });
 
   it("renders nothing and skips local hydration for historical non-current local devices", () => {

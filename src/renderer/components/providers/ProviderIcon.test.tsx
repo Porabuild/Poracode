@@ -31,6 +31,18 @@ describe("ProviderIcon", () => {
     expect(screen.getByText("W")).toBeInTheDocument();
   });
 
+  it("badges retired cursor and scoped grok profile usage cards with the profile initial", () => {
+    const view = render(<ProviderIcon kind="cursor:work" fallbackLabel="Grok Build Work" />);
+    expect(screen.getByText("W")).toBeInTheDocument();
+    expect(screen.queryByText("G")).not.toBeInTheDocument();
+
+    view.rerender(
+      <ProviderIcon kind="grok:work@native" fallbackLabel="Grok Build work (Windows)" />,
+    );
+    expect(screen.getByText("W")).toBeInTheDocument();
+    expect(screen.queryByText("G")).not.toBeInTheDocument();
+  });
+
   it.each([
     ["grok:rabota", "Grok Build Работа"],
     ["cursor:rabota", "Cursor Работа"],
