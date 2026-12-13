@@ -174,8 +174,8 @@ function near(a: number, b: number) {
 function memberRow(member: string) {
   const name = screen.getByLabelText(`Model for ${member}`);
   // The row grid owns the name's placement wrapper.
-  const grid = name.closest('[class*="col-start-3"]')?.parentElement;
-  const icon = grid?.querySelector('[class*="col-start-2"]');
+  const grid = name.closest('[class*="col-start-2"]')?.parentElement;
+  const icon = grid?.querySelector('[class*="col-start-1"]');
   const controls = grid?.querySelector("[data-crew-member-controls]");
   const pill = controls?.firstElementChild;
   const fast = screen.getByLabelText(`Fast for ${member}`);
