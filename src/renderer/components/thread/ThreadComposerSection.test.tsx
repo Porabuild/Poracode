@@ -29,6 +29,7 @@ import type {
   CanonicalContentBlock,
   GitStatusResult,
   Thread,
+  WorkflowRun,
 } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
 import "@/renderer/components/providers/bootstrap";
@@ -45,6 +46,8 @@ import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
+import { useThreadLiveWorkflowStore } from "@/renderer/state/threadLiveWorkflowStore";
+import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useThreadFollowUpQueueStore } from "@/renderer/state/threadFollowUpQueueStore";
@@ -70,6 +73,7 @@ import type { ThreadErrorDockState } from "./threadErrorState";
 import { registerTerminalInputQueue, TerminalInputQueue } from "../terminal/terminalInputQueue";
 
 const bridgeMock = vi.hoisted(() => ({
+  windowKind: "main" as "main" | "thread",
   isRemoteSession: vi.fn<() => boolean>(() => false),
   isCompactClientSurface: vi.fn<() => boolean>(() => false),
   saveClipboardImage: vi
@@ -84,6 +88,9 @@ const bridgeMock = vi.hoisted(() => ({
     .fn<() => Promise<{ windows: AgentStatus[]; wsl: AgentStatus[] }>>()
     .mockResolvedValue({ windows: [], wsl: [] }),
   getProviderUsage: vi.fn<() => Promise<undefined>>().mockResolvedValue(undefined),
+  workflowGetRun: vi
+    .fn<() => Promise<{ run: WorkflowRun | null }>>()
+    .mockResolvedValue({ run: null }),
 }));
 
 const runtimeActions = vi.hoisted(() => ({
@@ -147,6 +154,7 @@ vi.mock("../../bridge", () => ({
   isRemoteSession: bridgeMock.isRemoteSession,
   isCompactClientSurface: bridgeMock.isCompactClientSurface,
   readBridge: () => ({
+    windowKind: bridgeMock.windowKind,
     pickFiles: vi.fn<() => Promise<string[] | undefined>>().mockResolvedValue(undefined),
     saveClipboardImage: bridgeMock.saveClipboardImage,
     clearPendingSteer: bridgeMock.clearPendingSteer,
@@ -157,6 +165,7 @@ vi.mock("../../bridge", () => ({
     writeTerminal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     refreshAgentStatuses: bridgeMock.refreshAgentStatuses,
     getProviderUsage: bridgeMock.getProviderUsage,
+    workflowGetRun: bridgeMock.workflowGetRun,
   }),
 }));
 
@@ -354,6 +363,23 @@ function pasteImageFile(editor: HTMLElement, file: File) {
     },
   });
   fireEvent(editor, event);
+}
+
+function setCompactLayout(compact: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      media: query,
+      matches: compact && query === "(max-width: 767px)",
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => true,
+    })),
+  );
+  initializeAdaptiveLayout();
 }
 
 describe("ThreadComposerSection", () => {
@@ -3691,20 +3717,7 @@ describe("ThreadComposerSection", () => {
   ])(
     "keeps one inactive explanation visible without changing the draft: %j",
     async ({ compact, hasDraft }) => {
-      vi.stubGlobal(
-        "matchMedia",
-        vi.fn((query: string) => ({
-          media: query,
-          matches: compact && query === "(max-width: 767px)",
-          onchange: null,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          dispatchEvent: () => true,
-        })),
-      );
-      initializeAdaptiveLayout();
+      setCompactLayout(compact);
       const thread = {
         ...guiThread,
         status: "inactive" as const,
@@ -4617,6 +4630,104 @@ describe("ThreadComposerSection", () => {
         expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
       }
     });
+
+    it.each(["right", "composer", "compact"] as const)(
+      "polls live workflows, drops active bubble on completion, and auto-dismisses (%s)",
+      async (mode) => {
+        const workflowItemId = `wf-live-tracker-${mode}`;
+        const previousWorkflowRuns = useWorkflowRunStore.getState().byItemId;
+        const previousWindowKind = bridgeMock.windowKind;
+        useThreadSubAgentDockStore.getState().reset(guiThread.id);
+        useThreadLiveWorkflowStore.setState({ liveThreadIds: new Set() });
+        bridgeMock.workflowGetRun.mockReset();
+
+        if (mode === "composer") bridgeMock.windowKind = "thread";
+        setCompactLayout(mode === "compact");
+
+        let resolveRun: ((value: { run: WorkflowRun }) => void) | null = null;
+        bridgeMock.workflowGetRun.mockImplementationOnce(
+          () =>
+            new Promise<{ run: WorkflowRun }>((resolve) => {
+              resolveRun = resolve;
+            }),
+        );
+
+        useAppStore.setState({
+          runtimeOpenTurnByThread: { [guiThread.id]: false },
+          runtimeItemIdsByThread: { [guiThread.id]: [workflowItemId] },
+          runtimeItemsByIdByThread: {
+            [guiThread.id]: {
+              [workflowItemId]: {
+                id: workflowItemId,
+                type: "tool_call",
+                state: "completed",
+                observedLive: true,
+                payload: {
+                  name: "Workflow",
+                  status: "success",
+                  workflow: {
+                    summary: "Track live workflow",
+                    runId: workflowItemId,
+                    transcriptDir: `/session/subagents/workflows/${workflowItemId}`,
+                  },
+                },
+                streams: {},
+              },
+            },
+          },
+          runtimeStructuralVersionByThread: { [guiThread.id]: 1 },
+        });
+
+        try {
+          const { unmount } = renderComposer();
+          await waitFor(() => expect(bridgeMock.workflowGetRun).toHaveBeenCalledTimes(1));
+
+          // While manifest poll is in flight, Stop response is available (and agents bubble in right mode).
+          expect(screen.getByRole("button", { name: "Stop response" })).toBeInTheDocument();
+          const bubble = screen.queryByRole("button", { name: /^(Show|Hide) Agents$/ });
+          expect(bubble?.textContent).toBe(mode === "right" ? "1" : undefined);
+
+          vi.useFakeTimers();
+          await act(async () => {
+            resolveRun?.({
+              run: {
+                runId: workflowItemId,
+                status: "completed",
+                phases: [],
+                unphasedAgents: [],
+                agentCount: 1,
+              },
+            });
+            await Promise.resolve();
+          });
+
+          // Terminal manifest clears Stop and removes the agents bubble immediately, before 1.5s dismiss.
+          expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+          expect(screen.queryByRole("button", { name: /^(Show|Hide) Agents$/ })).toBeNull();
+          expect(
+            useThreadSubAgentDockStore.getState().dismissedByThread[guiThread.id]?.[workflowItemId],
+          ).toBeUndefined();
+
+          // ThreadLiveWorkflowTracker stays mounted in all 3 modes (even when composer dock unmounts)
+          // and fires auto-dismiss at 1500ms.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+          });
+          expect(
+            useThreadSubAgentDockStore.getState().dismissedByThread[guiThread.id]?.[workflowItemId],
+          ).toBe(true);
+          unmount();
+        } finally {
+          vi.useRealTimers();
+          bridgeMock.windowKind = previousWindowKind;
+          bridgeMock.workflowGetRun.mockResolvedValue({ run: null });
+          useWorkflowRunStore.setState({ byItemId: previousWorkflowRuns });
+          useThreadLiveWorkflowStore.setState({ liveThreadIds: new Set() });
+          useThreadSubAgentDockStore.setState({ dismissedByThread: {} });
+          resetAdaptiveLayoutForTest();
+        }
+      },
+    );
   });
 
   it.each(["different thread", "return to the same thread", "next turn"] as const)(
