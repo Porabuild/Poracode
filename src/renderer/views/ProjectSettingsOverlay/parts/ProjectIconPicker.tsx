@@ -8,6 +8,7 @@ import {
   formatFileProjectIcon,
   formatLucideProjectIcon,
   parseProjectIcon,
+  PROJECT_ICON_NONE,
   projectSupportsFileIcons,
 } from "@/shared/projectIcon";
 import { IMAGE_EXTENSIONS } from "@/shared/promptContent";
@@ -15,7 +16,7 @@ import { getProjectFsPath } from "@/shared/wsl";
 import { updateProjectIconEverywhere } from "@/renderer/actions/projectGroupActions";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common";
-import { useProjectIconNode } from "@/renderer/components/common/ProjectIcon";
+import { ProjectAvatar, ProjectMonogramBadge } from "@/renderer/components/common/ProjectIcon";
 import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
@@ -50,7 +51,6 @@ export function ProjectIconPicker(props: { project: Project }) {
   // project's folder lives on its host, and the PWA bridge has neither the
   // folder probe nor a native file dialog. Bundled glyphs stay available.
   const canUseFileIcons = projectSupportsFileIcons(project) && !isRemoteSession();
-  const currentIcon = useProjectIconNode(project, "size-4");
   const searching = search.trim().length > 0;
   const results = searching ? searchProjectIcons(search) : null;
   const [discovered, setDiscovered] = useState<readonly string[]>([]);
@@ -126,13 +126,14 @@ export function ProjectIconPicker(props: { project: Project }) {
     select(formatFileProjectIcon(relative));
   };
 
-  const triggerLabel = !spec
-    ? t`Default`
-    : spec.kind === "auto"
+  const triggerLabel =
+    !spec || spec.kind === "auto"
       ? t`Automatic`
-      : spec.kind === "lucide"
-        ? projectIconDisplayName(spec.name)
-        : (spec.path.split("/").pop() ?? spec.path);
+      : spec.kind === "none"
+        ? t`Default`
+        : spec.kind === "lucide"
+          ? projectIconDisplayName(spec.name)
+          : (spec.path.split("/").pop() ?? spec.path);
 
   return (
     <ResponsiveMenuSurface
@@ -149,7 +150,7 @@ export function ProjectIconPicker(props: { project: Project }) {
           className="w-[240px] shrink-0 justify-start gap-2 font-normal"
           {...(mobile ? { onPress: () => setOpen(true) } : {})}
         >
-          {currentIcon ?? <FolderOpen className="size-4 shrink-0 text-muted" />}
+          <ProjectAvatar project={project} className="size-4" />
           <span className="min-w-0 flex-1 truncate text-left text-xs">{triggerLabel}</span>
         </Button>
       }
@@ -223,16 +224,25 @@ export function ProjectIconPicker(props: { project: Project }) {
       </div>
 
       <div className="shrink-0 border-t border-border p-2">
-        {/* The only way back to no custom icon, so it stays available even
-            where file icons cannot resolve (mirrored projects, the PWA). */}
+        {/* Return to automatic repo icon discovery (with monogram fallback). */}
         <Button
           variant="ghost"
-          isDisabled={!project.icon}
+          isDisabled={!project.icon || spec?.kind === "auto"}
           className="w-full justify-start gap-2 text-xs font-normal text-muted hover:text-foreground"
           onPress={() => select(undefined)}
         >
           <FolderOpen className="size-4 shrink-0" />
-          {t`Location glyph`}
+          {t`Automatic`}
+        </Button>
+        {/* Opt out of automatic repo icon discovery, showing the monogram badge. */}
+        <Button
+          variant="ghost"
+          isDisabled={spec?.kind === "none"}
+          className="w-full justify-start gap-2 text-xs font-normal text-muted hover:text-foreground"
+          onPress={() => select(PROJECT_ICON_NONE)}
+        >
+          <ProjectMonogramBadge seed={project.id} name={project.name} className="size-4" />
+          {t`Default`}
         </Button>
         {canUseFileIcons ? (
           <Button

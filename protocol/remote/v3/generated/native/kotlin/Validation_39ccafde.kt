@@ -229,6 +229,10 @@ internal val schema_304430ceb5560696: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_d4a49a3cee60b0ec, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_30649f0aa1eab11a: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_5908bf4f6da10b34, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_30a537a9343bcdf7: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("file_change")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

@@ -1,6 +1,11 @@
 import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
 import { projectIdentityKey } from "@/shared/projectIdentity";
 import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
+import {
+  attachCachedProjectIcon,
+  attachCachedProjectIcons,
+  readProjectIconCacheEntries,
+} from "@/host/projectIcons/projectIconCache";
 import { getSqlite } from "./connection";
 import { dbAssertNoRunningCheckpointRevert } from "./checkpointRevertOperations";
 import { forgetMainCreatedThread, noteMainCreatedThread } from "./mainCreatedThreads";
@@ -32,17 +37,21 @@ import {
 
 // Full legacy lists retain insertion order for tied slots, even with catalog indexes.
 export function dbGetProjects(): Project[] {
-  const rows = getSqlite()
+  const sqlite = getSqlite();
+  const rows = sqlite
     .prepare("SELECT * FROM projects ORDER BY sort_order ASC, rowid ASC")
     .all() as ProjectRow[];
-  return rows.map(rowToProject);
+  return attachCachedProjectIcons(rows.map(rowToProject), sqlite);
 }
 
 export function dbGetProject(projectId: string): Project | null {
-  const row = getSqlite().prepare("SELECT * FROM projects WHERE id = ?").get(projectId) as
+  const sqlite = getSqlite();
+  const row = sqlite.prepare("SELECT * FROM projects WHERE id = ?").get(projectId) as
     | ProjectRow
     | undefined;
-  return row ? rowToProject(row) : null;
+  return row
+    ? attachCachedProjectIcon(rowToProject(row), readProjectIconCacheEntries(sqlite))
+    : null;
 }
 
 /**

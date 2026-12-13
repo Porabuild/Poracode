@@ -21,6 +21,7 @@ const bridge = vi.hoisted(() => ({
 
 vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridge,
+  isRemoteSession: () => false,
 }));
 
 type TestCandidate = McpExternalServerCandidate & {

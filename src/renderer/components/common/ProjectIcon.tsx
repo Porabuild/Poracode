@@ -1,10 +1,18 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { House } from "lucide-react";
 import type { Project, ProjectLocation } from "@/shared/contracts";
+import { isHomeProject } from "@/shared/homeScope";
 import {
+  isValidProjectIconDataUrl,
   parseProjectIcon,
   projectSupportsFileIcons,
   resolveProjectIconPath,
 } from "@/shared/projectIcon";
+import {
+  PROJECT_MONOGRAM_PALETTE,
+  projectMonogramInitial,
+  projectMonogramVariant,
+} from "@/shared/projectMonogram";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { getProjectFsPath } from "@/shared/wsl";
@@ -12,12 +20,16 @@ import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { findProjectIcon } from "@/renderer/utils/projectIcons";
 import { resolveProjectIconColor } from "@/renderer/utils/projectIconColors";
 
-type ProjectIconSource = Pick<Project, "id" | "icon" | "location" | "remoteServerId">;
+type ProjectIconSource = Pick<
+  Project,
+  "id" | "icon" | "iconDataUrl" | "location" | "remoteServerId"
+> & {
+  readonly name?: string | undefined;
+};
 
 // ── `auto` resolution cache ─────────────────────────────────────────
-// Detection reads the project's folder on disk, so it runs in the main
-// process; results are cached per project + folder and shared by every row
-// that renders the same project.
+// Fallback local probe for Electron desktop before the host-cached
+// `iconDataUrl` arrives; results are cached per project + folder.
 
 const autoIconResults = new Map<string, string | null>();
 const autoIconInFlight = new Set<string>();
@@ -36,12 +48,12 @@ function notifyAutoIcons(): void {
 
 /**
  * Keyed by project + folder so relocating a project re-runs detection.
- * Undefined whenever the probe cannot run at all: mirrored projects live on
- * another machine, and the PWA bridge rejects `detectProjectIcon` outright, so
- * those surfaces stay on the fallback glyph instead of retrying per row.
+ * Undefined whenever the local probe cannot run at all (remote/PWA/home).
  */
 function autoIconKey(project: ProjectIconSource): string | undefined {
-  if (!projectSupportsFileIcons(project) || isRemoteSession()) return undefined;
+  if (isHomeProject(project) || !projectSupportsFileIcons(project) || isRemoteSession()) {
+    return undefined;
+  }
   const rootPath = getProjectFsPath(project.location);
   return rootPath ? `${project.id}|${rootPath}` : undefined;
 }
@@ -49,9 +61,13 @@ function autoIconKey(project: ProjectIconSource): string | undefined {
 /** Probe the folder once per key; both a hit and a failure are cached. */
 function startAutoIconDetection(key: string, location: ProjectLocation): void {
   if (autoIconResults.has(key) || autoIconInFlight.has(key)) return;
+  const detect = readBridge()?.detectProjectIcon;
+  if (typeof detect !== "function") {
+    autoIconResults.set(key, null);
+    return;
+  }
   autoIconInFlight.add(key);
-  readBridge()
-    .detectProjectIcon({ projectLocation: location })
+  detect({ projectLocation: location })
     .then((path) => {
       autoIconResults.set(key, path);
     })
@@ -93,42 +109,56 @@ export function projectIconImageUrl(
 }
 
 /**
- * Resolve a project's custom icon to a renderable node, or null when the
- * project has none (or it is still resolving) and the caller should fall back
- * to its default glyph. Hook-based so list rows can resolve many projects.
+ * Resolve a project's icon to a renderable node, or null when no custom glyph
+ * or discovered image exists and the caller should render its own fallback.
+ *
+ * Resolution order:
+ * 1. Explicit Lucide glyph (`lucide:<name>[:<color>]`)
+ * 2. Explicit opt-out (`none`) -> null
+ * 3. Host-cached `iconDataUrl` (works on Electron, web/PWA, remote hosts)
+ * 4. Local Electron `file:<path>` or default auto-discovery probe
  */
 export function useProjectIconNode(
   project: ProjectIconSource,
   className?: string,
 ): ReactNode | null {
   const spec = parseProjectIcon(project.icon);
-  const wantsAuto = spec?.kind === "auto";
-  const autoPath = useAutoIconPath(wantsAuto ? project : undefined);
-  // An image icon whose file was deleted (or fails to load) falls back to the
-  // caller's default glyph instead of rendering a broken-image box. Reset
-  // during render when the resolved URL changes.
+  const isMalformed = project.icon !== undefined && spec === undefined;
+  const hostDataUrl =
+    !isMalformed &&
+    spec?.kind !== "lucide" &&
+    spec?.kind !== "none" &&
+    isValidProjectIconDataUrl(project.iconDataUrl)
+      ? project.iconDataUrl
+      : undefined;
+  // Auto-detect by default when `icon` is unset or `"auto"` and no host data URL
+  // has been attached yet. Malformed stored icon strings stay inert.
+  const wantsLocalAuto = !isMalformed && !hostDataUrl && (!spec || spec.kind === "auto");
+  const autoPath = useAutoIconPath(wantsLocalAuto ? project : undefined);
+
   const [imageFailed, setImageFailed] = useState(false);
   const relativePath =
-    !spec || spec.kind === "lucide"
+    isMalformed || hostDataUrl || spec?.kind === "lucide" || spec?.kind === "none"
       ? undefined
-      : spec.kind === "file"
+      : spec?.kind === "file"
         ? spec.path
         : (autoPath ?? undefined);
-  const imageUrl =
-    spec && spec.kind !== "lucide" && projectSupportsFileIcons(project) && relativePath
+  const localImageUrl =
+    !hostDataUrl && projectSupportsFileIcons(project) && relativePath
       ? projectIconImageUrl(project, relativePath)
       : undefined;
+  const imageUrl = hostDataUrl ?? localImageUrl;
+
   const [prevImageUrl, setPrevImageUrl] = useState(imageUrl);
   if (prevImageUrl !== imageUrl) {
     setPrevImageUrl(imageUrl);
     setImageFailed(false);
   }
-  if (!spec) return null;
-  if (spec.kind === "lucide") {
+
+  if (isMalformed || spec?.kind === "none") return null;
+  if (spec?.kind === "lucide") {
     const entry = findProjectIcon(spec.name);
     if (!entry) return null;
-    // An inline colour beats the caller's `text-muted`, which is what a tinted
-    // glyph is for; untinted glyphs keep inheriting the surrounding row colour.
     const color = resolveProjectIconColor(spec.color);
     return (
       <entry.Icon
@@ -138,21 +168,110 @@ export function useProjectIconNode(
       />
     );
   }
-  // File-based icons only resolve on the machine hosting the project.
-  if (!projectSupportsFileIcons(project)) return null;
   if (!imageUrl || imageFailed) return null;
   return (
-    <img
-      src={imageUrl}
-      alt=""
-      draggable={false}
-      onError={() => setImageFailed(true)}
-      className={`${className ?? "size-4"} shrink-0 rounded-[3px] object-contain`}
+    <span
+      className={`${className ?? "size-4"} relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[4px] bg-[var(--content-surface-fill)] shadow-[inset_0_0_0_0.5px_var(--hairline-strong)]`}
+      aria-hidden="true"
+    >
+      <img
+        src={imageUrl}
+        alt=""
+        draggable={false}
+        onError={() => setImageFailed(true)}
+        className="size-full object-cover"
+      />
+    </span>
+  );
+}
+
+/** Standalone form for surfaces that render one project's icon (or nothing). */
+export function ProjectIcon(props: { project: ProjectIconSource; className?: string }) {
+  return useProjectIconNode(props.project, props.className);
+}
+
+/**
+ * Tinted 4px-rounded monogram badge (OpenCode-style) used when a project has
+ * no discovered/custom image and no Lucide glyph.
+ */
+export function ProjectMonogramBadge(props: {
+  seed: string;
+  name: string;
+  className?: string;
+  textClassName?: string;
+}) {
+  const variant = projectMonogramVariant(props.seed);
+  const palette = PROJECT_MONOGRAM_PALETTE[variant];
+  const initial = projectMonogramInitial(props.name);
+  return (
+    <span
+      data-project-monogram={variant}
+      aria-hidden="true"
+      className={`${props.className ?? "size-4"} inline-flex shrink-0 select-none items-center justify-center rounded-[4px] font-semibold leading-none text-white ${props.textClassName ?? "text-[10px]"}`}
+      style={{
+        backgroundImage: `linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 100%)`,
+        backgroundColor: palette.bg,
+        boxShadow: `inset 0 0 0 0.5px ${palette.border}`,
+        textShadow: "0 0 4px rgba(0, 0, 0, 0.25)",
+      }}
+    >
+      {initial}
+    </span>
+  );
+}
+
+/**
+ * Always-present project avatar: renders the resolved project icon (Lucide
+ * glyph or discovered/custom image tile), `<House>` for the built-in Home
+ * project, or a deterministic tinted monogram badge as fallback.
+ */
+export function ProjectAvatar(props: {
+  project?: ProjectIconSource | undefined;
+  projectId?: string | undefined;
+  fallbackName?: string | undefined;
+  className?: string | undefined;
+  textClassName?: string | undefined;
+}) {
+  const { project, className = "size-4", textClassName } = props;
+  if (project) {
+    return (
+      <ProjectAvatarResolved
+        project={project}
+        fallbackName={props.fallbackName}
+        className={className}
+        textClassName={textClassName}
+      />
+    );
+  }
+  const name = props.fallbackName ?? "";
+  return (
+    <ProjectMonogramBadge
+      seed={props.projectId ?? name}
+      name={name}
+      className={className}
+      {...(textClassName ? { textClassName } : {})}
     />
   );
 }
 
-/** Standalone form for surfaces that render exactly one project's icon. */
-export function ProjectIcon(props: { project: ProjectIconSource; className?: string }) {
-  return useProjectIconNode(props.project, props.className);
+function ProjectAvatarResolved(props: {
+  project: ProjectIconSource;
+  fallbackName?: string | undefined;
+  className: string;
+  textClassName?: string | undefined;
+}) {
+  const resolved = useProjectIconNode(props.project, props.className);
+  if (resolved) return resolved;
+  if (isHomeProject(props.project)) {
+    return <House className={`${props.className} shrink-0 text-muted`} aria-hidden="true" />;
+  }
+  const name = props.project.name ?? props.fallbackName ?? "";
+  return (
+    <ProjectMonogramBadge
+      seed={props.project.id}
+      name={name}
+      className={props.className}
+      {...(props.textClassName ? { textClassName: props.textClassName } : {})}
+    />
+  );
 }
