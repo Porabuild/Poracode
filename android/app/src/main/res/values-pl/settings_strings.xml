@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Limit osiągnięty</string>
     <string name="settings_usage_unsupported">Nieobsługiwane</string>
     <string name="settings_usage_meter_description">Użycie %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Wyświetlanie limitu</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Wyświetlaj zużycie jako ilość wykorzystaną (od 0% do 100%) lub pozostałą (od 100% do 0%).</string>
+    <string name="settings_usage_display_mode_used">Wykorzystano</string>
+    <string name="settings_usage_display_mode_remaining">Pozostało</string>
     <string name="settings_usage_pace_projected">≈%1$d%% do resetu</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% pozostanie do resetu</string>
     <string name="settings_usage_pace_over">Nadmierne tempo — kończy się wcześnie</string>
     <string name="settings_usage_pace_ran_out">Skończyło się</string>
     <string name="settings_usage_pace_ran_out_resets">Skończyło się · resetuje się za %1$s</string>

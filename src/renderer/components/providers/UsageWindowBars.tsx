@@ -4,7 +4,10 @@ import { formatResetCountdown, projectWindowUsage } from "@poracode/agents-usage
 import type { UsageProjection } from "@poracode/agents-usage/formatters";
 import type { UsageWindow, UsageWindowBreakdownItem } from "@poracode/agents-usage/types";
 import { useState, type KeyboardEvent } from "react";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import type { UsageDisplayMode } from "@/shared/settings";
 import {
+  usageDisplayPercent,
   usageWindowDisplayLabel,
   formatCount,
   formatMoney,
@@ -120,48 +123,96 @@ function UsageBarTrack(props: {
   label: string;
   usedPercent: number;
   projection: UsageProjection | undefined;
+  displayMode: UsageDisplayMode;
 }) {
-  const { projection } = props;
-  const used = Math.max(0, Math.min(100, props.usedPercent));
-  const projected = projection ? Math.min(100, projection.projectedPercent) : undefined;
-  const projTone = projection ? usageToneColor(projection.projectedPercent) : undefined;
+  const { projection, displayMode } = props;
+  const { t } = useLingui();
+  const isFiniteUsed = Number.isFinite(props.usedPercent);
+  const remainingMode = displayMode === "remaining";
+  const used = usageDisplayPercent(props.usedPercent, "used");
+  const remaining = usageDisplayPercent(props.usedPercent, "remaining");
+  const exhausted = isFiniteUsed && remainingMode && remaining <= 0;
+  const projected =
+    isFiniteUsed && projection
+      ? usageDisplayPercent(projection.projectedPercent, "used")
+      : undefined;
+  const projectedRemaining = projected !== undefined ? 100 - projected : undefined;
+  const lastsToReset = projection?.lastsToReset === true;
   const hasTrajectory = projected !== undefined && projected - used > 0.5;
-  // A discrete endpoint marker only reads when the quota lasts to reset and the
-  // marker sits clear of the right edge; an over-pace trajectory fills to the
-  // end and carries its own (danger) tone instead.
-  const showMarker = hasTrajectory && projection?.lastsToReset === true && projected < 99.5;
+  const splitRemaining =
+    hasTrajectory && lastsToReset && projectedRemaining !== undefined && projectedRemaining > 0.5;
+  const projTone =
+    isFiniteUsed && projection ? usageToneColor(projection.projectedPercent) : undefined;
+  const usedTone = isFiniteUsed ? usageToneColor(props.usedPercent) : undefined;
+
+  const valueNow = isFiniteUsed ? (remainingMode ? remaining : used) : 0;
+  const solidWidth = remainingMode ? (splitRemaining ? projectedRemaining : remaining) : used;
+  // A discrete endpoint marker only reads when the quota lasts to reset and sits
+  // clear of the edge; when usage exhausts or overshoots to zero remaining,
+  // the trajectory fills across the remaining span instead.
+  const showMarker = remainingMode
+    ? splitRemaining
+    : hasTrajectory && lastsToReset && projected !== undefined && projected < 99.5;
+  const markerLeft = remainingMode ? projectedRemaining : projected;
+  const trajectoryStyle =
+    hasTrajectory && projTone
+      ? remainingMode
+        ? splitRemaining && projectedRemaining !== undefined
+          ? {
+              left: `${projectedRemaining}%`,
+              width: `${Math.max(0, remaining - projectedRemaining)}%`,
+              backgroundColor: `color-mix(in oklab, ${projTone} 35%, transparent)`,
+            }
+          : {
+              left: "0%",
+              width: `${remaining}%`,
+              backgroundColor: `color-mix(in oklab, ${projTone} 35%, transparent)`,
+            }
+        : projected !== undefined
+          ? {
+              left: `${used}%`,
+              width: `${projected - used}%`,
+              backgroundColor: `color-mix(in oklab, ${projTone} 12%, transparent)`,
+            }
+          : undefined
+      : undefined;
 
   return (
     <div
       className="relative mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--separator)]"
+      {...(exhausted
+        ? {
+            style: {
+              backgroundColor: "color-mix(in oklab, var(--danger) 22%, var(--separator))",
+            },
+          }
+        : {})}
       role="progressbar"
       aria-label={props.label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={used}
+      aria-valuenow={valueNow}
+      {...(isFiniteUsed && remainingMode
+        ? { "aria-valuetext": t`${Math.round(remaining)}% left` }
+        : {})}
     >
-      {hasTrajectory ? (
-        <div
-          className="absolute inset-y-0"
-          style={{
-            left: `${used}%`,
-            width: `${projected - used}%`,
-            backgroundColor: `color-mix(in oklab, ${projTone} 12%, transparent)`,
-          }}
-        />
-      ) : null}
-      <div
-        className="absolute inset-y-0 left-0"
-        style={{ width: `${used}%`, backgroundColor: usageToneColor(props.usedPercent) }}
-      />
-      {showMarker ? (
-        <div
-          className="absolute inset-y-0 w-px -translate-x-1/2"
-          style={{
-            left: `${projected}%`,
-            backgroundColor: `color-mix(in oklab, ${projTone} 55%, transparent)`,
-          }}
-        />
+      {isFiniteUsed && !exhausted ? (
+        <>
+          <div
+            className="absolute inset-y-0 left-0"
+            style={{ width: `${solidWidth}%`, backgroundColor: usedTone }}
+          />
+          {trajectoryStyle ? <div className="absolute inset-y-0" style={trajectoryStyle} /> : null}
+          {showMarker && markerLeft !== undefined && projTone ? (
+            <div
+              className="absolute inset-y-0 w-px -translate-x-1/2"
+              style={{
+                left: `${markerLeft}%`,
+                backgroundColor: `color-mix(in oklab, ${projTone} ${remainingMode ? 65 : 55}%, transparent)`,
+              }}
+            />
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -187,17 +238,18 @@ function UsageWindowBarRow(props: {
   now: number;
   showReset: boolean;
   showPace: boolean;
+  displayMode: UsageDisplayMode;
 }) {
-  const { window: w, now, showReset, showPace } = props;
+  const { window: w, now, showReset, showPace, displayMode } = props;
   const [open, setOpen] = useState(false);
   const reset =
     showReset && w.resetsAt !== undefined ? formatResetCountdown(w.resetsAt, now) : undefined;
-  const secondary = formatWindowSecondaryValue(w);
+  const secondary = formatWindowSecondaryValue(w, displayMode);
   const label = usageWindowDisplayLabel(w);
   const projection = projectWindowUsage(w, now);
   const pace =
     showPace && projection && w.resetsAt !== undefined
-      ? formatPaceSummary(projection, w.resetsAt, now)
+      ? formatPaceSummary(projection, w.resetsAt, now, displayMode)
       : undefined;
   const hasBreakdown = Boolean(w.breakdown && w.breakdown.length > 0);
   const rowContent = (
@@ -218,10 +270,15 @@ function UsageWindowBarRow(props: {
               {[reset, secondary].filter(Boolean).join(" · ")} ·{" "}
             </span>
           ) : null}
-          {formatWindowValue(w)}
+          {formatWindowValue(w, displayMode)}
         </span>
       </div>
-      <UsageBarTrack label={label} usedPercent={w.usedPercent} projection={projection} />
+      <UsageBarTrack
+        label={label}
+        usedPercent={w.usedPercent}
+        projection={projection}
+        displayMode={displayMode}
+      />
     </div>
   );
 
@@ -266,6 +323,7 @@ export function UsageWindowBars(props: {
   showPace?: boolean;
 }) {
   const { windows, className, showReset = true, showPace = true } = props;
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   // Snapshot once per mount: the countdown/projection labels below are
   // relative to this render's clock rather than an impure render-time read.
   const [now] = useState(() => Date.now());
@@ -278,6 +336,7 @@ export function UsageWindowBars(props: {
           now={now}
           showReset={showReset}
           showPace={showPace}
+          displayMode={displayMode}
         />
       ))}
     </div>

@@ -407,6 +407,7 @@ internal fun HomeScreen(
                 pinnedSettingsShortcuts = pinnedSettingsShortcuts,
                 showQuickCompose = splitComposeOpen,
                 quickComposeProjectId = splitComposeProjectId,
+                usageDisplayMode = deviceState.usageDisplayMode,
                 onOpenQuickCompose = { projectId ->
                     splitComposeProjectId = projectId
                     splitComposeOpen = true

@@ -286,6 +286,7 @@ fun PoracodeApp(
                                         thread = thread,
                                         agentLabel = agent?.label,
                                         projectLocation = location,
+                                        usageDisplayMode = deviceSettingsState.usageDisplayMode,
                                         onOpenUsage = {
                                             navigation.settingsConnectionId = state.hostCatalog.selectedConnectionId?.value
                                             navigation.settingsPane = com.poracode.app.ui.settings.SettingsPane.Usage.name

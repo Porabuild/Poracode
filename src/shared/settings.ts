@@ -239,6 +239,9 @@ const audioSettingsSchema = z.object({
   useWebGpu: z.boolean().default(true),
 });
 
+export const usageDisplayModeSchema = z.enum(["used", "remaining"]);
+export type UsageDisplayMode = z.infer<typeof usageDisplayModeSchema>;
+
 const usageSettingsSchema = z.object({
   /** Auto-refresh provider usage on a background timer. */
   autoRefresh: z.boolean().default(true),
@@ -906,6 +909,12 @@ export const sharedSettingsSchema = z.object({
   audio: audioSettingsSchema,
   /** Provider usage tracking (auto-refresh cadence, per-provider opt-out, cost). */
   usage: usageSettingsSchema,
+  /**
+   * Device-local preference for how quota usage meters read ("used" = 0%→100%
+   * increasing, "remaining" = 100%→0% decreasing). Excluded from remote-v3 sync;
+   * additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  usageDisplayMode: usageDisplayModeSchema,
   /** Telemetry consent (product analytics + crash reports). Opt-in; see docs/TELEMETRY.md. */
   privacy: privacySettingsSchema.default(DEFAULT_TELEMETRY_CONSENT),
   /**
@@ -1105,6 +1114,7 @@ export const defaultSharedSettings: SharedSettings = {
     collapsedProviders: [],
     selectedRingGroups: {},
   },
+  usageDisplayMode: "used",
   privacy: { ...DEFAULT_TELEMETRY_CONSENT },
   hostResourceAdmission: { ...DEFAULT_HOST_RESOURCE_ADMISSION_SETTINGS },
   crossagentRoutingGuide: "",

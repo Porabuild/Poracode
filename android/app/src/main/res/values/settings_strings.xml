@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Quota reached</string>
     <string name="settings_usage_unsupported">Not supported</string>
     <string name="settings_usage_meter_description">%1$s usage, %2$s</string>
+    <string name="settings_usage_display_mode">Quota display</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Show usage as amount used (0% to 100%) or amount remaining (100% to 0%).</string>
+    <string name="settings_usage_display_mode_used">Used</string>
+    <string name="settings_usage_display_mode_remaining">Remaining</string>
     <string name="settings_usage_pace_projected">≈%1$d%% by reset</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% left by reset</string>
     <string name="settings_usage_pace_over">Over pace — runs out early</string>
     <string name="settings_usage_pace_ran_out">Ran out</string>
     <string name="settings_usage_pace_ran_out_resets">Ran out · resets in %1$s</string>

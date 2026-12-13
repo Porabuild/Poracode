@@ -4,6 +4,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { UsageCostLine } from "./UsageCostLine";
 import { PaceLine } from "./UsageWindowBars";
 import {
@@ -47,6 +48,7 @@ export function UsageTooltipBody(props: {
 }) {
   const { id, label, snapshot, swappable } = props;
   const { t } = useLingui();
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   // Snapshot once per mount: the reset/pace labels below are relative to this
   // render's clock rather than an impure render-time read. The tooltip content
   // remounts on every open, so the clock stays fresh per hover.
@@ -70,8 +72,8 @@ export function UsageTooltipBody(props: {
               !usesSharedWindowReset(id) && w.resetsAt !== undefined
                 ? formatResetCountdown(w.resetsAt, now)
                 : undefined;
-            const secondary = formatWindowSecondaryValue(w);
-            const pace = formatWindowPace(w, now);
+            const secondary = formatWindowSecondaryValue(w, displayMode);
+            const pace = formatWindowPace(w, now, displayMode);
             return (
               <div key={w.id}>
                 <div className="flex items-center justify-between gap-3 whitespace-nowrap">
@@ -82,7 +84,7 @@ export function UsageTooltipBody(props: {
                         {[reset, secondary].filter(Boolean).join(" · ")} ·
                       </span>
                     ) : null}
-                    {formatWindowValue(w)}
+                    {formatWindowValue(w, displayMode)}
                   </span>
                 </div>
                 {pace ? <PaceLine pace={pace} className="text-[10px]" /> : null}

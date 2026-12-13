@@ -222,6 +222,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     browser: state.browser,
     audio: state.audio,
     usage: state.usage,
+    usageDisplayMode: state.usageDisplayMode,
     privacy: state.privacy,
     hostResourceAdmission: state.hostResourceAdmission,
     crossagentRoutingGuide: state.crossagentRoutingGuide,

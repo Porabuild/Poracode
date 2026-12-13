@@ -89,6 +89,7 @@ export function WindowChips(props: {
   credits?: UsageSnapshot["credits"];
 }) {
   const { t } = useLingui();
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
       {props.windows.map((w) => (
@@ -99,7 +100,7 @@ export function WindowChips(props: {
             style={{ backgroundColor: usageToneColor(w.usedPercent) }}
           />
           <span className="text-muted">{usageWindowDisplayLabel(w)}</span>
-          <span className="tabular-nums text-foreground">{formatWindowValue(w)}</span>
+          <span className="tabular-nums text-foreground">{formatWindowValue(w, displayMode)}</span>
         </span>
       ))}
       {props.credits ? (
