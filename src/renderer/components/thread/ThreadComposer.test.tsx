@@ -1,9 +1,12 @@
 import { act, fireEvent, screen } from "@testing-library/react";
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { runAfterTransition } from "react-aria/private/utils/runAfterTransition";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { ComposerAddMenu } from "../composer/ComposerAddMenu";
+import { ComposerVoiceInput } from "../composer/ComposerVoiceInput";
+import type { MentionInputHandle } from "../composer/MentionInput";
+import type { VoiceInputHandle } from "../composer/VoiceInputButton";
 import { isPlanModeControl, planWorkToggle } from "../providers/composerControlBuilders";
 import {
   shouldMoveComposerControlToMobileOverflow,
@@ -15,6 +18,16 @@ const { getDroppedFilePaths, isCompactClientSurfaceMock } = vi.hoisted(() => ({
   getDroppedFilePaths: vi.fn<(files: File[]) => string[]>(),
   isCompactClientSurfaceMock: vi.fn<() => boolean>(() => false),
 }));
+
+vi.mock("../composer/LazyVoiceInputButton", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return {
+    LazyVoiceInputButton: forwardRef<{ toggle: () => boolean }>(function FakeVoice(_props, ref) {
+      useImperativeHandle(ref, () => ({ toggle: () => true }));
+      return <button type="button" data-fake-voice="" aria-label="Start voice input" />;
+    }),
+  };
+});
 
 vi.mock("@/renderer/bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/bridge")>()),
@@ -163,6 +176,34 @@ describe("ThreadComposer", () => {
 
   afterEach(() => {
     globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  it("mounts the voice button only in the visible toolbar so its shared ref is the live one", async () => {
+    const voiceInputRef = createRef<VoiceInputHandle>();
+    const mentionRef = createRef<MentionInputHandle>();
+    const { container } = render(
+      <ThreadComposer
+        controls={[]}
+        placeholder="Send a message..."
+        prompt=""
+        submitDisabled
+        submitLabel="Send message"
+        onPromptChange={() => {}}
+        onSubmit={() => {}}
+        afterControls={
+          <ComposerVoiceInput
+            show
+            isDisabled={false}
+            mentionRef={mentionRef}
+            voiceInputRef={voiceInputRef}
+          />
+        }
+      />,
+    );
+    const voice = await screen.findByRole("button", { name: "Start voice input" });
+    expect(container.querySelectorAll("[data-fake-voice]")).toHaveLength(1);
+    expect(voice.closest('[aria-hidden="true"]')).toBeNull();
+    expect(voiceInputRef.current).not.toBeNull();
   });
 
   it("keeps Fast visible while moving lower-priority mobile controls into overflow", () => {
