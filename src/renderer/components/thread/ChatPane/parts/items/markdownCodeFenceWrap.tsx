@@ -15,10 +15,11 @@ interface MarkdownCodeFenceOrdinalCache {
 
 interface MarkdownCodeFenceWrapState {
   /**
-   * Fence ordinals, in rendered order, whose reader chose horizontal
-   * scrolling, with the source text at the time of the choice.
+   * Fence ordinals, in rendered order, whose reader chose line wrapping over
+   * the default horizontal scrolling, with the source text at the time of the
+   * choice.
    */
-  unwrapped: Map<number, string>;
+  wrapped: Map<number, string>;
   /** Ordinal of a rendered fence card, rebuilding the shared map on a miss. */
   ordinalFor(fence: HTMLElement | null): number | null;
 }
@@ -69,14 +70,14 @@ export function MarkdownCodeFenceWrapScope({
   children: ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [unwrapped] = useState(() => new Map<number, string>());
+  const [wrapped] = useState(() => new Map<number, string>());
   const [ordinals] = useState(createOrdinalCache);
   const state = useMemo<MarkdownCodeFenceWrapState>(
     () => ({
-      unwrapped,
+      wrapped,
       ordinalFor: (fence) => ordinals.ordinalFor(hostRef.current, fence),
     }),
-    [unwrapped, ordinals, hostRef],
+    [wrapped, ordinals, hostRef],
   );
   // Fence layout effects run before this one. Drop the commit's shared map
   // afterwards so the next commit rebuilds at most once, on the first request.

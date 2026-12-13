@@ -7187,18 +7187,48 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* Only the fence body scrolls when wrapping is off; the in-flow toolbar and
-   the page stay fixed. Padding lives here so the toolbar sits above the body
-   without overlapping it. */
+/* Only the fence body scrolls when wrapping is off; the toolbar pinned over
+   its top-right corner and the page stay fixed. The card reserves no header
+   row; the toolbar's footprint (two icon buttons plus its padding) is
+   reserved only where code would otherwise run beneath it. */
+.lc-chat-markdown .lc-chat-code-fence {
+  --lc-code-fence-toolbar-width: calc(3rem + 0.5em);
+  --lc-code-fence-toolbar-height: calc(1.5rem + 0.5em);
+}
+@media (pointer: coarse) {
+  .lc-chat-markdown .lc-chat-code-fence {
+    --lc-code-fence-toolbar-width: calc(5.5rem + 0.5em);
+    --lc-code-fence-toolbar-height: calc(2.75rem + 0.5em);
+  }
+}
 .lc-chat-markdown .lc-chat-code-fence-viewport {
   min-width: 0;
   max-width: 100%;
-  padding: 0 0.5em 0.375em;
+  /* A one-line fence still holds the overlaid controls. */
+  min-height: var(--lc-code-fence-toolbar-height);
+  padding: 0.375em 0.5em;
   overscroll-behavior-x: contain;
 }
+/* Opaque and flush with the card's top and right edges, so code scrolled
+   beneath the controls never shows through or beside them. */
+.lc-chat-markdown .lc-chat-code-fence-toolbar {
+  background-color: var(--content-surface-fill);
+}
+/* Wrapped lines flow around the toolbar's corner: the float sits under the
+   toolbar inside the body's content box, so only lines that reach that
+   corner wrap early. */
+.lc-chat-markdown .lc-chat-code-fence[data-wrap="true"] .lc-chat-code-fence-viewport::before {
+  content: "";
+  float: right;
+  width: calc(var(--lc-code-fence-toolbar-width) - 0.5em);
+  height: calc(var(--lc-code-fence-toolbar-height) - 0.375em);
+}
+/* Unwrapped, the scroll range ends a toolbar's width past the longest line,
+   so every character can be scrolled clear of the controls. */
 .lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] .lc-chat-code-fence-viewport {
   overflow-x: auto;
   overflow-y: hidden;
+  padding-right: var(--lc-code-fence-toolbar-width);
 }
 .lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] pre,
 .lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] code {
@@ -7206,15 +7236,29 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   overflow-wrap: normal;
   word-break: normal;
 }
+/* The body's end padding only extends the scroll range past in-flow boxes,
+   so the unwrapped block (a plain <pre> or the Shiki wrapper) grows to its
+   longest line instead of overflowing. */
+.lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] .lc-chat-code-fence-viewport > * {
+  width: max-content;
+  min-width: 100%;
+}
 /* User-defined palettes can pick a panel fill outside the range the chat's
    fixed syntax colors read on. Clamp only a body that actually contains
-   highlighted markup, keeping the palette's hue and chroma, so the toolbar,
-   plain fences, and language fences still waiting on (or unable to load)
-   Shiki keep the authored fill and readable fallback text. */
-html[data-theme-preset^="custom:"][data-theme="dark"] .lc-chat-code-fence-viewport:has(.lc-shiki) {
+   highlighted markup (and the toolbar floating over it), keeping the
+   palette's hue and chroma, so plain fences and language fences still
+   waiting on (or unable to load) Shiki keep the authored fill and readable
+   fallback text. */
+html[data-theme-preset^="custom:"][data-theme="dark"] .lc-chat-code-fence-viewport:has(.lc-shiki),
+html[data-theme-preset^="custom:"][data-theme="dark"]
+  .lc-chat-code-fence:has(.lc-shiki)
+  .lc-chat-code-fence-toolbar {
   background-color: oklch(from var(--content-surface-fill) min(l, 0.32) c h);
 }
-html[data-theme-preset^="custom:"][data-theme="light"] .lc-chat-code-fence-viewport:has(.lc-shiki) {
+html[data-theme-preset^="custom:"][data-theme="light"] .lc-chat-code-fence-viewport:has(.lc-shiki),
+html[data-theme-preset^="custom:"][data-theme="light"]
+  .lc-chat-code-fence:has(.lc-shiki)
+  .lc-chat-code-fence-toolbar {
   background-color: oklch(from var(--content-surface-fill) max(l, 0.93) c h);
 }
 .lc-chat-markdown .katex,
