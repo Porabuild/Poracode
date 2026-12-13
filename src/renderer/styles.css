@@ -792,6 +792,44 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   pointer-events: none;
 }
 
+/* Composer agents bubble working robot — compositor-only eye blink and
+   antenna transceiver pulse on independent SVG layers so the 14px robot
+   strokes remain axis-aligned and crisp. */
+@keyframes poracode-bot-working-blink {
+  0%,
+  84%,
+  96%,
+  100% {
+    transform: translateZ(0) scaleY(1);
+  }
+  90% {
+    transform: translateZ(0) scaleY(0.15);
+  }
+}
+
+@keyframes poracode-bot-working-antenna {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.poracode-agents-working-icon__eyes {
+  transform-origin: center 58.3333%;
+  will-change: transform;
+  transform: translateZ(0);
+  animation: poracode-bot-working-blink 3.2s ease-in-out infinite;
+}
+
+.poracode-agents-working-icon__antenna {
+  will-change: opacity;
+  transform: translateZ(0);
+  animation: poracode-bot-working-antenna 1.6s ease-in-out infinite;
+}
+
 /* Shiki output (tool-call / file_change accordion bodies). The wrapper
    provides the scroll/font sizing; the inner <pre class="shiki"> needs to
    inherit those and shed Shiki's default block styling so it lines up with
@@ -7400,11 +7438,18 @@ html[data-poracode-drag-active="true"] [data-poracode-chat-scroller="true"] {
   .poracode-provider-icon--finished,
   .poracode-goal-active-icon__ring::before,
   .poracode-goal-active-icon::after,
+  .poracode-agents-working-icon__eyes,
+  .poracode-agents-working-icon__antenna,
   .poracode-plan-proposal-icon .poracode-plan-check-1,
   .poracode-plan-proposal-icon .poracode-plan-check-2,
   .poracode-compacting-icon {
     animation: none;
     will-change: auto;
+  }
+
+  .poracode-agents-working-icon__eyes,
+  .poracode-agents-working-icon__antenna {
+    transform: none;
   }
 }
 

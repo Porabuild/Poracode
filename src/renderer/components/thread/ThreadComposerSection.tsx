@@ -81,6 +81,7 @@ import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
 import { useThread } from "@/renderer/state/useThread";
 import { useThreadDocksSummary } from "./useThreadDocksSummary";
 import { ThreadComposer } from "./ThreadComposer";
+import { ThreadLiveWorkflowTracker } from "./ChatPane/parts/items/ActiveSubAgentTile";
 import { useThreadInterrupt } from "./useThreadInterrupt";
 import { useThreadHasBackgroundActivity } from "@/renderer/hooks/uiSelectors";
 import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
@@ -1616,6 +1617,9 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             />
           ) : null}
         </div>
+      ) : null}
+      {canShowRuntimeChrome ? (
+        <ThreadLiveWorkflowTracker threadId={thread.id} projectLocation={projectLocation} />
       ) : null}
       {leadHandoff.confirmDialog}
     </>

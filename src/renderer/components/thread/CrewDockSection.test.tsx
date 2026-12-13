@@ -363,7 +363,7 @@ describe("Crew follow-up rows", () => {
     } as never);
   }
 
-  function renderDock(runIds: string[], olderRunIds: string[] = [], olderFailedCount?: number) {
+  function renderDock(runIds: string[], olderRunIds: string[] = [], olderRunFailed?: boolean[]) {
     return renderWithI18n(
       <CrewDockSection
         threadId="thread-1"
@@ -371,7 +371,7 @@ describe("Crew follow-up rows", () => {
         binding={sidekickBinding}
         runIds={runIds}
         {...(olderRunIds.length > 0 ? { olderRunIds } : {})}
-        {...(olderFailedCount !== undefined ? { olderFailedCount } : {})}
+        {...(olderRunFailed !== undefined ? { olderRunFailed } : {})}
         renderRun={(id, taskOnly) => (
           <ActiveSubAgentRow
             key={id}
@@ -444,59 +444,248 @@ describe("Crew follow-up rows", () => {
     expect(slot?.previousElementSibling).toBeNull();
   });
 
-  it("keeps settled crossagent runs under the collapsed Older disclosure", () => {
-    const run = {
-      id: "sub:run-old",
+  it("shows up to 4 settled crossagent runs inline when idle and folds overflow under More", () => {
+    const makeSettled = (id: string, title: string, failed = false) => ({
+      id,
       type: "tool_call",
       state: "completed",
       payload: {
         name: "Codex · GPT-5.5",
-        title: "Audit the dock",
+        title,
+        status: failed ? "error" : "success",
+        isCrossagent: true,
+        crossagentStatus: failed ? "failed" : "completed",
+        crossagentProvider: "codex",
+      },
+      streams: {},
+    });
+    const single = makeSettled("sub:run-old", "Audit the dock");
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [single.id] },
+      runtimeItemsByIdByThread: { "thread-1": { [single.id]: single } },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+    const firstView = renderDock([], [single.id], [false]);
+
+    // Idle crew with 1 settled run: header badge shows 1 and row is visible inline with aligned icon.
+    const header = screen.getByRole("button", { name: "Work Crew" });
+    expect(within(header).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
+    const row = screen.getByRole("button", {
+      name: "Audit the dock · Codex · GPT-5.5 · completed",
+    });
+    expect(row).toBeInTheDocument();
+    const icon = row.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--done");
+    const slot = icon?.closest('[role="img"]');
+    expect(slot).toHaveAttribute("aria-label", "completed");
+    expect(slot?.previousElementSibling).toBeNull();
+
+    firstView.unmount();
+
+    // 5 settled runs (newest-first): top 4 show inline, 5th hides behind collapsed More with scoped failure count.
+    const runs = [
+      makeSettled("sub:run-5", "Run five", true),
+      makeSettled("sub:run-4", "Run four"),
+      makeSettled("sub:run-3", "Run three"),
+      makeSettled("sub:run-2", "Run two"),
+      makeSettled("sub:run-1", "Run one", true),
+    ];
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": runs.map((r) => r.id) },
+      runtimeItemsByIdByThread: {
+        "thread-1": Object.fromEntries(runs.map((r) => [r.id, r])),
+      },
+      runtimeStructuralVersionByThread: { "thread-1": 2 },
+    } as never);
+    const view = renderDock(
+      [],
+      runs.map((r) => r.id),
+      [true, false, false, false, true],
+    );
+
+    expect(
+      within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
+    ).toBeInTheDocument();
+    const runFiveRow = screen.getByRole("button", { name: "Run five · Codex · GPT-5.5 · failed" });
+    const inlineList = runFiveRow.closest("ul");
+    expect(inlineList).not.toBeNull();
+    expect(inlineList?.closest("[data-crew-role-runs]")).toBeNull();
+    expect(inlineList).toBe(
+      view.container.querySelector('[data-crew-member-row="Lead"]')?.closest("ul"),
+    );
+    expect(screen.getByText("Run five")).toBeInTheDocument();
+    expect(screen.getByText("Run four")).toBeInTheDocument();
+    expect(screen.getByText("Run three")).toBeInTheDocument();
+    expect(screen.getByText("Run two")).toBeInTheDocument();
+    expect(screen.queryByText("Run one")).not.toBeInTheDocument();
+
+    // Only the hidden 5th failed run counts toward the More whisper (Run five is already inline).
+    const more = screen.getByRole("button", { name: "More, 1 run, 1 failed" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more.closest("ul")).toBe(inlineList);
+    fireEvent.click(more);
+    const listId = more.getAttribute("aria-controls");
+    expect(listId).toBeTruthy();
+    const rowOne = screen.getByRole("button", { name: "Run one · Codex · GPT-5.5 · failed" });
+    expect(document.getElementById(listId!)?.tagName).toBe("UL");
+    expect(rowOne.closest("ul")?.id).toBe(listId);
+    expect(rowOne.closest("li")?.parentElement?.id).toBe(listId);
+
+    // Collapsing the card header hides both inline settled runs and More while keeping the count.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Work Crew" }));
+    expect(
+      within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Run five")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /More/ })).not.toBeInTheDocument();
+  });
+
+  it("resets disclosure state across idle-active-idle transitions and keeps role-bound settled runs in the settled list", () => {
+    const settledRoleRun = {
+      id: "sub:role-settled",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Role audit",
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+        subAgentType: "Sidekick",
+      },
+      streams: {},
+    };
+    const makeSettled = (id: string, title: string) => ({
+      id,
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title,
         status: "success",
         isCrossagent: true,
         crossagentStatus: "completed",
         crossagentProvider: "codex",
       },
       streams: {},
+    });
+    const activeRun = {
+      id: "sub:run-active",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Live review",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+      },
+      streams: {},
     };
+    const older = [
+      settledRoleRun,
+      makeSettled("sub:s4", "Older 4"),
+      makeSettled("sub:s3", "Older 3"),
+      makeSettled("sub:s2", "Older 2"),
+      makeSettled("sub:s1", "Older 1"),
+    ];
     useAppStore.setState({
-      runtimeItemIdsByThread: { "thread-1": [run.id] },
-      runtimeItemsByIdByThread: { "thread-1": { [run.id]: run } },
+      runtimeItemIdsByThread: { "thread-1": older.map((r) => r.id) },
+      runtimeItemsByIdByThread: {
+        "thread-1": Object.fromEntries(older.map((r) => [r.id, r])),
+      },
       runtimeStructuralVersionByThread: { "thread-1": 1 },
     } as never);
     useAgentStatusesStore.setState({ agentStatuses: [] });
     useSharedSettings.setState({ crews: [] });
-    renderDock([], [run.id]);
 
-    // With zero active runs the header count falls back to the Older total
-    // instead of rendering nothing (or a broken 0/0 fraction).
-    const header = screen.getByRole("button", { name: "Work Crew" });
-    expect(within(header).getByText("1")).toBeInTheDocument();
+    const { rerender } = renderDock(
+      [],
+      older.map((r) => r.id),
+      [false, false, false, false, false],
+    );
 
-    // Collapsed by default: the settled run stays hidden until expanded.
-    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
-    const older = screen.getByRole("button", { name: /Older/ });
-    expect(older).toHaveAttribute("aria-expanded", "false");
-    // The disclosure sits in a list item so the card's <ul> keeps valid
-    // ul > li nesting alongside the pre-existing row markup.
-    expect(older.closest("li")).not.toBeNull();
-
-    fireEvent.click(older);
-    const row = screen.getByRole("button", {
-      name: "Audit the dock · Codex · GPT-5.5 · completed",
+    const roleButton = screen.getByRole("button", {
+      name: "Role audit · Codex · GPT-5.5 · completed",
     });
-    expect(row).toBeInTheDocument();
-    // The expanded row uses the same aligned provider-icon treatment as the
+    expect(roleButton).toBeInTheDocument();
+    // The inline row uses the same aligned provider-icon treatment as the
     // "Other agents" rows (the provider icon slot, no spacer).
-    const icon = row.querySelector(".poracode-provider-icon");
+    const icon = roleButton.querySelector(".poracode-provider-icon");
     expect(icon).toHaveClass("poracode-provider-icon--done");
     const slot = icon?.closest('[role="img"]');
     expect(slot).toHaveAttribute("aria-label", "completed");
     expect(slot?.previousElementSibling).toBeNull();
+    expect(roleButton.closest('[data-crew-role-runs="sidekick"]')).toBeNull();
+    const more = screen.getByRole("button", { name: "More, 1 run" });
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Older 1")).toBeInTheDocument();
+
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { "thread-1": [...older.map((r) => r.id), activeRun.id] },
+        runtimeItemsByIdByThread: {
+          "thread-1": {
+            ...Object.fromEntries(older.map((r) => [r.id, r])),
+            [activeRun.id]: activeRun,
+          },
+        },
+        runtimeStructuralVersionByThread: { "thread-1": 2 },
+      } as never);
+    });
+    rerender(
+      <CrewDockSection
+        threadId="thread-1"
+        thread={thread}
+        binding={sidekickBinding}
+        runIds={[activeRun.id]}
+        olderRunIds={older.map((r) => r.id)}
+        olderRunFailed={[false, false, false, false, false]}
+        renderRun={(id, taskOnly) => (
+          <ActiveSubAgentRow
+            key={id}
+            threadId="thread-1"
+            itemId={id}
+            placement="right"
+            taskOnly={taskOnly}
+            alignWithCrewRows
+          />
+        )}
+        showPlacementToggle={false}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Work Crew" })).toHaveTextContent(/0\/1/);
+    expect(screen.getByText("Live review")).toBeInTheDocument();
+    expect(screen.queryByText("Role audit")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Older, 5 runs" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 
-  it("announces the merged-view failure count on the Older disclosure", () => {
-    const run = {
+  it("keeps settled crossagent runs under the collapsed Older disclosure while runs are active", () => {
+    const active = {
+      id: "sub:run-active",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Active audit",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "codex",
+      },
+      streams: {},
+    };
+    const oldFailed = {
       id: "sub:run-old-failed",
       type: "tool_call",
       state: "completed",
@@ -511,17 +700,33 @@ describe("Crew follow-up rows", () => {
       streams: {},
     };
     useAppStore.setState({
-      runtimeItemIdsByThread: { "thread-1": [run.id] },
-      runtimeItemsByIdByThread: { "thread-1": { [run.id]: run } },
+      runtimeItemIdsByThread: { "thread-1": [oldFailed.id, active.id] },
+      runtimeItemsByIdByThread: { "thread-1": { [oldFailed.id]: oldFailed, [active.id]: active } },
       runtimeStructuralVersionByThread: { "thread-1": 1 },
     } as never);
     useAgentStatusesStore.setState({ agentStatuses: [] });
     useSharedSettings.setState({ crews: [] });
-    // The count arrives resolved from the merged window+index selection —
-    // index-only failures never appear in the hydrated window to count here.
-    renderDock([], [run.id], 1);
+    renderDock([active.id], [oldFailed.id], [true]);
 
-    expect(screen.getByRole("button", { name: "Older, 1 run, 1 failed" })).toBeInTheDocument();
+    expect(screen.getByText("Active audit")).toBeInTheDocument();
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+    const older = screen.getByRole("button", { name: "Older, 1 run, 1 failed" });
+    expect(older).toHaveAttribute("aria-expanded", "false");
+    expect(older.closest("li")?.parentElement?.tagName).toBe("UL");
+
+    fireEvent.click(older);
+    const listId = older.getAttribute("aria-controls");
+    expect(listId).toBeTruthy();
+    const row = screen.getByRole("button", {
+      name: "Audit the dock · Codex · GPT-5.5 · failed",
+    });
+    expect(row).toBeInTheDocument();
+    expect(row.closest("li")?.parentElement?.id).toBe(listId);
+    const icon = row.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--error");
+    const slot = icon?.closest('[role="img"]');
+    expect(slot).toHaveAttribute("aria-label", "failed");
+    expect(slot?.previousElementSibling).toBeNull();
   });
 });
 

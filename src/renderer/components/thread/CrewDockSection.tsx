@@ -70,17 +70,21 @@ import {
   ThreadDockList,
   ThreadDockOlderRows,
   ThreadDockSection,
+  partitionOlderAgentRows,
 } from "./ThreadDockUI";
+
+const EMPTY_OLDER_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_OLDER_FAILED: readonly boolean[] = Object.freeze([]);
 
 export function CrewDockSection(props: {
   threadId: string;
   thread: Thread;
   binding: ThreadCrewBinding;
   runIds: readonly string[];
-  /** Settled Crossagents runs kept under the collapsed "Older" disclosure. */
+  /** Settled Crossagents runs kept in the crew dock (up to 4 inline when idle). */
   olderRunIds?: readonly string[];
-  /** Failed runs within `olderRunIds`, resolved by the merged-view selection. */
-  olderFailedCount?: number;
+  /** Parallel to `olderRunIds`: whether each settled run failed, resolved by the merged view. */
+  olderRunFailed?: readonly boolean[];
   renderRun: (id: string, taskOnly: boolean) => ReactNode;
   showPlacementToggle: boolean;
 }) {
@@ -173,7 +177,14 @@ export function CrewDockSection(props: {
         return item?.state === "completed" && payload?.status !== "running";
       }).length,
   );
-  const olderFailedCount = props.olderFailedCount ?? 0;
+  const olderRunIds = props.olderRunIds ?? EMPTY_OLDER_IDS;
+  const olderRunFailed = props.olderRunFailed ?? EMPTY_OLDER_FAILED;
+  const {
+    inlineIds: inlineOlderRunIds,
+    hiddenIds: hiddenOlderRunIds,
+    hiddenFailedCount,
+    disclosureVariant,
+  } = partitionOlderAgentRows(props.runIds.length > 0, olderRunIds, olderRunFailed);
   const runningIds = useAppStore(
     useShallow((state) =>
       props.runIds.filter((id) => {
@@ -423,13 +434,13 @@ export function CrewDockSection(props: {
               </>
             }
           >
-            {props.runIds.length > 0 ? (
-              <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
-                <AnimatedFraction value={completedCount} total={props.runIds.length} />
-              </span>
-            ) : props.olderRunIds && props.olderRunIds.length > 0 ? (
-              <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
-                {props.olderRunIds.length}
+            {props.runIds.length > 0 || olderRunIds.length > 0 ? (
+              <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted">
+                {props.runIds.length > 0 ? (
+                  <AnimatedFraction value={completedCount} total={props.runIds.length} />
+                ) : (
+                  olderRunIds.length
+                )}
               </span>
             ) : null}
           </ThreadDockHeader>
@@ -546,14 +557,16 @@ export function CrewDockSection(props: {
                 </div>
               </div>
             ) : null}
-            {props.olderRunIds && props.olderRunIds.length > 0 ? (
+            {inlineOlderRunIds.map((id) => props.renderRun(id, false))}
+            {hiddenOlderRunIds.length > 0 ? (
               <li className="list-none pt-1">
-                <Separator className="mb-1.5 h-px w-full bg-[var(--hairline-soft)]" />
                 <ThreadDockOlderRows
-                  count={props.olderRunIds.length}
-                  failedCount={olderFailedCount}
+                  key={disclosureVariant}
+                  variant={disclosureVariant}
+                  count={hiddenOlderRunIds.length}
+                  failedCount={hiddenFailedCount}
                 >
-                  {props.olderRunIds.map((id) => props.renderRun(id, false))}
+                  {hiddenOlderRunIds.map((id) => props.renderRun(id, false))}
                 </ThreadDockOlderRows>
               </li>
             ) : null}
