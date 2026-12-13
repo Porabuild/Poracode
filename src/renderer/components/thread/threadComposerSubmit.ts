@@ -9,6 +9,10 @@ import {
   type DraftSubmission,
 } from "@/renderer/actions/clientDraftSubmission";
 import { updateClientSubmission } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  isCurrentDraftCheckpoint,
+  retainActiveDraftSubmission,
+} from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import type { RefObject } from "react";
 import { sideChatAvailable, openSideChat } from "./SideChat/sideChatActions";
 import { toast } from "@heroui/react";
@@ -361,6 +365,9 @@ export function submitComposerPrompt(
       ? "queue"
       : "steer"
     : "send";
+  // A composer that remounts for this thread before delivery settles defers to
+  // this send instead of restoring the retained draft or offering recovery.
+  let releaseActiveSubmission: (() => void) | undefined;
   // Capture the revision synchronously at Send, before context/focus awaits.
   const preservation = preserveDraftSubmission({
     kind: "thread",
@@ -373,6 +380,9 @@ export function submitComposerPrompt(
     segments: allSegments,
     intent,
     configuration: { config: thread.config },
+    onCheckpoint: (id, checkpoint) => {
+      releaseActiveSubmission = retainActiveDraftSubmission(id, checkpoint);
+    },
   }).then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
@@ -555,6 +565,8 @@ export function submitComposerPrompt(
       const keepSubmittedDraft =
         !saved ||
         sameEditor() ||
+        // A composer that remounted mid-send restores this unchanged draft.
+        (submission !== undefined && isCurrentDraftCheckpoint(submission.checkpoint)) ||
         (ctx.isCurrentSession() &&
           ctx.latestSegmentsRef.current.length === 0 &&
           attachments.getDraftAttachments().length === 0);
@@ -575,6 +587,7 @@ export function submitComposerPrompt(
       toast.danger(friendlyError(error));
     })
     .finally(() => {
+      releaseActiveSubmission?.();
       // The composer is now either cleared (success) or restored (failure);
       // either way the refs reflect the real state, so re-arm draft-saving.
       if (!ctx.isCurrentSession()) return;
