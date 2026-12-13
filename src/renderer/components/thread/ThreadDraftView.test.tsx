@@ -2094,19 +2094,11 @@ describe("ThreadDraftView", () => {
     expect(screen.queryByRole("button", { name: "Worktree mode" })).not.toBeInTheDocument();
   });
 
-  it("imports dropped files as client draft assets and launches with them", async () => {
+  it("imports dropped files as client draft assets and hands them to the launch for upload", async () => {
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
     const importFiles =
       vi.fn<(files: readonly File[]) => Promise<string[]>>(importClientDraftFiles);
-    const materialize = vi
-      .spyOn(draftSubmission, "materializeDraftSegments")
-      .mockImplementationOnce(async (_target, segments) =>
-        segments.map((segment) =>
-          segment.kind === "attachment" && isClientDraftAsset(segment.path)
-            ? { ...segment, path: "/host/attachments/notes.txt" }
-            : segment,
-        ),
-      );
+    const materialize = vi.spyOn(draftSubmission, "materializeDraftSegments");
     const onStart = vi.fn<(input: unknown) => void>();
     render(
       <ThreadDraftView
@@ -2131,14 +2123,17 @@ describe("ThreadDraftView", () => {
     act(() => submitProps.onSubmit());
 
     await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
-    expect(onStart.mock.calls[0]?.[0]).toMatchObject({
-      segments: [
-        { kind: "attachment", path: "/host/attachments/notes.txt", mimeType: "text/plain" },
-      ],
-    });
-    expect(materialize.mock.calls[0]?.[1]).toEqual([
+    // The draft does not upload before the switch: the launch uploads the
+    // staged asset after the new thread is on screen.
+    const launched = onStart.mock.calls[0]?.[0] as {
+      segments?: unknown;
+      clientSubmissionId?: string;
+    };
+    expect(launched.clientSubmissionId).toEqual(expect.any(String));
+    expect(launched.segments).toEqual([
       { kind: "attachment", path: assetPath, mimeType: "text/plain" },
     ]);
+    expect(materialize).not.toHaveBeenCalled();
     materialize.mockRestore();
   });
 

@@ -409,9 +409,17 @@ describe("draft live voice ownership", () => {
     await waitFor(() => {
       expect(onStart).toHaveBeenCalledOnce();
     });
+    // The staged bytes upload inside the launch, after the thread is on screen,
+    // so the composer hands over the device-staged path plus its submission id.
+    expect(bridge.saveClipboardImage).not.toHaveBeenCalled();
     expect(onStart.mock.calls[0]?.[0]).toMatchObject({
+      clientSubmissionId: expect.any(String),
       segments: [
-        { kind: "attachment", path: "C:\\voice-project\\saved-image.png", mimeType: "image/png" },
+        {
+          kind: "attachment",
+          path: expect.stringMatching(/^poracode-draft-asset:/),
+          mimeType: "image/png",
+        },
       ],
     });
   });

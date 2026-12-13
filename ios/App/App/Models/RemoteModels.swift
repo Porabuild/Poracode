@@ -60,7 +60,8 @@ struct RemoteEnvironmentDescriptor: Codable, Sendable, Equatable {
         var catalogMutations: VersionedCapability?
         var threadRuntimeSelection: VersionedCapability? = nil
         /// Chunked composer file uploads. Absent on older hosts; supported
-        /// only when `versions` contains 1.
+        /// only when `versions` contains 1 or 2 (v2 adds out-of-order,
+        /// concurrent chunks bounded by `maxParallelChunks`).
         var chunkedAttachmentUpload: ChunkedAttachmentUpload? = nil
 
         struct VersionedCapability: Codable, Sendable, Equatable {
@@ -71,9 +72,26 @@ struct RemoteEnvironmentDescriptor: Codable, Sendable, Equatable {
             var versions: [Int]
             var maxBytes: Int64
             var chunkBytes: Int
+            /// v2 only: how many chunk requests the host accepts in flight.
+            /// Absent means 1 (sequential).
+            var maxParallelChunks: Int? = nil
 
-            /// Positive v1 advertisement. Any other version list is unsupported.
+            /// Positive v1 advertisement.
             var isV1: Bool { versions.contains(1) && maxBytes > 0 && chunkBytes > 0 }
+            /// Positive v2 advertisement (out-of-order, concurrent chunks).
+            var isV2: Bool { versions.contains(2) && maxBytes > 0 && chunkBytes > 0 }
+            /// Any upload protocol this client speaks. Other version lists are unsupported.
+            var isSupported: Bool { isV1 || isV2 }
+
+            /// Hard client-side ceiling on concurrent chunk requests.
+            static let maximumClientParallelChunks = 4
+
+            /// Concurrent chunk requests to run: 1 unless v2 advertises more,
+            /// never above `maximumClientParallelChunks`.
+            var uploadParallelism: Int {
+                guard isV2 else { return 1 }
+                return min(max(maxParallelChunks ?? 1, 1), Self.maximumClientParallelChunks)
+            }
         }
     }
 }

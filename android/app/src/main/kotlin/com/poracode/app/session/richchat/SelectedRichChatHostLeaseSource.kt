@@ -63,7 +63,7 @@ class SelectedRichChatHostLeaseSource(initial: AppSession.UiState) {
                 com.poracode.app.model.RemoteEnvironmentDescriptor.TERMINAL_CURSOR_SYNC_V2,
             ),
             chunkedAttachmentUpload = appState.liveChunkedAttachmentUpload?.takeIf {
-                it.supportsV1()
+                it.isSupported()
             },
         )
         val ready = appState.phase == AppSession.Phase.Ready && !appState.sessionExpired

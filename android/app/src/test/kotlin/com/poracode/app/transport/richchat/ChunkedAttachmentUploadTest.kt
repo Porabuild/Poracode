@@ -62,13 +62,23 @@ class ChunkedAttachmentUploadTest {
         declarations.observe(descriptor(advertised))
         assertEquals(advertised, declarations.chunkedAttachmentUpload)
 
-        val future = RemoteV3TransportAdapters.environment(
+        val v2Only = RemoteV3TransportAdapters.environment(
             environmentJson(
-                """"chunkedAttachmentUpload":{"versions":[2],"maxBytes":$TWO_GIB,"chunkBytes":$FOUR_MIB}""",
+                """"chunkedAttachmentUpload":{"versions":[2],"maxBytes":$TWO_GIB,"chunkBytes":$FOUR_MIB,"maxParallelChunks":4}""",
             ),
             legacy = false,
         ).capabilities?.chunkedAttachmentUpload
-        assertFalse(future?.supportsV1() == true)
+        assertTrue(v2Only?.isSupported() == true)
+        declarations.observe(descriptor(v2Only))
+        assertEquals(v2Only, declarations.chunkedAttachmentUpload)
+
+        val future = RemoteV3TransportAdapters.environment(
+            environmentJson(
+                """"chunkedAttachmentUpload":{"versions":[3],"maxBytes":$TWO_GIB,"chunkBytes":$FOUR_MIB}""",
+            ),
+            legacy = false,
+        ).capabilities?.chunkedAttachmentUpload
+        assertFalse(future?.isSupported() == true)
         declarations.observe(descriptor(future))
         assertNull(declarations.chunkedAttachmentUpload)
 
@@ -100,7 +110,8 @@ class ChunkedAttachmentUploadTest {
     @Test
     fun limitStaysAtTwentyMiBWithoutVersionOneAndFollowsMaxBytesWhenSupported() {
         val capable = capability(versions = listOf(1))
-        val future = capability(versions = listOf(2))
+        val v2Only = capability(versions = listOf(2))
+        val future = capability(versions = listOf(3))
         val overLegacy = MAX_ATTACHMENT_BYTES + 1
 
         assertEquals(RichAttachmentPolicy.MAX_BODY_BYTES, MAX_ATTACHMENT_BYTES)
@@ -110,6 +121,9 @@ class ChunkedAttachmentUploadTest {
         assertEquals(MAX_ATTACHMENT_BYTES, RichAttachmentPolicy.limitFor(future))
         assertEquals(TWO_GIB, attachmentUploadLimit(capable))
         assertEquals(TWO_GIB, RichAttachmentPolicy.limitFor(capable))
+        assertEquals(TWO_GIB, attachmentUploadLimit(v2Only))
+        assertEquals(TWO_GIB, RichAttachmentPolicy.limitFor(v2Only))
+        assertTrue(RichAttachmentPolicy.acceptsChunkedUpload("a.bin", overLegacy, v2Only))
 
         val legacy = RichAttachmentPolicy.evaluate("a.bin", overLegacy)
         assertFalse(legacy.accepted)

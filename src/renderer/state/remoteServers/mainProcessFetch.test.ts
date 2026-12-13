@@ -46,6 +46,47 @@ describe("remote server fetch transport", () => {
     expect(remoteHttpBridgeFetch).not.toHaveBeenCalled();
   });
 
+  it("hands the browser fetch a byte view without copying it", async () => {
+    runtimeState.host = "browser";
+    window.poracode = {} as PoracodeBridge;
+    const fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response("ok", { status: 200 }));
+    const backing = new Uint8Array([0, 1, 2, 3, 4, 5]);
+    const view = backing.subarray(2, 5);
+
+    await mainProcessFetch("https://host.example/api", { method: "POST", body: view });
+
+    const init = fetch.mock.calls[0]?.[1] as { body?: unknown } | undefined;
+    const sent = init?.body;
+    expect(sent).toBe(view);
+  });
+
+  it("copies a shared-memory byte view before the browser fetch", async () => {
+    runtimeState.host = "browser";
+    window.poracode = {} as PoracodeBridge;
+    const fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response("ok", { status: 200 }));
+    const shared = new Uint8Array(new SharedArrayBuffer(3));
+    shared.set([7, 8, 9]);
+
+    await mainProcessFetch("https://host.example/api", { method: "POST", body: shared });
+
+    const init = fetch.mock.calls[0]?.[1] as { body: Uint8Array } | undefined;
+    const sent = init!.body;
+    expect(sent).not.toBe(shared);
+    expect(sent.buffer).toBeInstanceOf(ArrayBuffer);
+    expect([...sent]).toEqual([7, 8, 9]);
+  });
+
+  it("preserves an empty string body for browser fetch", async () => {
+    runtimeState.host = "browser";
+    window.poracode = {} as PoracodeBridge;
+    const fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response("ok", { status: 200 }));
+
+    await mainProcessFetch("https://host.example/api", { method: "POST", body: "" });
+
+    const init = fetch.mock.calls[0]?.[1] as { body?: unknown } | undefined;
+    expect(init?.body).toBe("");
+  });
+
   it("keeps Electron requests on the off-main bridge", async () => {
     window.poracodeHost = {} as ElectronHostBridge;
     remoteHttpBridgeFetch.mockResolvedValue(new Response("ok", { status: 200 }));

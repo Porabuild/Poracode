@@ -198,18 +198,22 @@ extension HomeQuickComposeView {
 
   private func launchAttachments(_ attachments: [HomeComposerAttachment], target: ThreadLifecycleTarget) async -> [ThreadPromptSegment]? {
     do {
-      return try await draft.materializeAttachments(attachments, for: target.threadID) { attachment in
+      let media = draft.mediaSuite.media
+      if attachments.contains(where: { $0.path(for: target.threadID) == nil }) {
         guard session.currentThreadHostLease == target.lease,
-          let access = session.currentRichChatAccess, let data = attachment.data else { throw CancellationError() }
-        let media = draft.mediaSuite.media
+          let access = session.currentRichChatAccess else { throw CancellationError() }
+        // Select once: re-activating while uploads run would stale the in-flight ones.
         draft.mediaSuite.select(access: access, threadID: target.threadID)
-        await media.upload(RichChatMediaController.attachmentPlan(
+      }
+      let session = session
+      return try await draft.materializeAttachments(attachments, for: target.threadID) { attachment in
+        guard session.currentThreadHostLease == target.lease, let data = attachment.data else {
+          throw CancellationError()
+        }
+        let uploaded = try await media.uploadConcurrently(RichChatMediaController.attachmentPlan(
           name: attachment.name, contentType: attachment.mimeType, data: data
         ))
         guard session.currentThreadHostLease == target.lease else { throw CancellationError() }
-        guard media.state.failure == nil, let uploaded = media.state.uploadedAttachmentPath else {
-          throw media.state.failure ?? RichChatControllerFailure.invalidResponse
-        }
         return uploaded
       }
     } catch is CancellationError {
@@ -396,21 +400,57 @@ extension HomeQuickComposeView {
     defer { draft.importing = false }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let described = await RichChatAttachmentFileIO.describe(url)
+    await uploadFile(
+      at: url, name: described.name, mimeType: described.mimeType, byteCount: described.byteCount)
+  }
+
+  func upload(_ item: PhotosPickerItem, kind: HomeComposerPhotoKind) async {
+    draft.importing = true
+    draft.failureMessage = nil
+    defer { draft.importing = false }
     do {
-      let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-      let name = values.name ?? url.lastPathComponent
-      let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
-      guard let size = values.fileSize else {
+      // File representation: copied to disk off the main actor, never held in memory.
+      guard let picked = try await item.loadTransferable(type: RichChatPickedMediaFile.self) else {
+        draft.failureMessage = RichChatStrings.uploadFailed
+        return
+      }
+      defer { picked.discard() }
+      let type = item.supportedContentTypes.first ?? .jpeg
+      let suffix = type.preferredFilenameExtension ?? "jpg"
+      await uploadFile(
+        at: picked.url,
+        name: "\(kind.filenamePrefix)-\(UUID().uuidString.lowercased()).\(suffix)",
+        mimeType: type.preferredMIMEType ?? "image/jpeg"
+      )
+      if draft.failureMessage == nil { draft.selector = nil }
+    } catch {
+      draft.failureMessage = RichChatStrings.uploadFailed
+    }
+  }
+
+  /// Small files go up in one request; larger ones stream in chunks from disk.
+  private func uploadFile(
+    at url: URL, name: String, mimeType mime: String, byteCount knownByteCount: Int64? = nil
+  ) async {
+    do {
+      let resolvedByteCount: Int64?
+      if let knownByteCount {
+        resolvedByteCount = knownByteCount
+      } else {
+        resolvedByteCount = await RichChatAttachmentFileIO.describe(url).byteCount
+      }
+      guard let byteCount = resolvedByteCount else {
         draft.failureMessage = RichChatStrings.invalidAttachment
         return
       }
-      let byteCount = Int64(size)
       if byteCount <= RichAttachmentPolicy.maximumBytes {
         guard RichAttachmentPolicy.evaluate(name: name, byteCount: byteCount).accepted else {
           draft.failureMessage = RichChatStrings.invalidAttachment
           return
         }
-        let data = try Data(contentsOf: url, options: launchSeed?.providerSwitchSource == nil ? [.mappedIfSafe] : [])
+        let data = try await RichChatAttachmentFileIO.readData(
+          at: url, mapped: launchSeed?.providerSwitchSource == nil)
         await uploadAttachment(data: data, name: name, mimeType: mime)
         return
       }
@@ -428,28 +468,6 @@ extension HomeQuickComposeView {
       }
       await uploadChunkedAttachment(
         url: url, name: name, mimeType: mime, byteCount: byteCount, capability: capability)
-    } catch {
-      draft.failureMessage = RichChatStrings.uploadFailed
-    }
-  }
-
-  func upload(_ item: PhotosPickerItem, kind: HomeComposerPhotoKind) async {
-    draft.importing = true
-    draft.failureMessage = nil
-    defer { draft.importing = false }
-    do {
-      guard let data = try await item.loadTransferable(type: Data.self) else {
-        draft.failureMessage = RichChatStrings.uploadFailed
-        return
-      }
-      let type = item.supportedContentTypes.first ?? .jpeg
-      let suffix = type.preferredFilenameExtension ?? "jpg"
-      await uploadAttachment(
-        data: data,
-        name: "\(kind.filenamePrefix)-\(UUID().uuidString.lowercased()).\(suffix)",
-        mimeType: type.preferredMIMEType ?? "image/jpeg"
-      )
-      if draft.failureMessage == nil { draft.selector = nil }
     } catch {
       draft.failureMessage = RichChatStrings.uploadFailed
     }
