@@ -44,11 +44,13 @@ bun run verify
 
 ## Local CI before push
 
-Run `bun run ci:local list` from the assigned checkout with a current `origin/master`. Review the workflow commands before running them. The planner reads the PR workflows and uses their actual commands, environments and shard numbers. It conservatively expands every selected Rust matrix to all three OSes and always includes the production audit. Release-only device journeys and load tests are separate.
+Run `bun run ci:local list` from the assigned checkout with a current `origin/master`. Review the workflow commands before running them. The planner reads the PR workflows and uses their actual commands, environments and shard numbers. It follows the selected Rust matrices and always includes the production audit. Release-only device journeys and load tests are separate.
+
+**Windows hosts** skip local macOS jobs, including Swift contracts and macOS matrix entries. Run `list`, `export` and `check` from Windows, even when using WSL for Linux jobs. Do not ask for a Mac runner or block a push on missing local macOS results. Report the skipped jobs in the PR and require their hosted checks to pass before merge.
 
 1. Run `bun run verify`, fix failures and commit the reviewed changes locally. Run `bun run ci:local export`. Copy the resulting source archive and plan together to fresh isolated QA directories. Never run a plan supplied by another party. Install pinned dependencies as in the workflow, including `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js`, Chromium and Linux tools. Initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs only need the native directory, Node, the runner and Rust/MSVC. Hosted provisioning, caches and artifact transfers are external prerequisites.
-2. Run `bun run ci:local run` on the Mac and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. A focused, dirty or partial run alone cannot certify a push.
-3. Run `bun run ci:local check <results.json ...>` in the clean checkout with successful reports covering all OSes. Resolve every failure before pushing. Report runner architecture and toolchain differences. Collect fresh reports after any commit.
+2. Run `bun run ci:local run` on the host if it has planned jobs and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. A focused, dirty or partial run alone cannot certify a push.
+3. Run `bun run ci:local check <results.json ...>` in the clean checkout with successful reports covering every job in the local plan. Resolve every failure before pushing. Report runner architecture and toolchain differences. Collect fresh reports after any commit.
 
 ### Windows QA in SwiftVM
 

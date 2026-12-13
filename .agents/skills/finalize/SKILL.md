@@ -25,8 +25,9 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
 4. Fix confirmed QA issues, then run the full `verify` gate and every applicable conditional gate on the final tree.
    Run the full local unit suite, Chromium and the affected production-host foundation. Before pushing,
-   use the verify skill’s local CI procedure for every affected OS and shard. Missing, skipped required
-   jobs and unavailable runners block publication. Run the gate once, then rerun only failed checks or checks
+   use the verify skill’s local CI procedure for every planned job and shard. On Windows, skip local macOS
+   jobs, report them in the PR and verify them in hosted CI before merge. Missing required local results
+   block publication. Run the gate once, then rerun only failed checks or checks
    invalidated by subsequent changes. A docs-only edit requires its applicable format/skill validation, not another
    app build, UI capture, or product test suite. Diagnose failures before retrying. For test failures, rerun the
    complete failing files after resolving the cause; for host contention, stop owned competing work and use supported
