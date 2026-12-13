@@ -14,9 +14,8 @@ export { isClaudeUsageProvider } from "./claude/usageProfileSupport";
  * Providers the usage tracker shows in the renderer. The canonical id + label +
  * order come from the package catalog (`allUsageProviderDescriptors`), the single
  * source of truth shared with the supervisor. Renderer-only presentation (login
- * affordance, shared reset clock, ring layout) is layered on per id via
- * `RENDERER_META`, so adding a provider means adding a package descriptor plus an
- * optional entry here.
+ * affordance, ring layout) is layered on per id via `RENDERER_META`, so adding a
+ * provider means adding a package descriptor plus an optional entry here.
  */
 /**
  * One selectable ring layout for a provider whose circle can show different
@@ -27,13 +26,10 @@ export { isClaudeUsageProvider } from "./claude/usageProfileSupport";
 export type UsageProvider = {
   id: string;
   label: string;
+  /** Older hosts may use a different collector ID for reads and refreshes. */
+  sourceId?: string;
   /** Offers an in-app browser login (web-session cookie or OAuth device flow). */
   supportsBrowserLogin?: boolean;
-  /**
-   * All windows reset on one shared clock, so the UI shows a single reset
-   * countdown in the header instead of one per window (e.g. Cursor).
-   */
-  sharedWindowReset?: boolean;
   /**
    * Window ids to render as concentric rings on the provider circle: `outer` is
    * the faster window (e.g. a 5h session), `inner` the slower one (weekly /
@@ -78,15 +74,15 @@ export const USAGE_PROVIDERS: ReadonlyArray<UsageProvider> = STATIC_USAGE_PROVID
 
 function rendererMeta(providerId: string): Omit<UsageProvider, "id" | "label"> | undefined {
   const base = baseAgentKind(providerId);
+  const isBase = providerId === base;
   const descriptor = USAGE_PROVIDER_BY_ID.get(providerId) ?? USAGE_PROVIDER_BY_ID.get(base);
   const ui = RENDERER_META[providerId] ?? RENDERER_META[base];
+  const supportsBrowser = isBase && usageProfileSupportForDriver(base)?.supportsBrowserLogin;
   return {
     ...(descriptor?.rings ? { rings: descriptor.rings } : {}),
     ...(descriptor?.ringGroups ? { ringGroups: descriptor.ringGroups } : {}),
-    ...ui,
-    ...(usageProfileSupportForDriver(base)?.supportsBrowserLogin
-      ? { supportsBrowserLogin: true }
-      : {}),
+    ...(isBase ? ui : undefined),
+    ...(supportsBrowser ? { supportsBrowserLogin: true } : {}),
   };
 }
 
@@ -116,9 +112,8 @@ function profileUsageProviders(
     if (instance?.enabled === false) continue;
     const support = usageProfileSupportForDriver(baseAgentKind(account.groupId));
     const ownerLabel =
-      (instance && instance.driver === support?.driver
-        ? support.primaryLabel?.(instance)
-        : undefined) ?? scope.fallbackLabel;
+      (instance && instance.driver === support?.driver ? support.label?.(instance) : undefined) ??
+      scope.fallbackLabel;
     scopedProfiles.add(account.groupId);
     profiles.push({
       id,
@@ -130,23 +125,12 @@ function profileUsageProviders(
     if (instance.enabled === false) continue;
     const support = usageProfileSupportForDriver(instance.driver);
     const profileKind = agentProfileKind(instance.driver, instance.id);
-    if (
-      support?.primaryLabel &&
-      !scopedProfiles.has(profileKind) &&
-      inventory?.[profileKind] !== false
-    ) {
-      profiles.push({
-        id: profileKind,
-        label: support.primaryLabel(instance),
-        ...rendererMeta(instance.driver),
-      });
-    }
     if (!support || !support.accepts(instance)) {
       try {
         const label = getProviderManifest(instance.driver)?.profileUsageLabel?.(instance);
         if (label) {
           profiles.push({
-            id: agentProfileKind(instance.driver, instance.id),
+            id: profileKind,
             label,
             ...rendererMeta(instance.driver),
           });
@@ -160,6 +144,7 @@ function profileUsageProviders(
     const provider = support.labelPrefix;
     const id = support.providerId ? support.providerId(instance, configured) : profileKind;
     if (!id) continue;
+    if (scopedProfiles.has(id) || inventory?.[id] === false) continue;
     profiles.push({
       id,
       label: support.label?.(instance) ?? i18n._(msg`${provider} ${profile}`),
@@ -218,6 +203,23 @@ export function usageProviderIdForAgent(
   return support.providerId(instance, instances!) ?? candidate;
 }
 
+export function legacyUsageProviderIdForAgent(
+  agentKind: string,
+  instanceId: string | undefined,
+  runtimeVariant?: string,
+  environment?: UsageAccountTarget["environment"],
+  providerSessionId?: string,
+): string | undefined {
+  const driver = baseAgentKind(agentKind);
+  const id = instanceId ?? (driver !== agentKind ? agentKind.slice(driver.length + 1) : undefined);
+  return usageProfileSupportForDriver(driver)?.resolveLegacyThreadAccount?.({
+    instanceId: id,
+    runtimeVariant,
+    providerSessionId,
+    environment,
+  });
+}
+
 /** Providers that expose the browser-overlay login (cookie or device flow). */
 export function supportsBrowserLogin(providerId: string): boolean {
   return rendererMeta(providerId)?.supportsBrowserLogin === true;
@@ -240,11 +242,6 @@ export function needsBrowserSessionForUsage(providerId: string): boolean {
 /** Optional browser billing can be added even when primary usage already works. */
 export function browserSessionAddsDetails(providerId: string): boolean {
   return USAGE_PROVIDER_BY_ID.get(baseAgentKind(providerId))?.browserSessionForDetails === true;
-}
-
-/** Providers whose windows share one reset clock (one header countdown, no per-window resets). */
-export function usesSharedWindowReset(providerId: string): boolean {
-  return rendererMeta(providerId)?.sharedWindowReset === true;
 }
 
 export { pickUsageRings, usageRingGroups } from "@poracode/agents-usage/providers";
@@ -287,20 +284,33 @@ export function resolveHostUsageProviders(
   agents: RemoteAgentStatuses | undefined,
 ): UsageProvider[] {
   const labels = new Map(STATIC_USAGE_PROVIDERS.map((provider) => [provider.id, provider.label]));
-  for (const agent of agents?.windows ?? []) labels.set(agent.kind, agent.label);
+  for (const agent of [...(agents?.windows ?? []), ...(agents?.wsl ?? [])]) {
+    if (!labels.has(agent.kind)) labels.set(agent.kind, agent.label);
+  }
   const rank = (id: string) => {
     const index = providerOrder.indexOf(id);
     return index < 0 ? providerOrder.length : index;
   };
-  return snapshots
-    .flatMap((snapshot) => {
-      const id = snapshot.providerId;
-      const account = describeUsageAccount(id);
-      if (snapshot.status === "unsupported" && account?.profileScope) return [];
-      const ownerLabel = account && labels.get(account.groupId);
-      const label = labels.get(id) ?? account?.accountLabel?.(ownerLabel) ?? id;
-      return [{ id, label }];
-    })
+  const selected = new Map<string, { provider: UsageProvider; priority: number }>();
+  for (const snapshot of snapshots) {
+    const sourceId = snapshot.providerId;
+    const account = describeUsageAccount(sourceId);
+    if (snapshot.status === "unsupported" && account?.profileScope) continue;
+    const id = account?.groupId ?? sourceId;
+    // Prefer a usable reading, then the canonical account, secondary account and scoped fallbacks.
+    const priority =
+      (snapshot.status === "ok" ? 0 : hasRailUsage(snapshot) ? 3 : 6) +
+      (sourceId === id ? 0 : account?.secondary ? 1 : 2);
+    const previous = selected.get(id);
+    if (previous && previous.priority <= priority) continue;
+    const label = labels.get(id) ?? account?.profileScope?.fallbackLabel ?? id;
+    selected.set(id, {
+      provider: { id, label, ...(sourceId !== id ? { sourceId } : {}) },
+      priority,
+    });
+  }
+  return [...selected.values()]
+    .map(({ provider }) => provider)
     .sort((a, b) => rank(a.id) - rank(b.id));
 }
 
@@ -368,10 +378,6 @@ export function groupUsageProviders<T extends Pick<UsageProvider, "id" | "label"
     }
   }
   return [...groups.values()];
-}
-
-export function usageRuntimeLabel(providerId: string): string {
-  return describeUsageAccount(providerId)?.runtimeLabel ?? providerId;
 }
 
 /** Pull a contextually selected provider into a separate current-provider section. */

@@ -1,5 +1,5 @@
 import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
-import { startTransition, useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PanelActivity } from "@/renderer/components/layout/panelMotion";
 import { PointerActivationConstraints } from "@dnd-kit/dom";
 import { DragDropProvider, KeyboardSensor, PointerSensor, type DragEndEvent } from "@dnd-kit/react";
@@ -25,10 +25,9 @@ import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePage
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import {
   resolveDisplayedProviders,
-  groupUsageProviders,
-  usageRuntimeLabel,
   resolveHostUsageProviders,
   separateCurrentUsageProvider,
+  type UsageProvider,
   usageProviderIdForAgent,
 } from "@/renderer/components/providers/usageProviders";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
@@ -112,18 +111,27 @@ export function UsagePanel(props: {
       cancelled = true;
     };
   }, [compact, refreshVersion, remoteView]);
+  const dragEndHandlerRef = useRef<((event: DragEndEvent) => void) | null>(null);
   return (
-    <PanelActivity visible={visible}>
-      <UsagePanelContent
-        onOpenUsageSettings={props.onOpenUsageSettings}
-        compact={compact}
-        remoteView={remoteView}
-        effectiveDesktopId={effectiveDesktopId}
-        browserRuntime={browserRuntime}
-        hostView={hostView}
-        nowTick={nowTick}
-      />
-    </PanelActivity>
+    <DragDropProvider
+      sensors={USAGE_SORT_SENSORS}
+      onDragEnd={(event) => dragEndHandlerRef.current?.(event)}
+    >
+      <PanelActivity visible={visible}>
+        <UsagePanelContent
+          onOpenUsageSettings={props.onOpenUsageSettings}
+          compact={compact}
+          remoteView={remoteView}
+          effectiveDesktopId={effectiveDesktopId}
+          browserRuntime={browserRuntime}
+          hostView={hostView}
+          nowTick={nowTick}
+          onRegisterDragEnd={(handler) => {
+            dragEndHandlerRef.current = handler;
+          }}
+        />
+      </PanelActivity>
+    </DragDropProvider>
   );
 }
 
@@ -135,8 +143,17 @@ function UsagePanelContent(props: {
   browserRuntime: boolean;
   hostView: ReturnType<typeof useHostUsageView>;
   nowTick: number;
+  onRegisterDragEnd: (handler: ((event: DragEndEvent) => void) | null) => void;
 }) {
-  const { compact, remoteView, effectiveDesktopId, browserRuntime, hostView, nowTick } = props;
+  const {
+    compact,
+    remoteView,
+    effectiveDesktopId,
+    browserRuntime,
+    hostView,
+    nowTick,
+    onRegisterDragEnd,
+  } = props;
   const { t } = useLingui();
   const providerOrder = useSharedSettings((s) => s.usage.providerOrder);
   const disabledProviders = useSharedSettings((s) => s.usage.disabledProviders);
@@ -187,7 +204,11 @@ function UsagePanelContent(props: {
   const { current: currentProvider, rest: sortableProviders } = separateCurrentUsageProvider(
     orderedProviders,
     preferredProviderId
-      ? usageProviderIdForAgent(preferredProviderId, undefined, agentInstances)
+      ? usageProviderIdForAgent(
+          preferredProviderId,
+          undefined,
+          remoteView ? undefined : agentInstances,
+        )
       : null,
   );
   const displayedSnapshots = remoteView
@@ -196,7 +217,7 @@ function UsagePanelContent(props: {
       )
     : snapshots;
 
-  function renderCard(provider: { id: string; label: string }, index: number, draggable = true) {
+  function renderCard(provider: UsageProvider, index: number, draggable = true) {
     const common = {
       id: provider.id,
       label: provider.label,
@@ -210,13 +231,13 @@ function UsagePanelContent(props: {
       <UsageProviderCardView
         key={provider.id}
         {...common}
-        snapshot={displayedSnapshots[provider.id]}
+        snapshot={displayedSnapshots[provider.sourceId ?? provider.id]}
         showAccount
         refreshing={hostView.usage.refreshing}
         refreshDisabled={!hostView.canRefresh}
         onRefresh={() =>
           void fetchHostUsage(effectiveDesktopId ?? "", true, {
-            providerIds: [provider.id],
+            providerIds: [provider.sourceId ?? provider.id],
             force: true,
           })
         }
@@ -226,44 +247,10 @@ function UsagePanelContent(props: {
     );
   }
 
-  function renderGroup(
-    group: ReturnType<typeof groupUsageProviders>[number],
-    index: number,
-    draggable = true,
-  ) {
-    if (group.runtimes.length === 1 && group.runtimes[0]?.id === group.id) {
-      return renderCard(group.runtimes[0], index, draggable);
-    }
-    return (
-      <section key={group.id} aria-label={group.label} className="space-y-1.5">
-        <h3 className="px-1 text-xs font-medium text-foreground">{group.label}</h3>
-        {group.runtimes.map((runtime) =>
-          renderCard(
-            {
-              ...runtime,
-              label: usageRuntimeLabel(runtime.id),
-            },
-            index,
-            draggable && runtime.id === group.runtimes[0]?.id,
-          ),
-        )}
-      </section>
-    );
-  }
-  const visibleGroups = groupUsageProviders(
-    currentProvider ? [currentProvider, ...sortableProviders] : sortableProviders,
-  );
-  const contextualGroup = currentProvider
-    ? visibleGroups.find((group) =>
-        group.runtimes.some((runtime) => runtime.id === currentProvider.id),
-      )
-    : undefined;
-  const sortableGroups = visibleGroups.filter((group) => group !== contextualGroup);
-
   const lastUpdated = (() => {
     let max = 0;
     for (const provider of orderedProviders) {
-      const fetchedAt = displayedSnapshots[provider.id]?.fetchedAt;
+      const fetchedAt = displayedSnapshots[provider.sourceId ?? provider.id]?.fetchedAt;
       if (fetchedAt && fetchedAt > max) max = fetchedAt;
     }
     return max;
@@ -305,6 +292,11 @@ function UsagePanelContent(props: {
     );
     startTransition(() => setUsageSetting("providerOrder", next));
   }
+
+  useLayoutEffect(() => {
+    onRegisterDragEnd(handleDragEnd);
+    return () => onRegisterDragEnd(null);
+  });
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-[var(--content-background)]">
@@ -349,20 +341,18 @@ function UsagePanelContent(props: {
             )
           ) : (
             <div className="flex flex-col gap-3">
-              {contextualGroup ? (
+              {currentProvider ? (
                 <section aria-label={t`Current`} className="flex flex-col gap-1.5">
                   <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
                     <Trans>Current</Trans>
                   </p>
-                  {renderGroup(contextualGroup, 0, false)}
+                  {renderCard(currentProvider, 0, false)}
                 </section>
               ) : null}
-              {sortableGroups.length > 0 ? (
-                <DragDropProvider sensors={USAGE_SORT_SENSORS} onDragEnd={handleDragEnd}>
-                  <div className="flex flex-col gap-2">
-                    {sortableGroups.map((group, index) => renderGroup(group, index))}
-                  </div>
-                </DragDropProvider>
+              {sortableProviders.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  {sortableProviders.map((provider, index) => renderCard(provider, index))}
+                </div>
               ) : null}
             </div>
           )}

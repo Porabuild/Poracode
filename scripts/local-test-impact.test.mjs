@@ -501,8 +501,123 @@ await test("dynamic locale template keeps root tests selective and locale files 
   assert.deepEqual(rootTest.paths, ["src/shared/utilitySelection.test.ts"]);
   assert.equal(rootTest.tuiTests, undefined);
   const locale = planReal("src/renderer/locales/en/messages.po");
-  assert.deepEqual(locale.tuiTests, []);
+  assert.ok(locale.tuiTests.length > 0);
+  assert.ok(locale.tuiTests.every((path) => path.startsWith("tui/")));
   assert.ok(locale.separateCommands.includes("bun run tui:test"));
+});
+
+await test("every locale catalog runs its catalog readers instead of the full suite", () => {
+  const locales = fs.readdirSync(join(repositoryRoot, "src/renderer/locales"));
+  assert.ok(locales.length > 1);
+  for (const locale of locales) {
+    const result = planReal(`src/renderer/locales/${locale}/messages.po`);
+    assert.notEqual(result.mode, "full", `${locale}: ${result.reason}`);
+    for (const reader of [
+      "src/main/i18n/promotionMessages.generated.test.ts",
+      "src/renderer/components/crew/crewTemplates.test.ts",
+      "src/renderer/i18n/i18n.test.ts",
+    ]) {
+      assert.ok(result.paths.includes(reader), `${locale} misses ${reader}`);
+    }
+    assert.deepEqual(result.nodeTests, ["scripts/generate-native-news-catalog.test.mjs"]);
+  }
+});
+
+await test("catalog edits relate the sources of changed entries, not the catalog", (t) => {
+  const root = tempRoot(t);
+  for (const reader of [
+    "src/main/i18n/promotionMessages.generated.test.ts",
+    "src/renderer/components/crew/crewTemplates.test.ts",
+    "src/renderer/i18n/i18n.test.ts",
+  ]) {
+    write(root, reader, "// catalog reader\n");
+  }
+  write(root, "src/renderer/a.tsx", "export const a = 1;\n");
+  write(root, "src/renderer/b.tsx", "export const b = 1;\n");
+  write(root, "src/renderer/c.tsx", "export const c = 1;\n");
+  write(root, "src/renderer/locale.test.ts", 'const settings = { locale: "de" };\n');
+  const catalog = (header, a, gone = true) =>
+    [
+      `msgid ""\nmsgstr ""\n"POT-Creation-Date: ${header}\\n"`,
+      `#: src/renderer/a.tsx\nmsgid "A"\nmsgstr "${a}"`,
+      '#: src/renderer/b.tsx\nmsgid "B"\nmsgstr ""\n"B multi"',
+      ...(gone ? ['#: src/renderer/c.tsx\nmsgid "C"\nmsgstr "C"'] : []),
+      "",
+    ].join("\n\n");
+  const path = "src/renderer/locales/de/messages.po";
+  write(root, path, catalog("1", "A"));
+  git(root, ["init", "--quiet"]);
+  git(root, ["config", "user.email", "test@example.com"]);
+  git(root, ["config", "user.name", "Test"]);
+  git(root, ["add", "-A"]);
+  git(root, ["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
+
+  const planned = (changes) =>
+    planLocalTests(
+      changes.map((change) => ({ path: change, status: "modified" })),
+      root,
+      { base: "HEAD" },
+    );
+  write(root, path, catalog("2", "A"));
+  const header = planned([path]);
+  assert.equal(header.mode, "files");
+  assert.ok(!header.paths.includes(path));
+  assert.ok(header.paths.includes("src/renderer/locale.test.ts"));
+
+  write(root, path, catalog("2", "A changed", false));
+  const edited = planned([path]);
+  assert.equal(edited.mode, "related");
+  assert.ok(edited.paths.includes("src/renderer/a.tsx"));
+  assert.ok(edited.paths.includes("src/renderer/c.tsx"));
+  assert.ok(!edited.paths.includes("src/renderer/b.tsx"));
+  assert.ok(!edited.paths.includes(path));
+
+  // CRLF checkouts, contexts, and new entries compare by entry, not by bytes.
+  write(root, "src/renderer/d.tsx", "export const d = 1;\n");
+  write(
+    root,
+    path,
+    `${catalog("1", "A changed", false)}#: src/renderer/d.tsx\nmsgctxt "menu"\nmsgid "A"\nmsgstr "D"\n`.replace(
+      /\n/gu,
+      "\r\n",
+    ),
+  );
+  const contexts = planned([path]);
+  assert.ok(contexts.paths.includes("src/renderer/d.tsx"));
+  assert.ok(contexts.paths.includes("src/renderer/a.tsx"));
+  assert.ok(!contexts.paths.includes("src/renderer/b.tsx"));
+
+  // Without a base the catalog itself stays in the related graph.
+  assert.ok(plan(root, [path]).paths.includes(path));
+
+  // A new catalog relates itself rather than every source it references.
+  const added = "src/renderer/locales/fr/messages.po";
+  write(root, added, catalog("1", "A"));
+  const created = planLocalTests([{ path: added, status: "added" }], root, { base: "HEAD" });
+  assert.ok(created.paths.includes(added));
+  assert.ok(!created.paths.includes("src/renderer/a.tsx"));
+});
+
+await test("a data-only catalog import in the TUI graph keeps TUI selection per file", (t) => {
+  const root = tempRoot(t);
+  write(
+    root,
+    "src/i18n.ts",
+    "export const load = (locale: string) => import(`./locales/${locale}/messages.po`);\n",
+  );
+  write(root, "src/locales/en/messages.po", 'msgid "a"\nmsgstr "a"\n');
+  write(root, "tui/src/loader.test.ts", 'import { load } from "../../src/i18n.ts";\n');
+  write(root, "tui/src/leaf.test.ts", "export const leaf = 1;\n");
+  assert.deepEqual(plan(root, ["tui/src/leaf.test.ts"]).tuiTests, ["tui/src/leaf.test.ts"]);
+  assert.deepEqual(plan(root, ["src/locales/en/messages.po"]).tuiTests, ["tui/src/loader.test.ts"]);
+
+  // A computed code import still makes the TUI graph incomplete.
+  write(
+    root,
+    "src/i18n.ts",
+    "export const load = (name: string) => import(`./modules/${name}.ts`);\n",
+  );
+  assert.deepEqual(plan(root, ["tui/src/leaf.test.ts"]).tuiTests, []);
 });
 
 await test("non-TUI sources still contribute reachable TUI consumers, including mixed edits", (t) => {
@@ -526,7 +641,7 @@ await test("non-TUI sources still contribute reachable TUI consumers, including 
 
   const real = planReal("src/shared/tuiBootstrap.ts");
   assert.equal(real.mode, "related");
-  assert.deepEqual(real.tuiTests, []);
+  assert.ok(real.tuiTests.includes("tui/src/bootstrap.test.ts"));
   assert.ok(real.separateCommands.includes("bun run tui:test"));
 
   const aliased = tempRoot(t);

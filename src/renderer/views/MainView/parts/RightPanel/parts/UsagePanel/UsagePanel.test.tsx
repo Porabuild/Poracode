@@ -60,10 +60,27 @@ vi.mock("@/renderer/components/mobileComposer/MobileCircleButton", () => ({
 }));
 const cardRendered = vi.hoisted(() => vi.fn<(id: string) => void>());
 vi.mock("./parts/UsageProviderCard", () => ({
-  UsageProviderCard: ({ id }: { id: string }) => {
+  UsageProviderCard: ({
+    id,
+    label,
+    draggable,
+  }: {
+    id: string;
+    label: string;
+    draggable?: boolean;
+  }) => {
     const usage = useProviderUsage(id);
     cardRendered(id);
-    return <span data-testid={`usage-card-${id}`}>{usage?.windows[0]?.usedPercent}</span>;
+    return (
+      <span
+        data-testid={`usage-card-${id}`}
+        data-usage-provider-id={id}
+        data-label={label}
+        data-draggable={String(draggable ?? true)}
+      >
+        {usage?.windows[0]?.usedPercent}
+      </span>
+    );
   },
 }));
 vi.mock("@/renderer/components/providers/hostUsage", () => ({
@@ -422,5 +439,134 @@ describe("usage panel host ownership", () => {
       }));
     });
     expect(screen.getByTitle("Refresh").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("renders unified Grok Build profile accounts as flat draggable cards without duplicates or SDK/ACP labels", () => {
+    useUsageScopeStore.setState({ desktopId: "a" });
+    useSharedSettings.setState((state) => ({
+      usage: { ...state.usage, providerOrder: ["grok", "grok:work", "codex"] },
+    }));
+    const store = useHostUsageStore.getState();
+    store.complete("a", store.begin("a"), [
+      {
+        providerId: "grok",
+        status: "ok",
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: Date.now(),
+      },
+      {
+        providerId: "grok:work",
+        status: "ok",
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: Date.now(),
+      },
+      { providerId: "codex", status: "ok", windows: [], fetchedAt: Date.now() },
+    ]);
+    useRemoteServersStore.setState({
+      runtime: {
+        ...useRemoteServersStore.getState().runtime,
+        a: {
+          ...useRemoteServersStore.getState().runtime.a!,
+          agentStatuses: {
+            windows: [
+              {
+                kind: "grok:work",
+                label: "Grok Build Work",
+                installed: true,
+                authState: "authenticated",
+                capabilities: {} as never,
+              },
+            ],
+            wsl: [],
+            updatedAt: "2026-12-12T00:00:00.000Z",
+          },
+        },
+      },
+    });
+
+    const { container } = render(<UsagePanel />);
+
+    expect(container.querySelectorAll("h3")).toHaveLength(0);
+    expect(screen.getByText("Grok Build")).toBeInTheDocument();
+    expect(screen.getByText("Grok Build Work")).toBeInTheDocument();
+    expect(screen.getByText("Codex")).toBeInTheDocument();
+    expect(screen.queryByText(/\b(SDK|CLI|ACP|Windows)\b/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Reorder Grok Build" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reorder Grok Build Work" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reorder Codex" })).toBeInTheDocument();
+
+    act(() =>
+      drag.end?.({ canceled: false, operation: { source: { initialIndex: 1, index: 2 } } }),
+    );
+    expect(useSharedSettings.getState().usage.providerOrder).toEqual([
+      "grok",
+      "codex",
+      "grok:work",
+    ]);
+  });
+
+  it("keeps local Grok Build profile cards flat (1 per profile) and reorders exact flat indices", async () => {
+    useSharedSettings.setState((state) => ({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          displayName: "Work",
+          environment: { CURSOR_API_KEY: { value: "lc-redacted", sensitive: true } },
+        },
+      },
+      usage: { ...state.usage, providerOrder: ["grok", "grok:work", "codex"] },
+    }));
+    const localSnapshots = {
+      grok: {
+        providerId: "grok",
+        status: "ok" as const,
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: 1,
+      },
+      "grok:work": {
+        providerId: "grok:work",
+        status: "ok" as const,
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: 1,
+      },
+      codex: { providerId: "codex", status: "ok" as const, windows: [], fetchedAt: 1 },
+    };
+    useProviderUsageStore.setState({ snapshots: localSnapshots });
+    bridge.getProviderUsage.mockResolvedValueOnce({
+      snapshots: Object.values(localSnapshots) as never,
+      fromCache: true,
+    });
+
+    const { container } = render(<UsagePanel />);
+    await act(async () => {});
+
+    expect(container.querySelectorAll("h3")).toHaveLength(0);
+    const grokCards = [...container.querySelectorAll("[data-testid]")].filter((el) =>
+      el.getAttribute("data-testid")?.match(/^usage-card-(?:grok|cursor)/),
+    );
+    expect(grokCards.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "usage-card-grok",
+      "usage-card-grok:work",
+    ]);
+    const baseCard = screen.getByTestId("usage-card-grok");
+    const workCard = screen.getByTestId("usage-card-grok:work");
+    expect(baseCard).toHaveAttribute("data-label", "Grok Build");
+    expect(baseCard).toHaveAttribute("data-draggable", "true");
+    expect(workCard).toHaveAttribute("data-label", "Grok Build Work");
+    expect(workCard).toHaveAttribute("data-draggable", "true");
+
+    act(() =>
+      drag.end?.({ canceled: false, operation: { source: { initialIndex: 0, index: 2 } } }),
+    );
+    expect(useSharedSettings.getState().usage.providerOrder.slice(0, 3)).toEqual([
+      "grok:work",
+      "codex",
+      "grok",
+    ]);
   });
 });

@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.settings.audio.hexModel = "parakeet_v3";
   mocks.subscribeProgress.mockReturnValue(() => {});
   mocks.prepareAudio.mockReturnValue(new Float32Array([0.25]));
-  mocks.transcribe.mockResolvedValue("native transcript");
+  mocks.transcribe.mockReset().mockResolvedValue("native transcript");
   mocks.begin.mockResolvedValue(undefined);
   mocks.cancel.mockResolvedValue(undefined);
   track = { stop: vi.fn<() => void>() };
@@ -334,7 +334,7 @@ describe("VoiceInputButton", () => {
     view.rerender(<VoiceInputButton ref={ref} onTranscript={onTranscript} />);
     expect(ref.current?.canToggle?.()).toBe(true);
 
-    act(() => {
+    await act(async () => {
       expect(ref.current?.toggle()).toBe(true);
     });
     await screen.findByRole("button", { name: "Stop voice input" });
@@ -342,14 +342,14 @@ describe("VoiceInputButton", () => {
     expect(ref.current?.isActive?.()).toBe(true);
 
     // Stopping enters cancellable Hex transcribing: still active & toggleable (cancel).
-    act(() => {
+    await act(async () => {
       expect(ref.current?.toggle()).toBe(true);
     });
     await screen.findByRole("button", { name: "Cancel transcription" });
     expect(ref.current?.canToggle?.()).toBe(true);
     expect(ref.current?.isActive?.()).toBe(true);
 
-    act(() => {
+    await act(async () => {
       resolveTranscribe("done");
     });
     await screen.findByRole("button", { name: "Start voice input" });

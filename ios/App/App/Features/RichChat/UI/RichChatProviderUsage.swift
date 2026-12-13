@@ -42,30 +42,42 @@ struct RichChatProviderUsagePresentation: Equatable {
   ) -> RichChatProviderUsagePresentation {
     let snapshots = usage?.snapshots ?? []
     let baseKind = agentKind.split(separator: ":", maxSplits: 1).first.map(String.init) ?? agentKind
-    var providerID = agentInstanceID.flatMap { $0.isEmpty ? nil : "\(baseKind):\($0)" } ?? agentKind
-    if baseKind == "grok" {
-      if providerSessionID?.hasPrefix("sdk:") == true || runtimeVariant == "sdk" {
-        providerID = "cursor" + providerID.dropFirst("grok".count)
-      } else if providerID.hasPrefix("grok:") {
-        let distro = (environment?.kind == "wsl" ? environment?.distro : nil) ?? location?.distro
+    let profileSuffix = agentInstanceID.flatMap { $0.isEmpty ? nil : ":\($0)" }
+      ?? (agentKind.contains(":") ? String(agentKind.dropFirst(baseKind.count)) : "")
+    let isGrokFamily = baseKind == "grok" || baseKind == "cursor"
+    let canonicalID = isGrokFamily ? "grok\(profileSuffix)" : "\(baseKind)\(profileSuffix)"
+    var legacyID = canonicalID
+    if isGrokFamily {
+      if baseKind == "cursor" || providerSessionID?.hasPrefix("sdk:") == true || runtimeVariant == "sdk" {
+        legacyID = "cursor\(profileSuffix)"
+      } else if !profileSuffix.isEmpty {
+        let distro = environment != nil
+          ? (environment?.kind == "wsl" ? environment?.distro : nil)
+          : location?.distro
+        let isWindows = environment?.kind == "windows" || (environment == nil && location?.kind == .windows)
         if let distro, !distro.isEmpty {
           let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
           if let encoded = distro.addingPercentEncoding(withAllowedCharacters: allowed) {
-            providerID += "@wsl:\(encoded)"
+            legacyID += "@wsl:\(encoded)"
           }
-        } else if location?.kind == .windows {
-          providerID += "@native"
+        } else if isWindows {
+          legacyID += "@native"
         }
       }
     }
+    let canonicalSnapshot = snapshots.first { $0.providerId == canonicalID && $0.status != .unsupported }
+    let legacySnapshot = legacyID != canonicalID
+      ? snapshots.first { $0.providerId == legacyID && $0.status != .unsupported }
+      : nil
+    let useLegacy = legacySnapshot != nil && (canonicalSnapshot == nil || canonicalSnapshot?.status == .authMissing)
+    let providerID = useLegacy ? legacyID : canonicalID
+    let snapshot = useLegacy ? legacySnapshot : canonicalSnapshot
     let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
     let resolvedLabel: String? = trimmedLabel.flatMap { $0.isEmpty ? nil : $0 }
     return RichChatProviderUsagePresentation(
       providerID: providerID,
-      label: providerID.hasPrefix("cursor") && baseKind == "grok"
-        ? SettingsUsagePresentation.providerLabel(providerID)
-        : resolvedLabel ?? SettingsUsagePresentation.providerLabel(providerID),
-      snapshot: snapshots.first { $0.providerId == providerID && $0.status != .unsupported },
+      label: resolvedLabel ?? SettingsUsagePresentation.providerLabel(providerID),
+      snapshot: snapshot,
       ringLayout: usage?.ringLayouts?[providerID]
     )
   }
