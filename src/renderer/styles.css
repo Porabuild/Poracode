@@ -6818,6 +6818,20 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   --diff-add-content-highlight--: transparent;
 }
 
+/* Stacked diff card (docked git panel): the file header and its diff share one
+   content surface. Unchanged, expand, and hunk rows take that surface's fill
+   instead of the diff library's own page colors, so only add/delete highlights
+   stand out. The fill must stay opaque: the line-number gutter is sticky. */
+.poracode-stacked-diff-card .diff-tailwindcss-wrapper[data-theme] .diff-style-root {
+  --diff-plain-content--: var(--content-surface-fill);
+  --diff-plain-lineNumber--: var(--content-surface-fill);
+  --diff-expand-content--: var(--content-surface-fill);
+  --diff-expand-lineNumber--: var(--content-surface-fill);
+  --diff-hunk-content--: var(--content-surface-fill);
+  --diff-hunk-lineNumber--: var(--content-surface-fill);
+  --diff-empty-content--: var(--content-surface-fill);
+}
+
 /* Adaptive diff line-number gutter.
    In unified mode @git-diff-view reserves TWO number columns (old + new) and
    sizes the gutter to (aside + 5px) * 2 ≈ 90px. That's fine on the full-width
