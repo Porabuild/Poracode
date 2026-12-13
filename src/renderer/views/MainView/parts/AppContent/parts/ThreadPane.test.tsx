@@ -324,15 +324,19 @@ describe("ThreadPane drag registration accessibility", () => {
     expect(project).not.toBeNull();
     expect(project).toHaveClass("h-6");
     expect(project).toHaveClass("@max-[400px]:w-6");
-    // The project breadcrumb is a real button beside the drag target: never
-    // inside it, and not grouped with the right-side actions.
+    // The project breadcrumb is a real button before the drag target (Variant A
+    // breadcrumb order): never inside it, and not grouped with right-side actions.
     expect(target.contains(project)).toBe(false);
-    expect(target.nextElementSibling?.contains(project)).toBe(true);
+    expect(
+      (project!.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    ).toBe(true);
     expect(project!.closest("[data-poracode-thread-header-controls]")).toBeNull();
     const controls = pane.querySelector<HTMLElement>("[data-poracode-thread-header-controls]");
     expect(controls).not.toBeNull();
     expect(controls).toHaveClass("ml-auto");
-    expect(target.nextElementSibling?.nextElementSibling).toBe(controls);
+    expect(
+      (target.compareDocumentPosition(controls!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    ).toBe(true);
     expect(controls?.contains(project)).toBe(false);
     expect(controls!.querySelector("[data-poracode-thread-close]")).not.toBeNull();
     // The activator is one named control wrapping passive identity pieces —

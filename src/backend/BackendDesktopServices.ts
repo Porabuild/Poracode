@@ -1,5 +1,13 @@
 import { settingsSubjectField } from "@/shared/settingsTransactions";
-import { dbGetProject, dbGetThread, dbGetThreads, onProjectThreadDataChanged } from "@/host/db";
+import {
+  dbGetProject,
+  dbGetProjects,
+  dbGetThread,
+  dbGetThreads,
+  onProjectThreadDataChanged,
+} from "@/host/db";
+import { getSqlite } from "@/host/db/connection";
+import { ProjectIconRefreshCoordinator } from "@/host/projectIcons/projectIconCache";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { persistedThreadPageSchema } from "@/shared/ipc/schemas";
 import { resolveMcpLaunchSnapshot } from "@/shared/contracts";
@@ -123,6 +131,7 @@ export class BackendDesktopServices {
   private readonly remote: DesktopRemoteAccessController | null;
   private readonly browser: BackendRemoteBrowserProxy;
   private readonly stopProjectionWatch: () => void;
+  private readonly projectIconRefresher: ProjectIconRefreshCoordinator | null;
   private readonly settings: BackendSettingsAccess;
   private readonly administration: DesktopHostAdministration | null;
   private updateStatus: RemoteHostUpdateStatus | null = null;
@@ -196,9 +205,35 @@ export class BackendDesktopServices {
       ...settingsNotifications,
     });
     this.browser = new BackendRemoteBrowserProxy(options.requestNative, options.reportError);
+    const publishProjectsChanged = (): void => {
+      // The project data plane is the server's own `remote-projects-changed`
+      // membership event (the desktop consumes its loopback WS); there is no
+      // second bulk copy across the backend→main→renderer hop. The server
+      // decides once whether the catalog must actually be read: with no legacy
+      // subscriber it publishes the bounded signal alone.
+      this.remote?.getServer()?.publishCatalogChanged();
+    };
+    this.projectIconRefresher = process.env.VITEST
+      ? null
+      : new ProjectIconRefreshCoordinator({
+          getSqlite: () => {
+            try {
+              return getSqlite();
+            } catch {
+              return null;
+            }
+          },
+          getProjects: () => dbGetProjects(),
+          onUpdated: () => {
+            options.emitNativeEvent({ type: "database-projection-changed" });
+            publishProjectsChanged();
+          },
+        });
     this.stopProjectionWatch = onProjectThreadDataChanged(() => {
       options.emitNativeEvent({ type: "database-projection-changed" });
+      this.projectIconRefresher?.schedule();
     });
+    this.projectIconRefresher?.schedule();
     const getSharedSettings = () => {
       if (!desktop) throw new Error("Desktop services are not configured.");
       return readSharedSettingsFile(desktop.settingsPath);
@@ -209,14 +244,6 @@ export class BackendDesktopServices {
     const sendThreadCommand = (command: RemoteThreadCommand): boolean => {
       void dispatchThreadCommand(command).catch(options.reportError);
       return true;
-    };
-    const publishProjectsChanged = (): void => {
-      // The project data plane is the server's own `remote-projects-changed`
-      // membership event (the desktop consumes its loopback WS); there is no
-      // second bulk copy across the backend→main→renderer hop. The server
-      // decides once whether the catalog must actually be read: with no legacy
-      // subscriber it publishes the bounded signal alone.
-      this.remote?.getServer()?.publishCatalogChanged();
     };
 
     const hostId = readOrCreateRemoteAccessIdentity(initialize.baseDir).desktopId;
@@ -924,6 +951,7 @@ export class BackendDesktopServices {
     void joinRuntimeShutdown(
       [
         () => this.stopProjectionWatch(),
+        () => this.projectIconRefresher?.dispose(),
         () => this.administration?.dispose(),
         () => this.durable.dispose(),
         () => this.browser.dispose(),

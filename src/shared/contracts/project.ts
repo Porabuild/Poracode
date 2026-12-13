@@ -64,11 +64,19 @@ export const projectSchema = z.object({
   remoteId: z.string().min(1).optional(),
   name: z.string().min(1),
   /**
-   * Custom project icon. `"auto"` detects an icon from the project's files;
-   * `lucide:<name>` picks a bundled glyph; `file:<path>` points at an image
-   * relative to the project folder. Absent keeps the location-kind glyph.
+   * Custom project icon. Absent or `"auto"` auto-detects an icon from the
+   * project's files on the host; `"none"` disables auto-detection and uses the
+   * fallback badge; `lucide:<name>` picks a bundled glyph; `file:<path>` points
+   * at an image relative to the project folder.
    */
   icon: z.string().min(1).optional(),
+  /**
+   * Host-resolved portable `data:image/...;base64,...` URL (<= 64 KiB) for
+   * auto-discovered or `file:` project icons. Derived and cached by the host so
+   * desktop, web/PWA, remote paired hosts, iOS, and Android render the same
+   * icon without local filesystem access. Additive within remote-v3.
+   */
+  iconDataUrl: z.string().min(1).optional(),
   location: projectLocationSchema,
   lastDraftConfig: projectDraftConfigSchema.optional(),
   scripts: projectScriptsSchema.optional(),

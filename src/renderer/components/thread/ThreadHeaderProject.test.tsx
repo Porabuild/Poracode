@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAppStore } from "@/renderer/state/appStore";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { ThreadHeaderProject } from "./ThreadHeaderProject";
@@ -116,17 +117,44 @@ describe("ThreadHeaderProject", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("collapses the visible name to a 24px icon in narrow headers", () => {
+  it("collapses the visible name to a 24px avatar in narrow headers", () => {
     renderProject({ projectName: PROJECT_NAME });
     const button = projectButton();
     const name = within(button).getByText(PROJECT_NAME);
 
     expect(button.className).toContain("@max-[400px]:w-6");
     expect(button.className).toContain("@max-[400px]:max-w-6");
-    expect(button.className).toContain("text-muted/60");
     expect(name.className).toContain("@max-[400px]:hidden");
     expect(button).toHaveAttribute("aria-label", `New thread in ${PROJECT_NAME}`);
-    expect(button.querySelector(".lucide-folder")).not.toBeNull();
+    expect(button.querySelector("[data-project-monogram]")).not.toBeNull();
+  });
+
+  it("renders a host-cached project icon image and opens the project context menu on right-click", async () => {
+    const dataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    useAppStore.setState({
+      projects: [
+        {
+          id: PROJECT_ID,
+          name: PROJECT_NAME,
+          iconDataUrl: dataUrl,
+          location: { kind: "posix", path: "/workspace/demo" },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    try {
+      renderProject({ projectName: PROJECT_NAME });
+      const button = projectButton();
+      const img = button.querySelector("img");
+      expect(img).not.toBeNull();
+      expect(img?.getAttribute("src")).toBe(dataUrl);
+
+      fireEvent.contextMenu(button, { clientX: 80, clientY: 24 });
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+    } finally {
+      useAppStore.setState({ projects: [] });
+    }
   });
 
   it("keeps the WSL indicator when there is no project name", () => {
