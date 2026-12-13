@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import "@/renderer/tailwind.css";
-import type { Thread } from "@/shared/contracts";
+import type { Thread, ToolCallPayload } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
+import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -219,6 +220,47 @@ afterEach(() => {
   cleanup();
 });
 
+function assertDockHeaderAlignment(docks: Iterable<HTMLElement>) {
+  const centerY = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
+  const iconLefts: number[] = [];
+  const chevronRights: number[] = [];
+  for (const dock of docks) {
+    const handle = dock.querySelector<HTMLButtonElement>('button[aria-label^="Reorder "]')!;
+    const card = dock.querySelector<HTMLElement>('[data-placement="right"]')!;
+    const headerRow = card.querySelector<HTMLElement>("div.h-9")!;
+    const toggle = headerRow.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    const iconSlot = toggle.firstElementChild as HTMLElement;
+    const titleEl = toggle.querySelector<HTMLElement>("span.font-semibold")!;
+    const actions = headerRow.lastElementChild as HTMLElement;
+    const chevron = actions.lastElementChild as HTMLElement;
+
+    const handleRect = handle.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const headerMid = centerY(headerRow.getBoundingClientRect());
+    expect(handleRect.left).toBeGreaterThan(cardRect.left);
+    expect(handleRect.top).toBeGreaterThanOrEqual(cardRect.top);
+    expect(Math.abs(centerY(handleRect) - headerMid)).toBeLessThanOrEqual(1);
+    expect(Math.abs(centerY(iconSlot.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1);
+    expect(Math.abs(centerY(titleEl.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(centerY(chevron.getBoundingClientRect()) - headerMid)).toBeLessThanOrEqual(1);
+
+    // Native header button has no HeroUI press-scale click effect.
+    expect(toggle.classList.contains("button")).toBe(false);
+    expect(getComputedStyle(toggle).transform).toBe("none");
+    // Collapse action button is not nested inside an extra interactive Tooltip trigger.
+    expect(chevron.closest('[role="button"]')).toBeNull();
+
+    iconLefts.push(iconSlot.getBoundingClientRect().left);
+    chevronRights.push(chevron.getBoundingClientRect().right);
+  }
+  for (const left of iconLefts) {
+    expect(Math.abs(left - iconLefts[0]!)).toBeLessThanOrEqual(0.5);
+  }
+  for (const right of chevronRights) {
+    expect(Math.abs(right - chevronRights[0]!)).toBeLessThanOrEqual(0.5);
+  }
+}
+
 describe("ThreadDocksPanel cards", () => {
   it.each(["dark", "light"] as const)(
     "renders distinct Soft hairline cards with inner drag handles and circular meters in %s mode",
@@ -288,50 +330,7 @@ describe("ThreadDocksPanel cards", () => {
 
         // Every drag handle sits inside its card header, and header icons, titles,
         // drag handles, and chevrons share exact vertical centering and columns.
-        const iconLefts: number[] = [];
-        const chevronRights: number[] = [];
-        const centerY = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
-        for (const dock of container.querySelectorAll<HTMLElement>("[data-dock-kind]")) {
-          const handle = dock.querySelector<HTMLButtonElement>('button[aria-label^="Reorder "]')!;
-          const card = dock.querySelector<HTMLElement>('[data-placement="right"]')!;
-          const headerRow = card.querySelector<HTMLElement>("div.h-9")!;
-          const toggle = headerRow.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-          const iconSlot = toggle.firstElementChild as HTMLElement;
-          const titleEl = toggle.querySelector<HTMLElement>("span.font-semibold")!;
-          const actions = headerRow.lastElementChild as HTMLElement;
-          const chevron = actions.lastElementChild as HTMLElement;
-
-          const handleRect = handle.getBoundingClientRect();
-          const cardRect = card.getBoundingClientRect();
-          const headerMid = centerY(headerRow.getBoundingClientRect());
-          expect(handleRect.left).toBeGreaterThan(cardRect.left);
-          expect(handleRect.top).toBeGreaterThanOrEqual(cardRect.top);
-          expect(Math.abs(centerY(handleRect) - headerMid)).toBeLessThanOrEqual(1);
-          expect(
-            Math.abs(centerY(iconSlot.getBoundingClientRect()) - headerMid),
-          ).toBeLessThanOrEqual(1);
-          expect(
-            Math.abs(centerY(titleEl.getBoundingClientRect()) - headerMid),
-          ).toBeLessThanOrEqual(1.5);
-          expect(
-            Math.abs(centerY(chevron.getBoundingClientRect()) - headerMid),
-          ).toBeLessThanOrEqual(1);
-
-          // Native header button has no HeroUI press-scale click effect.
-          expect(toggle.classList.contains("button")).toBe(false);
-          expect(getComputedStyle(toggle).transform).toBe("none");
-          // Collapse action button is not nested inside an extra interactive Tooltip trigger.
-          expect(chevron.closest('[role="button"]')).toBeNull();
-
-          iconLefts.push(iconSlot.getBoundingClientRect().left);
-          chevronRights.push(chevron.getBoundingClientRect().right);
-        }
-        for (const left of iconLefts) {
-          expect(Math.abs(left - iconLefts[0]!)).toBeLessThanOrEqual(0.5);
-        }
-        for (const right of chevronRights) {
-          expect(Math.abs(right - chevronRights[0]!)).toBeLessThanOrEqual(0.5);
-        }
+        assertDockHeaderAlignment(container.querySelectorAll<HTMLElement>("[data-dock-kind]"));
 
         // Both collapsed cards display rings with the same visible diameter.
         const contextCard = screen.getByRole("region", { name: "Context window" });
@@ -355,6 +354,84 @@ describe("ThreadDocksPanel cards", () => {
         expect(screen.getByText("magic-count")).toBeVisible();
         expect(screen.getByText("267K used")).toBeVisible();
         expect(screen.getByText("Pro")).toBeVisible();
+      } finally {
+        useSharedSettings.setState({ themeMode: previousThemeMode });
+      }
+    },
+  );
+
+  it.each(["dark", "light"] as const)(
+    "gives Crossagents its own drag handle and aligns header icons and chevrons with Subagents, Thread info, Context window, and Usage in %s mode",
+    async (themeMode) => {
+      const page = await browserPage();
+      await page.viewport(360, 1080);
+      const previousThemeMode = useSharedSettings.getState().themeMode;
+      const items: Record<string, RuntimeChatItem> = {};
+      const ids: string[] = [];
+      for (let i = 1; i <= 4; i += 1) {
+        const id = `sub-${i}`;
+        ids.push(id);
+        items[id] = {
+          id,
+          type: "tool_call",
+          state: "completed",
+          payload: {
+            name: "Task",
+            status: "success",
+            isSubAgent: true,
+            args: { description: `Subagent task ${i}`, subagent_type: "Explore" },
+          } satisfies ToolCallPayload,
+          streams: {},
+        };
+      }
+      for (let i = 1; i <= 13; i += 1) {
+        const id = `cross-${i}`;
+        ids.push(id);
+        items[id] = {
+          id,
+          type: "tool_call",
+          state: "completed",
+          payload: {
+            name: "Codex · GPT-5.5",
+            status: "success",
+            isSubAgent: true,
+            isCrossagent: true,
+            args: { description: `Crossagent task ${i}` },
+          } satisfies ToolCallPayload,
+          streams: {},
+        };
+      }
+      useAppStore.setState({
+        runtimeItemIdsByThread: { "thread-cards": ids },
+        runtimeItemsByIdByThread: { "thread-cards": items },
+        runtimeStructuralVersionByThread: { "thread-cards": 2 },
+      });
+      useSharedSettings.setState({
+        themeMode,
+        threadDocksPlacement: "right",
+        threadDocksOrder: ["agents", "crossagents", "info", "context", "usage"],
+      });
+      try {
+        const { container } = render(
+          <AppProvider>
+            <div style={{ width: 340, height: 1060 }}>
+              <ThreadDocksPanel threadId="thread-cards" />
+            </div>
+          </AppProvider>,
+        );
+
+        const docks = [...container.querySelectorAll<HTMLElement>("[data-dock-kind]")];
+        expect(docks.map((dock) => dock.getAttribute("data-dock-kind"))).toEqual([
+          "agents",
+          "crossagents",
+          "info",
+          "context",
+          "usage",
+        ]);
+        expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeVisible();
+
+        assertDockHeaderAlignment(docks);
       } finally {
         useSharedSettings.setState({ themeMode: previousThemeMode });
       }
