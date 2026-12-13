@@ -6736,10 +6736,6 @@ msgstr "断开计费支出"
 msgid "Disconnected"
 msgstr "已断开"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "连接已断开 — 发送消息以重新连接"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "发现"
@@ -14472,6 +14468,10 @@ msgstr "流行的编辑器主题适应 Poracode。每个都遵循上面的浅色
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode"
 msgstr "Poracode"
+
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode 与此扩展的版本不同。请同时更新两者以使用浏览器聊天。"
 
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."

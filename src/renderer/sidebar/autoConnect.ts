@@ -11,8 +11,23 @@ import {
 import { sidebarTransportPolicy } from "./installTransportPolicy";
 import { sidebarWorkerMessage } from "./transportPolicy";
 import { installRemoteServerLifecycle } from "@/renderer/state/remoteServers/lifecycle";
+import { RemoteClientError } from "@/shared/remote/client";
 
 const takeOverRequests = new Set<() => void>();
+const RETRY_MS = 4000;
+/**
+ * The sidebar client ships inside the extension, so a different remote
+ * protocol lasts until the app or the extension updates. Each attempt spends a
+ * pairing credential, so retry that rarely; a resume still retries at once.
+ */
+const VERSION_MISMATCH_RETRY_MS = 60_000;
+
+/** Status for an app whose remote protocol differs from this sidebar build's. */
+export const SIDEBAR_VERSION_MISMATCH = "versionMismatch";
+
+function isVersionMismatch(error: unknown): boolean {
+  return error instanceof RemoteClientError && error.code === "protocol_version_mismatch";
+}
 
 /**
  * Takes the app's connection back from another browser's extension. Only this
@@ -41,6 +56,7 @@ export function installSidebarAutoConnect(onStatus: (error: unknown | null) => v
   let disposed = false;
   let running = false;
   let takeOver = false;
+  let pausedUntil = 0;
   const attempt = async () => {
     if (disposed || running) return;
     running = true;
@@ -76,10 +92,13 @@ export function installSidebarAutoConnect(onStatus: (error: unknown | null) => v
       await useRemoteServersStore
         .getState()
         .pairServer({ endpoint: parsed.data.endpoint, token: parsed.data.pairingUrl });
+      pausedUntil = 0;
       if (!disposed) onStatus(null);
     } catch (error) {
       sidebarTransportPolicy.retire();
-      if (!disposed) onStatus(error);
+      const mismatch = isVersionMismatch(error);
+      pausedUntil = mismatch ? Date.now() + VERSION_MISMATCH_RETRY_MS : 0;
+      if (!disposed) onStatus(mismatch ? SIDEBAR_VERSION_MISMATCH : error);
     } finally {
       running = false;
     }
@@ -91,7 +110,9 @@ export function installSidebarAutoConnect(onStatus: (error: unknown | null) => v
   takeOverRequests.add(requestTakeOver);
   void attempt();
   const stopLifecycle = installRemoteServerLifecycle(attempt);
-  const interval = setInterval(() => void attempt(), 4000);
+  const interval = setInterval(() => {
+    if (Date.now() >= pausedUntil) void attempt();
+  }, RETRY_MS);
   return () => {
     disposed = true;
     takeOverRequests.delete(requestTakeOver);

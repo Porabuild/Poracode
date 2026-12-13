@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Poracode",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Chat with Poracode in your browser sidebar and let agents work with your tabs.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArV3xzwC7IF811r/oiuc4WEYbUNKB8KRvRCCUg/OvmCqC1CsI80yWKmrdWT9+ANhoFCW5AM1iDIVXBYkBQOM0s97y0Ke1kaGQ0VR1RqlnIyjEWPKIOubnOEr3lzNzoZiy4zByocOtKHainwRhUXqckH8enNfLIYkGfQVgqOtNZG0/HzSxhyNoOz9VhCfuXVCzlc9AlWrufEidY8EuUdKI2juYX7CfUnUkkLyK4mggpogznVmYOLqXiIDwL2HLA/gMTjeEyHP3mD4FlVVu21J/qMerCBYaVqeQnksFULprmHHZzO0ksNgKh8v23Avh25IYXP1aKyoEiQqUUSWcF0RobQIDAQAB",
   "permissions": [

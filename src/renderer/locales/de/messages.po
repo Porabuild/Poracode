@@ -6736,10 +6736,6 @@ msgstr "Abrechnungssumme trennen"
 msgid "Disconnected"
 msgstr "Getrennt"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "Getrennt — sende eine Nachricht, um die Verbindung wiederherzustellen"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Entdecken"
@@ -14473,6 +14469,10 @@ msgstr "Beliebte Editor-Themes, an Poracode angepasst. Jedes folgt dem oben gew�
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode"
 msgstr "Poracode"
+
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode und diese Erweiterung haben unterschiedliche Versionen. Aktualisiere beide, um Browser-Chats zu nutzen."
 
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."

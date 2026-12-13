@@ -10,6 +10,7 @@ import { AppProvider } from "@/renderer/components/ui/provider";
 import type { Thread, ToolCallPayload } from "@/shared/contracts";
 import type { SavedCrew, ThreadCrewBinding } from "@/shared/crew";
 import { useAppStore } from "@/renderer/state/appStore";
+import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
@@ -587,6 +588,439 @@ describe("ThreadDocksPanel", () => {
 
     expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reorder Plan" })).toBeInTheDocument();
+  });
+
+  it("renders Subagents, Crossagents, and Workflows as independent sortable sections in custom order", () => {
+    const threadId = "thread-split-agents";
+    const thread = {
+      id: threadId,
+      projectId: "project-1",
+      agentKind: "codex",
+      title: "Split agents",
+      config: { model: "gpt-5.5" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      presentationMode: "gui",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-12T00:00:00.000Z",
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    } as unknown as Thread;
+
+    const subagent: RuntimeChatItem = {
+      id: "sub-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "spawnAgent",
+        status: "running",
+        isSubAgent: true,
+        args: { description: "Subagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const crossagent: RuntimeChatItem = {
+      id: "cross-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        status: "running",
+        isSubAgent: true,
+        isCrossagent: true,
+        args: { description: "Crossagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const workflow: RuntimeChatItem = {
+      id: "wf-1",
+      type: "tool_call",
+      state: "started",
+      observedLive: true,
+      payload: {
+        name: "Workflow",
+        status: "running",
+        isSubAgent: true,
+        args: { description: "Run pipeline" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+
+    useAppStore.setState({
+      threads: [thread],
+      runtimeItemIdsByThread: { [threadId]: [subagent.id, crossagent.id, workflow.id] },
+      runtimeItemsByIdByThread: {
+        [threadId]: {
+          [subagent.id]: subagent,
+          [crossagent.id]: crossagent,
+          [workflow.id]: workflow,
+        },
+      },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["crossagents", "agents", "info", "workflows"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={threadId} />
+      </AppProvider>,
+    );
+
+    expect(
+      [...container.querySelectorAll("[data-dock-kind]")].map((element) =>
+        element.getAttribute("data-dock-kind"),
+      ),
+    ).toEqual(["crossagents", "agents", "info", "workflows", "context"]);
+
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
+        "button",
+        { name: "Reorder Subagents" },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
+        "button",
+        { name: "Reorder Crossagents" },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="workflows"]')!).getByRole(
+        "button",
+        { name: "Reorder Workflows" },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("renders independent drag handles when a crew binding and subagents coexist", () => {
+    const role = {
+      id: "builder",
+      label: "Builder",
+      selection: { agentKind: "codex", model: "gpt-5.5" },
+    };
+    const binding: ThreadCrewBinding = {
+      version: 1,
+      crewId: "crew-1",
+      name: "Night shift",
+      policy: "crew-only",
+      roles: [role],
+    };
+    const thread = {
+      id: "thread-crew-and-subagent",
+      projectId: "project-1",
+      agentKind: "codex",
+      title: "Crew + subagent",
+      config: { model: "gpt-5.5", crew: binding },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      presentationMode: "gui",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-12T00:00:00.000Z",
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    } as unknown as Thread;
+
+    useAppStore.setState({
+      threads: [thread],
+      runtimeItemIdsByThread: { [thread.id]: ["sub-1"] },
+      runtimeItemsByIdByThread: {
+        [thread.id]: {
+          "sub-1": {
+            id: "sub-1",
+            type: "tool_call",
+            state: "started",
+            payload: {
+              name: "spawnAgent",
+              status: "running",
+              isSubAgent: true,
+              args: { description: "Subagent work" },
+            } satisfies ToolCallPayload,
+            streams: {},
+          },
+        },
+      },
+      runtimeStructuralVersionByThread: { [thread.id]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["agents", "crossagents"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={thread.id} />
+      </AppProvider>,
+    );
+
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
+        "button",
+        { name: "Reorder Night shift" },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
+        "button",
+        { name: "Reorder Subagents" },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("scrolls to Crossagents when focused on agents and no Subagents are visible", () => {
+    const threadId = "thread-focus-crossagents";
+    const crossagent: RuntimeChatItem = {
+      id: "cross-only-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        status: "running",
+        isSubAgent: true,
+        isCrossagent: true,
+        args: { description: "Crossagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      threads: [],
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["agents", "crossagents"],
+    });
+    usePanelStore.getState().openThreadDocksPanel("agents");
+
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn<(options?: ScrollIntoViewOptions) => void>(function (
+      this: Element,
+    ) {
+      scrolled.push(this);
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    });
+    try {
+      render(
+        <AppProvider>
+          <ThreadDocksPanel threadId={threadId} visible />
+        </AppProvider>,
+      );
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]).toHaveAttribute("data-dock-kind", "crossagents");
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    }
+  });
+
+  it("scrolls to Crossagents when focused on agents and Crossagents is ordered before Subagents", () => {
+    const threadId = "thread-focus-crossagents-first";
+    const subagent: RuntimeChatItem = {
+      id: "sub-focus-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "spawnAgent",
+        status: "running",
+        isSubAgent: true,
+        args: { description: "Subagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const crossagent: RuntimeChatItem = {
+      id: "cross-focus-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        status: "running",
+        isSubAgent: true,
+        isCrossagent: true,
+        args: { description: "Crossagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      threads: [],
+      runtimeItemIdsByThread: { [threadId]: [subagent.id, crossagent.id] },
+      runtimeItemsByIdByThread: {
+        [threadId]: { [subagent.id]: subagent, [crossagent.id]: crossagent },
+      },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["crossagents", "agents"],
+    });
+    usePanelStore.getState().openThreadDocksPanel("agents");
+
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn<(options?: ScrollIntoViewOptions) => void>(function (
+      this: Element,
+    ) {
+      scrolled.push(this);
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    });
+    try {
+      render(
+        <AppProvider>
+          <ThreadDocksPanel threadId={threadId} visible />
+        </AppProvider>,
+      );
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]).toHaveAttribute("data-dock-kind", "crossagents");
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    }
+  });
+
+  it("mounts settled-only Crossagents as its own sortable dock and unmounts it cleanly when its last row is dismissed", () => {
+    const threadId = "thread-settled-dismiss";
+    const subagent: RuntimeChatItem = {
+      id: "sub-active-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "spawnAgent",
+        status: "running",
+        isSubAgent: true,
+        args: { description: "Active subagent" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    const crossSettled: RuntimeChatItem = {
+      id: "cross-settled-1",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        status: "success",
+        isSubAgent: true,
+        isCrossagent: true,
+        args: { description: "Settled crossagent" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      threads: [],
+      runtimeItemIdsByThread: { [threadId]: [subagent.id, crossSettled.id] },
+      runtimeItemsByIdByThread: {
+        [threadId]: { [subagent.id]: subagent, [crossSettled.id]: crossSettled },
+      },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["agents", "crossagents"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={threadId} />
+      </AppProvider>,
+    );
+
+    expect(container.querySelector('[data-dock-kind="crossagents"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Settled crossagent from panel" }));
+
+    expect(container.querySelector('[data-dock-kind="crossagents"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reorder Crossagents" })).not.toBeInTheDocument();
+    expect(container.querySelector('[data-dock-kind="agents"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
+  });
+
+  it("positions the combined Agents composer bubble at crossagents when Crossagents is ordered ahead of Goal", () => {
+    const threadId = "thread-bubble-anchor";
+    const crossagent: RuntimeChatItem = {
+      id: "cross-bubble-1",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "Codex · GPT-5.5",
+        status: "running",
+        isSubAgent: true,
+        isCrossagent: true,
+        args: { description: "Crossagent work" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [crossagent.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [crossagent.id]: crossagent } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksOrder: ["crossagents", "goal", "agents", "plan"],
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDockBubbles
+          threadId={threadId}
+          summary={{
+            goal: {
+              sourceItemId: "goal-1",
+              itemState: "completed",
+              objective: "Ship fix",
+              status: "active",
+              action: "set",
+            },
+            plan: {
+              sourceItemId: "plan-1",
+              itemState: "updated",
+              steps: [{ text: "Verify", status: "in_progress" }],
+              activeIndex: 0,
+              sourceKind: "steps",
+            },
+            agentCount: 1,
+            activeAgentCount: 1,
+            backgroundTaskCount: 0,
+          }}
+        />
+      </AppProvider>,
+    );
+
+    expect(
+      [...container.querySelectorAll("[data-dock-bubble]")].map((element) =>
+        element.getAttribute("data-dock-bubble"),
+      ),
+    ).toEqual(["agents", "goal", "plan"]);
   });
 
   it("shows the composer agents bubble only for working runs with working count and animated robot icon", () => {

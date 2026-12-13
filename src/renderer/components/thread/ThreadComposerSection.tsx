@@ -1425,18 +1425,16 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             ? t`Deny and tell the agent what to do differently…`
                             : resumeUnavailableMessage
                               ? ""
-                              : thread.status === "inactive" && canRecoverGuiInput && !isConnecting
-                                ? t`Disconnected — send a message to reconnect`
-                                : threadVoiceStatus === "connecting"
-                                  ? t`Connecting voice…`
-                                  : threadVoiceStatus === "muted"
-                                    ? t`Microphone muted — type a message`
-                                    : threadVoiceStatus === "listening"
-                                      ? t`Listening — speak or type a message`
-                                      : isServerControlled
-                                        ? (props.composerPlaceholder ??
-                                          t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
-                                        : t`Send a message...`
+                              : threadVoiceStatus === "connecting"
+                                ? t`Connecting voice…`
+                                : threadVoiceStatus === "muted"
+                                  ? t`Microphone muted — type a message`
+                                  : threadVoiceStatus === "listening"
+                                    ? t`Listening — speak or type a message`
+                                    : isServerControlled
+                                      ? (props.composerPlaceholder ??
+                                        t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
+                                      : t`Send a message...`
                         }
                         projectLocation={projectLocation}
                         submitOnEnter={props.submitOnEnter ?? !compactLayout}

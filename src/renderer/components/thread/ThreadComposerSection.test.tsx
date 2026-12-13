@@ -1484,11 +1484,9 @@ describe("ThreadComposerSection", () => {
     );
     expect(screen.getByRole("textbox")).toHaveAttribute(
       "aria-placeholder",
-      state.status === "idle"
+      state.status === "idle" || state.resumable
         ? `Ask ${codexGuiStatus.label} anything about this workspace`
-        : state.resumable
-          ? "Disconnected — send a message to reconnect"
-          : "",
+        : "",
     );
     expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
     expect(runtimeActions.submitThreadInput).not.toHaveBeenCalled();
@@ -3779,7 +3777,7 @@ describe("ThreadComposerSection", () => {
       expect(editor).not.toHaveAttribute("aria-describedby");
       expect(editor).toHaveAttribute(
         "aria-placeholder",
-        "Disconnected — send a message to reconnect",
+        `Ask ${codexGuiStatus.label} anything about this workspace`,
       );
       expect(
         screen.queryByText("This thread cannot be resumed. Start a new thread to continue."),
