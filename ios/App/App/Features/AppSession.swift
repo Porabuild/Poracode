@@ -540,7 +540,7 @@ final class AppSession {
         state.conversationSnapshotsSupported = descriptor.advertisesConversationSnapshots
         state.catalogMutationsSupported = descriptor.capabilities?.catalogMutations?.versions.contains(1) == true
         state.chunkedAttachmentUpload = descriptor.capabilities?.chunkedAttachmentUpload.flatMap { capability in
-            capability.isV1 ? capability : nil
+            capability.isSupported ? capability : nil
         }
         state.toolPresentationCatalog = RichToolPresentationCatalog(descriptor.toolPresentation)
     }

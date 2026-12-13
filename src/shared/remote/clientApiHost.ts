@@ -115,10 +115,13 @@ import {
 } from "../deviceWorkspace";
 import {
   CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  MAX_PARALLEL_ATTACHMENT_CHUNKS,
+  PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION,
   RemoteAttachmentTooLargeError,
   SINGLE_REQUEST_ATTACHMENT_BYTES,
 } from "@/shared/attachmentUpload";
 import { RemoteClientError } from "./clientErrors";
+import { uploadBlobChunksInParallel } from "./clientParallelAttachmentUpload";
 import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 import { parseExactOptionalResponse, parseResponse } from "./clientParse";
 import {
@@ -139,7 +142,24 @@ const attachmentUploadChunkResponseSchema = z.object({
 });
 const prWatchResponseSchema = z.object({ watch: prWatchSchema.nullable() });
 
+interface ChunkedUploadCapability {
+  readonly versions: readonly number[];
+  readonly maxBytes: number;
+  readonly chunkBytes: number;
+  readonly maxParallelChunks?: number | undefined;
+}
+
+/** How long a cached chunked-upload capability is trusted before the host is asked again. */
+const CHUNKED_UPLOAD_CAPABILITY_TTL_MS = 5 * 60 * 1000;
+
 export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
+  private chunkedUploadCapabilityCache:
+    | {
+        readonly capability: ChunkedUploadCapability;
+        readonly expiresAt: number;
+      }
+    | undefined;
+
   private readonly legacyNotesProjects = new Set<string>();
 
   async deviceInventory(signal?: AbortSignal) {
@@ -649,6 +669,7 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
     readonly offset: number;
     readonly data: Uint8Array;
     readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
   }): Promise<{ received: number; path?: string }> {
     const url = new URL(
       `/api/files/attachment-uploads/${encodeURIComponent(input.uploadId)}/chunk`,
@@ -662,6 +683,7 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
         headers: { "content-type": "application/octet-stream" },
         rawBody: input.data,
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
       }),
       "attachment upload",
     );
@@ -690,19 +712,14 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
         timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS,
       });
     }
-    const descriptor = await this.environment();
-    const capability = descriptor.capabilities?.chunkedAttachmentUpload;
-    const supported = capability?.versions.includes(CHUNKED_ATTACHMENT_UPLOAD_VERSION) === true;
-    if (!supported || !capability) {
-      throw new RemoteAttachmentTooLargeError(
-        input.fileName,
-        SINGLE_REQUEST_ATTACHMENT_BYTES,
-        "host-outdated",
-      );
-    }
+    const capability = await this.chunkedUploadCapability(input.fileName);
     if (input.blob.size > capability.maxBytes) {
       throw new RemoteAttachmentTooLargeError(input.fileName, capability.maxBytes, "limit");
     }
+    // Version 2 keeps several chunks in flight; any other host stays sequential.
+    const parallel = capability.versions.includes(PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION)
+      ? Math.min(capability.maxParallelChunks ?? 1, MAX_PARALLEL_ATTACHMENT_CHUNKS)
+      : 1;
     let uploadId: string | undefined;
     try {
       const created = await this.createAttachmentUpload({
@@ -711,19 +728,41 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
         size: input.blob.size,
       });
       uploadId = created.uploadId;
+      const createdUploadId = created.uploadId;
+      if (parallel > 1) {
+        return await uploadBlobChunksInParallel({
+          blob: input.blob,
+          chunkBytes: created.chunkBytes,
+          parallel,
+          sendChunk: (offset, data, signal) =>
+            this.uploadAttachmentChunk({
+              uploadId: createdUploadId,
+              offset,
+              data,
+              timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS,
+              signal,
+            }),
+        });
+      }
+      const readChunk = async (start: number): Promise<Uint8Array> =>
+        new Uint8Array(await input.blob.slice(start, start + created.chunkBytes).arrayBuffer());
       let offset = 0;
-      while (offset < input.blob.size) {
-        const bytes = new Uint8Array(
-          await input.blob.slice(offset, offset + created.chunkBytes).arrayBuffer(),
-        );
+      // Read the next chunk from the blob while the current one is on the wire.
+      let pending: Promise<Uint8Array> | undefined = readChunk(0);
+      while (offset < input.blob.size && pending) {
+        const bytes: Uint8Array = await pending;
         if (bytes.byteLength === 0) throw new Error("Attachment upload made no progress.");
+        const nextOffset = offset + bytes.byteLength;
+        pending = nextOffset < input.blob.size ? readChunk(nextOffset) : undefined;
+        // A failed upload must not leave an unobserved read rejection behind.
+        pending?.catch(() => undefined);
         const result = await this.uploadAttachmentChunk({
           uploadId: created.uploadId,
           offset,
           data: bytes,
           timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS,
         });
-        if (result.received !== offset + bytes.byteLength) {
+        if (result.received !== nextOffset) {
           throw new Error("Attachment upload reported an unexpected size.");
         }
         if (result.received === input.blob.size) {
@@ -737,10 +776,44 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
       }
       throw new Error("Attachment upload did not finish.");
     } catch (error) {
+      // The host may have been replaced or downgraded since the capability was cached.
+      this.chunkedUploadCapabilityCache = undefined;
       if (uploadId !== undefined)
         await this.cancelAttachmentUpload(uploadId).catch(() => undefined);
       throw error;
     }
+  }
+
+  /**
+   * The host's chunked-upload capability. A supported capability is cached for
+   * this client (one credential and endpoint) so each large file does not pay an
+   * uncached environment round trip; an unsupported or failed lookup is never
+   * cached, so an upgraded host is picked up on the next attempt.
+   */
+  private async chunkedUploadCapability(fileName: string): Promise<ChunkedUploadCapability> {
+    const cached = this.chunkedUploadCapabilityCache;
+    if (cached && cached.expiresAt > Date.now()) return cached.capability;
+    this.chunkedUploadCapabilityCache = undefined;
+    const descriptor = await this.environment();
+    const capability = descriptor.capabilities?.chunkedAttachmentUpload;
+    if (
+      capability === undefined ||
+      !(
+        capability.versions.includes(CHUNKED_ATTACHMENT_UPLOAD_VERSION) ||
+        capability.versions.includes(PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION)
+      )
+    ) {
+      throw new RemoteAttachmentTooLargeError(
+        fileName,
+        SINGLE_REQUEST_ATTACHMENT_BYTES,
+        "host-outdated",
+      );
+    }
+    this.chunkedUploadCapabilityCache = {
+      capability,
+      expiresAt: Date.now() + CHUNKED_UPLOAD_CAPABILITY_TTL_MS,
+    };
+    return capability;
   }
 
   async schedules(): Promise<ScheduledTask[]> {

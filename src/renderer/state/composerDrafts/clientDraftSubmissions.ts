@@ -41,10 +41,11 @@ export async function preserveClientSubmission(submission: ClientDraftSubmission
         duplicate = true;
         return;
       }
+      // Key-only: admission needs the asset to exist, not its bytes.
       for (const path of submission.assets) {
-        const asset = tx.objectStore("assets").get(path);
-        asset.onsuccess = () => {
-          if (!asset.result || asset.result.formatVersion !== FORMAT_VERSION) tx.abort();
+        const key = tx.objectStore("assets").getKey(path);
+        key.onsuccess = () => {
+          if (key.result === undefined) tx.abort();
         };
       }
       store.add(submission);

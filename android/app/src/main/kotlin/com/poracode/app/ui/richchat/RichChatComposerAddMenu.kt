@@ -44,7 +44,7 @@ internal fun RichChatComposerAddMenu(
         val colors = PoracodeTheme.colors
         IconButton(
             onClick = { expanded = true },
-            enabled = enabled && !uploading,
+            enabled = enabled,
             modifier = androidx.compose.ui.Modifier.size(36.dp),
             colors = androidx.compose.material3.IconButtonDefaults.iconButtonColors(
                 containerColor = colors.default,
@@ -101,7 +101,7 @@ internal fun RichChatComposerAddMenu(
                     PoracodeSheetAction(
                         label = stringResource(R.string.rich_chat_file),
                         icon = PoracodeIcons.AttachFile,
-                        enabled = enabled && !uploading,
+                        enabled = enabled,
                         trailing = {
                             Text(
                                 stringResource(R.string.rich_chat_attach),
@@ -114,7 +114,7 @@ internal fun RichChatComposerAddMenu(
                     PoracodeSheetAction(
                         label = stringResource(R.string.home_quick_compose_camera_capture),
                         icon = PoracodeIcons.PhotoCamera,
-                        enabled = enabled && !uploading,
+                        enabled = enabled,
                         onClick = { dismiss(); onCamera() },
                     )
                     PoracodeSheetAction(

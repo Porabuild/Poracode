@@ -109,7 +109,8 @@ internal fun HomeQuickComposeOverlay(
     var attachments by rememberSaveable(stateSaver = attachmentSaver) {
         mutableStateOf(emptyList<UploadedAttachment>())
     }
-    var uploading by rememberSaveable { mutableStateOf(false) }
+    var pendingUploads by remember { mutableStateOf(0) }
+    val uploading = pendingUploads > 0
     var attachmentError by rememberSaveable { mutableStateOf<AttachmentUiError?>(null) }
     val controllerState by runtime.controller.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -119,8 +120,8 @@ internal fun HomeQuickComposeOverlay(
     val uploadUri: (android.net.Uri) -> Unit = { uri ->
         uploadAttachmentForThread(
             uri = uri, context = context, runtime = richChat, threadId = threadId, scope = scope,
-            onStart = { uploading = true; attachmentError = null },
-            onFinish = { uploading = false },
+            onStart = { pendingUploads += 1; attachmentError = null },
+            onFinish = { pendingUploads -= 1 },
             onFailure = { attachmentError = it },
             onSuccess = { attachments += it },
         )
@@ -376,7 +377,6 @@ internal fun HomeQuickComposeOverlay(
     HomeQuickComposeAddSheet(
         showing = showingAddMenu,
         canOperate = state.canSessionOperate,
-        uploading = uploading,
         onDismiss = { showingAddMenu = false },
         onAttach = {
             showingAddMenu = false
