@@ -384,6 +384,54 @@ describe("SchedulesView", () => {
     );
   });
 
+  it("shows a paused schedule before the host answers", async () => {
+    const pending = Promise.withResolvers<ScheduledTask>();
+    bridge.updateSchedule.mockReturnValueOnce(pending.promise);
+    render(<SchedulesView />);
+
+    expect(await screen.findByText("Daily brief")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    pending.resolve({ ...task, enabled: false, nextRunAt: null });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument());
+  });
+
+  it("restores the schedule and shows the error when pausing fails", async () => {
+    bridge.updateSchedule.mockRejectedValueOnce(new Error("Host unreachable"));
+    render(<SchedulesView />);
+
+    expect(await screen.findByText("Daily brief")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    expect(await screen.findByText("Host unreachable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+  });
+
+  it("serializes rapid pause/resume toggles and restores the pre-flight baseline if both fail", async () => {
+    const first = Promise.withResolvers<ScheduledTask>();
+    const second = Promise.withResolvers<ScheduledTask>();
+    bridge.updateSchedule.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<SchedulesView />);
+
+    expect(await screen.findByText("Daily brief")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+
+    // Second RPC waits for the first to settle.
+    await waitFor(() => expect(bridge.updateSchedule).toHaveBeenCalledTimes(1));
+
+    first.reject(new Error("offline 1"));
+    await waitFor(() => expect(bridge.updateSchedule).toHaveBeenCalledTimes(2));
+
+    second.reject(new Error("offline 2"));
+    expect(await screen.findByText("offline 2")).toBeInTheDocument();
+    // Baseline was enabled=true ("Pause"), not the intermediate optimistic enabled=false.
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+  });
+
   it("creates a Home-scoped schedule from the shared editor", async () => {
     bridge.getSchedules.mockResolvedValueOnce([]);
     render(<SchedulesView />);

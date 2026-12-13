@@ -1,8 +1,12 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "@heroui/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { ThreadFollowUpQueue } from "./ThreadFollowUpQueue";
+import {
+  useThreadFollowUpQueue,
+  useThreadFollowUpQueueStore,
+} from "@/renderer/state/threadFollowUpQueueStore";
 import { ThreadFollowUpEditor } from "./ThreadFollowUpEditor";
 
 const bridge = vi.hoisted(() => ({
@@ -20,6 +24,18 @@ const queue = {
   ],
   paused: false,
 };
+
+/** Wires the dock to the store the way the composer does, so local edits show. */
+function Connected() {
+  const live = useThreadFollowUpQueue("thread");
+  return <ThreadFollowUpQueue threadId="thread" queue={live ?? null} />;
+}
+function seedStore(value: typeof queue) {
+  useThreadFollowUpQueueStore.setState({
+    byThread: { thread: { queue: value } },
+    pendingEdits: {},
+  });
+}
 
 describe("ThreadFollowUpQueue", () => {
   beforeEach(() => {
@@ -42,7 +58,7 @@ describe("ThreadFollowUpQueue", () => {
     expect(screen.getByRole("textbox")).toHaveFocus();
   });
 
-  it("cancels only the chosen item and waits for authoritative state", async () => {
+  it("cancels only the chosen item through the bridge", async () => {
     render(<ThreadFollowUpQueue threadId="thread" queue={queue} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Remove queued follow-up" })[1]!);
     await waitFor(() =>
@@ -250,5 +266,61 @@ describe("ThreadFollowUpQueue", () => {
     } finally {
       reportError.mockRestore();
     }
+  });
+  describe("optimistic updates", () => {
+    beforeEach(() => seedStore(queue));
+
+    it("removes the row at once, and a host event replaces the local view", async () => {
+      const ack = Promise.withResolvers<void>();
+      bridge.removeQueuedThreadFollowUp.mockReturnValue(ack.promise);
+      render(<Connected />);
+      fireEvent.click(screen.getAllByRole("button", { name: "Remove queued follow-up" })[0]!);
+      expect(screen.queryByText("First task")).not.toBeInTheDocument();
+      expect(screen.getByText("Second task")).toBeInTheDocument();
+      // A stale event that still lists the row must not undo the removal.
+      act(() => useThreadFollowUpQueueStore.getState().setQueue("thread", queue));
+      expect(screen.queryByText("First task")).not.toBeInTheDocument();
+      act(() =>
+        useThreadFollowUpQueueStore
+          .getState()
+          .setQueue("thread", { ...queue, items: [queue.items[1]!] }),
+      );
+      await act(async () => ack.resolve());
+      expect(screen.queryByText("First task")).not.toBeInTheDocument();
+      expect(screen.getByText("Second task")).toBeInTheDocument();
+    });
+
+    it("restores the row and reports the error when removal fails", async () => {
+      const reportError = vi.spyOn(toast, "danger").mockImplementation(() => undefined as never);
+      bridge.removeQueuedThreadFollowUp.mockRejectedValueOnce(new Error("Connection lost"));
+      try {
+        render(<Connected />);
+        fireEvent.click(screen.getAllByRole("button", { name: "Remove queued follow-up" })[0]!);
+        await waitFor(() => expect(reportError).toHaveBeenCalledWith("Connection lost"));
+        expect(screen.getByText("First task")).toBeInTheDocument();
+      } finally {
+        reportError.mockRestore();
+      }
+    });
+
+    it("opens the editor before the pause request settles and closes it if pausing fails", async () => {
+      const reportError = vi.spyOn(toast, "danger").mockImplementation(() => undefined as never);
+      const pause = Promise.withResolvers<void>();
+      bridge.pauseThreadFollowUps.mockReturnValueOnce(pause.promise);
+      try {
+        render(<Connected />);
+        fireEvent.click(screen.getAllByRole("button", { name: "Edit queued follow-up" })[0]!);
+        expect(screen.getByRole("textbox")).toBeInTheDocument();
+        expect(screen.getByText("Paused")).toBeInTheDocument();
+        expect(screen.queryByText(/changed\. Reopen/)).not.toBeInTheDocument();
+        await act(async () => pause.reject(new Error("Connection lost")));
+        await waitFor(() => expect(reportError).toHaveBeenCalledWith("Connection lost"));
+        expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+        expect(screen.getByText("First task")).toBeInTheDocument();
+        expect(screen.queryByText("Paused")).not.toBeInTheDocument();
+      } finally {
+        reportError.mockRestore();
+      }
+    });
   });
 });

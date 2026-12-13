@@ -11,6 +11,7 @@ import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
 import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagingStatus";
+import { revertChanges } from "./GitReviewSidebar/parts/revertChanges";
 import {
   GitTouchProvider,
   type GitTouchFileTarget,
@@ -69,22 +70,15 @@ export function GitReviewTouchMenus(props: {
       );
   }
 
-  async function revertFileChanges(target: GitTouchFileTarget) {
-    await readBridge().gitRevert({
-      projectLocation: props.project.location,
-      filePath: target.path,
-    });
-    const status = await readBridge()
-      .getGitStatus({ projectLocation: props.project.location })
-      .catch(() => undefined);
-    if (status) {
-      const store = useGitStore.getState();
-      if (props.isWorktree) store.setWorktreeStatus(props.storeKey, status);
-      else store.setStatus(props.storeKey, status);
-    } else {
-      props.onRefresh();
-    }
+  function revertFileChanges(target: GitTouchFileTarget) {
     setRevertFile(null);
+    void revertChanges({
+      projectLocation: props.project.location,
+      storeKey: props.storeKey,
+      isWorktree: props.isWorktree,
+      filePath: target.path,
+      onRefresh: props.onRefresh,
+    });
   }
 
   async function stageGroup(target: GitTouchGroupTarget) {
@@ -124,19 +118,14 @@ export function GitReviewTouchMenus(props: {
       );
   }
 
-  async function revertGroupChanges() {
-    await readBridge().gitRevertAll({ projectLocation: props.project.location });
-    const status = await readBridge()
-      .getGitStatus({ projectLocation: props.project.location })
-      .catch(() => undefined);
-    if (status) {
-      const store = useGitStore.getState();
-      if (props.isWorktree) store.setWorktreeStatus(props.storeKey, status);
-      else store.setStatus(props.storeKey, status);
-    } else {
-      props.onRefresh();
-    }
+  function revertGroupChanges() {
     setRevertGroup(false);
+    void revertChanges({
+      projectLocation: props.project.location,
+      storeKey: props.storeKey,
+      isWorktree: props.isWorktree,
+      onRefresh: props.onRefresh,
+    });
   }
 
   return (
@@ -252,7 +241,7 @@ export function GitReviewTouchMenus(props: {
         }
         confirmLabel={t`Revert`}
         onConfirm={() => {
-          if (revertFile) void revertFileChanges(revertFile);
+          if (revertFile) revertFileChanges(revertFile);
         }}
         onClose={() => setRevertFile(null)}
       />
@@ -265,7 +254,7 @@ export function GitReviewTouchMenus(props: {
           </Trans>
         }
         confirmLabel={t`Revert all`}
-        onConfirm={() => void revertGroupChanges()}
+        onConfirm={revertGroupChanges}
         onClose={() => setRevertGroup(false)}
       />
     </GitTouchProvider>

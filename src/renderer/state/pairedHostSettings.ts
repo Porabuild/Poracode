@@ -21,7 +21,12 @@ type Entry = {
   error?: unknown;
 };
 
+/** What subscribers see: the host's last document with every pending edit laid over it. */
 const useDocuments = create<Record<string, Entry>>(() => ({}));
+/** The host's last confirmed document, kept apart from the optimistic view. */
+const authoritative = new Map<string, Entry>();
+/** Edits shown before the host confirmed them, oldest first. */
+const pendingEdits = new Map<string, { generation: number; patch: RemoteSettingsPatch }[]>();
 const pendingReads = new Map<string, Promise<void>>();
 const pendingWrites = new Map<string, Promise<void>>();
 
@@ -34,8 +39,43 @@ function online(key: string, generation: number) {
   );
 }
 
+function applyPatch(settings: RemoteSettings, patch: RemoteSettingsPatch): RemoteSettings {
+  const next: Record<string, unknown> = { ...settings };
+  for (const [field, value] of Object.entries(patch)) if (value !== undefined) next[field] = value;
+  return next as RemoteSettings;
+}
+
+function viewOf(key: string, entry: Entry): Entry {
+  const settings = entry.settings;
+  const edits = pendingEdits.get(key)?.filter((edit) => edit.generation === entry.generation);
+  if (!settings || !edits?.length) return entry;
+  return { ...entry, settings: edits.reduce((doc, edit) => applyPatch(doc, edit.patch), settings) };
+}
+
+/** Records the host's document and shows it under any edits it has not absorbed yet. */
 function publish(key: string, entry: Entry) {
-  if (online(key, entry.generation)) useDocuments.setState({ [key]: entry });
+  if (!online(key, entry.generation)) return;
+  authoritative.set(key, entry);
+  useDocuments.setState({ [key]: viewOf(key, entry) });
+}
+
+/**
+ * Shows `patch` at once; returns the function that withdraws it. Withdrawing
+ * repaints from the host's document unless the caller is about to publish one.
+ */
+function showOptimistically(key: string, generation: number, patch: RemoteSettingsPatch) {
+  const edit = { generation, patch };
+  pendingEdits.set(key, [...(pendingEdits.get(key) ?? []), edit]);
+  const base = authoritative.get(key);
+  if (base && online(key, generation)) useDocuments.setState({ [key]: viewOf(key, base) });
+  return (repaint = true) => {
+    const rest = (pendingEdits.get(key) ?? []).filter((candidate) => candidate !== edit);
+    if (rest.length > 0) pendingEdits.set(key, rest);
+    else pendingEdits.delete(key);
+    const current = authoritative.get(key);
+    if (repaint && current && online(key, current.generation))
+      useDocuments.setState({ [key]: viewOf(key, current) });
+  };
 }
 
 /**
@@ -76,13 +116,31 @@ export function usePairedHostSettings(key: string | undefined): Entry | undefine
   return status === "online" && entry?.generation === generation ? entry : undefined;
 }
 
-/** Compose deltas against the owner's current document, not a UI projection. */
+/**
+ * Compose deltas against the owner's current document, not a UI projection.
+ *
+ * The edit is also shown at once, computed from the document on screen, so a
+ * control does not wait on the host's round trips to move. Writes stay
+ * serialized per host; a failed write withdraws its edit and rejects. The
+ * owner's document, read at the head of the queue, remains the authority for
+ * the patch actually sent.
+ */
 export function editPairedHostSettings(
   key: string,
   edit: (current: RemoteSettings) => RemoteSettingsPatch | undefined,
 ): Promise<void> {
   const generation = currentRemoteServerGeneration(key);
   const settingsGeneration = readDesktopSettingsGeneration();
+  let withdraw: ((repaint?: boolean) => void) | undefined;
+  const shown = useDocuments.getState()[key];
+  if (shown?.settings && shown.generation === generation && online(key, generation)) {
+    try {
+      const preview = edit(shown.settings);
+      if (preview) withdraw = showOptimistically(key, generation, preview);
+    } catch {
+      // The queued run recomputes against the owner's document and reports it.
+    }
+  }
   const queued = Promise.all([
     pendingWrites.get(key),
     pendingReads.get(JSON.stringify([key, generation])),
@@ -90,26 +148,33 @@ export function editPairedHostSettings(
   const assertCurrent = () => {
     if (!online(key, generation)) throw new Error(i18n._(msg`Connection failed.`));
   };
-  const next = queued.then(async () => {
-    assertCurrent();
-    await useRemoteServersStore.getState().withClient(key, async (client) => {
+  const next = queued
+    .then(async () => {
       assertCurrent();
-      const before = await client.settings();
-      assertCurrent();
-      const patch = edit(before);
-      const settings = patch ? await client.updateSettings(patch) : before;
-      publish(key, { generation, settings });
-      // The bridge did not see this write. Mirror it, or its next push response
-      // would show a value the settings store never learned, and the store edit
-      // after that would push the old value back over this one.
-      if (patch && isBridgeSettingsHost(key))
-        mirrorDesktopSettingsEdit(
-          settings,
-          Object.keys(patch) as (keyof RemoteSettings)[],
-          settingsGeneration,
-        );
+      await useRemoteServersStore.getState().withClient(key, async (client) => {
+        assertCurrent();
+        const before = await client.settings();
+        assertCurrent();
+        const patch = edit(before);
+        const settings = patch ? await client.updateSettings(patch) : before;
+        withdraw?.(false);
+        withdraw = undefined;
+        publish(key, { generation, settings });
+        // The bridge did not see this write. Mirror it, or its next push response
+        // would show a value the settings store never learned, and the store edit
+        // after that would push the old value back over this one.
+        if (patch && isBridgeSettingsHost(key))
+          mirrorDesktopSettingsEdit(
+            settings,
+            Object.keys(patch) as (keyof RemoteSettings)[],
+            settingsGeneration,
+          );
+      });
+    })
+    .catch((error: unknown) => {
+      withdraw?.();
+      throw error;
     });
-  });
   const settled = next
     .catch(() => undefined)
     .finally(() => {

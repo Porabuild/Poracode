@@ -102,6 +102,15 @@ interface McpToolList {
 
 interface RemoteMcpActions {
   upsert(projectId: string | undefined, server: McpServer): Promise<void>;
+  /**
+   * Shows a row edit before the host round trip. Call the returned function once
+   * the write settles: `true` keeps the host's result, `false` undoes the edit.
+   */
+  optimisticUpdate?(
+    projectId: string | undefined,
+    serverId: string,
+    update: (server: McpServer) => McpServer,
+  ): (committed: boolean) => void;
   remove(projectId: string | undefined, serverId: string): Promise<void>;
   move(from: string | undefined, to: string | undefined, serverId: string): Promise<void>;
   probe(projectId: string | undefined, serverId: string): Promise<McpProbeResult>;
@@ -446,9 +455,18 @@ export function McpServersManager(props: {
     update: (server: McpServer) => McpServer,
   ) => {
     if (!remote) return updateServerRow(listSink(source), serverId, update);
-    const current = await readCurrentServers(source);
-    const server = current.find((item) => item.id === serverId);
-    if (server) await remote.upsert(source.projectId, update(server));
+    const settle = remote.optimisticUpdate?.(source.projectId, serverId, update);
+    let committed = false;
+    try {
+      const current = await readCurrentServers(source);
+      const server = current.find((item) => item.id === serverId);
+      if (server) {
+        await remote.upsert(source.projectId, update(server));
+        committed = true;
+      }
+    } finally {
+      settle?.(committed);
+    }
   };
 
   const importExternalServers = (destination: McpImportDestination, servers: McpServer[]) => {

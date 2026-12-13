@@ -516,4 +516,60 @@ describe("SkillsManager", () => {
     );
     expect(reload).toHaveBeenCalled();
   });
+
+  it("flips a skill switch before the host answers and keeps it usable", async () => {
+    const pending = Promise.withResolvers<void>();
+    bridge.setSkillEnabled.mockReturnValueOnce(pending.promise);
+    renderManager();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable review" }));
+
+    const flipped = screen.getByRole("switch", { name: "Enable review" });
+    expect(flipped).toBeEnabled();
+    expect(reload).not.toHaveBeenCalled();
+    pending.resolve();
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Disable review" })).toBeInTheDocument(),
+    );
+  });
+
+  it("rolls a skill switch back when the host rejects the change", async () => {
+    bridge.setSkillEnabled.mockRejectedValueOnce(new Error("denied"));
+    renderManager();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable review" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Disable review" })).toBeInTheDocument(),
+    );
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("serializes rapid toggles for the same skill and reloads only after the latest settles", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    bridge.setSkillEnabled.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    renderManager();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable review" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable review" }));
+
+    await waitFor(() => expect(bridge.setSkillEnabled).toHaveBeenCalledTimes(1));
+    expect(bridge.setSkillEnabled).toHaveBeenLastCalledWith({
+      absolutePath: "C:\\Users\\me\\.agents\\skills\\review",
+      enabled: false,
+    });
+
+    first.resolve();
+    await waitFor(() => expect(bridge.setSkillEnabled).toHaveBeenCalledTimes(2));
+    expect(bridge.setSkillEnabled).toHaveBeenLastCalledWith({
+      absolutePath: "C:\\Users\\me\\.agents\\skills\\review",
+      enabled: true,
+    });
+    expect(reload).not.toHaveBeenCalled();
+
+    second.resolve();
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
 });

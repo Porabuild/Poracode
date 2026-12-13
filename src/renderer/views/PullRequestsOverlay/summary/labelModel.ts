@@ -26,3 +26,15 @@ export function mergeLabelOptions(
   }
   return merged.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/** `current` after the host accepts `add` and `remove`; an added label keeps its name only until the reload brings its colour. */
+export function applyLabelChange(
+  current: readonly PrLabel[],
+  add: readonly string[],
+  remove: readonly string[],
+): PrLabel[] {
+  const removed = new Set(remove);
+  const kept = current.filter((label) => !removed.has(label.name));
+  const present = new Set(kept.map((label) => label.name));
+  return [...kept, ...add.filter((name) => !present.has(name)).map((name) => ({ name }))];
+}
