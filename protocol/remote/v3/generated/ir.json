@@ -52906,6 +52906,11 @@
                       "minimum": 1,
                       "type": "integer"
                     },
+                    "maxParallelChunks": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
                     "versions": {
                       "$ref": "#/$defs/__schema0"
                     }
@@ -55693,6 +55698,11 @@
                       "type": "integer"
                     },
                     "maxBytes": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxParallelChunks": {
                       "maximum": 9007199254740991,
                       "minimum": 1,
                       "type": "integer"
@@ -100211,7 +100221,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:46dfbdea8040b6c750e3a85450076fbcbea3b2de2bd646e817f316a08aefe07f",
+  "sourceHash": "sha256:d9d96295f9802fee4f7b9ddc3f86d0ea8fb6676f4568e344f6f11d41d10c43bf",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

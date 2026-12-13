@@ -255,23 +255,43 @@ final class HomeQuickComposeState {
 
   var launchThreadID: String { providerSwitch?.target.threadID ?? threadID }
 
-  func materializeAttachments(_ selection: [HomeComposerAttachment], for threadID: String,
-    upload: (HomeComposerAttachment) async throws -> String) async throws -> [ThreadPromptSegment] {
-    var segments: [ThreadPromptSegment] = []
-    for attachment in selection {
-      let path: String
-      if let existing = attachment.path(for: threadID) {
-        path = existing
-      } else {
-        path = try await upload(attachment)
-        guard let index = attachments.firstIndex(where: { $0.id == attachment.id }) else {
-          throw CancellationError()
-        }
-        attachments[index].uploadedPaths[threadID] = path
+  /// Resolves every attachment to a remote path. Distinct attachments that still need an
+  /// upload run with bounded parallelism (`maxConcurrent`); segments keep selection order.
+  func materializeAttachments(
+    _ selection: [HomeComposerAttachment], for threadID: String, maxConcurrent: Int = 3,
+    upload: @escaping @MainActor (HomeComposerAttachment) async throws -> String
+  ) async throws -> [ThreadPromptSegment] {
+    var paths = selection.map { $0.path(for: threadID) }
+    let pending = selection.indices.filter { paths[$0] == nil }
+    if !pending.isEmpty {
+      let run: @MainActor @Sendable (Int) async throws -> (Int, String) = { index in
+        (index, try await upload(selection[index]))
       }
-      segments.append(.attachment(path: path, mimeType: attachment.mimeType))
+      try await withThrowingTaskGroup(of: (Int, String).self) { group in
+        var next = 0
+        while next < min(max(maxConcurrent, 1), pending.count) {
+          let index = pending[next]
+          next += 1
+          group.addTask { try await run(index) }
+        }
+        while let result = try await group.next() {
+          let (index, path) = (result.0, result.1)
+          guard let stored = attachments.firstIndex(where: { $0.id == selection[index].id }) else {
+            throw CancellationError()
+          }
+          attachments[stored].uploadedPaths[threadID] = path
+          paths[index] = path
+          if next < pending.count {
+            let following = pending[next]
+            next += 1
+            group.addTask { try await run(following) }
+          }
+        }
+      }
     }
-    return segments
+    return zip(selection, paths).compactMap { attachment, path in
+      path.map { .attachment(path: $0, mimeType: attachment.mimeType) }
+    }
   }
 }
 

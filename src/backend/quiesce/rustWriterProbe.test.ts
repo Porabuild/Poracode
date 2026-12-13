@@ -7,7 +7,15 @@ import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { computeDatabaseRegistryDigest, databaseRegistryDigestText } from "@/host/db/migrations";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
-import { runWriterProbe, readWriterProbeRegistry } from "./rustWriterProbe";
+import {
+  readWriterProbeRegistry,
+  resolveWriterProbeBinary,
+  runWriterProbe,
+} from "./rustWriterProbe";
+
+// Shards supply a prebuilt probe. A focused local run may need a cold Cargo
+// build, so resolve it during collection, outside the timed registry check.
+resolveWriterProbeBinary();
 
 let root: string;
 const registryDigest = computeDatabaseRegistryDigest();
@@ -71,7 +79,7 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe.skipIf(!sqliteAvailable)("Rust writer probe refusal matrix", () => {
+describe("Rust writer probe registry", () => {
   it("reproduces the TypeScript registry text and digest byte-for-byte", () => {
     const rust = readWriterProbeRegistry();
     expect(rust.registryFormatVersion).toBe(1);
@@ -79,7 +87,9 @@ describe.skipIf(!sqliteAvailable)("Rust writer probe refusal matrix", () => {
     expect(rust.registryDigest).toBe(registryDigest);
     expect(rust.canonicalText).toBe(databaseRegistryDigestText());
   });
+});
 
+describe.skipIf(!sqliteAvailable)("Rust writer probe refusal matrix", () => {
   it("accepts a full v84 profile copy and writes nothing", () => {
     const source = createFullProfile(84);
     const { database, fence } = copyForProbe(source, "real");

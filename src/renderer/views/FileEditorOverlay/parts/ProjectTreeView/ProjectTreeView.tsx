@@ -439,7 +439,7 @@ function SearchResultRow(props: { entry: ProjectTreeEntry; onOpen: () => void })
     <button
       data-selected={isSelected ? "true" : undefined}
       data-open={isOpenInTab ? "true" : undefined}
-      className={`poracode-project-tree-search-row flex w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-sm text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${
+      className={`poracode-project-tree-search-row flex w-full items-center gap-1.5 rounded-3xl px-2 py-0.5 text-left text-sm text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${
         isSelected
           ? "bg-[var(--row-active)] text-foreground"
           : isOpenInTab

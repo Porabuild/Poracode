@@ -25,6 +25,7 @@ import {
  */
 
 import type {
+  BackgroundTask,
   PromptSegment,
   GoalItemPayload,
   ResolvedMcpServer,
@@ -39,6 +40,7 @@ import type {
 import { parseContextWindowTokens } from "@/shared/contextWindow";
 import {
   createKnownSessionRef,
+  type AcpSessionActionInfo,
   type AgentLaunchOptions,
   type CreateStructuredSessionInput,
   type StartTurnOptions,
@@ -49,12 +51,13 @@ import {
   type ThreadHistory,
 } from "../base";
 import { newItemId } from "../contextUsage";
+import { OpenCodeBackgroundTasks } from "./backgroundTasks";
 import {
   acquireOpenCodeServer,
   resolveOpenCodeSessionDirectory,
   type AcquiredOpenCodeServer,
 } from "./client";
-import type { OpenCodeClient, SessionInfo, V2Event } from "./clientTypes";
+import type { OpenCodeClient, SessionInfo, SessionMessageInfo, V2Event } from "./clientTypes";
 import { subscribeOpenCodeServerEvents, waitForOpenCodeServerEvents } from "./eventHub";
 import {
   closeOpenCodeItems,
@@ -76,6 +79,7 @@ import { modelCatalogKey, modelRefKey, parseOpenCodeModelRef } from "./model";
 import { parseFormAnswer, parsePermissionReply } from "./requestResponses";
 import { readOpenCodeMessages, rollbackOpenCodeMessages, toThreadHistoryEntries } from "./history";
 import { OpenCodeSubagents } from "./subagents";
+import { readOpenCodeRecord } from "./readers";
 import {
   openCodeGoalCommand,
   readOpenCodeGoalState,
@@ -119,6 +123,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
   private readonly directory: string;
   private readonly mapperState: OpenCodeMapperState;
   private readonly subagents: OpenCodeSubagents;
+  private readonly backgroundTasks: OpenCodeBackgroundTasks;
   private listener: StructuredSessionListener | undefined;
   private acquired: AcquiredOpenCodeServer | undefined;
   private sessionId: string | undefined;
@@ -171,6 +176,14 @@ export class OpenCodeSession implements StructuredSessionHandle {
     this.mcpServers = input.mcpServers;
     this.mapperState = createOpenCodeMapperState(input.threadId);
     this.subagents = new OpenCodeSubagents(this.mapperState);
+    this.backgroundTasks = new OpenCodeBackgroundTasks(
+      input.threadId,
+      () =>
+        !this.disposed && this.isGui && this.acquired && this.sessionId
+          ? { client: this.acquired.client, sessionId: this.sessionId, directory: this.directory }
+          : undefined,
+      (events) => this.emitRuntimeEvents(events),
+    );
     this.launchOptions = { suppressResumeConfigOverrides: true };
   }
 
@@ -227,6 +240,18 @@ export class OpenCodeSession implements StructuredSessionHandle {
         ...(this.isGui ? { slashCommands: this.slashCommands } : {}),
       });
     }
+  }
+
+  getBackgroundTasks(): readonly BackgroundTask[] {
+    return this.backgroundTasks.getTasks();
+  }
+
+  listSessionActions(): readonly AcpSessionActionInfo[] {
+    return this.backgroundTasks.listActions();
+  }
+
+  invokeSessionAction(actionId: string, payload: unknown): Promise<Record<string, unknown>> {
+    return this.backgroundTasks.invoke(actionId, payload);
   }
 
   async openThread(config: ThreadConfig, sessionRef?: SessionRef): Promise<string> {
@@ -538,7 +563,11 @@ export class OpenCodeSession implements StructuredSessionHandle {
   forceCompleteTurn(): void {
     this.currentStatus = "idle";
     this.currentAttention = "none";
-    this.emitRuntimeEvents([...this.subagents.close(), ...closeOpenCodeItems(this.mapperState)]);
+    this.emitRuntimeEvents([
+      ...this.backgroundTasks.reset(),
+      ...this.subagents.close(),
+      ...closeOpenCodeItems(this.mapperState),
+    ]);
     this.cancelPendingRequests();
   }
 
@@ -623,8 +652,13 @@ export class OpenCodeSession implements StructuredSessionHandle {
     this.unsubscribeDirectoryMcp?.();
     this.unsubscribeDirectoryMcp = undefined;
 
+    const backgroundReset = this.backgroundTasks.reset();
     if (this.listener?.onRuntimeEvent) {
-      const closing = [...this.subagents.close(), ...closeOpenCodeItems(this.mapperState)];
+      const closing = [
+        ...backgroundReset,
+        ...this.subagents.close(),
+        ...closeOpenCodeItems(this.mapperState),
+      ];
       for (const ev of closing) this.listener.onRuntimeEvent(ev);
     }
 
@@ -1008,7 +1042,8 @@ export class OpenCodeSession implements StructuredSessionHandle {
       client: acquired.client,
       subscription: {
         sessionId: () => this.sessionId,
-        acceptsEvent: (event) => this.subagents.accepts(event),
+        acceptsEvent: (event) =>
+          this.subagents.accepts(event) || this.backgroundTasks.accepts(event),
         onEvent: (event) => {
           // Server timestamps come from the `opencode serve` clock, which can
           // lag the supervisor clock (notably WSL clock skew). Allow tolerance
@@ -1035,6 +1070,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
     for (const sessionID of sessionIDs) {
       const snapshot = await readOpenCodeRecovery(acquired.client, sessionID);
       if (this.disposed || acquired !== this.acquired) return;
+      this.recordSnapshotJobLabels(snapshot.messages);
       for (const event of openCodeSnapshotEvents(sessionID, snapshot.messages))
         this.handleSseEvent(event);
       // A child the server no longer runs has ended the run its launch row tracks.
@@ -1101,6 +1137,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
           ...this.sessionRefUpdate(),
         });
     }
+    await this.backgroundTasks.sync();
     // Keep pending optimistic user-message ids across reconnects: the server's
     // `session.inbox.enqueued` echo can arrive after recovery, and clearing
     // here would mint a duplicate user row for the same prompt.
@@ -1115,7 +1152,11 @@ export class OpenCodeSession implements StructuredSessionHandle {
     const acquired = this.requireAcquired();
     this.unsubscribeServerExit = acquired.onServerExit?.(() => {
       if (this.disposed || this.acquired !== acquired) return;
-      this.emitRuntimeEvents([...this.subagents.close(), ...closeOpenCodeItems(this.mapperState)]);
+      this.emitRuntimeEvents([
+        ...this.backgroundTasks.reset(),
+        ...this.subagents.close(),
+        ...closeOpenCodeItems(this.mapperState),
+      ]);
       this.cancelPendingRequests();
       this.appliedPermissionsKey = undefined;
       this.appliedModelKey = undefined;
@@ -1150,6 +1191,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
     this.unsubscribeServerExit = undefined;
     this.unsubscribeDirectoryMcp?.();
     this.unsubscribeDirectoryMcp = undefined;
+    this.emitRuntimeEvents(this.backgroundTasks.reset());
     this.acquired = undefined;
     // A fresh server handle has no in-memory session state: force the next
     // turn to re-apply the permission policy, model, and agent instead of
@@ -1241,6 +1283,12 @@ export class OpenCodeSession implements StructuredSessionHandle {
     const sessionID = readOpenCodeEventSessionID(event);
     if (!sessionID) return;
 
+    if (event.type === "experimental.job.updated") {
+      const data = readOpenCodeRecord(event.data);
+      this.emitRuntimeEvents(this.backgroundTasks.observe(data?.info, event.location?.directory));
+      return;
+    }
+
     const resolvedRequestId =
       event.type === "permission.replied"
         ? openCodePermissionRequestId(event.data.requestID)
@@ -1250,6 +1298,7 @@ export class OpenCodeSession implements StructuredSessionHandle {
     if (resolvedRequestId && this.cancelledRequestIds.delete(resolvedRequestId)) return;
     if (sessionID !== state.sessionID) {
       this.emitRuntimeEvents(this.subagents.map(event));
+      this.recordToolJobLabel(sessionID, event);
       this.handleRequestLifecycleEvent(event);
       return;
     }
@@ -1257,9 +1306,47 @@ export class OpenCodeSession implements StructuredSessionHandle {
     // Rows first: the status handler's defensive turn settle must observe the
     // mapper's own lifecycle output, not race it.
     this.emitRuntimeEvents(this.subagents.map(event));
+    this.recordToolJobLabel(sessionID, event);
 
     this.handleRequestLifecycleEvent(event);
     this.handleThreadStatusEvent(event);
+  }
+
+  private recordSnapshotJobLabels(messages: readonly SessionMessageInfo[]): void {
+    for (const message of messages) {
+      if (message.type !== "assistant") continue;
+      for (const part of message.content) {
+        if (
+          part.type !== "tool" ||
+          part.name.trim().toLowerCase() !== "execute" ||
+          part.state.status === "streaming"
+        ) {
+          continue;
+        }
+        const metadata = part.state.metadata as { jobID?: unknown } | undefined;
+        const jobID = typeof metadata?.jobID === "string" ? metadata.jobID : "";
+        if (!jobID) continue;
+        const code = readOpenCodeRecord(part.state.input)?.code;
+        if (typeof code === "string") {
+          this.emitRuntimeEvents(this.backgroundTasks.recordJobLabel(jobID, code));
+        }
+      }
+    }
+  }
+
+  private recordToolJobLabel(sessionID: string, event: V2Event): void {
+    if (event.type !== "session.tool.progress" && event.type !== "session.tool.success") return;
+    const metadata = event.data.metadata as { jobID?: unknown } | undefined;
+    const jobID = typeof metadata?.jobID === "string" ? metadata.jobID : "";
+    if (!jobID) return;
+    const tool =
+      sessionID === this.mapperState.sessionID
+        ? this.mapperState.messages.get(event.data.assistantMessageID)?.tools.get(event.data.id)
+        : this.subagents.lookupTool(sessionID, event.data.assistantMessageID, event.data.id);
+    if (!tool || tool.name.trim().toLowerCase() !== "execute") return;
+    const code = tool.input?.code;
+    if (typeof code !== "string") return;
+    this.emitRuntimeEvents(this.backgroundTasks.recordJobLabel(jobID, code));
   }
 
   /** Track open server requests so `resolveServerRequest` can route replies. */

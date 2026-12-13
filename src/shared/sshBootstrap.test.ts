@@ -397,12 +397,12 @@ const NPM_HOLD_POLL_SCRIPT = [
 
 function writeFakeNpm(
   home: string,
-  options: { sleepMs?: number; exitCode?: number; holdUntilReleased?: boolean } = {},
+  options: { exitCode?: number; holdUntilReleased?: boolean } = {},
 ): void {
   const target = join(home, ".local", "bin", "npm");
   const body = options.holdUntilReleased
     ? `exec node -e '${NPM_HOLD_POLL_SCRIPT}'\n`
-    : `sleep ${((options.sleepMs ?? 0) / 1000).toFixed(3)}\nexit ${options.exitCode ?? 0}\n`;
+    : `exit ${options.exitCode ?? 0}\n`;
   writeFileSync(target, `#!/bin/sh\nprintf '%s\\n' npm >>"$HOME/npm-calls.log"\n${body}`);
   chmodSync(target, 0o755);
 }
@@ -1141,33 +1141,46 @@ describe.runIf(process.platform !== "win32")("SSH explicit upgrade", () => {
 describe.runIf(process.platform !== "win32")("SSH install lock", () => {
   it("serializes concurrent installs and removes the attempt archive", async () => {
     const home = createHome();
-    writeFakeNpm(home, { sleepMs: 800 });
-    writeFixtureArchive(home, "one.tar.gz");
-    writeFixtureArchive(home, "two.tar.gz");
-
-    const [first, second] = await Promise.all([
-      runShell(
-        INSTALL_REMOTE_RUNTIME_SCRIPT,
-        installArgs(NEW_HASH, "one.tar.gz", 20_000),
+    const one = `${NEW_HASH}-one.tar.gz`;
+    const two = `${NEW_HASH}-two.tar.gz`;
+    writeFixtureArchive(home, one);
+    writeFixtureArchive(home, two);
+    // Hold the first npm until the second installer actually contends for its lock.
+    writeFakeNpm(home, { holdUntilReleased: true });
+    const hold = join(home, "npm-hold");
+    writeFileSync(hold, "hold\n");
+    const firstInstall = runShell(
+      INSTALL_REMOTE_RUNTIME_SCRIPT,
+      installArgs(NEW_HASH, one, 20_000),
+      homeEnv(home),
+    );
+    const secondInstall = async () => {
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(join(home, "npm-calls.log")) && Date.now() < deadline) await delay(20);
+      const signalContention = `mkdir() {
+  command mkdir "$@" && return 0
+  if [ "$1" = "$LOCK_DIR" ]; then rm -f "$HOME/npm-hold"; fi
+  return 1
+}`;
+      return runShell(
+        `${signalContention}\n${INSTALL_REMOTE_RUNTIME_SCRIPT}`,
+        installArgs(NEW_HASH, two, 20_000),
         homeEnv(home),
-      ),
-      runShell(
-        INSTALL_REMOTE_RUNTIME_SCRIPT,
-        installArgs(NEW_HASH, "two.tar.gz", 20_000),
-        homeEnv(home),
-      ),
-    ]);
+      );
+    };
+    const [first, second] = await Promise.all([firstInstall, secondInstall()]);
 
-    expect(first.code).toBe(0);
-    expect(second.code).toBe(0);
+    assert.strictEqual(first.code, 0, first.stderr);
+    assert.strictEqual(second.code, 0, second.stderr);
+    expect(existsSync(hold)).toBe(false);
     expect(first.stdout.trim()).toBe("ready");
     expect(second.stdout.trim()).toBe("ready");
     expect(readFileSync(join(home, "npm-calls.log"), "utf8").trim().split("\n")).toHaveLength(1);
     expect(existsSync(runtimeReadyPath(home, NEW_HASH))).toBe(true);
     expect(existsSync(lockPath(home, `install-${NEW_HASH}`))).toBe(false);
     const uploads = join(home, ".poracode", "ssh", "uploads");
-    expect(existsSync(join(uploads, "one.tar.gz"))).toBe(false);
-    expect(existsSync(join(uploads, "two.tar.gz"))).toBe(false);
+    expect(existsSync(join(uploads, one))).toBe(false);
+    expect(existsSync(join(uploads, two))).toBe(false);
   }, 60_000);
 
   it("cleans staging and the lock when npm fails", async () => {
@@ -1229,6 +1242,7 @@ describe.runIf(process.platform !== "win32")("SSH install lock", () => {
         await lifecycle.stopFixtureChild(interrupted);
       }
     }
+    expect(existsSync(join(home, ".poracode", "ssh", "uploads", "interrupted.tar.gz"))).toBe(false);
     const stagingRoot = join(home, ".poracode", "ssh", "runtime");
     expect(
       readdirSync(stagingRoot).filter((name) => name.startsWith(`.staging-${NEW_HASH}-`)).length,

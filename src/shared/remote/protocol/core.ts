@@ -493,13 +493,15 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
   /**
    * Chunked attachment uploads. Optional and additive on protocol 16: an older
    * host omits it and clients keep the single-request 20 MiB route. `maxBytes`
-   * and `chunkBytes` are that host's version-1 limits.
+   * and `chunkBytes` are that host's limits. Version 2 lets a client keep up to
+   * `maxParallelChunks` chunk requests in flight (absent means 1).
    */
   chunkedAttachmentUpload: z
     .object({
       versions: remoteCapabilityVersionsSchema,
       maxBytes: z.number().int().min(1),
       chunkBytes: z.number().int().min(1),
+      maxParallelChunks: z.number().int().min(1).optional(),
     })
     .optional(),
   pushRouting: remotePushRoutingCapabilitySchema.optional(),

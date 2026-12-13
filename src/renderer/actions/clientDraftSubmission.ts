@@ -23,6 +23,7 @@ import type { DraftContent } from "@/renderer/state/slices/types";
 import {
   isClientDraftAsset,
   readClientDraftAsset,
+  hasStoredClientDraftAsset,
   preserveClientSubmission,
   ClientSubmissionAlreadyPendingError,
   readClientSubmission,
@@ -36,6 +37,7 @@ import {
 import { localizeAttachmentUploadError } from "./attachmentUploadErrors";
 import { isRemoteCommandOutcomeUncertainError } from "./threadCommandOutcomeActions";
 import { materializeCrossHostThreadMentions } from "./crossHostThreadMention";
+import { mapWithConcurrency } from "@/shared/concurrency";
 
 export interface DraftSubmission {
   id: string;
@@ -45,6 +47,36 @@ export interface DraftSubmission {
 }
 
 const storageError = clientDraftPersistenceError;
+
+/** Distinct draft attachments uploaded at once; bounded so a send stays polite to the host. */
+const DRAFT_ATTACHMENT_UPLOAD_CONCURRENCY = 3;
+
+export function hasStagedClientDraftAsset(segments: readonly PromptSegment[] | undefined): boolean {
+  return Boolean(
+    segments?.some((segment) => segment.kind === "attachment" && isClientDraftAsset(segment.path)),
+  );
+}
+
+/** Upload thread id and materialize options shared by draft submission and deferred launch. */
+export function draftSubmissionUploadScope(submissionId: string): {
+  readonly attachmentThreadId: string;
+  readonly options: { readonly deferReadThreadAvailability: true; readonly targetThreadId: string };
+} {
+  return {
+    attachmentThreadId: `draft-${submissionId}`,
+    options: { deferReadThreadAvailability: true, targetThreadId: submissionId },
+  };
+}
+
+/** True while the submission's target is still the host or bridge it was captured against. */
+export function draftTargetCurrentGuard(target: Project | Thread): () => boolean {
+  const capturedOwner = entityHost(target);
+  const capturedBridge = capturedOwner ? null : getRemoteBridgeClient();
+  return () =>
+    capturedOwner
+      ? capturedOwner.isCurrent()
+      : !target.remoteServerId && !entityHost(target) && getRemoteBridgeClient() === capturedBridge;
+}
 
 /** Only called for a captured Send/Launch/Queue/Steer intent, never on selection. */
 export async function materializeDraftSegments(
@@ -127,19 +159,24 @@ export async function materializeDraftSegments(
     }
   };
   const copied = new Map<string, { path: string; mimeType: string }>();
-  for (const segment of segments) {
-    if (
-      segment.kind !== "attachment" ||
-      !isClientDraftAsset(segment.path) ||
-      copied.has(segment.path)
-    )
-      continue;
-    const asset = await readClientDraftAsset(segment.path).catch((error: unknown) => {
-      throw storageError(error);
-    });
-    const path = await uploadDraftBlob(asset.name, asset.blob);
-    copied.set(segment.path, { path, mimeType: asset.mimeType });
-  }
+  const distinctAssetPaths = [
+    ...new Set(
+      segments.flatMap((segment) =>
+        segment.kind === "attachment" && isClientDraftAsset(segment.path) ? [segment.path] : [],
+      ),
+    ),
+  ];
+  await mapWithConcurrency(
+    distinctAssetPaths,
+    DRAFT_ATTACHMENT_UPLOAD_CONCURRENCY,
+    async (path) => {
+      const asset = await readClientDraftAsset(path).catch((error: unknown) => {
+        throw storageError(error);
+      });
+      const uploaded = await uploadDraftBlob(asset.name, asset.blob);
+      copied.set(path, { path: uploaded, mimeType: asset.mimeType });
+    },
+  );
   const uploadedSegments = segments.map((segment) =>
     segment.kind === "attachment" && copied.has(segment.path)
       ? { ...segment, ...copied.get(segment.path)! }
@@ -164,9 +201,12 @@ async function importLegacyAttachments(
     content.attachments.map(
       async (attachment): Promise<Extract<PromptSegment, { kind: "attachment" }>> => {
         if (isClientDraftAsset(attachment.path)) {
-          await readDraftAsset(attachment).catch((error: unknown) => {
-            throw storageError(error);
-          });
+          // A key-only probe avoids reading the whole blob just to prove it exists.
+          // Unsaved or interrupted imports fall back to the full resume read.
+          if (!(await hasStoredClientDraftAsset(attachment.path).catch(() => false)))
+            await readDraftAsset(attachment).catch((error: unknown) => {
+              throw storageError(error);
+            });
           return {
             kind: "attachment",
             path: attachment.path,
@@ -243,14 +283,7 @@ export async function preserveDraftSubmission(input: {
   configuration: unknown;
   onCheckpoint?: (id: string, checkpoint: DraftCheckpoint) => void;
 }): Promise<DraftSubmission> {
-  const capturedOwner = entityHost(input.target);
-  const capturedBridge = capturedOwner ? null : getRemoteBridgeClient();
-  const isTargetCurrent = () =>
-    capturedOwner
-      ? capturedOwner.isCurrent()
-      : !input.target.remoteServerId &&
-        !entityHost(input.target) &&
-        getRemoteBridgeClient() === capturedBridge;
+  const isTargetCurrent = draftTargetCurrentGuard(input.target);
   const storage = composerDraftStorage();
   if (!storage) throw storageError();
   const id = crypto.randomUUID();

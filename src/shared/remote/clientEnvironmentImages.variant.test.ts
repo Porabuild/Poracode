@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RemoteImageRefValue } from "./imageRef";
 import { environmentImageRefKey, environmentLocalImageKey } from "./clientEnvironmentImages";
 import { createImageCacheHarness } from "./clientEnvironmentImages.testSupport";
@@ -13,8 +13,6 @@ const ref: RemoteImageRefValue = {
   height: 1080,
 };
 
-const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
-
 describe("card variant coordinates", () => {
   it("keys variant entries separately from full resolution", () => {
     expect(environmentImageRefKey(ref, "card")).toBe(`${environmentImageRefKey(ref)}#card`);
@@ -24,8 +22,9 @@ describe("card variant coordinates", () => {
     expect(environmentLocalImageKey("/a.png")).toBe("path:/a.png");
   });
 
-  it("requests the variant path for the variant coordinate only", async () => {
+  it("requests the variant path for the variant coordinate only", async ({ onTestFinished }) => {
     const { cache, fetches } = createImageCacheHarness();
+    onTestFinished(() => cache.dispose());
     cache.imageRefResolution(ref, "foreground", "card");
     cache.imageRefResolution(ref);
     cache.localImageResolution("/fixture image.png", "foreground", "card");
@@ -37,12 +36,13 @@ describe("card variant coordinates", () => {
     fetches[0]!.resolve(new Uint8Array([1]));
     fetches[1]!.resolve(new Uint8Array([2]));
     fetches[2]!.resolve(new Uint8Array([3]));
-    await flush();
-    const variantUrl = cache.resolutionForImageKey(environmentImageRefKey(ref, "card")).url;
-    const fullUrl = cache.resolutionForImageKey(environmentImageRefKey(ref)).url;
-    expect(variantUrl).toBe("blob:1");
-    expect(fullUrl).toBe("blob:2");
-    expect(variantUrl).not.toBe(fullUrl);
-    cache.dispose();
+    // Equal-size blobs can yield during byte comparison before publishing a URL.
+    await vi.waitFor(() => {
+      const variantUrl = cache.resolutionForImageKey(environmentImageRefKey(ref, "card")).url;
+      const fullUrl = cache.resolutionForImageKey(environmentImageRefKey(ref)).url;
+      expect(variantUrl).toBe("blob:1");
+      expect(fullUrl).toBe("blob:2");
+      expect(variantUrl).not.toBe(fullUrl);
+    });
   });
 });

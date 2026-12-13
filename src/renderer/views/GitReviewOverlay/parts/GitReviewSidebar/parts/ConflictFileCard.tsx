@@ -175,7 +175,7 @@ export function ConflictFileCard(props: {
             <div
               role="button"
               tabIndex={0}
-              className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
               title={t`Stage`}
               onClick={(event) => void handleStageConflict(event)}
               onKeyDown={(e) =>
@@ -187,7 +187,7 @@ export function ConflictFileCard(props: {
             <div
               role="button"
               tabIndex={0}
-              className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
               title={t`Open in editor`}
               onClick={handleOpenInEditor}
               onKeyDown={(e) =>

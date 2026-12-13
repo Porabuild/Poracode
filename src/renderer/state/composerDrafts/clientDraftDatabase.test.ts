@@ -1,7 +1,7 @@
 import "@/renderer/testUtils/clientDraftDatabase";
 import { describe, expect, it, vi } from "vitest";
 import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
-import { transact } from "./clientDraftDb";
+import { transact, writeDeadlineMs } from "./clientDraftDb";
 import {
   CLIENT_DRAFT_DATABASE,
   stageClientDraftAsset,
@@ -290,4 +290,72 @@ it("commits receipts when the browser denies BroadcastChannel", async () => {
   } finally {
     vi.stubGlobal("BroadcastChannel", original);
   }
+});
+
+describe("transaction deadline", () => {
+  /** A readwrite transaction that stays open by re-reading until `stop` is set. */
+  function holdOpen(deadlineMs?: number) {
+    const control = { stop: false };
+    const run = (tx: IDBTransaction) => {
+      const store = tx.objectStore("assets");
+      const poll = () => {
+        if (control.stop) return;
+        store.get("never-written").onsuccess = poll;
+      };
+      poll();
+    };
+    const result = (
+      deadlineMs === undefined
+        ? transact<void>(["assets"], "readwrite", run)
+        : transact<void>(["assets"], "readwrite", run, deadlineMs)
+    ).then(
+      () => "complete",
+      (error: Error) => error.message,
+    );
+    return { control, result };
+  }
+
+  it("aborts a stuck transaction after the default 10 s", async () => {
+    await transact<void>(["assets"], "readonly", () => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { control, result } = holdOpen();
+      await vi.advanceTimersByTimeAsync(10_001);
+      control.stop = true;
+      await expect(result).resolves.toBe("Client draft storage timed out.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not abort a progressing large write at 10 s when given a scaled deadline", async () => {
+    await transact<void>(["assets"], "readonly", () => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const scaled = writeDeadlineMs(512 * 1024 ** 2);
+      const { control, result } = holdOpen(scaled);
+      let outcome: string | undefined;
+      void result.then((value) => (outcome = value));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(outcome).toBeUndefined();
+      control.stop = true;
+      await expect(result).resolves.toBe("complete");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still aborts a scaled transaction that never finishes", async () => {
+    await transact<void>(["assets"], "readonly", () => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const scaled = writeDeadlineMs(1024 ** 2);
+      const { control, result } = holdOpen(scaled);
+      await vi.advanceTimersByTimeAsync(scaled + 1);
+      control.stop = true;
+      await expect(result).resolves.toBe("Client draft storage timed out.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

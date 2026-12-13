@@ -9,7 +9,11 @@ export { registerClientDraftWindow } from "./clientDraftWindows";
 import { MAX_CLIENT_DRAFT_ATTACHMENT_BYTES } from "@/shared/clientDraftAssets";
 import { SINGLE_REQUEST_ATTACHMENT_BYTES } from "@/shared/attachmentUpload";
 import { clientDraftAttachmentTooLargeError } from "./persistenceError";
-import { transact, CLIENT_DRAFT_FORMAT_VERSION as FORMAT_VERSION } from "./clientDraftDb";
+import {
+  transact,
+  writeDeadlineMs,
+  CLIENT_DRAFT_FORMAT_VERSION as FORMAT_VERSION,
+} from "./clientDraftDb";
 import type { ClientDraftSubmission } from "./clientDraftSubmissions";
 export const CLIENT_ASSET_PREFIX = "poracode-draft-asset:";
 
@@ -33,6 +37,23 @@ const staged = new Map<
 
 export function isClientDraftAsset(path: string): boolean {
   return path.startsWith(CLIENT_ASSET_PREFIX);
+}
+
+/**
+ * The in-flight device save of a staged asset, or undefined once saved or when
+ * the path was never staged by this window. Rejects when the save fails.
+ */
+export function pendingClientDraftAssetSave(path: string): Promise<void> | undefined {
+  return staged.get(path)?.saved;
+}
+
+/** Resolves when every staged save among `paths` has settled; never rejects. */
+export async function settleClientDraftAssetSaves(paths: readonly string[]): Promise<void> {
+  const saves = paths.flatMap((path) => {
+    const saved = staged.get(path)?.saved;
+    return saved ? [saved] : [];
+  });
+  await Promise.allSettled(saves);
 }
 
 /** Reserve the stable path synchronously, before a composer can unmount. */
@@ -63,19 +84,25 @@ export function stageClientDraftAsset(
     const inline = value.blob.size <= SINGLE_REQUEST_ATTACHMENT_BYTES;
     const data = inline ? new Uint8Array(await value.blob.arrayBuffer()) : undefined;
     if (retired) return;
-    await transact<void>(["assets"], "readwrite", (tx) => {
-      const store = tx.objectStore("assets");
-      const request = store.get(path);
-      request.onsuccess = () => {
-        if (retired) return;
-        if (request.result) {
-          if (request.result.formatVersion !== FORMAT_VERSION) tx.abort();
-          return;
-        }
-        const { blob: fileBlob, ...metadata } = value;
-        store.add(inline ? { ...metadata, data } : { ...metadata, blob: fileBlob });
-      };
-    });
+    await transact<void>(
+      ["assets"],
+      "readwrite",
+      (tx) => {
+        const store = tx.objectStore("assets");
+        const request = store.get(path);
+        request.onsuccess = () => {
+          if (retired) return;
+          if (request.result) {
+            if (request.result.formatVersion !== FORMAT_VERSION) tx.abort();
+            return;
+          }
+          const { blob: fileBlob, ...metadata } = value;
+          store.add(inline ? { ...metadata, data } : { ...metadata, blob: fileBlob });
+        };
+      },
+      // Copying a large Blob into IndexedDB takes time proportional to its size.
+      writeDeadlineMs(value.blob.size),
+    );
   });
   const entry = {
     asset,
@@ -109,6 +136,18 @@ function blobFromDraftRecord(value: unknown, mimeType: string): Blob | undefined
   return value as Blob;
 }
 
+/**
+ * Wraps stored inline bytes without an element-wise copy. A typed array from
+ * another realm (structured clone in some environments) is copied first so the
+ * Blob constructor never stringifies it.
+ */
+function blobFromStoredBytes(data: Uint8Array, mimeType: string): Blob {
+  // IndexedDB hands back ArrayBuffer-backed views, never SharedArrayBuffer ones.
+  const bytes =
+    data instanceof Uint8Array ? (data as Uint8Array<ArrayBuffer>) : Uint8Array.from(data);
+  return new Blob([bytes], { type: mimeType });
+}
+
 export async function readClientDraftAsset(path: string): Promise<ClientDraftAsset> {
   registerWindow();
   const pending = staged.get(path);
@@ -132,7 +171,7 @@ export async function readClientDraftAsset(path: string): Promise<ClientDraftAss
         tx.abort();
         return;
       }
-      done({ ...asset, blob: new Blob([Uint8Array.from(asset.data)], { type: asset.mimeType }) });
+      done({ ...asset, blob: blobFromStoredBytes(asset.data, asset.mimeType) });
     };
   });
 }
@@ -203,6 +242,14 @@ export async function reclaimClientDraftAssets(
   });
   for (const retire of retireAfterCommit) retire();
   return removed;
+}
+
+/** Whether the asset is committed to the device store, without reading its bytes. */
+export async function hasStoredClientDraftAsset(path: string): Promise<boolean> {
+  return transact<boolean>(["assets"], "readonly", (tx, done) => {
+    const request = tx.objectStore("assets").getKey(path);
+    request.onsuccess = () => done(request.result !== undefined);
+  });
 }
 
 const activeAssets = new Map<string, number>();

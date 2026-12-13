@@ -1,8 +1,13 @@
 import "@/renderer/testUtils/clientDraftDatabase";
 import { Blob as NodeBlob } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
-import { transact } from "./clientDraftDb";
-import { readClientDraftAsset, stageClientDraftAsset } from "./clientDraftDatabase";
+import { transact, writeDeadlineMs } from "./clientDraftDb";
+import {
+  pendingClientDraftAssetSave,
+  readClientDraftAsset,
+  settleClientDraftAssetSaves,
+  stageClientDraftAsset,
+} from "./clientDraftDatabase";
 import { importClientDraftFiles } from "@/renderer/utils/browserFilePicker";
 
 vi.mock("@/shared/attachmentUpload", async (importOriginal) => {
@@ -61,5 +66,77 @@ describe("client draft attachment records", () => {
       code: "attachment_too_large",
     });
     await expect(importClientDraftFiles([tooBig])).rejects.not.toThrow(/Couldn't save this draft/);
+  });
+
+  it("returns reserved paths before the device write finishes", async () => {
+    const file = new File([new Uint8Array(4)], "clip.mp4", { type: "video/mp4" });
+    let finish!: (data: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockImplementationOnce(
+      () => new Promise<ArrayBuffer>((resolve) => (finish = resolve)),
+    );
+    const [path] = await importClientDraftFiles([file]);
+    const saving = pendingClientDraftAssetSave(path!);
+    expect(saving).toBeDefined();
+    let settled = false;
+    void saving!.then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    finish(new ArrayBuffer(4));
+    await settleClientDraftAssetSaves([path!]);
+    expect(settled).toBe(true);
+    expect(pendingClientDraftAssetSave(path!)).toBeUndefined();
+  });
+
+  it("rejects an oversized import before staging any file", async () => {
+    const ok = new File([new Uint8Array(4)], "ok.txt");
+    const tooBig = new File([new Uint8Array(33)], "huge.mp4");
+    const stage = vi.spyOn(await import("./clientDraftDatabase"), "stageClientDraftAsset");
+    await expect(importClientDraftFiles([ok, tooBig])).rejects.toMatchObject({
+      code: "attachment_too_large",
+    });
+    expect(stage).not.toHaveBeenCalled();
+    stage.mockRestore();
+  });
+
+  it("settles saves without throwing when one fails", async () => {
+    const bad = new File([new Uint8Array(4)], "bad.bin");
+    vi.spyOn(bad, "arrayBuffer").mockRejectedValueOnce(new Error("disk full"));
+    const { path } = stageClientDraftAsset(bad, bad.name);
+    await expect(settleClientDraftAssetSaves([path, "not-staged"])).resolves.toBeUndefined();
+  });
+
+  it("gives the asset write a size-scaled deadline instead of the fixed 10 s", async () => {
+    expect(writeDeadlineMs(0)).toBe(10_000);
+    expect(writeDeadlineMs(32)).toBeGreaterThan(10_000);
+    expect(writeDeadlineMs(512 * 1024 ** 2)).toBeGreaterThan(writeDeadlineMs(64 * 1024 ** 2));
+    const delays: number[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === "number") delays.push(delay);
+      return real(handler as () => void, delay, ...args);
+    }) as typeof setTimeout);
+    try {
+      const staged = stageClientDraftAsset(
+        new NodeBlob([new Uint8Array(30)], { type: "video/mp4" }) as unknown as Blob,
+        "clip.mp4",
+      );
+      await staged.saved;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(delays).toContain(writeDeadlineMs(30));
+  });
+
+  it("reads small stored bytes back without changing them", async () => {
+    const bytes = Uint8Array.from([9, 8, 7, 6]);
+    const staged = stageClientDraftAsset(new Blob([bytes], { type: "image/png" }), "a.png");
+    await staged.saved;
+    const restored = await readClientDraftAsset(staged.path);
+    expect(restored.blob.type).toBe("image/png");
+    expect(new Uint8Array(await restored.blob.arrayBuffer())).toEqual(bytes);
   });
 });

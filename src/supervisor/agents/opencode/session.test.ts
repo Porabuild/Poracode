@@ -7,6 +7,7 @@ import type {
   RuntimeEvent,
   ThreadConfig,
 } from "@/shared/contracts";
+import { msg } from "@/shared/messages";
 import type { StructuredSessionUpdate } from "../base";
 import type { AcquiredOpenCodeServer } from "./client";
 import type { OpenCodeClient, V2Event } from "./clientTypes";
@@ -42,6 +43,7 @@ const config: ThreadConfig = { model: "opencode-go/deepseek-v4.1-flash" };
 
 type CapturedSubscription = {
   sessionId(): string | undefined;
+  acceptsEvent?(event: V2Event): boolean;
   onEvent(event: V2Event): void;
   onReconnect(): Promise<void>;
 };
@@ -94,10 +96,20 @@ function makeClient(): OpenCodeClient {
       list: vi.fn<() => Promise<unknown>>().mockResolvedValue([]),
       reply: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     },
+    shell: {
+      output: vi.fn<() => Promise<unknown>>().mockResolvedValue({
+        location: { directory: "/repo" },
+        data: { output: "", cursor: 0, size: 0, truncated: false },
+      }),
+    },
     experimental: {
       mcp: {
         add: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
         remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      },
+      job: {
+        list: vi.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
+        cancel: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
       },
     },
   } as unknown as OpenCodeClient;
@@ -2367,6 +2379,586 @@ describe("OpenCodeSession", () => {
       updateMcpServers: ReturnType<typeof vi.fn>;
     };
     expect(acquired.updateMcpServers).toHaveBeenCalledWith(servers);
+  });
+
+  describe("background tasks", () => {
+    it("emits background_tasks.changed, exposes actions, executes Stop/Output, and ignores subagent jobs", async () => {
+      const client = makeClient();
+      vi.mocked(client.shell.output).mockImplementation(async ({ cursor }) => {
+        if (cursor === Number.MAX_SAFE_INTEGER) {
+          return {
+            location: { directory: "/repo" },
+            data: { output: "", cursor: 12, size: 12, truncated: false },
+          };
+        }
+        return {
+          location: { directory: "/repo" },
+          data: { output: "server ready", cursor: 12, size: 12, truncated: false },
+        };
+      });
+      const { session, subscription, events } = await makeSession({ client });
+
+      expect(session.getBackgroundTasks()).toEqual([]);
+      expect(session.listSessionActions()).toEqual([
+        { id: "background-task.stop.v1" },
+        { id: "background-task.output.v1" },
+      ]);
+
+      // Subagent jobs never enter BackgroundTask[] (they belong to the Subagents dock).
+      subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "subagent",
+            id: "job_sub",
+            sessionID: "ses_new",
+            childSessionID: "ses_child",
+            agent: "explore",
+            description: "Inspect files",
+            status: "running",
+            time: { started: 100 },
+          },
+        }),
+      );
+      expect(session.getBackgroundTasks()).toEqual([]);
+
+      subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_dev",
+            sessionID: "ses_new",
+            status: "running",
+            time: { started: 200 },
+            shellID: "sh_dev",
+            command: "bun run dev",
+          },
+        }),
+      );
+
+      expect(session.getBackgroundTasks()).toEqual([
+        expect.objectContaining({
+          taskId: "sh_dev",
+          kind: "command",
+          category: "command",
+          description: "bun run dev",
+          command: "bun run dev",
+          startedAt: 200,
+          stopAction: {
+            id: "background-task.stop.v1",
+            payload: { jobId: "sh_dev", token: expect.any(String) },
+          },
+          outputAction: {
+            id: "background-task.output.v1",
+            payload: { jobId: "sh_dev", token: expect.any(String) },
+          },
+        }),
+      ]);
+      expect(events.filter((entry) => entry.type === "background_tasks.changed")).toEqual([
+        {
+          type: "background_tasks.changed",
+          threadId: "thread-abc12345",
+          tasks: session.getBackgroundTasks(),
+        },
+      ]);
+
+      const task = session.getBackgroundTasks()[0]!;
+      await expect(
+        session.invokeSessionAction(task.outputAction!.id, task.outputAction!.payload),
+      ).resolves.toEqual({
+        output: "server ready",
+        totalBytes: 12,
+        truncated: false,
+      });
+
+      vi.mocked(client.experimental.job.cancel).mockImplementationOnce(async () => {
+        subscription!.onEvent(
+          event("experimental.job.updated", {
+            info: {
+              kind: "shell",
+              id: "sh_dev",
+              sessionID: "ses_new",
+              status: "cancelled",
+              time: { started: 200, completed: 300 },
+              shellID: "sh_dev",
+              command: "bun run dev",
+            },
+          }),
+        );
+      });
+      await expect(
+        session.invokeSessionAction(task.stopAction!.id, task.stopAction!.payload),
+      ).resolves.toEqual({});
+      expect(session.getBackgroundTasks()).toEqual([]);
+      expect(events.filter((entry) => entry.type === "background_tasks.changed").at(-1)).toEqual({
+        type: "background_tasks.changed",
+        threadId: "thread-abc12345",
+        tasks: [],
+      });
+
+      await session.dispose();
+    });
+
+    it("tracks descendant child-session jobs and clears them cleanly", async () => {
+      const harness = await makeSession();
+      const { session, subscription } = harness;
+      launchBackgroundSubagent(harness);
+
+      const childJobStart = event("experimental.job.updated", {
+        info: {
+          kind: "shell",
+          id: "sh_child",
+          sessionID: "ses_child",
+          status: "running",
+          time: { started: 500 },
+          shellID: "sh_child",
+          command: "pytest",
+        },
+      });
+      expect(subscription!.acceptsEvent?.(childJobStart)).toBe(true);
+      subscription!.onEvent(childJobStart);
+      expect(session.getBackgroundTasks().map((task) => task.taskId)).toEqual(["sh_child"]);
+
+      const childJobDone = event("experimental.job.updated", {
+        info: {
+          kind: "shell",
+          id: "sh_child",
+          sessionID: "ses_child",
+          status: "completed",
+          time: { started: 500, completed: 900 },
+          shellID: "sh_child",
+          command: "pytest",
+        },
+      });
+      expect(subscription!.acceptsEvent?.(childJobDone)).toBe(true);
+      subscription!.onEvent(childJobDone);
+      expect(session.getBackgroundTasks()).toEqual([]);
+
+      await session.dispose();
+    });
+
+    it("reconciles jobs on resume and reconnect, preserves tokens, and enriches Code Mode labels", async () => {
+      const client = makeClient();
+      vi.mocked(client.message.list).mockResolvedValue({
+        data: [
+          {
+            id: "msg_exec",
+            type: "assistant",
+            time: { created: 1, completed: 2 },
+            content: [
+              {
+                type: "tool",
+                id: "call_exec",
+                name: "execute",
+                state: {
+                  status: "completed",
+                  input: { code: "// Watch build output\nawait tools.shell({ command: 'x' })" },
+                  content: [{ type: "text", text: "Script cm_1 started in the background." }],
+                  metadata: { jobID: "cm_1" },
+                },
+              },
+            ],
+          },
+        ],
+        cursor: {},
+      } as never);
+      vi.mocked(client.experimental.job.list)
+        .mockResolvedValueOnce([
+          {
+            kind: "codemode",
+            id: "cm_1",
+            sessionID: "ses_resume",
+            status: "running",
+            title: "Code Mode script",
+            time: { started: 400 },
+          },
+          {
+            kind: "shell",
+            id: "sh_resume",
+            sessionID: "ses_resume",
+            status: "running",
+            time: { started: 450 },
+            shellID: "sh_resume",
+            command: "tail -f app.log",
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            kind: "codemode",
+            id: "cm_1",
+            sessionID: "ses_resume",
+            status: "running",
+            title: "Code Mode script",
+            time: { started: 400 },
+          },
+          {
+            kind: "shell",
+            id: "sh_resume",
+            sessionID: "ses_resume",
+            status: "running",
+            time: { started: 450 },
+            shellID: "sh_resume",
+            command: "tail -f app.log",
+          },
+        ]);
+
+      const acquired = makeAcquired(client).acquired;
+      mocks.acquireOpenCodeServer.mockResolvedValue(acquired);
+      let subscription: CapturedSubscription | undefined;
+      mocks.subscribeOpenCodeServerEvents.mockImplementation((input) => {
+        subscription = input.subscription as CapturedSubscription;
+        return () => {};
+      });
+      const session = await OpenCodeSession.create({
+        threadId: "thread-resume-jobs",
+        projectLocation,
+        config,
+        presentationMode: "gui",
+        sessionRef: { providerSessionId: "ses_resume", discoveredAt: "2026-01-01T00:00:00.000Z" },
+      });
+      const events: RuntimeEvent[] = [];
+      session.setListener({
+        onClose: () => {},
+        onError: () => {},
+        onUpdate: () => {},
+        onRuntimeEvent: (entry) => events.push(entry),
+      });
+      await session.openThread(config);
+
+      expect(client.experimental.job.list).toHaveBeenCalledWith(
+        { sessionID: "ses_resume", descendants: true, status: "running" },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(session.getBackgroundTasks()).toEqual([
+        expect.objectContaining({
+          taskId: "cm_1",
+          category: "tool",
+          description: "// Watch build output",
+        }),
+        expect.objectContaining({
+          taskId: "sh_resume",
+          kind: "command",
+          category: "command",
+          description: "tail -f app.log",
+          command: "tail -f app.log",
+        }),
+      ]);
+      const originalToken = session.getBackgroundTasks()[1]!.stopAction!.payload.token;
+
+      // Reconnect with the same running jobs preserves the live token and emits no churn.
+      events.length = 0;
+      await subscription!.onReconnect();
+      expect(session.getBackgroundTasks()[1]!.stopAction!.payload.token).toBe(originalToken);
+      expect(events.filter((entry) => entry.type === "background_tasks.changed")).toEqual([]);
+
+      // Subsequent live SSE event after reconnect carries recent timestamp so it is not filtered.
+      subscription!.onEvent({
+        id: "evt-live-after-reconnect",
+        created: Date.now(),
+        type: "experimental.job.updated",
+        data: {
+          info: {
+            kind: "shell",
+            id: "sh_resume",
+            sessionID: "ses_resume",
+            status: "completed",
+            time: { started: 450, completed: 950 },
+            shellID: "sh_resume",
+            command: "tail -f app.log",
+          },
+        },
+      } as unknown as V2Event);
+      expect(session.getBackgroundTasks().map((task) => task.taskId)).toEqual(["cm_1"]);
+
+      await session.dispose();
+    });
+
+    it("leaves independent background jobs running on interruptTurn and drains on server exit, forceCompleteTurn, and dispose", async () => {
+      // 1. interruptTurn leaves background jobs alive while interrupting the turn and held subagents.
+      const harness1 = await makeSession();
+      launchBackgroundSubagent(harness1);
+      harness1.subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_bg",
+            sessionID: "ses_new",
+            status: "running",
+            time: { started: 100 },
+            shellID: "sh_bg",
+            command: "vite",
+          },
+        }),
+      );
+      await harness1.session.interruptTurn();
+      expect(harness1.client.experimental.job.cancel).not.toHaveBeenCalled();
+      expect(harness1.session.getBackgroundTasks().map((task) => task.taskId)).toEqual(["sh_bg"]);
+
+      // forceCompleteTurn drains tasks and rejects in-flight action.
+      vi.mocked(harness1.client.experimental.job.cancel).mockImplementationOnce(
+        () => new Promise<void>(() => {}),
+      );
+      const stopAction = harness1.session.getBackgroundTasks()[0]!.stopAction!;
+      const pendingStop = harness1.session.invokeSessionAction(stopAction.id, stopAction.payload);
+      harness1.session.forceCompleteTurn();
+      await expect(pendingStop).rejects.toThrow(msg("thread.sessionActionUnavailable"));
+      expect(harness1.session.getBackgroundTasks()).toEqual([]);
+      expect(
+        harness1.events.filter((entry) => entry.type === "background_tasks.changed").at(-1),
+      ).toEqual({
+        type: "background_tasks.changed",
+        threadId: "thread-abc12345",
+        tasks: [],
+      });
+      await harness1.session.dispose();
+
+      // 2. Server exit drains background tasks before reacquire.
+      const firstClient = makeClient();
+      const first = makeAcquired(firstClient);
+      let notifyExit: (() => void) | undefined;
+      const acquiredFirst = {
+        ...first.acquired,
+        onServerExit: (callback: () => void) => {
+          notifyExit = callback;
+          return () => {};
+        },
+      } as AcquiredOpenCodeServer;
+      const secondClient = makeClient();
+      const second = makeAcquired(secondClient);
+      mocks.acquireOpenCodeServer
+        .mockResolvedValueOnce(acquiredFirst)
+        .mockResolvedValueOnce(second.acquired);
+
+      const harness2 = await makeSession({ acquired: acquiredFirst });
+      harness2.subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_exit",
+            sessionID: "ses_new",
+            status: "running",
+            time: { started: 100 },
+            shellID: "sh_exit",
+            command: "sleep 30",
+          },
+        }),
+      );
+      expect(harness2.session.getBackgroundTasks()).toHaveLength(1);
+      notifyExit?.();
+      expect(harness2.session.getBackgroundTasks()).toEqual([]);
+      expect(
+        harness2.events.filter((entry) => entry.type === "background_tasks.changed").at(-1),
+      ).toEqual({
+        type: "background_tasks.changed",
+        threadId: "thread-abc12345",
+        tasks: [],
+      });
+      await vi.waitFor(() => expect(secondClient.experimental.job.list).toHaveBeenCalled());
+      await harness2.session.dispose();
+
+      // 3. dispose() drains background tasks and emits [] to attached listener.
+      const harness3 = await makeSession();
+      harness3.subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_disp",
+            sessionID: "ses_new",
+            status: "running",
+            time: { started: 100 },
+            shellID: "sh_disp",
+            command: "sleep 30",
+          },
+        }),
+      );
+      harness3.events.length = 0;
+      await harness3.session.dispose();
+      expect(harness3.session.getBackgroundTasks()).toEqual([]);
+      expect(harness3.events).toContainEqual({
+        type: "background_tasks.changed",
+        threadId: "thread-abc12345",
+        tasks: [],
+      });
+    });
+
+    it("advertises no session actions and rejects invocation in terminal presentation mode", async () => {
+      const { session } = await makeSession({ presentationMode: "terminal" });
+      expect(session.getBackgroundTasks()).toEqual([]);
+      expect(session.listSessionActions()).toEqual([]);
+      await expect(
+        session.invokeSessionAction("background-task.stop.v1", { jobId: "sh_1", token: "tok" }),
+      ).rejects.toThrow(msg("thread.sessionActionUnavailable"));
+      await session.dispose();
+    });
+
+    it("drains tasks and rejects in-flight actions when updateMcpServers replaces a dead server without onServerExit", async () => {
+      const firstClient = makeClient();
+      vi.mocked(firstClient.experimental.job.cancel).mockImplementationOnce(
+        () => new Promise<void>(() => {}),
+      );
+      const first = makeAcquired(firstClient);
+      const second = makeAcquired(makeClient());
+      mocks.acquireOpenCodeServer
+        .mockResolvedValueOnce(first.acquired)
+        .mockResolvedValueOnce(second.acquired);
+
+      const { session, subscription, events } = await makeSession({ acquired: first.acquired });
+      subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_dead",
+            sessionID: "ses_new",
+            status: "running",
+            time: { started: 100 },
+            shellID: "sh_dead",
+            command: "sleep 30",
+          },
+        }),
+      );
+      const stopAction = session.getBackgroundTasks()[0]!.stopAction!;
+      const pendingStop = session.invokeSessionAction(stopAction.id, stopAction.payload);
+
+      vi.mocked(first.acquired.updateMcpServers).mockRejectedValueOnce(
+        new Error("connection refused"),
+      );
+      await session.updateMcpServers([]);
+
+      await expect(pendingStop).rejects.toThrow(msg("thread.sessionActionUnavailable"));
+      expect(session.getBackgroundTasks()).toEqual([]);
+      expect(events).toContainEqual({
+        type: "background_tasks.changed",
+        threadId: "thread-abc12345",
+        tasks: [],
+      });
+      await session.dispose();
+    });
+
+    it("enriches live Code Mode labels from root and child execute tool events and tolerates malformed snapshot tool input", async () => {
+      const harness = await makeSession();
+      const { session, subscription } = harness;
+      launchBackgroundSubagent(harness);
+
+      // 1. Live root execute tool progress carrying jobID before experimental.job.updated arrives.
+      subscription!.onEvent(
+        event("session.tool.input.started", {
+          sessionID: "ses_new",
+          assistantMessageID: "msg_root",
+          id: "call_root_exec",
+          name: "execute",
+        }),
+      );
+      subscription!.onEvent(
+        event("session.tool.called", {
+          sessionID: "ses_new",
+          assistantMessageID: "msg_root",
+          id: "call_root_exec",
+          input: { code: "// Root live job\nawait tools.sleep(100)" },
+        }),
+      );
+      subscription!.onEvent(
+        event("session.tool.progress", {
+          sessionID: "ses_new",
+          assistantMessageID: "msg_root",
+          id: "call_root_exec",
+          metadata: { jobID: "cm_root" },
+        }),
+      );
+      subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "codemode",
+            id: "cm_root",
+            sessionID: "ses_new",
+            status: "running",
+            title: "Code Mode script",
+            time: { started: 300 },
+          },
+        }),
+      );
+
+      // 2. Live child subagent execute tool succeeding AFTER experimental.job.updated landed.
+      subscription!.onEvent(
+        event("experimental.job.updated", {
+          info: {
+            kind: "codemode",
+            id: "cm_child",
+            sessionID: "ses_child",
+            status: "running",
+            title: "Code Mode script",
+            time: { started: 400 },
+          },
+        }),
+      );
+      subscription!.onEvent(
+        event("session.tool.input.started", {
+          sessionID: "ses_child",
+          assistantMessageID: "msg_child",
+          id: "call_child_exec",
+          name: "execute",
+        }),
+      );
+      subscription!.onEvent(
+        event("session.tool.called", {
+          sessionID: "ses_child",
+          assistantMessageID: "msg_child",
+          id: "call_child_exec",
+          input: { code: "// Child live job\nconsole.log('hi')" },
+        }),
+      );
+      subscription!.onEvent(
+        event("session.tool.success", {
+          sessionID: "ses_child",
+          assistantMessageID: "msg_child",
+          id: "call_child_exec",
+          content: [{ type: "text", text: "Started cm_child" }],
+          metadata: { jobID: "cm_child" },
+        }),
+      );
+
+      expect(session.getBackgroundTasks()).toEqual([
+        expect.objectContaining({ taskId: "cm_root", description: "// Root live job" }),
+        expect.objectContaining({ taskId: "cm_child", description: "// Child live job" }),
+      ]);
+
+      // 3. Reconnect with malformed tool part input: null still completes syncBackgroundTasks without crashing.
+      vi.mocked(harness.client.message.list).mockResolvedValueOnce({
+        data: [
+          {
+            id: "msg_bad_snapshot",
+            type: "assistant",
+            time: { created: 1, completed: 2 },
+            content: [
+              {
+                type: "tool",
+                id: "call_bad",
+                name: "execute",
+                state: {
+                  status: "completed",
+                  input: null,
+                  content: [],
+                  metadata: { jobID: "cm_root" },
+                },
+              },
+            ],
+          },
+        ],
+        cursor: {},
+      } as never);
+      vi.mocked(harness.client.experimental.job.list).mockResolvedValueOnce([
+        {
+          kind: "codemode",
+          id: "cm_root",
+          sessionID: "ses_new",
+          status: "running",
+          title: "Code Mode script",
+          time: { started: 300 },
+        },
+      ]);
+      await expect(subscription!.onReconnect()).resolves.toBeUndefined();
+      expect(session.getBackgroundTasks().map((task) => task.taskId)).toEqual(["cm_root"]);
+
+      await session.dispose();
+    });
   });
 });
 

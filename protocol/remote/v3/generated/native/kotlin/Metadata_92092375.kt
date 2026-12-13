@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:46dfbdea8040b6c750e3a85450076fbcbea3b2de2bd646e817f316a08aefe07f"
+    const val sourceHash = "sha256:d9d96295f9802fee4f7b9ddc3f86d0ea8fb6676f4568e344f6f11d41d10c43bf"
     const val manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -51,14 +51,14 @@ object RemoteContractMetadata {
         RemoteRouteDescriptor("device-preview-open", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DOpenRequest_5eca20bab2", "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", listOf()),
         RemoteRouteDescriptor("device-preview-renew", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DCloseRequest_8bcac1a204", "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", listOf()),
         RemoteRouteDescriptor("device-preview-websocket-ticket", "POST", "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket", "bearer", listOf("session:read"), "json", "json", 200, "RoutedeviceU2DPreviewU2DWebsocketU2DTicketRequest_291e0a286e", "RoutedeviceU2DPreviewU2DWebsocketU2DTicketResponse_ddfb574eab", listOf()),
-        RemoteRouteDescriptor("environment", "GET", "/.well-known/poracode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_049eef383e", listOf()),
+        RemoteRouteDescriptor("environment", "GET", "/.well-known/poracode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_9606145431", listOf()),
         RemoteRouteDescriptor("environment-adopt-legacy", "POST", "/api/environments/{environmentId}/adopt-legacy", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DAdoptU2DLegacyRequest_399c72fc19", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-connect", "POST", "/api/environments/{environmentId}/connect", "bearer", listOf("session:operate", "ports:forward"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-create", "POST", "/api/environments", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DCreateRequest_ccc27289c7", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-delete", "POST", "/api/environments/{environmentId}/delete", "bearer", listOf("projects:manage", "session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DDeleteRequest_939b432562", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("environment-disconnect", "POST", "/api/environments/{environmentId}/disconnect", "bearer", listOf("session:operate", "ports:forward"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
         RemoteRouteDescriptor("environment-get", "GET", "/api/environments/{environmentId}", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", listOf()),
-        RemoteRouteDescriptor("environment-legacy", "GET", "/.well-known/lightcode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_049eef383e", listOf()),
+        RemoteRouteDescriptor("environment-legacy", "GET", "/.well-known/lightcode/environment", "public", listOf(), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DLegacyResponse_9606145431", listOf()),
         RemoteRouteDescriptor("environment-list", "GET", "/api/environments", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteenvironmentU2DListResponse_700ee4302b", listOf()),
         RemoteRouteDescriptor("environment-media-release", "POST", "/api/environments/{environmentId}/media-release", "bearer", listOf("session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", listOf()),
         RemoteRouteDescriptor("environment-media-renew", "POST", "/api/environments/{environmentId}/media-renew", "bearer", listOf("session:operate", "ports:forward"), "json", "json", 200, "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", "RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151", listOf()),
