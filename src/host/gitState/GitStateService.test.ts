@@ -200,6 +200,167 @@ describe("GitStateService", () => {
     await service.dispose();
   });
 
+  it("re-reads a known worktree target on its watcher change after its interest ends", async () => {
+    const worktreePath = "/repo/.worktrees/feature";
+    const targetKey = gitTargetKey({ hostId: "host-1", projectId: project.id, worktreePath });
+    const { service, executor: fakeExecutor } = createService();
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue({
+      ...status(),
+      totalInsertions: 21,
+      totalDeletions: 32,
+    });
+    await service.refreshTarget({ projectId: project.id, worktreePath });
+    expect(service.getSnapshot().targets[targetKey]?.status?.totalInsertions).toBe(21);
+
+    // An agent commits in the worktree while no client holds an interest in it.
+    vi.mocked(fakeExecutor.getGitStatus).mockClear();
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue(status());
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    await vi.waitFor(() =>
+      expect(service.getSnapshot().targets[targetKey]?.status).toMatchObject({
+        totalInsertions: 0,
+        totalDeletions: 0,
+      }),
+    );
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledExactlyOnceWith({
+      projectLocation: { kind: "posix", path: worktreePath },
+    });
+
+    // A checkout the snapshot does not serve is left alone.
+    vi.mocked(fakeExecutor.getGitStatus).mockClear();
+    service.observeSupervisorEvent({
+      type: "project-tree-changed",
+      projectId: project.id,
+      worktreePath: "/repo/.worktrees/unknown",
+    });
+    await service.dispose();
+    expect(fakeExecutor.getGitStatus).not.toHaveBeenCalled();
+  });
+
+  it("re-reads a known main checkout target on its watcher change when uninterested", async () => {
+    const rootTargetKey = gitTargetKey({ hostId: "host-1", projectId: project.id });
+    const projectKey = gitProjectKey({ hostId: "host-1", projectId: project.id });
+    const { service, executor: fakeExecutor } = createService();
+    vi.mocked(fakeExecutor.gitProjectSnapshot).mockResolvedValue({
+      status: { ...status("main"), totalInsertions: 21, totalDeletions: 32 },
+      branches: { current: "main", branches: [] },
+      worktrees: [],
+      ghAvailable: false,
+    });
+    await service.refreshProject(project.id);
+    expect(service.getSnapshot().targets[rootTargetKey]?.status?.totalInsertions).toBe(21);
+    expect(service.getSnapshot().projects[projectKey]?.status?.totalInsertions).toBe(21);
+
+    // An agent commits in the main checkout while no client holds a root interest.
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue(status("main"));
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id });
+    await vi.waitFor(() =>
+      expect(service.getSnapshot().targets[rootTargetKey]?.status).toMatchObject({
+        totalInsertions: 0,
+        totalDeletions: 0,
+      }),
+    );
+    expect(service.getSnapshot().projects[projectKey]?.status).toMatchObject({
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledExactlyOnceWith({
+      projectLocation: project.location,
+    });
+    await service.dispose();
+  });
+
+  it("coalesces mid-read watcher changes, recovers from errors, and skips interested targets", async () => {
+    const worktreePath = "/repo/.worktrees/feature";
+    const targetKey = gitTargetKey({ hostId: "host-1", projectId: project.id, worktreePath });
+    const { service, executor: fakeExecutor } = createService();
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue({
+      ...status("feature/a"),
+      totalInsertions: 10,
+      totalDeletions: 4,
+    });
+    await service.refreshTarget({ projectId: project.id, worktreePath });
+
+    // Coalesce two watcher events arriving while the first background read is in flight.
+    let resolveFirst!: (value: GitStatusResult) => void;
+    const firstRead = new Promise<GitStatusResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    vi.mocked(fakeExecutor.getGitStatus)
+      .mockReset()
+      .mockReturnValueOnce(firstRead)
+      .mockResolvedValueOnce({ ...status("feature/b"), totalInsertions: 0, totalDeletions: 0 });
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    resolveFirst({ ...status("feature/a"), totalInsertions: 5, totalDeletions: 1 });
+    await vi.waitFor(() =>
+      expect(service.getSnapshot().targets[targetKey]?.status).toMatchObject({
+        branch: "feature/b",
+        totalInsertions: 0,
+        totalDeletions: 0,
+      }),
+    );
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
+    // Branch change resets stale pullRequestKey to null when the new branch has no cached PR.
+    expect(service.getSnapshot().targets[targetKey]?.pullRequestKey).toBeNull();
+
+    // Rejection cleans up in-flight tracking so a subsequent watcher event still runs.
+    vi.mocked(fakeExecutor.getGitStatus)
+      .mockReset()
+      .mockRejectedValueOnce(new Error("git index.lock"))
+      .mockResolvedValueOnce({ ...status("feature/b"), totalInsertions: 3, totalDeletions: 1 });
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1));
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    await vi.waitFor(() =>
+      expect(service.getSnapshot().targets[targetKey]?.status?.totalInsertions).toBe(3),
+    );
+
+    // Active target interest suppresses the duplicate background watcher read.
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue(status("feature/b"));
+    service.setInterests("client-1", [{ kind: "target", projectId: project.id, worktreePath }]);
+    await vi.waitFor(() =>
+      expect(service.getSnapshot().targets[targetKey]?.status?.totalInsertions).toBe(0),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.mocked(fakeExecutor.getGitStatus).mockClear();
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1));
+    await service.dispose();
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a watcher-driven status read if the project is removed mid-read", async () => {
+    const worktreePath = "/repo/.worktrees/feature";
+    let currentProject: Project | null = project;
+    const onPatch = vi.fn<() => void>();
+    const { service, executor: fakeExecutor } = createService({
+      getProject: (id) => (id === project.id ? currentProject : null),
+      onPatch,
+    });
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue({
+      ...status(),
+      totalInsertions: 9,
+      totalDeletions: 2,
+    });
+    await service.refreshTarget({ projectId: project.id, worktreePath });
+    onPatch.mockClear();
+
+    let resolveRead!: (value: GitStatusResult) => void;
+    vi.mocked(fakeExecutor.getGitStatus).mockReturnValueOnce(
+      new Promise<GitStatusResult>((resolve) => {
+        resolveRead = resolve;
+      }),
+    );
+    service.observeSupervisorEvent({ type: "git-changed", projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2));
+    currentProject = null;
+    resolveRead(status());
+    await service.dispose();
+    expect(onPatch).not.toHaveBeenCalled();
+  });
+
   it("repairs links on Git watcher changes without client interests", async () => {
     const observe = vi.fn<(worktrees: unknown) => boolean>(() => true);
     const { service, executor: fakeExecutor } = createService({
