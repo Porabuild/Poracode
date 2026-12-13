@@ -521,6 +521,11 @@ msgstr "{0}/{1} selected"
 msgid "{0}% fast"
 msgstr "{0}% fast"
 
+#. placeholder {0}: Math.round(remaining)
+#: src/renderer/components/providers/UsageWindowBars.tsx
+msgid "{0}% left"
+msgstr "{0}% left"
+
 #. placeholder {0}: Math.floor(days / 30)
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0}mo ago"
@@ -746,6 +751,10 @@ msgstr "{passed} of {0} passed"
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{percent}% full"
 msgstr "{percent}% full"
+
+#: src/renderer/components/newsLine/useNewsLineItems.tsx
+msgid "{percent}% left"
+msgstr "{percent}% left"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{percent}% of your threads this week used {modeLabel} mode"
@@ -1031,6 +1040,10 @@ msgstr "~/.config/devin/config.json"
 #: src/renderer/components/providers/usageFormat.ts
 msgid "≈{0}% by reset"
 msgstr "≈{0}% by reset"
+
+#: src/renderer/components/providers/usageFormat.ts
+msgid "≈{leftByReset}% left by reset"
+msgstr "≈{leftByReset}% left by reset"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "0 9 * * 1-5"
@@ -2956,8 +2969,8 @@ msgstr "Browse, inspect, and test websites in Poracode's isolated in-app browser
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -4375,6 +4388,7 @@ msgstr "Collapse all folders"
 msgid "Collapse background tasks"
 msgstr "Collapse background tasks"
 
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 msgid "Collapse composer"
@@ -4818,7 +4832,7 @@ msgid "Connecting"
 msgstr "Connecting"
 
 #: src/renderer/bootstrap.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connecting to host…"
 msgstr "Connecting to host…"
 
@@ -4857,7 +4871,7 @@ msgid "Connection details"
 msgstr "Connection details"
 
 #: src/renderer/components/common/RemoteServerStatusDot.tsx
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connection error"
 msgstr "Connection error"
 
@@ -6350,7 +6364,7 @@ msgstr "Detect agents on this machine"
 msgid "Detected"
 msgstr "Detected"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "Detecting agents…"
 msgstr "Detecting agents…"
@@ -9751,8 +9765,8 @@ msgstr "Install"
 msgid "Install · {engineSize} MB"
 msgstr "Install · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#. placeholder {0}: formatAgentList( agentStatuses.filter((status) => !isRetiredPickerKind(status.kind)).map((s) => s.label), )
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Install {0} to create a thread."
 msgstr "Install {0} to create a thread."
 
@@ -11682,7 +11696,7 @@ msgstr "Monitoring"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarOverflowMenu.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivityHeatmap.tsx
 msgid "More"
 msgstr "More"
@@ -12148,9 +12162,9 @@ msgstr "New terminal"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesEditor.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "New thread"
 msgstr "New thread"
@@ -12812,7 +12826,7 @@ msgstr "No status reported by this machine yet."
 msgid "No summary was provided."
 msgstr "No summary was provided."
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "No supported agents detected"
 msgstr "No supported agents detected"
@@ -15198,6 +15212,11 @@ msgstr "Queued for v{0}"
 msgid "Quit"
 msgstr "Quit"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Quota display"
+msgstr "Quota display"
+
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
@@ -15577,6 +15596,10 @@ msgstr "Reload browser page"
 msgid "Reload preview"
 msgstr "Reload preview"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Remaining"
+msgstr "Remaining"
+
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote"
@@ -15586,9 +15609,9 @@ msgstr "Remote"
 msgid "Remote access"
 msgstr "Remote access"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/RemoteAccessSidebarIcon.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Access"
@@ -17243,8 +17266,8 @@ msgstr "SDK not installed"
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
@@ -17815,9 +17838,9 @@ msgstr "Set when this session started — start a new thread to change plugins"
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Settings"
 msgstr "Settings"
@@ -17978,7 +18001,7 @@ msgstr "Show circles in sidebar"
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "Show compact per-provider usage rings in the sidebar."
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 msgid "Show composer"
 msgstr "Show composer"
 
@@ -18108,7 +18131,7 @@ msgstr "Show runtime debug panel"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -18139,6 +18162,11 @@ msgstr "Show thread tools"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "Show updates, tips, and community links below the new-thread composer."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
+msgstr "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19456,7 +19484,7 @@ msgstr "Tell the target provider what to do next..."
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -20675,7 +20703,7 @@ msgstr "This project has no supported source-host remote."
 
 #: src/renderer/actions/providerSwitchActions.ts
 #: src/renderer/actions/threadLaunchActions.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "This project's remote server is offline. Reconnect it to start a thread."
 msgstr "This project's remote server is offline. Reconnect it to start a thread."
@@ -22482,6 +22510,7 @@ msgid "Use your Claude browser extension in Chrome, Brave, or other supported br
 msgstr "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."
 
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Used"
 msgstr "Used"
 
@@ -22923,6 +22952,7 @@ msgstr "What would you like to see?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 #: src/renderer/views/WhatsNewOverlay.tsx
 msgid "What's New"

@@ -521,6 +521,11 @@ msgstr "{0}/{1} 件を選択済み"
 msgid "{0}% fast"
 msgstr "{0}% 高速"
 
+#. placeholder {0}: Math.round(remaining)
+#: src/renderer/components/providers/UsageWindowBars.tsx
+msgid "{0}% left"
+msgstr "残り {0}%"
+
 #. placeholder {0}: Math.floor(days / 30)
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0}mo ago"
@@ -745,6 +750,10 @@ msgstr "{0} 件中 {passed} 件が成功"
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{percent}% full"
 msgstr "{percent}% 使用"
+
+#: src/renderer/components/newsLine/useNewsLineItems.tsx
+msgid "{percent}% left"
+msgstr "残り {percent}%"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{percent}% of your threads this week used {modeLabel} mode"
@@ -1030,6 +1039,10 @@ msgstr "~/.config/devin/config.json"
 #: src/renderer/components/providers/usageFormat.ts
 msgid "≈{0}% by reset"
 msgstr "≈{0}% (リセットまでに)"
+
+#: src/renderer/components/providers/usageFormat.ts
+msgid "≈{leftByReset}% left by reset"
+msgstr "リセット時点で残り約{leftByReset}%"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "0 9 * * 1-5"
@@ -2955,8 +2968,8 @@ msgstr "Poracode の隔離された組み込みブラウザーで Web サイト�
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -4374,6 +4387,7 @@ msgstr "すべてのフォルダーを折りたたむ"
 msgid "Collapse background tasks"
 msgstr "バックグラウンドタスクを折りたたむ"
 
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 msgid "Collapse composer"
@@ -4817,7 +4831,7 @@ msgid "Connecting"
 msgstr "接続中"
 
 #: src/renderer/bootstrap.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connecting to host…"
 msgstr "ホストに接続中…"
 
@@ -4856,7 +4870,7 @@ msgid "Connection details"
 msgstr "接続の詳細"
 
 #: src/renderer/components/common/RemoteServerStatusDot.tsx
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connection error"
 msgstr "接続エラー"
 
@@ -6349,7 +6363,7 @@ msgstr "このマシンでエージェントを検出"
 msgid "Detected"
 msgstr "検出済み"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "Detecting agents…"
 msgstr "エージェントを検出中…"
@@ -9750,8 +9764,8 @@ msgstr "インストール"
 msgid "Install · {engineSize} MB"
 msgstr "インストール · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#. placeholder {0}: formatAgentList( agentStatuses.filter((status) => !isRetiredPickerKind(status.kind)).map((s) => s.label), )
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Install {0} to create a thread."
 msgstr "{0}をインストールしてスレッドを作成します。"
 
@@ -11680,7 +11694,7 @@ msgstr "モニタリング"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarOverflowMenu.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivityHeatmap.tsx
 msgid "More"
 msgstr "多い"
@@ -12146,9 +12160,9 @@ msgstr "新しいターミナル"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesEditor.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "New thread"
 msgstr "新しいスレッド"
@@ -12810,7 +12824,7 @@ msgstr "このマシンからのステータス報告はまだありません。
 msgid "No summary was provided."
 msgstr "概要はありません。"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "No supported agents detected"
 msgstr "サポートされているエージェントが検出されませんでした"
@@ -15196,6 +15210,11 @@ msgstr "v{0}への更新待ち"
 msgid "Quit"
 msgstr "終了"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Quota display"
+msgstr "クォータ表示"
+
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
@@ -15575,6 +15594,10 @@ msgstr "ブラウザのページをリロード"
 msgid "Reload preview"
 msgstr "プレビューを再読み込み"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Remaining"
+msgstr "残り"
+
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote"
@@ -15584,9 +15607,9 @@ msgstr "リモート"
 msgid "Remote access"
 msgstr "リモートアクセス"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/RemoteAccessSidebarIcon.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Access"
@@ -17241,8 +17264,8 @@ msgstr "SDK 未インストール"
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
@@ -17813,9 +17836,9 @@ msgstr "このセッションの開始時に確定されます — プラグイ�
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Settings"
 msgstr "設定"
@@ -17976,7 +17999,7 @@ msgstr "サイドバーにリングを表示"
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "サイドバーにプロバイダーごとのコンパクトな使用状況リングを表示します。"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 msgid "Show composer"
 msgstr "コンポーザーを表示"
 
@@ -18106,7 +18129,7 @@ msgstr "ランタイムデバッグパネルを表示"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -18137,6 +18160,11 @@ msgstr "スレッドのツールを表示する"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "新しいスレッドの入力欄の下に、更新情報、ヒント、コミュニティへのリンクを表示します。"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
+msgstr "使用量を消費量（0%〜100%）または残量（100%〜0%）として表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19454,7 +19482,7 @@ msgstr "ターゲットプロバイダーに次に何をすべきかを伝えま
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -20673,7 +20701,7 @@ msgstr "このプロジェクトには対応するソースホストのリモー
 
 #: src/renderer/actions/providerSwitchActions.ts
 #: src/renderer/actions/threadLaunchActions.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "This project's remote server is offline. Reconnect it to start a thread."
 msgstr "このプロジェクトのリモートサーバーはオフラインです。スレッドを開始するには再接続してください。"
@@ -22480,6 +22508,7 @@ msgid "Use your Claude browser extension in Chrome, Brave, or other supported br
 msgstr "Chrome、Brave などの対応ブラウザーで Claude 拡張機能を使用します。新規または再起動したチャットに適用されます。WSL では利用できません。"
 
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Used"
 msgstr "使用済み"
 
@@ -22921,6 +22950,7 @@ msgstr "どのような機能を希望しますか？"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 #: src/renderer/views/WhatsNewOverlay.tsx
 msgid "What's New"

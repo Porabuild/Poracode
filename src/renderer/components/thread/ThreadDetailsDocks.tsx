@@ -228,6 +228,7 @@ export function useThreadAgentUsage(threadId: string) {
 export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useThreadAgentUsage> }) {
   const { t } = useLingui();
   const [collapsed, setCollapsed] = useState(true);
+  const displayMode = useSharedSettings((state) => state.usageDisplayMode);
   if (!usage?.reported) return null;
   const { remoteServerId, reported, showCost, credits, label, host, selectedRingGroup } = usage;
   const hasWindows = reported.windows.length > 0;
@@ -241,11 +242,14 @@ export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useTh
       : undefined;
   const ringPercentSummary =
     ringWindows.length > 0
-      ? ringWindows.map((window) => formatWindowValue(window)).join(" · ")
+      ? ringWindows.map((window) => formatWindowValue(window, displayMode)).join(" · ")
       : undefined;
   const windowSummaryText = hasWindows
     ? reported.windows
-        .map((window) => `${usageWindowDisplayLabel(window)} ${formatWindowValue(window)}`)
+        .map(
+          (window) =>
+            `${usageWindowDisplayLabel(window)} ${formatWindowValue(window, displayMode)}`,
+        )
         .join(" · ")
     : undefined;
   const nonWindowSummary =

@@ -364,6 +364,15 @@ describe("shared settings defaults", () => {
     );
   });
 
+  it("defaults absent or invalid usageDisplayMode to used while retaining valid modes", () => {
+    expect(normalizeSharedSettings({}).usageDisplayMode).toBe("used");
+    expect(normalizeSharedSettings({ usageDisplayMode: "invalid" }).usageDisplayMode).toBe("used");
+    expect(normalizeSharedSettings({ usageDisplayMode: 123 }).usageDisplayMode).toBe("used");
+    expect(normalizeSharedSettings({ usageDisplayMode: "remaining" }).usageDisplayMode).toBe(
+      "remaining",
+    );
+  });
+
   it("normalizes legacy chrome_-prefixed disabled MCP tools once at load", () => {
     const normalized = normalizeSharedSettings({
       disabledBuiltInMcpTools: {

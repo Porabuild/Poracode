@@ -733,6 +733,14 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   // Usage
   {
     section: "usage",
+    anchor: "usage.displayMode",
+    title: msg`Quota display`,
+    description: msg`Show usage as amount used (0% to 100%) or remaining (100% to 0%).`,
+    keywords:
+      "remaining left used increase decrease count up down direction meter progress bar ring percentage quota",
+  },
+  {
+    section: "usage",
     anchor: "usage.autoRefreshMinutes",
     title: msg`Default auto-refresh (minutes)`,
     description: msg`The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes.`,

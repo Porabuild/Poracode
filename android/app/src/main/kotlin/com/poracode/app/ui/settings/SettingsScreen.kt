@@ -280,6 +280,8 @@ fun SettingsScreen(
                         leaseKey = leaseKey,
                         composition = composition,
                         replayCache = replayCache,
+                        usageDisplayMode = localSettings.usageDisplayMode,
+                        onSetUsageDisplayMode = deviceSettings::setUsageDisplayMode,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -398,6 +400,8 @@ private fun SettingsPaneContent(
     leaseKey: String?,
     composition: SettingsUiComposition,
     replayCache: com.poracode.app.session.replay.HostReplayCacheUi,
+    usageDisplayMode: com.poracode.app.storage.UsageDisplayMode,
+    onSetUsageDisplayMode: (com.poracode.app.storage.UsageDisplayMode) -> Unit,
     modifier: Modifier,
 ) {
     when (pane) {
@@ -424,6 +428,8 @@ private fun SettingsPaneContent(
             entry = entry,
             access = access,
             replayCache = replayCache,
+            usageDisplayMode = usageDisplayMode,
+            onSetUsageDisplayMode = onSetUsageDisplayMode,
             onRetry = { composition.controller.refresh(SettingsPane.Usage) },
             modifier = modifier,
         )

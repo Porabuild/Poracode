@@ -59,10 +59,12 @@ extension HomeQuickComposeView {
     let catalog = HomeNewsCatalog.bundled
     let labels = Dictionary(uniqueKeysWithValues: catalog.usageProviders.map { ($0.id, $0.label) })
     let supported = Set(catalog.features.map(\.id).filter(newsCanOpenFeature))
+    let usageDisplayMode = SettingsUsageDisplayPreferences.usageDisplayMode(in: storedUsageDisplay)
     let input = HomeNewsCardInputs(context: context, usage: data?.usage ?? [], disabledUsageProviders: Set(data?.settings?.usage?.disabledProviders ?? []),
       usageLabels: labels, releases: ChangelogStore.shared.releases, feed: HomeNewsFeedStore.shared.feed,
       memory: memory.value, hiddenIDs: memory.hiddenIDs, supportedFeatures: supported, tips: [],
-      version: session.profile?.appVersion ?? "0.0.0", locale: newsLocale, activity: newsActivity)
+      version: session.profile?.appVersion ?? "0.0.0", locale: newsLocale, activity: newsActivity,
+      usageDisplayMode: usageDisplayMode)
     return HomeNewsCards.build(input, visit: newsVisit)
   }
 

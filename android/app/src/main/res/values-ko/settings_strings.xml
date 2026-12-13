@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">할당량 도달</string>
     <string name="settings_usage_unsupported">지원되지 않음</string>
     <string name="settings_usage_meter_description">%1$s 사용량, %2$s</string>
+    <string name="settings_usage_display_mode">할당량 표시</string>
+    <string name="settings_usage_display_mode_description" formatted="false">사용량을 사용된 양(0%~100%) 또는 남은 양(100%~0%)으로 표시합니다.</string>
+    <string name="settings_usage_display_mode_used">사용됨</string>
+    <string name="settings_usage_display_mode_remaining">남음</string>
     <string name="settings_usage_pace_projected">재설정 시 ≈%1$d%%</string>
+    <string name="settings_usage_pace_projected_left">재설정 시점 약 %1$d%% 남음</string>
     <string name="settings_usage_pace_over">사용 속도 초과 — 조기 소진</string>
     <string name="settings_usage_pace_ran_out">소진됨</string>
     <string name="settings_usage_pace_ran_out_resets">소진 · %1$s 후 재설정</string>

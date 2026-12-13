@@ -44,6 +44,24 @@ vi.mock("@/renderer/components/common", () => ({
       {props.children}
     </button>
   ),
+  Select: (props: {
+    "aria-label"?: string;
+    options: { id: string; label: string }[];
+    value?: string | null;
+    onChange?: (value: string) => void;
+  }) => (
+    <select
+      aria-label={props["aria-label"]}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChange?.(event.target.value)}
+    >
+      {props.options.map((option) => (
+        <option key={option.id} value={option.id}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
 }));
 vi.mock("@/renderer/components/providers/ProviderUsageCircle", () => ({
   ProviderUsageCircle: () => <span />,

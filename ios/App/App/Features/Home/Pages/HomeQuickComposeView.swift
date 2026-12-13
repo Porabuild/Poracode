@@ -19,6 +19,7 @@ struct HomeQuickComposeView: View {
   @Environment(\.locale) var newsLocale
   @AppStorage(HomeNewsPreferences.enabledKey) var newsEnabled = true
   @AppStorage(HomeNewsPreferences.activityKey) var newsActivity = true
+  @AppStorage(SettingsUsageDisplayPreferences.storageKey) var storedUsageDisplay = Data()
   var newsHostData: HomeNewsHostData { draft.newsHostData }
   var newsVisit: HomeNewsVisit { draft.newsVisit }
   var launchSeed: HomeThreadLaunchSeed? { draft.launchSeed }

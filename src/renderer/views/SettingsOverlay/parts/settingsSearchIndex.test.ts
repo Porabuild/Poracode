@@ -274,4 +274,9 @@ describe("searchSettings", () => {
     expect(hit?.snippet).toBeDefined();
     expect(hit?.snippet?.endsWith("…")).toBe(true);
   });
+
+  it("finds quota display direction when searching remaining or decrease", () => {
+    expect(searchSettings("remaining", t).map((r) => r.anchor)).toContain("usage.displayMode");
+    expect(searchSettings("decrease", t).map((r) => r.anchor)).toContain("usage.displayMode");
+  });
 });

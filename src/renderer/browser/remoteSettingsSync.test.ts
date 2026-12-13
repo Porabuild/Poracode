@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteSettings, RemoteSettingsPatch } from "@/shared/remote";
+import { pickRemoteSettings, type RemoteSettings, type RemoteSettingsPatch } from "@/shared/remote";
 import { defaultSharedSettings } from "@/shared/settings";
 import type { SharedSettingsInput } from "@/shared/settings";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
@@ -75,6 +75,27 @@ describe("pushDesktopSettingsDiff push ordering", () => {
     expect(client.updateSettings).not.toHaveBeenCalled();
     expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(settings("v0"));
     expect(settings("v0")).not.toHaveProperty("terminalFontFamily");
+  });
+  it("keeps usageDisplayMode device-local across remote hydration and edits", () => {
+    const remotePayload = pickRemoteSettings({
+      ...defaultSharedSettings,
+      titleGenProvider: "v0",
+      usageDisplayMode: "remaining",
+    });
+    expect(remotePayload).not.toHaveProperty("usageDisplayMode");
+    applyDesktopSettings(remotePayload as unknown as RemoteSettings);
+    expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(
+      expect.not.objectContaining({ usageDisplayMode: expect.anything() }),
+    );
+    const client = {
+      updateSettings: vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(),
+    } as unknown as RemoteDesktopClient;
+    pushDesktopSettingsDiff(client, {
+      ...defaultSharedSettings,
+      titleGenProvider: "v0",
+      usageDisplayMode: "remaining",
+    });
+    expect(client.updateSettings).not.toHaveBeenCalled();
   });
 
   beforeEach(() => {

@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Cuota alcanzada</string>
     <string name="settings_usage_unsupported">No compatible</string>
     <string name="settings_usage_meter_description">Uso de %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Visualización de cuota</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Muestra el uso como cantidad usada (0 % a 100 %) o cantidad restante (100 % a 0 %).</string>
+    <string name="settings_usage_display_mode_used">Usado</string>
+    <string name="settings_usage_display_mode_remaining">Restante</string>
     <string name="settings_usage_pace_projected">≈%1$d%% para el restablecimiento</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% restante al reinicio</string>
     <string name="settings_usage_pace_over">Por encima del ritmo — se agotará antes</string>
     <string name="settings_usage_pace_ran_out">Agotado</string>
     <string name="settings_usage_pace_ran_out_resets">Agotado · se restablece en %1$s</string>

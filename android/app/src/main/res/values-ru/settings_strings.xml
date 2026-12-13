@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Квота исчерпана</string>
     <string name="settings_usage_unsupported">Не поддерживается</string>
     <string name="settings_usage_meter_description">Использование %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Отображение квоты</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Показывать расход как использованный объём (от 0% до 100%) или оставшийся (от 100% до 0%).</string>
+    <string name="settings_usage_display_mode_used">Использовано</string>
+    <string name="settings_usage_display_mode_remaining">Осталось</string>
     <string name="settings_usage_pace_projected">≈%1$d%% к сбросу</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% останется до сброса</string>
     <string name="settings_usage_pace_over">Темп превышен — закончится раньше</string>
     <string name="settings_usage_pace_ran_out">Исчерпано</string>
     <string name="settings_usage_pace_ran_out_resets">Исчерпано · сброс через %1$s</string>

@@ -31,6 +31,7 @@ import {
   type SidebarShortcutId,
   type SharedSettings,
   type SharedSettingsInput,
+  type UsageDisplayMode,
 } from "@/shared/settings";
 import { memorySettingsSchema, type MemorySettings } from "@/shared/memory";
 import {
@@ -214,6 +215,7 @@ interface SharedSettingsState extends SharedSettings {
     key: K,
     value: SharedSettings["usage"][K],
   ) => void;
+  setUsageDisplayMode: (mode: UsageDisplayMode) => void;
   setPrivacySetting: <K extends keyof SharedSettings["privacy"]>(
     key: K,
     value: SharedSettings["privacy"][K],
@@ -1114,6 +1116,11 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
     set({ usage: { ...current, [key]: value } });
     persistSettings(selectSharedSettings(get()));
   },
+  setUsageDisplayMode: (usageDisplayMode) => {
+    if (get().usageDisplayMode === usageDisplayMode) return;
+    set({ usageDisplayMode });
+    persistSettings(selectSharedSettings(get()));
+  },
   setPrivacySetting: (key, value) => {
     const current = get().privacy;
     // Turning ordinary crash reports off revokes the separate raw-dump
@@ -1553,6 +1560,7 @@ function selectSharedSettings(state: SharedSettingsState): SharedSettingsInput {
     browser: state.browser,
     audio: state.audio,
     usage: state.usage,
+    usageDisplayMode: state.usageDisplayMode,
     privacy: state.privacy,
     hostResourceAdmission: state.hostResourceAdmission,
     crossagentRoutingGuide: state.crossagentRoutingGuide,
