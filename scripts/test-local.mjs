@@ -153,15 +153,23 @@ function mergeChanges(root, entries) {
   return [...merged.values()].sort((left, right) => left.path.localeCompare(right.path));
 }
 
+/** The commit `collectChanges` compares against, or null before the first commit. */
+export function changeBase({ root = process.cwd(), since = null } = {}) {
+  const initial = !hasHead(root);
+  if (initial && since) throw new UsageError("cannot use --since before the first commit");
+  return initial ? null : since ? mergeBase(root, resolveCommit(root, since)) : "HEAD";
+}
+
 /**
  * Working-tree changes relative to HEAD, or to the merge base with `since`.
  * Index and worktree diffs are collected separately so a staged change still
  * counts when the working copy cancels it. Tests exercise worktree bytes.
  */
-export function collectChanges({ root = process.cwd(), since = null } = {}) {
-  const initial = !hasHead(root);
-  if (initial && since) throw new UsageError("cannot use --since before the first commit");
-  const base = initial ? null : since ? mergeBase(root, resolveCommit(root, since)) : "HEAD";
+export function collectChanges({
+  root = process.cwd(),
+  since = null,
+  base = changeBase({ root, since }),
+} = {}) {
   const entries = [];
   for (const args of [
     ["diff", "--no-renames", "--cached", "--name-status", "-z", ...(base ? [base] : [])],
@@ -424,8 +432,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   let changes;
+  let base;
   try {
-    changes = collectChanges({ root, since: invocation.since });
+    base = changeBase({ root, since: invocation.since });
+    changes = collectChanges({ root, base });
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     console.error(`[test-local] ${error.message}`);
@@ -435,7 +445,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let plan;
   try {
     const { planLocalTests } = await import("./local-test-impact.mjs");
-    plan = await Promise.resolve(planLocalTests(changes, root));
+    plan = await Promise.resolve(planLocalTests(changes, root, { base }));
   } catch (error) {
     console.error(`[test-local] planner failed: ${error instanceof Error ? error.message : error}`);
     return 2;
