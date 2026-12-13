@@ -101,11 +101,11 @@ import {
   subscribeClientDraftSubmissions,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import {
-  activeProjectDraftLaunch,
-  isActiveProjectDraftLaunch,
-  isCurrentProjectDraftCheckpoint,
-  retainActiveProjectDraftLaunch,
-} from "@/renderer/state/composerDrafts/activeProjectDraftLaunches";
+  activeDraftSubmission,
+  isActiveDraftSubmission,
+  isCurrentDraftCheckpoint,
+  retainActiveDraftSubmission,
+} from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import { registerMountedProjectDraft } from "@/renderer/state/mountedProjectDrafts";
 
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -311,7 +311,7 @@ export function ThreadDraftComposerArea(props: {
     content: props.isolatedDraft
       ? props.isolatedDraft.initialContent
       : useAppStore.getState().draftContents[projectId],
-    deferred: props.isolatedDraft ? undefined : activeProjectDraftLaunch(projectId),
+    deferred: props.isolatedDraft ? undefined : activeDraftSubmission("project", projectId),
   }));
   const deferredDraftRef = useRef(initialDraft.deferred);
   const { commands: skillCommands, resolved: skillCommandsResolved } = useSkillSlashCommandState(
@@ -885,7 +885,7 @@ export function ThreadDraftComposerArea(props: {
           intent: "launch",
           configuration: launchInput,
           onCheckpoint: (id, checkpoint) => {
-            releaseActiveLaunch = retainActiveProjectDraftLaunch(id, checkpoint);
+            releaseActiveLaunch = retainActiveDraftSubmission(id, checkpoint);
           },
         });
         launchInput.threadId = submission.id;
@@ -1078,11 +1078,11 @@ export function ThreadDraftComposerArea(props: {
     }
     restoringDraftRef.current = false;
     const resume = () => {
-      if (isActiveProjectDraftLaunch(deferred.id)) return;
+      if (isActiveDraftSubmission(deferred.id)) return;
       unsubscribe();
       deferredDraftRef.current = undefined;
       // Acknowledgement removes this revision. New edits have a newer revision.
-      if (isCurrentProjectDraftCheckpoint(deferred.checkpoint)) {
+      if (isCurrentDraftCheckpoint(deferred.checkpoint)) {
         restore(deferred.checkpoint.content);
       }
     };
@@ -1218,10 +1218,7 @@ export function ThreadDraftComposerArea(props: {
     if (isDraftContentNonEmpty(content)) saveDraftContent(props.project.id, content);
     else if (
       !submittedRef.current &&
-      !(
-        deferredDraftRef.current &&
-        isCurrentProjectDraftCheckpoint(deferredDraftRef.current.checkpoint)
-      )
+      !(deferredDraftRef.current && isCurrentDraftCheckpoint(deferredDraftRef.current.checkpoint))
     ) {
       clearDraftContent(props.project.id);
     }

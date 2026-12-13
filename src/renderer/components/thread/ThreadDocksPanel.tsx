@@ -17,7 +17,10 @@ import { usePanelStore, type ThreadDockFocus } from "@/renderer/state/panelStore
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
-import { ActiveSubAgentTile } from "./ChatPane/parts/items/ActiveSubAgentTile";
+import {
+  ActiveSubAgentTile,
+  useRightPanelAgentKindCounts,
+} from "./ChatPane/parts/items/ActiveSubAgentTile";
 import { ThreadArtifactsDock, ThreadFilesDock } from "./ThreadArtifactsDock";
 import { ThreadBackgroundTasksDock } from "./ThreadBackgroundTasksDock";
 import { ThreadGoalDock } from "./ThreadGoalDock";
@@ -41,10 +44,14 @@ import {
 } from "@/renderer/state/threadHistoryIndex";
 import { selectThreadGoalDockItem } from "./threadGoalState";
 import {
-  useThreadDocksSummary,
+  useVisibleThreadBackgroundTasks,
   useVisibleThreadGoalDockState,
   useVisibleThreadTodoDockState,
 } from "./useThreadDocksSummary";
+
+const SUBAGENT_DOCK_KINDS = ["subagent"] as const;
+const CROSSAGENT_DOCK_KINDS = ["crossagent"] as const;
+const WORKFLOW_DOCK_KINDS = ["workflow"] as const;
 
 /**
  * Right-panel "Docks" tab: the thread's informational docks, media gallery, and
@@ -81,7 +88,8 @@ function ThreadDocksContent({
   const savedOrder = useSharedSettings((s) => s.threadDocksOrder);
   const order = normalizeThreadDocksOrder(savedOrder);
   const setOrder = useSharedSettings((s) => s.setThreadDocksOrder);
-  const summary = useThreadDocksSummary(threadId, goalDockState, todoDockState);
+  const agentKindCounts = useRightPanelAgentKindCounts(threadId);
+  const backgroundTaskCount = useVisibleThreadBackgroundTasks(threadId).length;
   const docksShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
   const [visionCollapse, setVisionCollapse] = useState({ threadId, collapsed: false });
   const visionCollapsed = visionCollapse.threadId === threadId && visionCollapse.collapsed;
@@ -98,6 +106,12 @@ function ThreadDocksContent({
   const focus = usePanelStore((s) => s.threadDocksFocus);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastScrolledFocusRef = useRef<ThreadDockFocus | null>(null);
+
+  const agentTileProps = {
+    threadId,
+    placement: "right" as const,
+    ...(projectLocation ? { projectLocation } : {}),
+  };
 
   const content: Record<ThreadDockKind, ReactNode> = {
     vision: vision ? (
@@ -132,17 +146,24 @@ function ThreadDocksContent({
       />
     ) : null,
     agents:
-      summary.agentCount > 0 || crewBinding ? (
+      agentKindCounts.subagent > 0 ? (
+        <ActiveSubAgentTile {...agentTileProps} kinds={SUBAGENT_DOCK_KINDS} />
+      ) : null,
+    crossagents:
+      agentKindCounts.crossagent > 0 || crewBinding !== undefined ? (
         <ActiveSubAgentTile
-          threadId={threadId}
-          placement="right"
+          {...agentTileProps}
+          kinds={CROSSAGENT_DOCK_KINDS}
           {...(crewBinding ? { crewBinding } : {})}
           {...(thread ? { thread } : {})}
-          {...(projectLocation ? { projectLocation } : {})}
         />
       ) : null,
+    workflows:
+      agentKindCounts.workflow > 0 ? (
+        <ActiveSubAgentTile {...agentTileProps} kinds={WORKFLOW_DOCK_KINDS} />
+      ) : null,
     backgroundTasks:
-      summary.backgroundTaskCount > 0 ? (
+      backgroundTaskCount > 0 ? (
         <ThreadBackgroundTasksDock threadId={threadId} placement="right" />
       ) : null,
     images:
@@ -181,23 +202,38 @@ function ThreadDocksContent({
       ensureThreadHistoryIndexLoaded(threadId);
   }, [visible, threadId, loadedItemIds, indexMissing]);
 
+  const visibleOrder = order.filter((kind) => content[kind] !== null);
+
   // A bubble click names the active section. Scroll only when that selection
   // changes (once its members mount) so later updates do not fight scrolling.
-  const focusedDockMounted = focus !== null && content[focus] !== null;
+  const resolvedFocus: ThreadDockKind | null =
+    focus === null
+      ? null
+      : focus === "agents"
+        ? (visibleOrder.find(
+            (kind) => kind === "agents" || kind === "crossagents" || kind === "workflows",
+          ) ?? null)
+        : content[focus] !== null
+          ? focus
+          : null;
   useEffect(() => {
-    if (!focus || !focusedDockMounted || lastScrolledFocusRef.current === focus) return;
-    const target = containerRef.current?.querySelector<HTMLElement>(`[data-dock-kind="${focus}"]`);
+    if (!focus || !resolvedFocus || lastScrolledFocusRef.current === focus) return;
+    const target = containerRef.current?.querySelector<HTMLElement>(
+      `[data-dock-kind="${resolvedFocus}"]`,
+    );
     if (typeof target?.scrollIntoView === "function") {
       target.scrollIntoView({ block: "start" });
       lastScrolledFocusRef.current = focus;
     }
-  }, [focus, focusedDockMounted]);
+  }, [focus, resolvedFocus]);
 
   const labels: Record<ThreadDockKind, string> = {
     vision: t`Agent vision`,
     goal: t`Goal`,
     plan: t`Plan`,
-    agents: t`Agents`,
+    agents: t`Subagents`,
+    crossagents: crewBinding ? (crewBinding.name ?? t`Crew`) : t`Crossagents`,
+    workflows: t`Workflows`,
     backgroundTasks: t`Background tasks`,
     images: t`Media`,
     files: t`Files`,
@@ -206,7 +242,6 @@ function ThreadDocksContent({
     context: t`Context window`,
     usage: t`Usage`,
   };
-  const visibleOrder = order.filter((kind) => content[kind] !== null);
 
   function handleDragEnd(event: DragEndEvent) {
     if (event.canceled) return;

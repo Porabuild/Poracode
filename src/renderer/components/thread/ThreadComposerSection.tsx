@@ -4,6 +4,11 @@ import {
   settleClientDraftAssetSaves,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { DraftRecoveryNotice } from "@/renderer/components/composer/DraftRecoveryNotice";
+import {
+  activeDraftSubmission,
+  isCurrentDraftCheckpoint,
+  whenDraftSubmissionSettles,
+} from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import { composerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
 import { ThreadRuntimeInstallDock } from "./ThreadRuntimeInstallDock";
 import { mergeDraftContent } from "@/renderer/state/projectReferences";
@@ -77,7 +82,7 @@ import {
 import { useComposerUiStore } from "@/renderer/state/composerUiStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
+import { isDraftContentNonEmpty, type DraftContent } from "@/renderer/state/slices/types";
 import { useThread } from "@/renderer/state/useThread";
 import { useThreadDocksSummary } from "./useThreadDocksSummary";
 import { ThreadComposer } from "./ThreadComposer";
@@ -267,6 +272,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   }
   const preparedThreadIdRef = useRef<string | null>(null);
   const restoredThreadIdRef = useRef<string | null>(null);
+  const deferredSubmissionRef = useRef<ReturnType<typeof activeDraftSubmission>>(undefined);
   useBrowserAttachInboxDrain(thread.id, attachments.addPicked);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const commandListId = useId();
@@ -1048,11 +1054,43 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
       setSlashActiveIndex(0);
       setContextDockOpen(false);
       setComposerCollapsed(compactLayout || collapseTerminalComposerSetting);
+      deferredSubmissionRef.current = undefined;
     }
     if (restoredThreadIdRef.current === thread.id || !editorMounted) return;
+    // A send from an earlier visit may still be in flight. Its retained draft
+    // is the message being delivered, so wait for the outcome before restoring.
+    const inFlight = activeDraftSubmission("thread", thread.id);
+    if (inFlight) {
+      deferredSubmissionRef.current = inFlight;
+      submittedRef.current = true;
+      setIsSubmitting(true);
+      restoredThreadIdRef.current = thread.id;
+      return;
+    }
+    restoreThreadDraft(useAppStore.getState().threadDraftContents[thread.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset/restore is keyed to the active thread and editor mount; attachment/editor methods are read from this render
+  }, [editorMounted, thread.id]);
+
+  useEffect(() => {
+    const deferred = deferredSubmissionRef.current;
+    if (!editorMounted || deferred?.checkpoint.ownerId !== thread.id) return;
+    return whenDraftSubmissionSettles(deferred.id, (record) => {
+      if (deferredSubmissionRef.current !== deferred) return;
+      deferredSubmissionRef.current = undefined;
+      submittedRef.current = false;
+      setIsSubmitting(false);
+      // Delivery retires the checkpoint and later edits replace it. Like the
+      // composer that sent it, keep an unconfirmed outcome out of the editor.
+      if (isCurrentDraftCheckpoint(deferred.checkpoint) && (!record || record.state === "failed"))
+        restoreThreadDraft(deferred.checkpoint.content);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed to the active thread and editor mount; the deferred ref and restore helper are read from this render
+  }, [editorMounted, thread.id]);
+
+  function restoreThreadDraft(saved: DraftContent | undefined) {
     // Restoring text synchronously calls onTextChange. Keep checkpoints
     // disarmed until both text and attachments have been restored.
-    const saved = useAppStore.getState().threadDraftContents[thread.id];
+    restoredThreadIdRef.current = null;
     if (saved && saved.segments.length > 0) {
       mentionRef.current?.restoreFromSegments(saved.segments);
       latestSegmentsRef.current = saved.segments;
@@ -1062,8 +1100,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     }
     restoredThreadIdRef.current = thread.id;
     checkpointDraft();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset/restore is keyed to the active thread and editor mount; attachment/editor methods are read from this render
-  }, [editorMounted, thread.id]);
+  }
 
   useEffect(() => {
     const composer = mentionRef.current;
@@ -1388,18 +1425,16 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             ? t`Deny and tell the agent what to do differently…`
                             : resumeUnavailableMessage
                               ? ""
-                              : thread.status === "inactive" && canRecoverGuiInput && !isConnecting
-                                ? t`Disconnected — send a message to reconnect`
-                                : threadVoiceStatus === "connecting"
-                                  ? t`Connecting voice…`
-                                  : threadVoiceStatus === "muted"
-                                    ? t`Microphone muted — type a message`
-                                    : threadVoiceStatus === "listening"
-                                      ? t`Listening — speak or type a message`
-                                      : isServerControlled
-                                        ? (props.composerPlaceholder ??
-                                          t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
-                                        : t`Send a message...`
+                              : threadVoiceStatus === "connecting"
+                                ? t`Connecting voice…`
+                                : threadVoiceStatus === "muted"
+                                  ? t`Microphone muted — type a message`
+                                  : threadVoiceStatus === "listening"
+                                    ? t`Listening — speak or type a message`
+                                    : isServerControlled
+                                      ? (props.composerPlaceholder ??
+                                        t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
+                                      : t`Send a message...`
                         }
                         projectLocation={projectLocation}
                         submitOnEnter={props.submitOnEnter ?? !compactLayout}

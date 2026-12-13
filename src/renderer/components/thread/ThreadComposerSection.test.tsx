@@ -5,6 +5,7 @@ import {
   readClientDraftAsset,
   listClientSubmissions,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import * as clientDraftDatabase from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { keyDownAt } from "@/renderer/testUtils/keyboard";
 import {
   composerDraftStorage,
@@ -1483,11 +1484,9 @@ describe("ThreadComposerSection", () => {
     );
     expect(screen.getByRole("textbox")).toHaveAttribute(
       "aria-placeholder",
-      state.status === "idle"
+      state.status === "idle" || state.resumable
         ? `Ask ${codexGuiStatus.label} anything about this workspace`
-        : state.resumable
-          ? "Disconnected — send a message to reconnect"
-          : "",
+        : "",
     );
     expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
     expect(runtimeActions.submitThreadInput).not.toHaveBeenCalled();
@@ -3585,6 +3584,113 @@ describe("ThreadComposerSection", () => {
     },
   );
 
+  // Sends, then leaves the thread and returns while delivery is still pending.
+  async function sendThenReturnMidDelivery(remount: boolean) {
+    let settle!: (error?: Error) => void;
+    const onSubmitInput = vi.fn<(prompt: string, segments?: unknown) => Promise<void>>(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settle = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    const view = renderComposer({ onSubmitInput });
+    typeComposerText(screen.getByRole("textbox"), "follow up");
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalled());
+    const listed = vi.spyOn(clientDraftDatabase, "listClientSubmissionsForDraft");
+    if (remount) {
+      view.unmount();
+      renderComposer({ thread: secondGuiThread, onSubmitInput }).unmount();
+      renderComposer({ onSubmitInput });
+    } else {
+      view.rerender(composerElement({ thread: secondGuiThread, onSubmitInput }));
+      view.rerender(composerElement({ thread: guiThread, onSubmitInput }));
+    }
+    await waitFor(() => expect(listed).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(listed.mock.results.map((result) => result.value));
+    });
+    listed.mockRestore();
+    return { settle: (error?: Error) => act(async () => settle(error)), rerender: view.rerender };
+  }
+
+  it.each([false, true])(
+    "neither restores nor offers to recover a send in flight on return, then stays empty once accepted (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Restore a copy" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+
+      await settle();
+      await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+      await waitFor(() =>
+        expect(useAppStore.getState().threadDraftContents[guiThread.id]).toBeUndefined(),
+      );
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+      expect(toastDangerSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "puts a send that fails after returning back into the composer without a recovery notice (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+      expect(screen.getByRole("textbox").textContent).toBe("");
+
+      await settle(new Error("send failed"));
+      await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+      await waitFor(() => expect(screen.getByRole("textbox")).toHaveTextContent("follow up"));
+      await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps an unconfirmed send out of the composer after returning and offers a copy (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+
+      await settle(new RemoteClientError("Uncertain", 409, "command_outcome_uncertain"));
+      expect(await screen.findByRole("button", { name: "Restore a copy" })).toBeVisible();
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(await listClientSubmissions()).toEqual([
+        expect.objectContaining({ state: "uncertain" }),
+      ]);
+    },
+  );
+
+  it("does not restore a send that fails after leaving its thread again into the other thread", async () => {
+    const { settle, rerender } = await sendThenReturnMidDelivery(false);
+    rerender(composerElement({ thread: secondGuiThread }));
+
+    await settle(new Error("send failed"));
+    await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+    await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+    expect(screen.getByRole("textbox").textContent).toBe("");
+    expect(useAppStore.getState().threadDraftContents[guiThread.id]?.segments).toEqual([
+      { kind: "text", content: "follow up" },
+    ]);
+
+    rerender(composerElement({ thread: guiThread }));
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveTextContent("follow up"));
+  });
+
+  it("keeps text typed while waiting for a send and leaves the failed send recoverable", async () => {
+    const { settle } = await sendThenReturnMidDelivery(false);
+    typeComposerText(screen.getByRole("textbox"), "typed meanwhile");
+    // The earlier send still owns this composer, so a second one cannot start.
+    expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "true");
+
+    await settle(new Error("send failed"));
+    await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveTextContent("typed meanwhile");
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("follow up");
+  });
+
   it.each([
     { isComposing: true, keyCode: 13 },
     { isComposing: false, keyCode: 229 },
@@ -3671,7 +3777,7 @@ describe("ThreadComposerSection", () => {
       expect(editor).not.toHaveAttribute("aria-describedby");
       expect(editor).toHaveAttribute(
         "aria-placeholder",
-        "Disconnected — send a message to reconnect",
+        `Ask ${codexGuiStatus.label} anything about this workspace`,
       );
       expect(
         screen.queryByText("This thread cannot be resumed. Start a new thread to continue."),
