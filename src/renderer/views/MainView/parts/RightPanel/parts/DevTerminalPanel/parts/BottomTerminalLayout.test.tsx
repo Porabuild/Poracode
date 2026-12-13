@@ -105,6 +105,23 @@ describe("BottomTerminalLayout", () => {
     },
   );
 
+  it("collapses the panel from an opaque button and raises the tab list", () => {
+    useDevTerminalStore.setState({ isOpen: true });
+    renderLayout();
+
+    expect(screen.queryByRole("button", { name: "Close terminal" })).toBeNull();
+    const collapse = screen.getByRole("button", { name: "Collapse terminal" });
+    // It floats over terminal output, so its fill must be opaque.
+    expect(collapse).toHaveClass("bg-[var(--content-surface-fill)]");
+    expect(collapse).not.toHaveClass("hover:bg-[var(--row-hover)]");
+    expect(screen.getByRole("tablist", { name: "Terminal tabs" }).parentElement).toHaveClass(
+      "content-surface",
+    );
+
+    fireEvent.click(collapse);
+    expect(useDevTerminalStore.getState().isOpen).toBe(false);
+  });
+
   it("resizes and persists the terminal sidebar with the keyboard", () => {
     renderLayout();
     const separator = screen.getByRole("separator", { name: "Resize sidebar" });

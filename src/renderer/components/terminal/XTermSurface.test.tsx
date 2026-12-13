@@ -191,6 +191,10 @@ vi.mock("@xterm/addon-webgl", () => ({
   },
 }));
 
+// Status-banner timing has its own suite; these tests assert which status a
+// feed state produces, so connecting statuses show without the grace window.
+vi.mock("./terminalFeedStatusGrace", () => ({ TERMINAL_FEED_STATUS_GRACE_MS: 0 }));
+
 vi.mock("./TerminalLinkProvider", () => ({
   TerminalLinkProvider: class MockTerminalLinkProvider {},
 }));

@@ -48,9 +48,18 @@ export const panelHeaderRowClass = "@container flex h-8 shrink-0 items-center ga
 export const panelHeaderTooltipTriggerResetClass =
   "min-w-0 shrink-0 justify-start rounded border-0 bg-transparent p-0 shadow-none outline-none";
 
+const panelIconButtonBaseClass =
+  "flex size-[22px] shrink-0 items-center justify-center rounded-3xl text-muted transition-[color,background-color,transform] duration-150 hover:text-foreground active:scale-[0.94] motion-reduce:active:scale-100";
+
 /** Icon button in panel headers (tab toggles, close, expand). */
-export const panelHeaderIconButtonClass =
-  "flex size-[22px] shrink-0 items-center justify-center rounded-3xl text-muted transition-[color,background-color,transform] duration-150 hover:bg-[var(--row-hover)] hover:text-foreground active:scale-[0.94] motion-reduce:active:scale-100";
+export const panelHeaderIconButtonClass = `${panelIconButtonBaseClass} hover:bg-[var(--row-hover)]`;
+
+/**
+ * The same icon button floating over content (such as terminal output): an
+ * opaque raised fill and an opaque hover tint keep it legible over whatever
+ * scrolls beneath it. The caller positions it.
+ */
+export const panelFloatingIconButtonClass = `${panelIconButtonBaseClass} bg-[var(--content-surface-fill)] shadow-sm hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--content-surface-fill))]`;
 
 /** Tab-style icon button: neutral active pill when active (unless painted by a sliding indicator), muted+hover otherwise. */
 export function panelHeaderTabIconButtonClass(
