@@ -547,11 +547,11 @@ export function CrewDockSection(props: {
               </div>
             ) : null}
             {props.olderRunIds && props.olderRunIds.length > 0 ? (
-              <li className="list-none">
+              <li className="list-none pt-1">
+                <Separator className="mb-1.5 h-px w-full bg-[var(--hairline-soft)]" />
                 <ThreadDockOlderRows
                   count={props.olderRunIds.length}
                   failedCount={olderFailedCount}
-                  contentClassName="space-y-0.5 pb-[7px] pt-[5px]"
                 >
                   {props.olderRunIds.map((id) => props.renderRun(id, false))}
                 </ThreadDockOlderRows>
