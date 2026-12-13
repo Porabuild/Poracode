@@ -1,6 +1,11 @@
+import { getBasename } from "@/shared/pathUtils";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { useAppStore } from "@/renderer/state/appStore";
-import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import {
+  isTerminalTabInScope,
+  useDevTerminalStore,
+  type DevTerminalTab,
+} from "@/renderer/state/devTerminalStore";
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import {
@@ -18,10 +23,22 @@ import { closeAllPanels } from "./panelActions";
 
 const actionRunTokens = new Map<string, symbol>();
 
+/** Add and activate a new shell tab for the given project/worktree scope. */
+export function createScopedTerminalTab(
+  project: { id: string; name: string },
+  worktreePath?: string,
+): DevTerminalTab {
+  const store = useDevTerminalStore.getState();
+  const label = worktreePath ? getBasename(worktreePath) || project.name : project.name;
+  const tab = store.addTab(project.id, label, worktreePath);
+  store.setActiveTab(tab.id);
+  return tab;
+}
+
 function applyTerminalPanel(
   projectId: string,
   worktreePath: string | undefined,
-  options: { toggleCloseIfActive: boolean },
+  options: { toggleCloseIfActive: boolean; newTab?: boolean; tabId?: string },
 ): void {
   const project = useAppStore.getState().projects.find((p) => p.id === projectId);
   if (!project) return;
@@ -57,17 +74,25 @@ function applyTerminalPanel(
   if (compactLayout) panelStore.openMobileUtilityPage("terminal");
   else if (!isBottom) panelStore.setRightPanelTab("terminal");
 
-  const existingTab = store.tabs.find(
-    (t) => t.projectId === projectId && (t.worktreePath ?? undefined) === worktreePath,
-  );
-  if (existingTab) {
-    store.setActiveTab(existingTab.id);
-    return;
+  if (options.tabId) {
+    const targetTab = store.tabs.find(
+      (t) => t.id === options.tabId && isTerminalTabInScope(t, projectId, worktreePath),
+    );
+    if (targetTab) {
+      store.setActiveTab(targetTab.id);
+      return;
+    }
   }
 
-  const label = worktreePath ? (worktreePath.split(/[/\\]/).pop() ?? project.name) : project.name;
-  const tab = store.addTab(projectId, label, worktreePath);
-  store.setActiveTab(tab.id);
+  if (!options.newTab) {
+    const existingTab = store.tabs.find((t) => isTerminalTabInScope(t, projectId, worktreePath));
+    if (existingTab) {
+      store.setActiveTab(existingTab.id);
+      return;
+    }
+  }
+
+  createScopedTerminalTab(project, worktreePath);
 }
 
 export function openTerminal(projectId: string): void {
@@ -78,8 +103,20 @@ export function openWorktreeTerminal(projectId: string, worktreePath: string): v
   applyTerminalPanel(projectId, worktreePath, { toggleCloseIfActive: true });
 }
 
-export function showTerminalPanel(projectId: string, worktreePath?: string): void {
-  applyTerminalPanel(projectId, worktreePath, { toggleCloseIfActive: false });
+export function showTerminalPanel(projectId: string, worktreePath?: string, tabId?: string): void {
+  applyTerminalPanel(projectId, worktreePath, {
+    toggleCloseIfActive: false,
+    ...(tabId ? { tabId } : {}),
+  });
+}
+
+/**
+ * Show this scope's terminal panel on a new shell tab, like the panel's own
+ * new-tab button. A scope without tabs gets its first tab from showing the
+ * panel, so no second tab is added then.
+ */
+export function openNewTerminalTab(projectId: string, worktreePath?: string): void {
+  applyTerminalPanel(projectId, worktreePath, { toggleCloseIfActive: false, newTab: true });
 }
 
 export function toggleGlobalTerminal(): void {
@@ -143,8 +180,7 @@ export function runProjectAction(projectId: string, actionId: string, worktreePa
   const tab =
     store.tabs.find(
       (candidate) =>
-        candidate.projectId === projectId &&
-        (candidate.worktreePath ?? undefined) === worktreePath &&
+        isTerminalTabInScope(candidate, projectId, worktreePath) &&
         candidate.runActionId === actionId,
     ) ?? store.addTab(projectId, tabLabel, worktreePath, actionId);
   store.setActiveTab(tab.id);
@@ -208,8 +244,7 @@ export function stopProjectAction(
   const store = useDevTerminalStore.getState();
   const tab = store.tabs.find(
     (candidate) =>
-      candidate.projectId === projectId &&
-      (candidate.worktreePath ?? undefined) === worktreePath &&
+      isTerminalTabInScope(candidate, projectId, worktreePath) &&
       candidate.runActionId === actionId,
   );
   if (!tab) return;

@@ -2,7 +2,6 @@ import type { ProjectLocation, Thread } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
 import { toast } from "@heroui/react";
 import { friendlyError } from "@/shared/messages";
-import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
@@ -268,6 +267,29 @@ export function toggleThreadDocksPanel(focus: ThreadDockFocus): void {
     return;
   }
   panelStore.openThreadDocksPanel(focus);
+}
+
+export function toggleThreadInfoPanel(
+  threadId: string,
+  options: { wasFocused?: boolean; wasActive: boolean },
+): void {
+  const app = useAppStore.getState();
+  const focusedId =
+    app.view.kind === "thread" ? resolveActivePaneId(app.view.panes, app.focusedPaneId) : null;
+  const wasFocused = options.wasFocused ?? focusedId === threadId;
+  if (!wasFocused && app.view.kind === "thread" && app.view.panes.includes(threadId)) {
+    app.setFocusedPane(threadId);
+  }
+  if (wasFocused && options.wasActive) {
+    closeAllPanels();
+    return;
+  }
+  usePanelStore.setState({
+    threadDocksPanelOpen: true,
+    rightPanelTab: "docks",
+    threadDocksFocus: null,
+    threadDocksReturnThreadId: null,
+  });
 }
 
 /** Close right-panel content. */
@@ -547,10 +569,4 @@ export function dockPanelTab(tab: RightPanelTab, target: PanelDockTarget): void 
 
 export function closeGitPanel(): void {
   usePanelStore.getState().setGitReviewContext(null);
-}
-
-export function openExternalUrl(url: string): void {
-  void readBridge()
-    .openExternal(url)
-    .catch(() => undefined);
 }
