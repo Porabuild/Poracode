@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Runs Poracode's canonical pre-push check gate and reports exact commands and results. Use when asked to "verify", "run the checks", "make CI green", "fix all checks", "is this ready to push", or before committing, pushing, or marking a PR ready. Not for driving the live app (use interactive-testing) or reviewing code quality (use a review skill).
+description: Runs Poracode's canonical pre-push check gate and reports exact commands and results. Use when asked to "verify", "run the checks", "make CI green", "fix all checks", "is this ready to push", or before committing, pushing, or marking a PR ready (focused gate by default; full gate for broad diffs). Not for driving the live app (use interactive-testing) or reviewing code quality (use a review skill).
 ---
 
 # Verify
@@ -29,20 +29,22 @@ Use for in-progress work and focused fixes.
    ```sh
    bun run vitest run <test paths or dirs>
    ```
-   Use `bun run vitest run`; Jest-only flags such as `--runInBand` do not exist here. `bun run test` runs the same selection automatically for local changes (staged and unstaged diffs are unioned, and tests exercise worktree bytes; `--since <ref>` compares against a merge base); ordinary Vitest options are forwarded, while explicit paths, selection flags, help/last-failed/tags, shards, and CI run the full runner.
+   Use `bun run vitest run`; Jest-only flags such as `--runInBand` do not exist here. `bun run test` runs the same selection automatically for local changes (staged and unstaged diffs are unioned, and tests exercise worktree bytes; `--since <ref>` compares against a merge base); ordinary Vitest options are forwarded, while explicit paths, selection flags, help/last-failed/tags, shards, and CI run the full runner. For a whole branch, such as in `finalize`, run `bun run test --since origin/master`. Its first line says which selection it chose; `Running the full unit suite` means the planner could not narrow the diff.
 3. `bun run typecheck --force`.
 
 ## Full gate
 
-Run all four when asked to fix all checks, before marking a PR ready for review, or when the change crosses shared runtime, IPC, or build config:
+Run it when asked to fix all checks, before marking a broad PR ready, when finalize escalates, or when the change crosses shared runtime, IPC, build or test config, or native/Rust code:
 
 ```sh
 bun run verify
 ```
 
-`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all` and `bun run verify:pr` (Chromium layout tests and the affected native foundation gate). Finalize also requires the local CI procedure below. A remote run cannot substitute for a local test.
+`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all` and `bun run verify:pr` (Chromium layout tests and the affected native foundation gate). When finalize escalates to the full gate, it also requires the local CI procedure below. A remote run cannot substitute for a local test.
 
 ## Local CI before push
+
+Required when the full gate applies, including when finalize escalates; a focused diff relies on PR CI for the remaining OSes and shards.
 
 Run `bun run ci:local list` from the assigned checkout with a current `origin/master`. Review the workflow commands before running them. The planner reads the PR workflows and uses their actual commands, environments and shard numbers. It follows the selected Rust matrices and always includes the production audit. Release-only device journeys and load tests are separate.
 
@@ -116,7 +118,7 @@ Other worktrees may be verifying on the same machine. The full suite (`bun run t
 Add these when the change touches the matching area:
 
 - **Windows terminal recovery and nightly server builds**: the normal unit run skips the real Windows executor cases. In an isolated Windows checkout with the full source and frozen dependencies, run `node scripts/prepare-execd.mjs --host-only` using the same architecture as Node (x64 for the release). In PowerShell set `$env:PORACODE_EXECD_TEST_EXECUTABLE = (Resolve-Path resources/execd/win32-x64/execd-v1.exe).Path` and run `node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts`. Confirm the “real Windows” tests ran. The Rust-only VM export above cannot exercise this gate.
-- **Native foundation** (included in verify and finalize): `bun run verify:foundation --affected` uses CI’s native shared classification against `origin/master` including local edits. Omit `--affected` to force the PR job. It builds the production server and checks non-skipped smoke, observable effects and concurrency evidence. Report skipped and platform-only jobs separately.
+- **Native foundation** (included in `verify`; run it on its own when a focused diff touches native or shared contract code): `bun run verify:foundation --affected` uses CI’s native shared classification against `origin/master` including local edits. Omit `--affected` to force the PR job. It builds the production server and checks non-skipped smoke, observable effects and concurrency evidence. Report skipped and platform-only jobs separately.
 - **Renderer strings** (`src/renderer`): `bun run i18n:extract` reports 0 missing for every locale and every new `msgstr` is filled in all 12 non-English catalogs. See `.agents/docs/i18n.md`.
 - **Persisted state, caches, manifests, wire/IPC protocols, deployed helpers**: complete the audit in `.agents/docs/versioning.md` ("Required check for every change") and add the pre-upgrade regression test it calls for.
 - **Remote protocol contract** (`src/shared/remote/contract/`, `protocol/remote/v3/`): `bun run protocol:remote:v3:check`, then `bun run vitest run --config tests/native-e2e/vitest.config.ts operationMap.test.ts` (the operation-map hash lock).
