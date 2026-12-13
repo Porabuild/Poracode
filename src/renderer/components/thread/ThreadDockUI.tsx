@@ -420,8 +420,49 @@ export function ThreadDockCollapseButton({
   );
 }
 
+const EMPTY_ROW_IDS: readonly string[] = Object.freeze([]);
+
+const MAX_IDLE_VISIBLE_OLDER_RUNS = 4;
+
 /**
- * Collapsed-by-default "Older" disclosure for settled agent rows kept inline
+ * Partition settled agent rows between inline visibility and a collapsed
+ * overflow disclosure. Active sections fold all settled rows under "Older";
+ * idle sections surface up to the 4 newest runs inline and fold the rest
+ * under "More", scoping the failure whisper to the hidden slice.
+ */
+export function partitionOlderAgentRows(
+  hasActive: boolean,
+  olderIds: readonly string[],
+  olderFailed: readonly boolean[],
+): {
+  inlineIds: readonly string[];
+  hiddenIds: readonly string[];
+  hiddenFailedCount: number;
+  disclosureVariant: "older" | "more";
+} {
+  const disclosureVariant = hasActive ? "older" : "more";
+  const splitIndex = hasActive ? 0 : MAX_IDLE_VISIBLE_OLDER_RUNS;
+  const inlineIds =
+    splitIndex === 0
+      ? EMPTY_ROW_IDS
+      : olderIds.length <= splitIndex
+        ? olderIds
+        : olderIds.slice(0, splitIndex);
+  const hiddenIds =
+    splitIndex === 0
+      ? olderIds
+      : olderIds.length <= splitIndex
+        ? EMPTY_ROW_IDS
+        : olderIds.slice(splitIndex);
+  let hiddenFailedCount = 0;
+  for (let index = splitIndex; index < olderIds.length; index += 1) {
+    if (olderFailed[index]) hiddenFailedCount += 1;
+  }
+  return { inlineIds, hiddenIds, hiddenFailedCount, disclosureVariant };
+}
+
+/**
+ * Collapsed-by-default "Older" or "More" disclosure for settled agent rows kept inline
  * inside a right-panel dock list. Shares the card's own surface with no
  * background shift or header divider; the trigger matches the card's rounded
  * ghost rows and carries a right-aligned failure whisper (icon + count,
@@ -430,16 +471,37 @@ export function ThreadDockCollapseButton({
 export function ThreadDockOlderRows({
   count,
   failedCount = 0,
+  variant = "older",
   children,
 }: {
   count: number;
-  /** Settled rows whose outcome resolved to failed; drives the whisper. */
+  /** Settled rows inside this disclosure whose outcome resolved to failed; drives the whisper. */
   failedCount?: number;
+  /** `"older"` when live runs are active; `"more"` for idle overflow beyond the recent rows. */
+  variant?: "older" | "more";
   children: ReactNode;
 }) {
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const contentId = useId();
+  const [label, ariaLabel] =
+    variant === "more"
+      ? [
+          t({
+            message: "More",
+            context: "threadDockOverflow",
+            comment: "Collapsed disclosure label for additional settled agent runs",
+          }),
+          failedCount > 0
+            ? t`More, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+            : t`More, ${plural(count, { one: "# run", other: "# runs" })}`,
+        ]
+      : [
+          t`Older`,
+          failedCount > 0
+            ? t`Older, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
+            : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`,
+        ];
   return (
     <div>
       <button
@@ -448,11 +510,7 @@ export function ThreadDockOlderRows({
         // The controlled list only mounts while open, so the relationship is
         // omitted (not dangling) in the collapsed state.
         {...(open ? { "aria-controls": contentId } : {})}
-        aria-label={
-          failedCount > 0
-            ? t`Older, ${plural(count, { one: "# run", other: "# runs" })}, ${plural(failedCount, { one: "# failed", other: "# failed" })}`
-            : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`
-        }
+        aria-label={ariaLabel}
         onClick={() => setOpen((value) => !value)}
         className="flex w-full cursor-pointer items-center gap-1 rounded-3xl px-2 py-1 text-left text-[11px] font-medium text-muted transition-colors outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:focus-ring"
       >
@@ -460,7 +518,7 @@ export function ThreadDockOlderRows({
           aria-hidden
           className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
         />
-        <span>{t`Older`}</span>
+        <span>{label}</span>
         <span aria-hidden="true">·</span>
         <span className="tabular-nums">{count}</span>
         {!open && failedCount > 0 ? (

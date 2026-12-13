@@ -18,6 +18,7 @@ import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
+import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { ThreadDockBubbles } from "./ThreadDockBubbles";
 import { selectThreadHasDockContent, useThreadDocksSummary } from "./useThreadDocksSummary";
@@ -904,7 +905,7 @@ describe("ThreadDocksPanel", () => {
     }
   });
 
-  it("mounts settled Crossagents from Older and unmounts the section cleanly when its last row is dismissed", () => {
+  it("mounts settled-only Crossagents as its own sortable dock and unmounts it cleanly when its last row is dismissed", () => {
     const threadId = "thread-settled-dismiss";
     const subagent: RuntimeChatItem = {
       id: "sub-active-1",
@@ -955,7 +956,6 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Expand Crossagents" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove Settled crossagent from panel" }));
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).toBeNull();
@@ -1021,6 +1021,209 @@ describe("ThreadDocksPanel", () => {
         element.getAttribute("data-dock-bubble"),
       ),
     ).toEqual(["agents", "goal", "plan"]);
+  });
+
+  it("shows the composer agents bubble only for working runs with working count and animated robot icon", () => {
+    const makeSub = (id: string, description: string, active: boolean) => ({
+      id,
+      type: "tool_call" as const,
+      state: active ? ("started" as const) : ("completed" as const),
+      payload: {
+        name: "Task",
+        status: active ? "running" : "success",
+        args: { description, subagent_type: "Explore" },
+      } satisfies ToolCallPayload,
+      streams: {},
+    });
+    const makeCross = (id: string, title: string, active: boolean) => ({
+      id,
+      type: "tool_call" as const,
+      state: active ? ("started" as const) : ("completed" as const),
+      payload: {
+        name: "Codex · GPT-5.5",
+        title,
+        status: active ? "running" : "success",
+        isCrossagent: true,
+        crossagentStatus: active ? "running" : "completed",
+      } satisfies ToolCallPayload,
+      streams: {},
+    });
+
+    const settledOnly = [
+      makeSub("sub-done-1", "Done sub 1", false),
+      makeSub("sub-done-2", "Done sub 2", false),
+      makeCross("xa-done-1", "Done crew 1", false),
+    ];
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": settledOnly.map((i) => i.id) },
+      runtimeItemsByIdByThread: {
+        "thread-1": Object.fromEntries(settledOnly.map((i) => [i.id, i])),
+      },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+
+    const { container } = render(
+      <AppProvider>
+        <ThreadDocksPanel threadId="thread-1" />
+        <TaskBubbles />
+      </AppProvider>,
+    );
+
+    // Settled runs remain visible in ThreadDocksPanel, but no composer bubble appears while idle.
+    expect(screen.getByText("Done sub 1")).toBeInTheDocument();
+    expect(screen.getByText("Done crew 1")).toBeInTheDocument();
+    expect(container.querySelector('[data-dock-bubble="agents"]')).toBeNull();
+
+    // Mixed active (1 subagent + 1 crossagent/crew) + 3 settled: bubble shows working count "2" with animated icon.
+    const mixed = [
+      ...settledOnly,
+      makeSub("sub-live-1", "Live sub 1", true),
+      makeCross("xa-live-1", "Live crew 1", true),
+    ];
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { "thread-1": mixed.map((i) => i.id) },
+        runtimeItemsByIdByThread: {
+          "thread-1": Object.fromEntries(mixed.map((i) => [i.id, i])),
+        },
+        runtimeStructuralVersionByThread: { "thread-1": 2 },
+      });
+    });
+
+    usePanelStore.setState({ threadDocksPanelOpen: false, rightPanelTab: "files" });
+    const bubble = screen.getByRole("button", { name: "Show Agents" });
+    expect(bubble).toHaveAttribute("data-dock-bubble", "agents");
+    expect(bubble).toHaveAttribute("aria-pressed", "false");
+    expect(bubble).toHaveTextContent("2");
+    expect(bubble.querySelector(".poracode-agents-working-icon")).not.toBeNull();
+    fireEvent.click(bubble);
+    expect(usePanelStore.getState().threadDocksPanelOpen).toBe(true);
+    expect(usePanelStore.getState().rightPanelTab).toBe("docks");
+    expect(screen.getByRole("button", { name: "Hide Agents" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Dismissing one active run decrements the bubble count to "1".
+    act(() => {
+      useThreadSubAgentDockStore.getState().dismiss("thread-1", "sub-live-1");
+    });
+    expect(container.querySelector('[data-dock-bubble="agents"]')).toHaveTextContent("1");
+
+    // Completing the remaining active run removes the bubble while ThreadDocksPanel keeps settled runs.
+    const allSettled = [
+      ...settledOnly,
+      makeSub("sub-live-1", "Live sub 1", false),
+      makeCross("xa-live-1", "Live crew 1", false),
+    ];
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { "thread-1": allSettled.map((i) => i.id) },
+        runtimeItemsByIdByThread: {
+          "thread-1": Object.fromEntries(allSettled.map((i) => [i.id, i])),
+        },
+        runtimeStructuralVersionByThread: { "thread-1": 3 },
+      });
+    });
+    expect(container.querySelector('[data-dock-bubble="agents"]')).toBeNull();
+    expect(screen.getByText("Live crew 1")).toBeInTheDocument();
+  });
+
+  it("drops finished live workflows from the composer agents bubble even without ThreadDocksPanel mounted", () => {
+    const previousWorkflowRuns = useWorkflowRunStore.getState().byItemId;
+    useThreadSubAgentDockStore.getState().reset("thread-1");
+    try {
+      const liveWorkflow = {
+        id: "wf-live",
+        type: "tool_call" as const,
+        state: "completed" as const,
+        observedLive: true,
+        payload: {
+          name: "Workflow",
+          status: "success",
+          workflow: {
+            summary: "Review workspace",
+            runId: "wf-live",
+            transcriptDir: "/session/subagents/workflows/wf-live",
+          },
+        } satisfies ToolCallPayload,
+        streams: {},
+      };
+      const settledNoManifestWorkflow = {
+        id: "wf-done-no-manifest",
+        type: "tool_call" as const,
+        state: "completed" as const,
+        observedLive: true,
+        payload: {
+          name: "Workflow",
+          status: "success",
+        } satisfies ToolCallPayload,
+        streams: {},
+      };
+      act(() => {
+        useWorkflowRunStore.setState({
+          byItemId: {
+            "wf-live": {
+              manifestPath: "/session/workflows/wf-live.json",
+              run: {
+                runId: "wf-live",
+                status: "running",
+                phases: [],
+                unphasedAgents: [],
+                agentCount: 1,
+              },
+              loading: false,
+              error: null,
+            },
+          },
+        });
+        useAppStore.setState({
+          runtimeItemIdsByThread: { "thread-1": [liveWorkflow.id, settledNoManifestWorkflow.id] },
+          runtimeItemsByIdByThread: {
+            "thread-1": {
+              [liveWorkflow.id]: liveWorkflow,
+              [settledNoManifestWorkflow.id]: settledNoManifestWorkflow,
+            },
+          },
+          runtimeStructuralVersionByThread: { "thread-1": 1 },
+          runtimeBackgroundTasksByThread: {},
+        });
+      });
+
+      render(
+        <AppProvider>
+          <TaskBubbles />
+        </AppProvider>,
+      );
+
+      // Only the running workflow counts; the completed manifestless workflow does not.
+      expect(screen.getByRole("button", { name: "Show Agents" })).toHaveTextContent("1");
+
+      // Once the manifest reports completed (even before auto-dismiss fires), the bubble disappears.
+      act(() => {
+        useWorkflowRunStore.setState({
+          byItemId: {
+            "wf-live": {
+              manifestPath: "/session/workflows/wf-live.json",
+              run: {
+                runId: "wf-live",
+                status: "completed",
+                phases: [],
+                unphasedAgents: [],
+                agentCount: 1,
+              },
+              loading: false,
+              error: null,
+            },
+          },
+        });
+      });
+
+      expect(screen.queryByRole("button", { name: "Show Agents" })).toBeNull();
+    } finally {
+      useWorkflowRunStore.setState({ byItemId: previousWorkflowRuns });
+    }
   });
 });
 
