@@ -3,7 +3,12 @@ import type { DragEndEvent } from "@dnd-kit/react";
 import { act, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { toast } from "@heroui/react";
 import { ThreadFollowUpQueue } from "./ThreadFollowUpQueue";
+import {
+  useThreadFollowUpQueue,
+  useThreadFollowUpQueueStore,
+} from "@/renderer/state/threadFollowUpQueueStore";
 
 const dnd = vi.hoisted(() => ({
   start: undefined as (() => void) | undefined,
@@ -106,4 +111,45 @@ it("does not send cancelled or unchanged drags", () => {
 it("disables the handle when there is only one queued message", () => {
   render(<ThreadFollowUpQueue threadId="thread" queue={{ ...queue, items: [queue.items[0]!] }} />);
   expect(screen.getByRole("button", { name: "Reorder queued follow-up" })).toBeDisabled();
+});
+
+function Connected() {
+  const live = useThreadFollowUpQueue("thread");
+  return <ThreadFollowUpQueue threadId="thread" queue={live ?? null} />;
+}
+function rows() {
+  return screen.getAllByRole("listitem").map((row) => row.querySelector("[title]")?.textContent);
+}
+
+it("reorders the rows at once, then lets the host event replace the local view", async () => {
+  const ack = Promise.withResolvers<void>();
+  bridge.reorderQueuedThreadFollowUp.mockReturnValue(ack.promise);
+  useThreadFollowUpQueueStore.setState({ byThread: { thread: { queue } }, pendingEdits: {} });
+  render(<Connected />);
+  act(() => dnd.start?.());
+  end("third", 0);
+  expect(rows()).toEqual(["Third task", "First task", "Second task"]);
+  act(() =>
+    useThreadFollowUpQueueStore.getState().setQueue("thread", {
+      ...queue,
+      items: [queue.items[2]!, queue.items[0]!, queue.items[1]!],
+    }),
+  );
+  await act(async () => ack.resolve());
+  expect(rows()).toEqual(["Third task", "First task", "Second task"]);
+});
+
+it("snaps back and reports the error when reordering fails", async () => {
+  const reportError = vi.spyOn(toast, "danger").mockImplementation(() => undefined as never);
+  bridge.reorderQueuedThreadFollowUp.mockRejectedValueOnce(new Error("Connection lost"));
+  useThreadFollowUpQueueStore.setState({ byThread: { thread: { queue } }, pendingEdits: {} });
+  try {
+    render(<Connected />);
+    act(() => dnd.start?.());
+    end("third", 0);
+    await waitFor(() => expect(reportError).toHaveBeenCalledWith("Connection lost"));
+    expect(rows()).toEqual(["First task", "Second task", "Third task"]);
+  } finally {
+    reportError.mockRestore();
+  }
 });

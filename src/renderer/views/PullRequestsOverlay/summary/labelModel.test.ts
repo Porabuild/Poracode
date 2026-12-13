@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { mergeLabelOptions, netLabelChange } from "./labelModel";
+import { applyLabelChange, mergeLabelOptions, netLabelChange } from "./labelModel";
 
 describe("netLabelChange", () => {
   it("returns only the names that differ", () => {
@@ -26,5 +26,13 @@ describe("mergeLabelOptions", () => {
     expect(
       mergeLabelOptions([{ name: "z" }, { name: "b" }], [{ name: "q" }, { name: "b" }]),
     ).toEqual([{ name: "b" }, { name: "q" }, { name: "z" }]);
+  });
+});
+
+describe("applyLabelChange", () => {
+  it("removes, then appends new names without duplicating a label that stays", () => {
+    expect(
+      applyLabelChange([{ name: "a", color: "fff" }, { name: "b" }], ["b", "c"], ["a"]),
+    ).toEqual([{ name: "b" }, { name: "c" }]);
   });
 });
