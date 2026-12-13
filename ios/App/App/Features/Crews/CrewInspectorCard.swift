@@ -72,9 +72,11 @@ struct CrewInspectorCard: View {
           if noEdits { Image(systemName: "pencil.slash").font(.caption2).accessibilityLabel(CrewStrings.noEdits) }
           if changed { Circle().fill(.tint).frame(width: 5, height: 5).accessibilityLabel(CrewStrings.changed) }
         }
-        Text(([statuses.first { $0.kind == selection.agentKind }?.label ?? selection.agentKind]
-          + [selection.effort, selection.contextSize].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: " · "))
-          .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        // The provider icon already names the provider; the second line keeps only effort and context.
+        let meta = [selection.effort, selection.contextSize].compactMap { $0 }.filter { !$0.isEmpty }
+        if !meta.isEmpty {
+          Text(meta.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }
       }
       Spacer(minLength: 2)
       Text(role + (parallel > 1 ? " ×\(parallel)" : ""))

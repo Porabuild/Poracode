@@ -276,6 +276,36 @@ describe("mergeCodexHooksDocument", () => {
     expect(h?.command).toBe(commandFor(head, "Stop"));
   });
 
+  it("prunes staged native hook binary groups (bare and .exe) on reinstall", () => {
+    const head = nativeCommandHead(
+      "C:\\Users\\demo\\.poracode\\agent-plugins\\codex\\poracode-hook.exe",
+    );
+    const stale = {
+      hooks: [
+        {
+          type: "command",
+          command: commandFor(
+            nativeCommandHead("C:\\old\\.poracode\\agent-plugins\\codex\\poracode-hook"),
+            "Stop",
+          ),
+        },
+        {
+          type: "command",
+          command: commandFor(
+            nativeCommandHead("C:\\old\\.poracode\\agent-plugins\\codex\\poracode-hook.exe"),
+            "Stop",
+          ),
+        },
+      ],
+    };
+    const existing = { hooks: { Stop: [stale] } };
+    const doc = mergeCodexHooksDocument(existing, head);
+    const stop = doc.hooks.Stop as unknown[];
+    expect(stop).toHaveLength(1);
+    const h = (stop[0] as { hooks: { command: string }[] }).hooks[0];
+    expect(h?.command).toBe(commandFor(head, "Stop"));
+  });
+
   it("is idempotent when re-run with the same command head", () => {
     const head = wslCommandHead(forwardPathUnix);
     const first = mergeCodexHooksDocument(null, head);

@@ -143,8 +143,12 @@ export function SchedulesView(
   /** Mutation results may resolve after a machine switch; only the machine
    * the operation was issued on may install them. */
   const machineRef = useRef(machineId);
+  const taskUpdateStateRef = useRef(
+    new Map<string, { seq: number; baselineEnabled: boolean; tail: Promise<void> }>(),
+  );
   useEffect(() => {
     machineRef.current = machineId;
+    taskUpdateStateRef.current.clear();
   }, [machineId]);
   const stillOnMachine = (opMachine: string): boolean => machineRef.current === opMachine;
 
@@ -285,14 +289,44 @@ export function SchedulesView(
   function updateTask(task: ScheduledTask, input: ScheduledTaskInput) {
     const opMachine = machineId;
     setError("");
-    void scheduleOps
-      .update(task.id, input)
-      .then((next) => {
-        if (stillOnMachine(opMachine)) setTasks((current) => replaceTask(current, next));
-      })
-      .catch((updateError: unknown) => {
-        if (stillOnMachine(opMachine)) setError(toErrorMessage(updateError));
+    const key = `${opMachine}:${task.id}`;
+    const existing = taskUpdateStateRef.current.get(key);
+    const seq = (existing?.seq ?? 0) + 1;
+    const baselineEnabled = existing ? existing.baselineEnabled : task.enabled;
+    const optimisticEnabled = input.enabled;
+    // Flip the pause/resume state now; serialize per-task host updates so rapid
+    // clicks cannot land out of order or restore an intermediate optimistic flip.
+    if (optimisticEnabled !== task.enabled) {
+      setTasks((current) => replaceTask(current, { ...task, enabled: optimisticEnabled }));
+    }
+    const previousTail = existing?.tail ?? Promise.resolve();
+    const run = previousTail
+      .catch(() => undefined)
+      .then(async () => {
+        if (!stillOnMachine(opMachine)) return;
+        try {
+          const next = await scheduleOps.update(task.id, input);
+          if (!stillOnMachine(opMachine)) return;
+          if (taskUpdateStateRef.current.get(key)?.seq === seq) {
+            taskUpdateStateRef.current.delete(key);
+            setTasks((current) => replaceTask(current, next));
+          }
+        } catch (updateError: unknown) {
+          if (!stillOnMachine(opMachine)) return;
+          if (taskUpdateStateRef.current.get(key)?.seq === seq) {
+            taskUpdateStateRef.current.delete(key);
+            setTasks((current) =>
+              current.map((candidate) =>
+                candidate.id === task.id && candidate.enabled === optimisticEnabled
+                  ? { ...candidate, enabled: baselineEnabled }
+                  : candidate,
+              ),
+            );
+          }
+          setError(toErrorMessage(updateError));
+        }
       });
+    taskUpdateStateRef.current.set(key, { seq, baselineEnabled, tail: run });
   }
 
   function runNow(task: ScheduledTask) {

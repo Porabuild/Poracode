@@ -4,6 +4,7 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { PrLabelChip } from "../parts/PrLabelChip";
 import { LabelPicker } from "./LabelPicker";
+import { applyLabelChange } from "./labelModel";
 import { RailSection } from "./RailSection";
 import { useRailMutation } from "./useRailMutation";
 
@@ -18,8 +19,19 @@ export function RailLabels() {
   if (!canEdit && labels.length === 0) return null;
 
   function apply({ add, remove }: { add: string[]; remove: string[] }) {
-    void mutation.run((client) =>
-      client.setLabels({ projectLocation: scope.location, prNumber: scope.prNumber, add, remove }),
+    void mutation.run(
+      (client) =>
+        client.setLabels({
+          projectLocation: scope.location,
+          prNumber: scope.prNumber,
+          add,
+          remove,
+        }),
+      (details) => ({ ...details, labels: applyLabelChange(details.labels ?? [], add, remove) }),
+      (current, before) => ({
+        ...current,
+        ...(before.labels !== undefined ? { labels: before.labels } : {}),
+      }),
     );
   }
 

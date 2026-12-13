@@ -8,19 +8,47 @@
 //! `--shutdown-drain-ms`, the data fence is released, and the owner lease
 //! is released last.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use poracode_hostd::auth::AuthStore;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::events::EventBus;
+use poracode_hostd::framed_ipc::{
+    FramedIpcHandler, FramedIpcListener, dispatch_supervisor_operation,
+};
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
-use poracode_hostd::ownership::{DataFence, OwnerLease};
+use poracode_hostd::ownership::{CustodyGuard, DataFence, OwnerLease};
+use poracode_hostd::relay_client::{
+    RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
+};
 use poracode_hostd::static_web::StaticWeb;
-use serde_json::json;
+use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
+use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+use serde_json::{Value, json};
+
+/// Environment fallback for the framed IPC shared session token.
+const FRAMED_IPC_TOKEN_ENV: &str = "PORACODE_HOSTD_FRAMED_IPC_TOKEN";
+/// Environment fallback for the supervisor's framed IPC address.
+const SUPERVISOR_FRAMED_ADDR_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR";
+/// Environment fallback for the supervisor's framed IPC session token.
+const SUPERVISOR_FRAMED_TOKEN_ENV: &str = "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN";
+/// Environment fallback for the loopback hook-ingress bearer secret.
+const HOOK_SECRET_ENV: &str = "PORACODE_HOSTD_HOOK_SECRET";
+/// Environment fallbacks for the v3 relay host link.
+const RELAY_ADDR_ENV: &str = "PORACODE_HOSTD_RELAY_ADDR";
+const RELAY_SERVER_ID_ENV: &str = "PORACODE_HOSTD_RELAY_SERVER_ID";
+const RELAY_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_SECRET";
+const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -53,6 +81,93 @@ fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
 
+/// `<root>/logs/host.log`, the line-oriented owner diagnostics file
+/// `poracode-cli logs` tails.
+const HOST_LOG_RELATIVE_PATH: &str = "logs/host.log";
+/// Cap on `host.log`; an oversized file is truncated before the next append
+/// so a long-lived owner cannot grow it without bound.
+const HOST_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// Cap on the `--acp-manifests` document read; provider manifests are small
+/// arrays, so anything past this is refused instead of buffered.
+const ACP_MANIFESTS_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Best-effort append-only writer for `<root>/logs/host.log`.
+///
+/// Logging is diagnostic, never load-bearing: a root that cannot be written
+/// (read-only fixtures, a permission-restricted profile) leaves the owner
+/// serving with logging disabled instead of failing startup.
+struct HostLog {
+    file: Option<std::fs::File>,
+}
+
+impl HostLog {
+    /// Create `<root>/logs/` and open `host.log` for append.
+    fn open(root: &std::path::Path) -> Self {
+        HostLog {
+            file: Self::open_file(&root.join(HOST_LOG_RELATIVE_PATH)).ok(),
+        }
+    }
+
+    fn open_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::metadata(path).is_ok_and(|meta| meta.len() > HOST_LOG_MAX_BYTES) {
+            std::fs::write(path, b"")?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    }
+
+    /// Append one timestamped line and flush it. A failed write disables
+    /// logging for the rest of the process.
+    fn write(&mut self, message: &str) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        let line = format!("{} [poracode-hostd] {message}\n", utc_timestamp_now());
+        if file.write_all(line.as_bytes()).is_err() || file.flush().is_err() {
+            self.file = None;
+        }
+    }
+}
+
+/// ISO-8601 UTC log timestamp with millisecond precision.
+fn utc_timestamp_now() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let seconds = millis / 1000;
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
+    let seconds_of_day = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        seconds_of_day / 3600,
+        (seconds_of_day % 3600) / 60,
+        seconds_of_day % 60,
+        millis % 1000
+    )
+}
+
+/// Civil `(year, month, day)` for a day count since 1970-01-01 (Howard
+/// Hinnant's `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
 struct ServeOptions {
     root: Option<PathBuf>,
     host: String,
@@ -65,7 +180,18 @@ struct ServeOptions {
     credstore: Option<PathBuf>,
     database: Option<PathBuf>,
     web_root: Option<PathBuf>,
+    acp_manifests: Option<PathBuf>,
     mint_pairing_token: bool,
+    framed_ipc: bool,
+    framed_ipc_token: Option<String>,
+    supervisor_framed_addr: Option<String>,
+    supervisor_framed_token: Option<String>,
+    hook_ingress: bool,
+    hook_secret: Option<String>,
+    relay_addr: Option<String>,
+    relay_server_id: Option<String>,
+    relay_secret: Option<String>,
+    relay_origin_secret: Option<String>,
 }
 
 fn flag_value(
@@ -100,7 +226,18 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         credstore: None,
         database: None,
         web_root: None,
+        acp_manifests: None,
         mint_pairing_token: false,
+        framed_ipc: false,
+        framed_ipc_token: None,
+        supervisor_framed_addr: None,
+        supervisor_framed_token: None,
+        hook_ingress: false,
+        hook_secret: None,
+        relay_addr: None,
+        relay_server_id: None,
+        relay_secret: None,
+        relay_origin_secret: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -180,11 +317,73 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     "--web-root",
                 )?));
             }
+            "--acp-manifests" => {
+                options.acp_manifests = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--acp-manifests",
+                )?));
+            }
             "--mint-pairing-token" => {
                 if inline.is_some() {
                     return Err("--mint-pairing-token does not take a value".to_owned());
                 }
                 options.mint_pairing_token = true;
+            }
+            "--framed-ipc" => {
+                if inline.is_some() {
+                    return Err("--framed-ipc does not take a value".to_owned());
+                }
+                options.framed_ipc = true;
+            }
+            "--framed-ipc-token" => {
+                options.framed_ipc_token =
+                    Some(flag_value(args, &mut index, inline, "--framed-ipc-token")?);
+            }
+            "--supervisor-framed-addr" => {
+                options.supervisor_framed_addr = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-framed-addr",
+                )?);
+            }
+            "--supervisor-framed-token" => {
+                options.supervisor_framed_token = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-framed-token",
+                )?);
+            }
+            "--hook-ingress" => {
+                if inline.is_some() {
+                    return Err("--hook-ingress does not take a value".to_owned());
+                }
+                options.hook_ingress = true;
+            }
+            "--hook-secret" => {
+                options.hook_secret = Some(flag_value(args, &mut index, inline, "--hook-secret")?);
+            }
+            "--relay-addr" => {
+                options.relay_addr = Some(flag_value(args, &mut index, inline, "--relay-addr")?);
+            }
+            "--relay-server-id" => {
+                options.relay_server_id =
+                    Some(flag_value(args, &mut index, inline, "--relay-server-id")?);
+            }
+            "--relay-secret" => {
+                options.relay_secret =
+                    Some(flag_value(args, &mut index, inline, "--relay-secret")?);
+            }
+            "--relay-origin-secret" => {
+                options.relay_origin_secret = Some(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--relay-origin-secret",
+                )?);
             }
             "--exit-on-stdin-eof" => {
                 if inline.is_some() {
@@ -196,7 +395,745 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         }
         index += 1;
     }
+    if options.framed_ipc_token.is_some() && !options.framed_ipc {
+        return Err("--framed-ipc-token requires --framed-ipc".to_owned());
+    }
     Ok(options)
+}
+
+/// The framed IPC shared session token and whether it was auto-generated.
+///
+/// `--framed-ipc-token` wins, then `PORACODE_HOSTD_FRAMED_IPC_TOKEN`; with
+/// neither, a 256-bit random token is generated and echoed in the ready line
+/// so the supervising client can authenticate.
+fn resolve_framed_ipc_token(explicit: Option<&str>) -> (String, bool) {
+    if let Some(token) = explicit {
+        return (token.to_owned(), false);
+    }
+    if let Ok(token) = std::env::var(FRAMED_IPC_TOKEN_ENV)
+        && !token.is_empty()
+    {
+        return (token, false);
+    }
+    let random = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    (random, true)
+}
+
+/// The loopback hook-ingress bearer secret and whether it was auto-generated.
+///
+/// `--hook-secret` wins, then `PORACODE_HOSTD_HOOK_SECRET`; with neither (but
+/// ingress enabled) a 256-bit random secret is generated and echoed in the
+/// ready line so the hook installer can authenticate.
+fn resolve_hook_secret(explicit: Option<&str>) -> (String, bool) {
+    if let Some(secret) = explicit {
+        return (secret.to_owned(), false);
+    }
+    if let Ok(secret) = std::env::var(HOOK_SECRET_ENV)
+        && !secret.is_empty()
+    {
+        return (secret, false);
+    }
+    let random = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    (random, true)
+}
+
+/// One configured v3 relay host link.
+struct RelayOptions {
+    addr: String,
+    server_id: String,
+    secret: String,
+    origin_secret: Option<String>,
+}
+
+/// Resolve the optional relay host link from flags, then env.
+///
+/// `--relay-addr`, `--relay-server-id`, and `--relay-secret` are required
+/// together; `--relay-origin-secret` is optional and never implies a link on
+/// its own.
+fn resolve_relay(options: &ServeOptions) -> Result<Option<RelayOptions>, String> {
+    let addr = options
+        .relay_addr
+        .clone()
+        .or_else(|| non_empty_env(RELAY_ADDR_ENV));
+    let server_id = options
+        .relay_server_id
+        .clone()
+        .or_else(|| non_empty_env(RELAY_SERVER_ID_ENV));
+    let secret = options
+        .relay_secret
+        .clone()
+        .or_else(|| non_empty_env(RELAY_SECRET_ENV));
+    let origin_secret = options
+        .relay_origin_secret
+        .clone()
+        .or_else(|| non_empty_env(RELAY_ORIGIN_SECRET_ENV));
+    if addr.is_none() && server_id.is_none() && secret.is_none() {
+        if origin_secret.is_some() {
+            return Err(format!(
+                "--relay-origin-secret requires --relay-addr, --relay-server-id, and --relay-secret ({RELAY_ADDR_ENV}, {RELAY_SERVER_ID_ENV}, {RELAY_SECRET_ENV})"
+            ));
+        }
+        return Ok(None);
+    }
+    let missing = |flag: &str, env: &str| {
+        format!("relay host link requires {flag} ({env}) along with its other relay settings")
+    };
+    Ok(Some(RelayOptions {
+        addr: addr.ok_or_else(|| missing("--relay-addr", RELAY_ADDR_ENV))?,
+        server_id: server_id.ok_or_else(|| missing("--relay-server-id", RELAY_SERVER_ID_ENV))?,
+        secret: secret.ok_or_else(|| missing("--relay-secret", RELAY_SECRET_ENV))?,
+        origin_secret,
+    }))
+}
+
+/// A registered v3 relay host link and the loopback HTTP bridge for its
+/// tunneled requests.
+struct RelayAttachment {
+    client: RelayHostClient,
+}
+
+impl RelayAttachment {
+    /// Register with the relay and start forwarding its `req` frames to this
+    /// process's bound HTTP listener.
+    fn connect(options: &RelayOptions, local_addr: SocketAddr) -> Result<Self, String> {
+        let config = RelayClientConfig {
+            relay_addr: options.addr.clone(),
+            server_id: options.server_id.clone(),
+            secret: options.secret.clone(),
+            origin_secret: options.origin_secret.clone(),
+        };
+        let client = RelayHostClient::connect(config, move |request: RelayRequest| {
+            forward_relay_request(local_addr, request)
+        })
+        .map_err(|error| format!("relay host link refused: {error}"))?;
+        Ok(Self { client })
+    }
+
+    /// The `relay` object echoed in the ready line.
+    fn ready_json(&self) -> Value {
+        let registration = self.client.registration();
+        let forward_origin = registration
+            .forward_origin
+            .as_ref()
+            .map_or(Value::Null, |origin| {
+                json!({
+                    "baseUrl": origin.base_url,
+                    "ownerId": origin.owner_id,
+                })
+            });
+        json!({
+            "publicUrl": registration.public_url,
+            "forwardOrigin": forward_origin,
+        })
+    }
+
+    /// Close the relay control link and join its pump. Idempotent.
+    fn shutdown(&mut self) {
+        self.client.close();
+    }
+}
+
+/// Timeouts for the loopback hop; they also bound relay shutdown while the
+/// pump is inside a handler.
+const RELAY_FORWARD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for one proxied response body. The relay control frame budget
+/// is 128 MiB; staying below it keeps a single response from exhausting the
+/// host while the relay could not carry it anyway.
+const RELAY_FORWARD_MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Bridge one relay-dispatched request to the local HTTP listener.
+fn forward_relay_request(local_addr: SocketAddr, request: RelayRequest) -> RelayResponse {
+    match forward_http_request(local_addr, &request) {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!("poracode-hostd: relay forward failed: {error}");
+            relay_error_response(502, "relay_forward_failed")
+        }
+    }
+}
+
+fn relay_error_response(status: u16, code: &str) -> RelayResponse {
+    RelayResponse {
+        status,
+        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        set_cookies: Vec::new(),
+        body: json!({ "ok": false, "error": code })
+            .to_string()
+            .into_bytes(),
+    }
+}
+
+/// Refuse a relay-dispatched request that targets a loopback-only route. The
+/// relay's peer is remote, so it must never reach `/metrics` or the hook
+/// ingress even through an encoded or otherwise equivalent spelling.
+fn relay_loopback_only_response() -> RelayResponse {
+    RelayResponse {
+        status: 403,
+        headers: BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]),
+        set_cookies: Vec::new(),
+        body: json!({
+            "error": {
+                "code": "loopback_only",
+                "message": "This endpoint is only available on loopback.",
+            }
+        })
+        .to_string()
+        .into_bytes(),
+    }
+}
+
+/// True when a relay target path resolves to a route the local listener only
+/// serves to loopback peers. Query strings are ignored, percent escapes are
+/// decoded once (matching the local parser), repeated slashes collapse, dot
+/// segments resolve, and trailing slashes are trimmed.
+fn is_loopback_only_relay_path(path: &str) -> bool {
+    let decoded = loopback_percent_decode(path.split(['?', '#']).next().unwrap_or(path));
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in decoded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    let normalized = if segments.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", segments.join("/"))
+    };
+    matches!(normalized.as_str(), "/metrics" | "/v1/agent-event")
+}
+
+fn loopback_percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                loopback_hex_digit(bytes[index + 1]),
+                loopback_hex_digit(bytes[index + 2]),
+            )
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn loopback_hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Send the relayed request as raw HTTP/1.1 to the local listener and parse
+/// the full response. The local server closes after every response, so the
+/// body is read to EOF and bounded by `Content-Length`.
+fn forward_http_request(
+    local_addr: SocketAddr,
+    request: &RelayRequest,
+) -> std::io::Result<RelayResponse> {
+    if !valid_http_token(&request.method) || !valid_request_path(&request.path) {
+        return Ok(relay_error_response(400, "invalid_relay_request"));
+    }
+    if is_loopback_only_relay_path(&request.path) {
+        return Ok(relay_loopback_only_response());
+    }
+    let target = relay_forward_target(local_addr);
+    let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\n",
+        request.method, request.path, target
+    );
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if lower == "host"
+            || lower == "content-length"
+            || lower == "accept-encoding"
+            || lower == "expect"
+            || lower == "x-forwarded-for"
+            || lower.starts_with("x-poracode-forward-")
+            || is_hop_by_hop(&lower)
+        {
+            continue;
+        }
+        if !valid_http_token(name) || !valid_header_value(value) {
+            continue;
+        }
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str(&format!(
+        "Accept-Encoding: identity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        request.body.len()
+    ));
+    stream.write_all(head.as_bytes())?;
+    if !request.body.is_empty() {
+        stream.write_all(&request.body)?;
+    }
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    (&mut stream)
+        .take(RELAY_FORWARD_MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > RELAY_FORWARD_MAX_RESPONSE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "local response exceeded the relay forwarding body limit",
+        ));
+    }
+    parse_http_response(&raw, request.method.eq_ignore_ascii_case("HEAD"))
+}
+
+/// Loopback address for the bound listener: an unspecified bind (`0.0.0.0`,
+/// `::`) is reached through its family's loopback address.
+fn relay_forward_target(addr: SocketAddr) -> SocketAddr {
+    if !addr.ip().is_unspecified() {
+        return addr;
+    }
+    match addr {
+        SocketAddr::V4(_) => SocketAddr::from(([127, 0, 0, 1], addr.port())),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port())),
+    }
+}
+
+fn is_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "te"
+            | "trailer"
+            | "upgrade"
+    )
+}
+
+fn valid_http_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+fn valid_header_value(value: &str) -> bool {
+    !value.chars().any(char::is_control)
+}
+
+/// A relayed request path is origin-form: starts with `/` and carries no
+/// spaces or control bytes that could split the loopback request head.
+fn valid_request_path(path: &str) -> bool {
+    path.starts_with('/') && path.bytes().all(|byte| byte > b' ' && byte != 0x7f)
+}
+
+fn parse_http_response(raw: &[u8], head_request: bool) -> std::io::Result<RelayResponse> {
+    let Some(head_end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "local response head missing terminator",
+        ));
+    };
+    let head = std::str::from_utf8(&raw[..head_end]).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("local response head is not UTF-8: {error}"),
+        )
+    })?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let mut status_parts = status_line.splitn(3, ' ');
+    let version = status_parts.next().unwrap_or_default();
+    let status = status_parts
+        .next()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|status| (100..=599).contains(status))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("local response has an invalid status line: {status_line}"),
+            )
+        })?;
+    if !version.starts_with("HTTP/1.") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("local response has an unsupported version: {version}"),
+        ));
+    }
+
+    let mut headers = BTreeMap::new();
+    let mut set_cookies = Vec::new();
+    let mut content_length = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_owned();
+        if name == "set-cookie" {
+            set_cookies.push(value);
+            continue;
+        }
+        if name == "content-length" {
+            content_length = value.parse::<usize>().ok();
+            continue;
+        }
+        if name == "transfer-encoding" && !value.eq_ignore_ascii_case("identity") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "local response used an unsupported transfer-encoding",
+            ));
+        }
+        if is_hop_by_hop(&name) {
+            continue;
+        }
+        headers.insert(name, value);
+    }
+
+    let mut body = raw[head_end + 4..].to_vec();
+    if head_request {
+        body.clear();
+    } else if let Some(length) = content_length {
+        if body.len() < length {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "local response body ended before Content-Length",
+            ));
+        }
+        body.truncate(length);
+    }
+    Ok(RelayResponse {
+        status,
+        headers,
+        set_cookies,
+        body,
+    })
+}
+
+fn framed_ipc_ok(id: Value, result: Value) -> Value {
+    json!({ "id": id, "ok": true, "result": result })
+}
+
+fn framed_ipc_error(id: Value, code: &str, message: impl Into<String>) -> Value {
+    json!({
+        "id": id,
+        "ok": false,
+        "error": { "code": code, "message": message.into() },
+    })
+}
+
+/// Map a TypeScript procedure-name alias to the equivalent
+/// `poracode-hostdb-writer` op. The full read/write surface stays reachable
+/// through `db.op` / `db.executeOp`.
+fn framed_ipc_db_alias(operation: &str) -> Option<&'static str> {
+    match operation {
+        "dbGetProjects" => Some("read_projects"),
+        "dbGetThreads" => Some("read_threads"),
+        "dbGetTraySnapshot" => Some("read_tray_snapshot"),
+        "dbGetState" => Some("get_state"),
+        "dbSetState" => Some("set_state"),
+        "dbGetProjectNotes" => Some("read_project_notes"),
+        "dbGetSchedules" => Some("read_schedules"),
+        "dbListScheduleRuns" => Some("read_schedule_runs"),
+        _ => None,
+    }
+}
+
+/// Dispatch one authenticated framed IPC request:
+/// `{ id, operation, payload }` -> `{ id, ok, result | error }`.
+fn dispatch_framed_ipc_request(
+    db: &EmbeddedDb,
+    custody: CustodyGuard,
+    supervisor_sessions: &SupervisorSessionRegistry,
+    provider_dispatcher: &ProviderRuntimeDispatcher,
+    request: &Value,
+) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let Some(operation) = request.get("operation").and_then(Value::as_str) else {
+        return framed_ipc_error(id, "invalid_request", "request.operation must be a string");
+    };
+    if operation == "ping" {
+        return framed_ipc_ok(
+            id,
+            json!({
+                "pong": true,
+                "hostRootId": custody.host_root_id_hex(),
+                "fencingEpoch": custody.fencing_epoch().0,
+            }),
+        );
+    }
+    let payload = request.get("payload").cloned().unwrap_or(Value::Null);
+    if let Some(result) = dispatch_supervisor_operation(
+        operation,
+        &payload,
+        supervisor_sessions,
+        provider_dispatcher,
+    ) {
+        return match result {
+            Ok(result) => framed_ipc_ok(id, result),
+            Err(error) => framed_ipc_error(id, error.code, error.message),
+        };
+    }
+    let (op, params) = match operation {
+        "db.op" | "db.executeOp" => {
+            let Some(op) = payload.get("op").and_then(Value::as_str) else {
+                return framed_ipc_error(
+                    id,
+                    "invalid_request",
+                    "db.op payload.op must be a string",
+                );
+            };
+            let params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
+            (op, params)
+        }
+        alias => match framed_ipc_db_alias(alias) {
+            Some(op) => (op, payload),
+            None => {
+                return framed_ipc_error(
+                    id,
+                    "unsupported_operation",
+                    format!("unsupported framed IPC operation: {alias}"),
+                );
+            }
+        },
+    };
+    match db.execute_op(op, &params) {
+        Ok(result) => framed_ipc_ok(id, result),
+        Err(error) => framed_ipc_error(id, &error.code, error.message),
+    }
+}
+
+fn framed_ipc_handler(
+    db: Arc<EmbeddedDb>,
+    custody: CustodyGuard,
+    supervisor_sessions: Arc<SupervisorSessionRegistry>,
+    provider_dispatcher: Arc<ProviderRuntimeDispatcher>,
+) -> Arc<FramedIpcHandler> {
+    Arc::new(move |request: Value| {
+        Ok(dispatch_framed_ipc_request(
+            &db,
+            custody,
+            &supervisor_sessions,
+            &provider_dispatcher,
+            &request,
+        ))
+    })
+}
+
+/// One configured supervisor framed IPC endpoint.
+struct SupervisorBridgeOptions {
+    address: SupervisorBridgeAddress,
+    token: String,
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Parse `--supervisor-framed-addr` as `<host:port>` or `unix:<path>`.
+fn parse_supervisor_address(raw: &str) -> Result<SupervisorBridgeAddress, String> {
+    if let Some(path) = raw.strip_prefix("unix:") {
+        #[cfg(unix)]
+        {
+            if path.is_empty() {
+                return Err("--supervisor-framed-addr unix: requires a socket path".to_owned());
+            }
+            return Ok(SupervisorBridgeAddress::Unix(PathBuf::from(path)));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            return Err(
+                "--supervisor-framed-addr unix: paths are not supported on this platform"
+                    .to_owned(),
+            );
+        }
+    }
+    let mut resolved = raw.to_socket_addrs().map_err(|error| {
+        format!("--supervisor-framed-addr must be <host:port> or unix:<path>: {error}")
+    })?;
+    resolved
+        .next()
+        .map(SupervisorBridgeAddress::Tcp)
+        .ok_or_else(|| format!("--supervisor-framed-addr {raw} did not resolve to an address"))
+}
+
+/// Resolve the optional supervisor bridge endpoint from flags, then env.
+fn resolve_supervisor_bridge(
+    options: &ServeOptions,
+) -> Result<Option<SupervisorBridgeOptions>, String> {
+    let address = options
+        .supervisor_framed_addr
+        .clone()
+        .or_else(|| non_empty_env(SUPERVISOR_FRAMED_ADDR_ENV));
+    let token = options
+        .supervisor_framed_token
+        .clone()
+        .or_else(|| non_empty_env(SUPERVISOR_FRAMED_TOKEN_ENV));
+    let Some(address) = address else {
+        if token.is_some() {
+            return Err(format!(
+                "--supervisor-framed-token requires --supervisor-framed-addr ({SUPERVISOR_FRAMED_ADDR_ENV})"
+            ));
+        }
+        return Ok(None);
+    };
+    let token = token.ok_or_else(|| {
+        format!(
+            "--supervisor-framed-addr requires --supervisor-framed-token ({SUPERVISOR_FRAMED_TOKEN_ENV})"
+        )
+    })?;
+    Ok(Some(SupervisorBridgeOptions {
+        address: parse_supervisor_address(&address)?,
+        token,
+    }))
+}
+
+/// The background bridge event pump. Stopping sets the flag and joins the
+/// thread, which wakes within one 100 ms receive poll.
+struct SupervisorEventPump {
+    stop_flag: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SupervisorEventPump {
+    fn stop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SupervisorEventPump {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A connected supervisor bridge plus its push-event pump. Every supervisor
+/// frame without `replyTo` is published verbatim onto the hostd event bus, so
+/// connected WebSocket clients receive it as a normal `event` frame.
+struct SupervisorAttachment {
+    client: Arc<SupervisorBridgeClient>,
+    pump: SupervisorEventPump,
+}
+
+impl SupervisorAttachment {
+    fn connect(options: &SupervisorBridgeOptions, events: Arc<EventBus>) -> Result<Self, String> {
+        let client =
+            SupervisorBridgeClient::connect(options.address.clone(), options.token.clone())
+                .map_err(|error| format!("supervisor bridge refused: {error}"))?;
+        let client = Arc::new(client);
+        let receiver = client
+            .take_event_receiver()
+            .ok_or_else(|| "supervisor bridge event receiver unavailable".to_owned())?;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let handle = std::thread::Builder::new()
+            .name("hostd-supervisor-events".to_owned())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match receiver.recv_timeout(Duration::from_millis(100)) {
+                        Ok(event) => {
+                            events.publish(event);
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })
+            .map_err(|error| format!("supervisor event pump failed to start: {error}"))?;
+        Ok(Self {
+            client,
+            pump: SupervisorEventPump {
+                stop_flag,
+                handle: Some(handle),
+            },
+        })
+    }
+
+    /// Close the bridge, then stop and join the event pump.
+    fn shutdown(&mut self) {
+        let _ = self.client.close();
+        self.pump.stop();
+    }
+}
+
+/// Build the provider runtime dispatcher: the default Class 2/3 lanes plus
+/// the Class 1 ACP manifests from `--acp-manifests <path>` when configured.
+///
+/// Without the flag the Class 1 manifest set is empty, so only the built-in
+/// Class 2 native and Class 3 sidecar providers resolve.
+fn resolve_provider_dispatcher(
+    manifests_path: Option<&std::path::Path>,
+) -> Result<ProviderRuntimeDispatcher, String> {
+    let Some(path) = manifests_path else {
+        return ProviderRuntimeDispatcher::from_manifests(Vec::new())
+            .map_err(|error| format!("provider runtime dispatcher refused: {error}"));
+    };
+    let json = read_bounded_manifests(path)?;
+    ProviderRuntimeDispatcher::from_manifests_json(&json).map_err(|error| {
+        format!(
+            "--acp-manifests {} is not a valid manifest document: {error}",
+            path.display()
+        )
+    })
+}
+
+/// Read one `--acp-manifests` document, refusing anything past
+/// [`ACP_MANIFESTS_MAX_BYTES`] before it can be buffered or parsed.
+fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        format!(
+            "--acp-manifests {} could not be read: {error}",
+            path.display()
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(ACP_MANIFESTS_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            format!(
+                "--acp-manifests {} could not be read: {error}",
+                path.display()
+            )
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ACP_MANIFESTS_MAX_BYTES {
+        return Err(format!(
+            "--acp-manifests {} exceeds the {ACP_MANIFESTS_MAX_BYTES} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
 fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -204,9 +1141,37 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .root
         .clone()
         .ok_or_else(|| "--serve requires --root <host_root_dir>".to_owned())?;
+    let supervisor_options = resolve_supervisor_bridge(&options)?;
+    let relay_options = resolve_relay(&options)?;
+    let configured_hook_secret = options
+        .hook_secret
+        .clone()
+        .or_else(|| non_empty_env(HOOK_SECRET_ENV));
+    let hook_ingress_enabled = options.hook_ingress || configured_hook_secret.is_some();
+    let hook_secret = if hook_ingress_enabled {
+        Some(resolve_hook_secret(configured_hook_secret.as_deref()))
+    } else {
+        None
+    };
+    // The supervisor session registry and provider dispatcher are host state,
+    // not data-root state: build them before taking the owner lease so a
+    // refused manifest file cannot strand a lease or the embedded DB.
+    let supervisor_sessions = Arc::new(SupervisorSessionRegistry::new());
+    let provider_dispatcher = Arc::new(resolve_provider_dispatcher(
+        options.acp_manifests.as_deref(),
+    )?);
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
+    // Diagnostics go to `<root>/logs/host.log` for `poracode-cli logs`. The
+    // owner lease is already held, so only the active owner writes here.
+    let mut host_log = HostLog::open(&root);
+    host_log.write(&format!(
+        "starting root={} host={} port={}",
+        root.display(),
+        options.host,
+        options.port
+    ));
     let mut fence = match DataFence::acquire(&root) {
         Ok(fence) => fence,
         Err(error) => {
@@ -279,9 +1244,33 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
-        .with_base_dir(root.clone());
+        .with_base_dir(root.clone())
+        .with_supervisor_sessions(Arc::clone(&supervisor_sessions))
+        .with_provider_dispatcher(Arc::clone(&provider_dispatcher));
     if let Some(web) = web {
         state = state.with_web(web);
+    }
+    // The bus must exist before the bridge connects so the push-event pump
+    // and every WebSocket subscriber share one event log.
+    let events = Arc::new(EventBus::new());
+    state = state.with_events(Arc::clone(&events));
+    if let Some((secret, _)) = &hook_secret {
+        state = state.with_hook_secret(secret.clone());
+    }
+    let mut supervisor_attachment = match &supervisor_options {
+        Some(options) => match SupervisorAttachment::connect(options, Arc::clone(&events)) {
+            Ok(attachment) => Some(attachment),
+            Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(error);
+            }
+        },
+        None => None,
+    };
+    if let Some(attachment) = &supervisor_attachment {
+        state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
     }
     let server = match HttpServer::bind(&options.host, options.port, state) {
         Ok(server) => server,
@@ -305,30 +1294,142 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
 
-    let mut ready = json!({
-        "type": "ready",
-        "host": addr.ip().to_string(),
-        "port": addr.port(),
-        "ownerGeneration": lease.generation(),
-        "helpers": supervisor.infos_json(),
-        "schemaVersion": db.schema_version(),
-    });
-    if options.mint_pairing_token {
-        match auth.mint_pairing() {
-            Ok((pairing_token, pairing_expires_at, _id)) => {
-                if let Some(object) = ready.as_object_mut() {
-                    object.insert("pairingToken".to_owned(), json!(pairing_token));
-                    object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
-                }
+    let custody = lease.custody();
+    let mut framed_ipc = None;
+    let mut framed_ipc_token = None;
+    if options.framed_ipc {
+        let (token, generated) = resolve_framed_ipc_token(options.framed_ipc_token.as_deref());
+        match FramedIpcListener::bind(
+            framed_ipc_handler(
+                Arc::clone(&db),
+                custody,
+                Arc::clone(&supervisor_sessions),
+                Arc::clone(&provider_dispatcher),
+            ),
+            token.clone(),
+        ) {
+            Ok(listener) => {
+                framed_ipc = Some(listener);
+                framed_ipc_token = Some((token, generated));
             }
             Err(error) => {
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(format!("failed to bind framed IPC listener: {error}"));
+            }
+        }
+    }
+    // Mint the pairing credential before the relay registration: a failed
+    // startup must not leave a live relay registration behind.
+    let pairing = if options.mint_pairing_token {
+        match auth.mint_pairing() {
+            Ok((pairing_token, pairing_expires_at, _id)) => {
+                Some((pairing_token, pairing_expires_at))
+            }
+            Err(error) => {
+                if let Some(listener) = framed_ipc.as_mut() {
+                    listener.shutdown();
+                }
                 db.clean_shutdown();
                 fence.release();
                 lease.release();
                 return Err(format!("pairing token mint refused: {error}"));
             }
         }
+    } else {
+        None
+    };
+    // The relay link starts last: the local listener address is known and the
+    // IPC and pairing setup succeeded, so a startup failure cannot strand a
+    // relay registration.
+    let mut relay_attachment = match &relay_options {
+        Some(relay_options) => match RelayAttachment::connect(relay_options, addr) {
+            Ok(attachment) => Some(attachment),
+            Err(error) => {
+                if let Some(listener) = framed_ipc.as_mut() {
+                    listener.shutdown();
+                }
+                if let Some(attachment) = supervisor_attachment.as_mut() {
+                    attachment.shutdown();
+                }
+                db.clean_shutdown();
+                fence.release();
+                lease.release();
+                return Err(error);
+            }
+        },
+        None => None,
+    };
+    let mut ready = json!({
+        "type": "ready",
+        "host": addr.ip().to_string(),
+        "port": addr.port(),
+        "ownerGeneration": lease.generation(),
+        "custody": {
+            "hostRootId": custody.host_root_id_hex(),
+            "fencingEpoch": custody.fencing_epoch().0,
+        },
+        "helpers": supervisor.infos_json(),
+        "schemaVersion": db.schema_version(),
+    });
+    if let Some(listener) = &framed_ipc
+        && let Some(object) = ready.as_object_mut()
+    {
+        let mut framed = json!({
+            "transport": "tcp",
+            "host": listener.local_addr().ip().to_string(),
+            "port": listener.local_addr().port(),
+        });
+        // Only an auto-generated token is echoed; an explicitly configured
+        // token is already known to the supervisor and never reprinted.
+        if let Some((token, true)) = &framed_ipc_token
+            && let Some(framed_object) = framed.as_object_mut()
+        {
+            framed_object.insert("token".to_owned(), json!(token));
+            framed_object.insert("tokenGenerated".to_owned(), json!(true));
+        }
+        object.insert("framedIpc".to_owned(), framed);
     }
+    if supervisor_attachment.is_some()
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("supervisorBridge".to_owned(), json!(true));
+    }
+    if let Some(attachment) = &relay_attachment
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("relay".to_owned(), attachment.ready_json());
+    }
+    if let Some((secret, generated)) = &hook_secret
+        && let Some(object) = ready.as_object_mut()
+    {
+        let mut ingress = json!({
+            "url": format!("http://127.0.0.1:{}/v1/agent-event", addr.port()),
+            "protocolVersion": poracode_hostd::AGENT_EVENT_PROTOCOL_VERSION,
+        });
+        // Only an auto-generated secret is echoed; an explicitly configured
+        // secret is already known to the supervisor and never reprinted.
+        if *generated && let Some(ingress_object) = ingress.as_object_mut() {
+            ingress_object.insert("secret".to_owned(), json!(secret));
+            ingress_object.insert("secretGenerated".to_owned(), json!(true));
+        }
+        object.insert("hookIngress".to_owned(), ingress);
+    }
+    if let Some((pairing_token, pairing_expires_at)) = &pairing
+        && let Some(object) = ready.as_object_mut()
+    {
+        object.insert("pairingToken".to_owned(), json!(pairing_token));
+        object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
+    }
+    // Consumers may tail the log as soon as stdout announces readiness.
+    host_log.write(&format!(
+        "ready http://{}:{} ownerGeneration={} schemaVersion={}",
+        addr.ip(),
+        addr.port(),
+        lease.generation(),
+        db.schema_version()
+    ));
     println!("{ready}");
     let _ = std::io::stdout().flush();
 
@@ -341,6 +1442,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     while server.ws_active() > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    if let Some(listener) = framed_ipc.as_mut() {
+        listener.shutdown();
+    }
+    if let Some(attachment) = relay_attachment.as_mut() {
+        attachment.shutdown();
+    }
+    if let Some(attachment) = supervisor_attachment.as_mut() {
+        attachment.shutdown();
+    }
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
     db.clean_shutdown();
@@ -348,6 +1458,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.
     lease.release();
+    host_log.write("shutdown");
     Ok(())
 }
 
@@ -359,7 +1470,7 @@ fn run() -> Result<(), String> {
     }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>]"
+            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--acp-manifests <path>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]] [--relay-addr <host:port> --relay-server-id <id> --relay-secret <secret> [--relay-origin-secret <secret>]]"
                 .to_owned(),
         );
     }
@@ -374,5 +1485,113 @@ fn main() -> ExitCode {
             eprintln!("poracode-hostd: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_only_paths_survive_encoding_and_normalization() {
+        for path in [
+            "/metrics",
+            "/metrics?window=60",
+            "/metrics/",
+            "/metrics//",
+            "/%6detrics",
+            "/metrics%2F",
+            "/api/../metrics",
+            "/v1/agent-event",
+            "/v1/agent-event?secret=x",
+            "/v1/%61gent-event",
+            "//v1//agent-event",
+        ] {
+            assert!(is_loopback_only_relay_path(path), "{path}");
+        }
+        for path in [
+            "/healthz",
+            "/metrics-extra",
+            "/v1/agent-events",
+            "/notmetrics",
+        ] {
+            assert!(!is_loopback_only_relay_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn header_values_reject_control_characters() {
+        assert!(valid_header_value("application/json"));
+        for value in ["bad\0value", "bad\rvalue", "bad\nvalue", "bad\tvalue"] {
+            assert!(!valid_header_value(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn acp_manifests_flag_loads_class1_manifests_and_refuses_invalid_documents() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let manifest_path = directory.path().join("manifests.json");
+        std::fs::write(
+            &manifest_path,
+            json!([{
+                "id": "qwen",
+                "displayName": "Qwen Code",
+                "binary": "qwen",
+                "acpArgs": ["--acp"],
+                "supportsMcp": true,
+                "supportsSteering": false,
+                "supportsSessionResume": true,
+                "hookSupported": false
+            }])
+            .to_string(),
+        )
+        .expect("write manifests");
+
+        let parsed = parse_serve_args(&[
+            "--serve".to_owned(),
+            "--root".to_owned(),
+            "/tmp/hostd-root".to_owned(),
+            "--acp-manifests".to_owned(),
+            manifest_path.to_string_lossy().into_owned(),
+        ])
+        .expect("parse serve args");
+        assert_eq!(
+            parsed.acp_manifests.as_deref(),
+            Some(manifest_path.as_path())
+        );
+
+        let dispatcher = resolve_provider_dispatcher(Some(&manifest_path)).expect("dispatcher");
+        let plan = dispatcher.resolve("qwen").expect("class1 plan");
+        assert_eq!(
+            plan.class,
+            poracode_hostd::supervisor_core::ProviderClass::Class1Acp
+        );
+        assert!(dispatcher.resolve("codex").is_ok());
+
+        let defaults = resolve_provider_dispatcher(None).expect("default dispatcher");
+        assert!(defaults.resolve("qwen").is_err());
+        assert!(defaults.resolve("codex").is_ok());
+
+        let broken_path = directory.path().join("broken.json");
+        std::fs::write(&broken_path, "{not json").expect("write broken manifests");
+        let error = match resolve_provider_dispatcher(Some(&broken_path)) {
+            Ok(_) => String::new(),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("is not a valid manifest document"),
+            "{error}"
+        );
+
+        let oversized_path = directory.path().join("oversized.json");
+        let oversized = vec![b' '; usize::try_from(ACP_MANIFESTS_MAX_BYTES).expect("limit") + 1];
+        std::fs::write(&oversized_path, oversized).expect("write oversized manifests");
+        let error = match resolve_provider_dispatcher(Some(&oversized_path)) {
+            Ok(_) => String::new(),
+            Err(error) => error,
+        };
+        assert!(error.contains("exceeds the"), "{error}");
+        assert!(error.contains("byte limit"), "{error}");
     }
 }

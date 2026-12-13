@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ForgeListPrReviewerCandidatesPayload,
   ForgePrReviewerCandidatesResult,
   ForgeRequestPrReviewersPayload,
 } from "@/shared/contracts";
+import { useGitStore } from "@/renderer/state/gitStore";
 import {
   makeTestDetails,
   makeTestScopedSource,
@@ -107,6 +108,44 @@ describe("RailReviewers", () => {
       }),
     );
     await waitFor(() => expect(scope.reload).toHaveBeenCalledTimes(1));
+  });
+
+  it("drops a removed reviewer before the host answers", async () => {
+    const held = Promise.withResolvers<void>();
+    mocks.request.mockReturnValueOnce(held.promise);
+    const { scope } = renderInPrDetail(<RailReviewers />, {}, { details });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove alice" }));
+
+    await waitFor(() =>
+      expect(useGitStore.getState().prDetails[scope.cacheKey]?.requestedReviewers).toEqual([]),
+    );
+    expect(screen.queryByRole("button", { name: "Remove alice" })).not.toBeInTheDocument();
+    expect(scope.reload).not.toHaveBeenCalled();
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+    await waitFor(() => expect(scope.reload).toHaveBeenCalledTimes(1));
+  });
+
+  it("brings a removed reviewer back when the host refuses", async () => {
+    const held = Promise.withResolvers<void>();
+    mocks.request.mockReturnValueOnce(held.promise);
+    const { scope } = renderInPrDetail(<RailReviewers />, {}, { details });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove alice" }));
+    await waitFor(() =>
+      expect(useGitStore.getState().prDetails[scope.cacheKey]?.requestedReviewers).toEqual([]),
+    );
+    await act(async () => {
+      held.reject(new Error("Cannot request"));
+      await held.promise.catch(() => undefined);
+    });
+
+    await waitFor(() => expect(mocks.toastDanger).toHaveBeenCalledTimes(1));
+    expect(useGitStore.getState().prDetails[scope.cacheKey]).toBe(details);
+    expect(screen.getByRole("button", { name: "Remove alice" })).toBeInTheDocument();
   });
 
   it("searches, hides requested reviewers and the author, and adds the choice", async () => {

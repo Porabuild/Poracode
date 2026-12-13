@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { dispatchNpmPublish } from "./dispatch-npm-publish.mjs";
+import { dispatchNpmPublish, verifyNpmPublication } from "./dispatch-npm-publish.mjs";
 
 const script = fileURLToPath(new URL("./dispatch-npm-publish.mjs", import.meta.url));
 
@@ -26,6 +30,7 @@ function fakeGh({ lists, views = [], failReads = 0 }) {
   const gh = (args) => {
     calls.push(args);
     if (args[0] === "workflow") return "";
+    if (args[0] === "release") return JSON.stringify(manifest);
     if (failures < failReads) {
       failures++;
       throw new Error("HTTP 502");
@@ -41,7 +46,34 @@ function fakeGh({ lists, views = [], failReads = 0 }) {
   return { gh, calls, dispatches, viewed };
 }
 
+const manifest = { version: "2.0.0-nightly.202611091402", targets: { "linux-x64": {} } };
+function registry(released, tag, overrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), "launcher-registry-"));
+  try {
+    mkdirSync(join(root, "package"));
+    writeFileSync(join(root, "package", "runtime-manifest.json"), JSON.stringify(released));
+    const bytes = execFileSync("tar", ["-czf", "-", "-C", root, "package/runtime-manifest.json"]);
+    const { version } = released;
+    const tarball = `https://registry.npmjs.org/poracode/-/poracode-${version}.tgz`;
+    const dist = {
+      tarball,
+      integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      ...overrides,
+    };
+    return async (url) =>
+      url === tarball
+        ? new Response(bytes)
+        : Response.json({
+            "dist-tags": { [tag]: version },
+            versions: { [version]: { version, dist } },
+          });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 const base = {
+  fetchImpl: registry(manifest, "nightly"),
   version: "2.0.0-nightly.202611091402",
   sourceRef: "7af2002560ddaffd5acdc07c0af2bbb8c786f9a5",
   distTag: "nightly",
@@ -117,13 +149,24 @@ await test("a rerun ignores the earlier attempt's failed run and waits for its o
 });
 
 await test("a rerun does not publish again when an earlier run already published", async () => {
-  const { gh, dispatches, viewed } = fakeGh({
+  const { gh, calls, dispatches, viewed } = fakeGh({
     lists: [[runRow(900, "completed", "success"), runRow(800, "completed", "failure")]],
   });
   await dispatchNpmPublish({ ...base, gh });
 
   assert.equal(dispatches().length, 0);
   assert.deepEqual(viewed(), []);
+  assert.deepEqual(calls.at(-1), [
+    "release",
+    "download",
+    `v${base.version}`,
+    "--repo",
+    base.repository,
+    "--pattern",
+    "poracode-runtime-manifest.json",
+    "--output",
+    "-",
+  ]);
 });
 
 await test("a rerun waits for an earlier run that is still publishing", async () => {
@@ -217,4 +260,67 @@ await test("the command fails with an error annotation when the run context is m
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /::error::GITHUB_REPOSITORY and GITHUB_RUN_ID are required/);
+});
+
+await test("checks the exact publication and waits through registry lag without a second dispatch", async () => {
+  const unrelated = runRow(700, "completed", "success", TITLE.replace("nightly)", "latest)"));
+  const { gh, dispatches } = fakeGh({
+    lists: [[unrelated], [runRow(900, "queued")]],
+    views: [SUCCEEDED],
+  });
+  const sleeps = [];
+  let reads = 0;
+  await dispatchNpmPublish({
+    ...base,
+    gh,
+    sleep: async (ms) => void sleeps.push(ms),
+    fetchImpl: async (url) => {
+      reads++;
+      if (reads === 1) return Response.json({ "dist-tags": { nightly: "1.0.0" } });
+      if (reads === 2) throw new Error("temporary failure");
+      if (reads === 4) return new Response(null, { status: 404 });
+      return base.fetchImpl(url);
+    },
+  });
+  assert.equal(dispatches().length, 1);
+  assert.equal(sleeps.length, 3);
+});
+
+await test("a stale dist-tag times out without republishing an accepted version", async () => {
+  const { gh, dispatches } = fakeGh({ lists: [[runRow(900, "completed", "success")]] });
+  await assert.rejects(
+    dispatchNpmPublish({
+      ...base,
+      gh,
+      fetchImpl: async () => Response.json({ "dist-tags": { nightly: "old" } }),
+    }),
+    /Retry the parent npm job/,
+  );
+  assert.equal(dispatches().length, 0);
+});
+
+await test("stable launchers require matching integrity, archive URL and embedded runtime manifest", async () => {
+  const version = "2.0.0";
+  const stable = { ...manifest, version };
+  const options = {
+    ...base,
+    version,
+    distTag: "latest",
+    manifest: stable,
+    fetchImpl: registry(stable, "latest"),
+  };
+  await verifyNpmPublication(options);
+  await assert.rejects(
+    verifyNpmPublication({ ...options, manifest: { version, targets: {} } }),
+    /manifest differs/,
+  );
+  for (const mismatch of [
+    { integrity: "sha512-bad" },
+    { tarball: "https://example.invalid/unexpected.tgz" },
+  ]) {
+    await assert.rejects(
+      verifyNpmPublication({ ...options, fetchImpl: registry(stable, "latest", mismatch) }),
+      /URL or integrity/,
+    );
+  }
 });

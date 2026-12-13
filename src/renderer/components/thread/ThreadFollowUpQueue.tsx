@@ -8,6 +8,7 @@ import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { isSortable } from "@dnd-kit/react/sortable";
 import { ThreadFollowUpQueueItem } from "./ThreadFollowUpQueueItem";
 import { readBridge } from "@/renderer/bridge";
+import { withOptimisticFollowUpEdit } from "@/renderer/state/threadFollowUpQueueStore";
 import {
   ThreadDockHeader,
   ThreadDockIconButton,
@@ -36,8 +37,9 @@ export function ThreadFollowUpQueue({
   function run(action: () => Promise<void>) {
     if (pending) return;
     setPending(true);
-    void Promise.resolve()
-      .then(action)
+    // Start synchronously so an optimistic edit lands in the same render as the
+    // click, while a synchronous throw still reports through the same path.
+    void new Promise<void>((resolve) => resolve(action()))
       .catch((error: unknown) => {
         toast.danger(friendlyError(error));
       })
@@ -56,7 +58,11 @@ export function ThreadFollowUpQueue({
     if (!id) return;
     ids.splice(to, 0, id);
     const beforeId = ids[to + 1] ?? null;
-    run(() => readBridge().reorderQueuedThreadFollowUp({ threadId, id, beforeId }));
+    run(() =>
+      withOptimisticFollowUpEdit(threadId, { kind: "move", id, beforeId }, () =>
+        readBridge().reorderQueuedThreadFollowUp({ threadId, id, beforeId }),
+      ),
+    );
   }
   if (visibleItems.length === 0) return null;
   return (

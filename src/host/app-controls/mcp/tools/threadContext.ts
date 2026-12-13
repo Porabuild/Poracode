@@ -7,12 +7,12 @@ import {
 import {
   dbGetThreadContextUsage,
   dbGetThreadOpenRequestItems,
-  dbGetThreadRuntimeItems,
   dbGetThreadTokenUsage,
   getRuntimeThreadGapNotice,
 } from "@/host/db";
 import { readDatabaseAsync } from "@/host/db/asyncReads";
 import { toRemoteRuntimeHistoryNotice } from "@/host/remote/server/runtimeHistoryNoticeGate";
+import { readThreadTranscriptItems } from "@/host/remote/server/threadHandoffContext";
 import { buildHandoffTranscriptContext, handoffTranscriptBudget } from "@/shared/handoffTranscript";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import { requestsFromRuntimeItems } from "@/shared/runtimeRequestPreview";
@@ -109,13 +109,9 @@ export const threadContextTools = appControlToolDomain(
           return { threadId, status, requests, ...historyNotice(threadId) };
         }
         case "transcript": {
-          const items = await dbGetThreadRuntimeItems(threadId);
-          const context = buildHandoffTranscriptContext(
-            source,
-            source.agentKind,
-            items,
-            handoffTranscriptBudget(input.contextSize),
-          );
+          const budget = handoffTranscriptBudget(input.contextSize);
+          const items = await readThreadTranscriptItems(threadId, budget);
+          const context = buildHandoffTranscriptContext(source, source.agentKind, items, budget);
           return { threadId, context, ...historyNotice(threadId) };
         }
         case "cancel":

@@ -14,7 +14,7 @@ import {
 } from "@/host/db";
 import { resolveWorktreePlacement } from "@/shared/worktree";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
-import { tryResolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { persistedThreadPageSchema } from "@/shared/ipc/schemas";
 import {
   BackendHostCore,

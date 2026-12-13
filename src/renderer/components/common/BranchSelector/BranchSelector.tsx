@@ -242,6 +242,22 @@ export function BranchSelector(props: BranchSelectorProps) {
     }
     // Plain local or remote branch with no worktree — delete the ref directly.
     setDeletingBranch(branch.name);
+    // The user already confirmed, so the row leaves the list now instead of after
+    // the host round-trip and the two list refreshes below.
+    const previousBranches = useGitStore.getState().branches[projectId];
+    let optimisticBranches: typeof previousBranches;
+    if (previousBranches) {
+      useGitStore.getState().setBranches(projectId, {
+        ...previousBranches,
+        branches: previousBranches.branches.filter(
+          (candidate) =>
+            candidate.name !== branch.name ||
+            candidate.isRemote !== branch.isRemote ||
+            candidate.remote !== branch.remote,
+        ),
+      });
+      optimisticBranches = useGitStore.getState().branches[projectId];
+    }
     try {
       await readBridge().gitDeleteBranch({
         projectLocation,
@@ -250,6 +266,13 @@ export function BranchSelector(props: BranchSelectorProps) {
         ...(branch.remote ? { remote: branch.remote } : {}),
       });
     } catch (error) {
+      if (
+        previousBranches &&
+        optimisticBranches &&
+        useGitStore.getState().branches[projectId] === optimisticBranches
+      ) {
+        useGitStore.getState().setBranches(projectId, previousBranches);
+      }
       toast.danger(friendlyError(error));
     }
     try {

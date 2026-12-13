@@ -283,7 +283,7 @@ pub struct RelayProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Arc<Mutex<std::sync::mpsc::Receiver<String>>>,
-    stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr: std::sync::mpsc::Receiver<std::io::Result<String>>,
     exited: bool,
 }
 
@@ -321,24 +321,15 @@ impl RelayProcess {
                 }
             }
         });
-        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
-        {
-            let stderr_lines = Arc::clone(&stderr_lines);
-            thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines() {
-                    match line {
-                        Ok(line) => stderr_lines.lock().unwrap().push(line),
-                        Err(_) => return,
-                    }
-                }
-            });
-        }
+        let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = stderr_tx.send(std::io::read_to_string(stderr));
+        });
         Self {
             child,
             stdin: Some(stdin),
             lines: Arc::new(Mutex::new(rx)),
-            stderr_lines,
+            stderr: stderr_rx,
             exited: false,
         }
     }
@@ -397,8 +388,13 @@ impl RelayProcess {
         drop(self.stdin.take());
     }
 
-    pub fn stderr(&self) -> Vec<String> {
-        self.stderr_lines.lock().unwrap().clone()
+    /// Process exit can precede EOF on the reader thread. Wait for its complete capture.
+    pub fn stderr(self) -> String {
+        assert!(self.exited, "wait for relay exit before collecting stderr");
+        self.stderr
+            .recv_timeout(Duration::from_secs(3))
+            .expect("relay stderr EOF")
+            .expect("read relay stderr")
     }
 
     /// Waits for exit; kills the child if it is still running after `timeout`.

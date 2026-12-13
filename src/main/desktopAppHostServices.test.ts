@@ -32,19 +32,25 @@ vi.mock("./computer-use", () => ({
 
 vi.mock("@/host/hostServices/composeHostServices", () => ({
   composeHostServices: () => ({
-    computerUseMcpIngress: { interruptActiveActions: hoisted.interruptActiveActions },
+    computerUseMcpIngress: {
+      interruptActiveActions: hoisted.interruptActiveActions,
+    },
   }),
 }));
 
 vi.mock("./desktopAppShell", () => ({
   setComputerUseThreads: vi.fn<(threadIds: readonly string[]) => void>(),
 }));
-vi.mock("./safeStorageHealth", () => ({ safeStorageHealth: () => ({ kind: "healthy" }) }));
+vi.mock("./safeStorageHealth", () => ({
+  safeStorageHealth: () => ({ kind: "healthy" }),
+}));
 vi.mock("./desktopAppState", () => ({
   desktopApp: {},
   requirePoracodePaths: () => ({ baseDir: "/tmp/poracode-host-services-test" }),
 }));
-vi.mock("@/host/sharedSettingsFile", () => ({ readSharedSettingsFile: vi.fn<() => void>() }));
+vi.mock("@/host/sharedSettingsFile", () => ({
+  readSharedSettingsFile: vi.fn<() => void>(),
+}));
 vi.mock("@/host/browser/external/chromeNativeHost", () => ({
   chromeNativeHostEnabled: () => false,
 }));
@@ -52,7 +58,9 @@ vi.mock("./desktopAppWindows", () => ({
   ensureMainWindow: vi.fn<() => void>(),
   focusBrowserExtractWindow: vi.fn<() => void>(),
 }));
-vi.mock("./ssh/sshEnvironmentSupervisor", () => ({ SshEnvironmentSupervisor: class {} }));
+vi.mock("./ssh/sshEnvironmentSupervisor", () => ({
+  SshEnvironmentSupervisor: class {},
+}));
 
 import { createDesktopHostServices } from "./desktopAppHostServices";
 
@@ -62,10 +70,10 @@ describe("desktop computer-use exit", () => {
     vi.clearAllMocks();
   });
 
-  it("cancels computer-use calls without interrupting any agent thread", () => {
+  it("cancels computer-use calls without interrupting any agent thread", async () => {
     const backendCall = vi.fn<() => Promise<void>>().mockResolvedValue();
     const root = "/tmp/poracode-host-services-test";
-    createDesktopHostServices({
+    await createDesktopHostServices({
       paths: resolvePoracodePaths(root),
       dirs: {
         mainBundleDir: root,
@@ -79,7 +87,9 @@ describe("desktop computer-use exit", () => {
         computerUseHelperRoot: root,
       },
       shellState: {} as DesktopHostServicesDeps["shellState"],
-      backendHost: { call: backendCall } as unknown as DesktopHostServicesDeps["backendHost"],
+      backendHost: {
+        call: backendCall,
+      } as unknown as DesktopHostServicesDeps["backendHost"],
     });
 
     expect(hoisted.overlayOptions).not.toBeNull();

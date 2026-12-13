@@ -547,12 +547,13 @@ describe("stagePluginAssetsToWsl (worker-backed)", () => {
     const root = makeTempDir();
     writeFileSync(join(root, "plugin.json"), '{"version":"1.2.3"}');
     writeFileSync(join(root, "forward.mjs"), "export default 1;\n");
+    writeFileSync(join(root, "hook-spec.json"), '{"version":1}\n');
     const deployed: unknown[] = [];
     setWslStagingService({
       resolveHome: async () => "/home/user",
       deployHome: async (_distro: string, input: unknown) => {
         deployed.push(input);
-        return { filesWritten: 2 };
+        return { filesWritten: 3 };
       },
     } as never);
 
@@ -567,6 +568,7 @@ describe("stagePluginAssetsToWsl (worker-backed)", () => {
       files: expect.arrayContaining([
         expect.objectContaining({ relDest: "agent-plugins/claude/plugin.json" }),
         expect.objectContaining({ relDest: "agent-plugins/claude/forward.mjs" }),
+        expect.objectContaining({ relDest: "agent-plugins/claude/hook-spec.json" }),
       ]),
     });
   });
@@ -617,6 +619,7 @@ describe("verifyStagedPluginAt (worker-backed)", () => {
     expect(calls).toEqual([
       "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\plugin.json",
       "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\forward.mjs",
+      "exists:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\hook-spec.json",
       "read:\\\\wsl.localhost\\Ubuntu\\home\\demo\\.poracode\\agent-plugins\\claude\\plugin.json",
     ]);
   });
