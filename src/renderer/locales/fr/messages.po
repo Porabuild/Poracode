@@ -4273,7 +4273,6 @@ msgstr "Fermer le sous-agent"
 msgid "Close tab"
 msgstr "Fermer l'onglet"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "Close terminal"
 msgstr "Fermer le terminal"
@@ -4469,6 +4468,10 @@ msgstr "Réduire le groupe"
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Collapse media"
 msgstr "Réduire les médias"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+msgid "Collapse terminal"
+msgstr "Réduire le terminal"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
