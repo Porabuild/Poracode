@@ -115,6 +115,17 @@ function clearStreaming(ids: string[]): void {
   }
 }
 
+/** Whether a project dev-terminal tab belongs to the given project/worktree scope. */
+export function isTerminalTabInScope(
+  tab: Pick<DevTerminalTab, "projectId" | "worktreePath">,
+  projectId: string | null | undefined,
+  worktreePath?: string | null,
+): boolean {
+  if (!projectId || tab.projectId !== projectId) return false;
+  if (worktreePath) return tab.worktreePath === worktreePath;
+  return !tab.worktreePath;
+}
+
 export const useDevTerminalStore = create<DevTerminalState & DevTerminalActions>()((set, get) => ({
   isOpen: false,
   source: "project",
@@ -180,8 +191,8 @@ export const useDevTerminalStore = create<DevTerminalState & DevTerminalActions>
       if (sameScope && !state.explicitlyOpened) {
         return {};
       }
-      const scopedTab = state.tabs.find(
-        (tab) => tab.projectId === projectId && (tab.worktreePath ?? undefined) === worktreePath,
+      const scopedTab = state.tabs.find((tab) =>
+        isTerminalTabInScope(tab, projectId, worktreePath),
       );
       return {
         explicitlyOpened: false,
@@ -258,11 +269,9 @@ export const useDevTerminalStore = create<DevTerminalState & DevTerminalActions>
     const state = get();
     if (state.source === "global") return;
     // The same predicate DevTerminalPanel uses to render its visible tab strip.
-    const visible = state.tabs.filter((tab) => {
-      if (tab.projectId !== state.activeProjectId) return false;
-      if (state.activeWorktreePath) return tab.worktreePath === state.activeWorktreePath;
-      return !tab.worktreePath;
-    });
+    const visible = state.tabs.filter((tab) =>
+      isTerminalTabInScope(tab, state.activeProjectId, state.activeWorktreePath),
+    );
     if (visible.length < 2) return;
     // Fall back to the last tab when none is active — matches the panel's
     // `selectedTabId` default (projectTabs.at(-1)).

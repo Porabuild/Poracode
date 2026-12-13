@@ -6,6 +6,7 @@ import {
   describePrStatus,
   getPrStatusTone,
   isPrBlockedOnlyByPendingChecks,
+  isPrVisible,
   isPrBlockedOnlyByPendingReview,
   isPrMergeBlocked,
   sortPrChecksForDisplay,
@@ -178,5 +179,16 @@ describe("PR checks summary and sorting", () => {
       { name: "Failed 1", state: "COMPLETED", conclusion: "FAILURE" },
       { name: "Passed 2", state: "COMPLETED", conclusion: "SUCCESS" },
     ]);
+  });
+});
+
+describe("isPrVisible", () => {
+  it("shows open and draft PRs everywhere, merged PRs only on worktrees, and hides closed PRs", () => {
+    expect(isPrVisible("open", false)).toBe(true);
+    expect(isPrVisible("draft", false)).toBe(true);
+    expect(isPrVisible("merged", false)).toBe(false);
+    expect(isPrVisible("merged", true)).toBe(true);
+    expect(isPrVisible("closed", true)).toBe(false);
+    expect(isPrVisible(undefined, true)).toBe(false);
   });
 });

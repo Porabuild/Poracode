@@ -85,6 +85,9 @@ describe("ThreadInfoButton", () => {
     for (const text of ["Repository", "feature", "session-one", "C:/repo", "C:/repo/worktree"]) {
       expect(tooltip).toHaveTextContent(text);
     }
+    expect(within(tooltip).getByText("Updated")).toBeInTheDocument();
+    // A tooltip cannot be interacted with, so it carries no copy buttons.
+    expect(within(tooltip).queryByRole("button")).toBeNull();
     expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
     expect(useAppStore.getState().focusedPaneId).toBe(thread.id);
   });
@@ -260,19 +263,34 @@ describe("ThreadInfoButton", () => {
     ]);
     expect(headerRail).toBeNull();
     expect(screen.getAllByRole("button", { name: "Thread info" })).toHaveLength(1);
+    for (const button of railButtons) expect(button).not.toHaveAttribute("title");
+    expect(within(rail).getByRole("button", { name: "Devices" })).toHaveAttribute(
+      "id",
+      `thread-tool-devices-${thread.id}`,
+    );
+
+    const devices = within(rail).getByRole("button", { name: "Devices" });
+    fireEvent.mouseEnter(devices);
+    const devicesCard = await screen.findByRole("dialog", { name: "Devices" });
+    expect(devicesCard).toHaveTextContent("Simulators, emulators, and devices");
+    expect(devicesCard.id).toBe(devices.getAttribute("aria-controls"));
+    expect(devices).toHaveAttribute("aria-expanded", "true");
+    fireEvent.mouseLeave(devices);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const info = within(rail).getByRole("button", { name: "Thread info" });
     act(() => info.focus());
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Repository");
-    expect(tooltip).toHaveTextContent("feature");
+    const card = await screen.findByRole("dialog", { name: "Thread info" });
+    expect(card).toHaveTextContent("Repository");
+    expect(card).toHaveTextContent("feature");
     expect(info).toHaveFocus();
-    expect(info).toHaveAccessibleDescription(/Repository/);
-    expect(tooltip.id).toBe(info.getAttribute("aria-describedby"));
+    expect(card.id).toBe(info.getAttribute("aria-controls"));
     expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
+    // The rail card is interactive: copyable rows carry a copy button.
+    expect(within(card).getAllByRole("button", { name: "Copy" }).length).toBeGreaterThan(0);
 
     fireEvent.keyDown(info, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     fireEvent.click(info);
     expect(usePanelStore.getState()).toMatchObject({

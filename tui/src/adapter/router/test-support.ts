@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { onTestFinished } from "bun:test";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import { agentStatusSchema } from "@/shared/contracts";
 import { remoteProjectSchema } from "@/shared/remote/protocol/resources";
@@ -43,6 +44,8 @@ export function router(
     registerThreadContext: (threadId, context) => contexts.set(threadId, context),
     ...overrides,
   });
+  // A cold catalog can keep polling after the test and trip another test's timer spy.
+  onTestFinished(value.disposeStatusPolling);
   return { events, value };
 }
 

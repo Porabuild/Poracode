@@ -162,6 +162,11 @@ export function isPrActive(state: PrState | null | undefined): boolean {
   return state === "open" || state === "draft";
 }
 
+/** Whether a PR should be shown for a workspace scope (merged PRs stay visible on worktrees). */
+export function isPrVisible(state: PrState | null | undefined, isWorktree: boolean): boolean {
+  return isPrActive(state) || (isWorktree && state === "merged");
+}
+
 export function formatPrCheckDuration(check: PrCheck, now = Date.now()): string | undefined {
   if (!check.startedAt) return undefined;
   const startedAt = Date.parse(check.startedAt);
