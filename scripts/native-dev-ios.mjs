@@ -9,8 +9,8 @@ import {
   CommandSupervisor,
   allChangedPathsHaveExtension,
   assertIosSimulatorSigning,
+  assertIosToolchain,
   childEnvironment,
-  exactToolVersion,
   iosSimulatorBuildArguments,
   nativeDevWatchEnabled,
   optionalPairingUrl,
@@ -53,15 +53,13 @@ async function main() {
   const hotReload = watchEnabled ? await prepareIosHotReload({ repoRoot, supervisor }) : null;
   let hotReloadStarted = false;
 
-  exactToolVersion(await capture("xcodebuild", ["-version"], "checking Xcode"), "Xcode", "26.6");
+  const xcode = await capture("xcodebuild", ["-version"], "checking Xcode");
   const sdkVersion = await capture(
     "xcrun",
     ["--sdk", "iphonesimulator", "--show-sdk-version"],
     "checking the iOS Simulator SDK",
   );
-  if (sdkVersion !== "26.5") {
-    throw new Error(`iOS Simulator SDK 26.5 is required; found ${sdkVersion || "unknown"}`);
-  }
+  assertIosToolchain(xcode, sdkVersion);
 
   const rawDevices = await capture(
     "xcrun",

@@ -74,6 +74,40 @@ export interface QualificationCellSpec {
    * profile and counts canonical GUI frames per structured producer.
    */
   readonly structuredWorkload: StructuredWorkloadCellSpec | null;
+  /**
+   * Optional memory regression budgets. Each configured value is evaluated
+   * against the cell's measured renderer working set, renderer JS-heap growth,
+   * and summed Node host RSS; unconfigured budgets are recorded as unexercised.
+   */
+  readonly memoryBudgets?: QualificationMemoryBudgets;
+  /**
+   * Optional renderer-retention workloads (plan Phase 0 R1/R2/R3). Disabled
+   * scenarios are absent, so an old spec keeps today's cell behavior.
+   */
+  readonly retentionScenarios?: QualificationRetentionScenarios;
+}
+
+/**
+ * Memory budgets in MB (RSS) and MB per minute (renderer JS heap growth).
+ * Thresholds are regression ceilings, not capacity claims.
+ */
+export interface QualificationMemoryBudgets {
+  /** Peak renderer (`Tab`) working set from desktop-main appMetrics, MB. */
+  readonly maxRendererRssMb?: number;
+  /** Renderer JS-heap growth between the first and last steady-window sample, MB/min. */
+  readonly maxRendererHeapGrowthMbPerMin?: number;
+  /** Peak summed RSS of the Node host roles (backend, supervisor), MB. */
+  readonly maxNodeHostsRssMb?: number;
+}
+
+/** Bounded renderer-retention workloads executed during the steady window. */
+export interface QualificationRetentionScenarios {
+  /** Append command-output deltas past the 256,000 + 4,000,000 unit stream cap. */
+  readonly r1StreamPastCap?: boolean;
+  /** Grow several background/inactive threads through the runtime reducer. */
+  readonly r2GrowingBackgroundThreads?: boolean;
+  /** Keep a sub-agent item running while completed items accumulate. */
+  readonly r3LongRunningSubagent?: boolean;
 }
 
 /** Per-cell trusted-input protocol override block (declared in V2Q_CELL_SPEC). */
@@ -156,6 +190,52 @@ function parseTrustedInputSpec(raw: unknown): Partial<TrustedInputCellSpec> | nu
   return block as Partial<TrustedInputCellSpec>;
 }
 
+function parseMemoryBudgets(raw: unknown): QualificationMemoryBudgets | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("V2Q_CELL_SPEC.memoryBudgets must be an object");
+  }
+  const parsed = raw as Record<string, unknown>;
+  const budgets: Record<string, number> = {};
+  for (const key of [
+    "maxRendererRssMb",
+    "maxRendererHeapGrowthMbPerMin",
+    "maxNodeHostsRssMb",
+  ] as const) {
+    const value = parsed[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      throw new Error(`V2Q_CELL_SPEC.memoryBudgets.${key} must be a positive number`);
+    }
+    budgets[key] = value;
+  }
+  return Object.keys(budgets).length > 0 ? (budgets as QualificationMemoryBudgets) : undefined;
+}
+
+function parseRetentionScenarios(raw: unknown): QualificationRetentionScenarios | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("V2Q_CELL_SPEC.retentionScenarios must be an object");
+  }
+  const parsed = raw as Record<string, unknown>;
+  const scenarios: Record<string, boolean> = {};
+  for (const key of [
+    "r1StreamPastCap",
+    "r2GrowingBackgroundThreads",
+    "r3LongRunningSubagent",
+  ] as const) {
+    const value = parsed[key];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") {
+      throw new Error(`V2Q_CELL_SPEC.retentionScenarios.${key} must be a boolean`);
+    }
+    scenarios[key] = value;
+  }
+  return Object.keys(scenarios).length > 0
+    ? (scenarios as QualificationRetentionScenarios)
+    : undefined;
+}
+
 export function parseQualificationCellSpec(
   environment: NodeJS.ProcessEnv,
 ): QualificationCellSpec | null {
@@ -173,6 +253,8 @@ export function parseQualificationCellSpec(
         : parsed.visibleTerminal === false
           ? "none"
           : "pane";
+  const memoryBudgets = parseMemoryBudgets(parsed.memoryBudgets);
+  const retentionScenarios = parseRetentionScenarios(parsed.retentionScenarios);
   return {
     id: parsed.id,
     label: parsed.label,
@@ -191,6 +273,8 @@ export function parseQualificationCellSpec(
     assertBudgets: parsed.assertBudgets === true,
     trustedInput: parseTrustedInputSpec(parsed.trustedInput),
     structuredWorkload: parseStructuredWorkloadSpec(parsed.structuredWorkload),
+    ...(memoryBudgets === undefined ? {} : { memoryBudgets }),
+    ...(retentionScenarios === undefined ? {} : { retentionScenarios }),
   };
 }
 
@@ -271,6 +355,14 @@ export interface QualificationFixture {
   /** Structured-workload producer row id, present only when the cell declares one. */
   readonly structuredThreadId: string | null;
   readonly catalogThreadCount: number;
+  /**
+   * Wall-clock round trips for each fixture `dbUpsertThread` call, in
+   * declaration order. These are the cell's thread-creation samples for the
+   * startup timer population; they include renderer bridge + host commit.
+   * Optional so older fixture literals stay assignable; absent means the
+   * population was not captured.
+   */
+  readonly threadCreationLatenciesMs?: readonly number[];
   /** How the fixture project was selected from the running host's project list. */
   readonly projectSelection: {
     readonly mode: "expected-project-dir" | "fallback-first-project";
@@ -461,11 +553,14 @@ export async function seedQualificationFixture(input: {
       ? {}
       : { structuredWorkload: input.structuredWorkload }),
   });
+  const threadCreationLatenciesMs: number[] = [];
   for (const row of rows) {
     // Thread rows are the only fixture mutation the host serves to a client:
     // `dbUpsertThread` is this window's catalog write, while every wholesale
     // runtime replace is refused by the backend host that owns the transcript.
+    const startedAt = performance.now();
     await input.cdp.invokeProcedure("dbUpsertThread", row.thread);
+    threadCreationLatenciesMs.push(performance.now() - startedAt);
   }
 
   const expectedIds = rows.map((row) => row.thread.id);
@@ -523,6 +618,7 @@ export async function seedQualificationFixture(input: {
     terminalThreadId: terminalRow.thread.id,
     structuredThreadId,
     catalogThreadCount: input.spec.catalogThreads,
+    threadCreationLatenciesMs,
     projectSelection,
     historySeeding: "unavailable-host-owned",
     hostReadBack: {

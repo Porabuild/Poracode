@@ -21,6 +21,7 @@ import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { useGitReviewRowPadX } from "../gitReviewPadXContext";
 import { useGitTouch } from "../gitTouchContext";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
+import { revertChanges } from "./revertChanges";
 
 const COMPOSER_FILE_DRAG_TYPE = "application/poracode-composer-file";
 
@@ -93,22 +94,15 @@ export function FileRow(props: {
     }
   }
 
-  async function handleRevert() {
-    await readBridge().gitRevert({
-      projectLocation: project.location,
-      filePath: path,
-    });
-    const status = await readBridge()
-      .getGitStatus({ projectLocation: project.location })
-      .catch(() => undefined);
-    if (status) {
-      const store = useGitStore.getState();
-      if (isWorktree) store.setWorktreeStatus(storeKey, status);
-      else store.setStatus(storeKey, status);
-    } else {
-      onRefresh();
-    }
+  function handleRevert() {
     setRevertOpen(false);
+    void revertChanges({
+      projectLocation: project.location,
+      storeKey,
+      isWorktree,
+      filePath: path,
+      onRefresh,
+    });
   }
 
   function handleOpenInEditor() {
@@ -232,7 +226,7 @@ export function FileRow(props: {
             </Trans>
           }
           confirmLabel={t`Revert`}
-          onConfirm={() => void handleRevert()}
+          onConfirm={handleRevert}
           onClose={() => setRevertOpen(false)}
         />
       )}

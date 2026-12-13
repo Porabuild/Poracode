@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { WATCHED_WORKFLOWS } from "./quality-kpis.mjs";
 
 const root = new URL("../", import.meta.url);
 const STANDARD_SELF_HOSTED_LABELS = new Set([
@@ -116,8 +117,14 @@ void test("every workflow declares top-level permissions, valid job timeouts, an
         );
         continue;
       }
+      // A PR-specific budget must give both paths a positive, literal timeout.
+      const timeout = job["timeout-minutes"];
       assert.ok(
-        typeof job["timeout-minutes"] === "number" && job["timeout-minutes"] > 0,
+        (typeof timeout === "number" && timeout > 0) ||
+          (typeof timeout === "string" &&
+            /^\$\{\{ github\.event_name == 'pull_request' && [1-9]\d* \|\| [1-9]\d* \}\}$/u.test(
+              timeout,
+            )),
         `${file} job "${jobId}" must declare a positive timeout-minutes`,
       );
       const labels = extractRunnerLabels(job["runs-on"]);
@@ -138,4 +145,12 @@ void test("every workflow declares top-level permissions, valid job timeouts, an
       }
     }
   }
+});
+
+void test("quality reports track existing workflows", async () => {
+  const names = new Set();
+  for (const file of await workflowFiles()) {
+    names.add(parse(await readFile(new URL(file, root), "utf8")).name);
+  }
+  for (const name of WATCHED_WORKFLOWS) assert.ok(names.has(name), "Missing KPI workflow " + name);
 });

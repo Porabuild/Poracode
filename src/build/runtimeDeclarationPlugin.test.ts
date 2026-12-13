@@ -48,6 +48,8 @@ async function fixture() {
     "packages/poracode-cli/lib",
     "native/pty-job-owner",
     "native/execd/src",
+    "native/crates/poracode-framing/src",
+    "native/crates/poracode-terminal/src",
     "src/shared/contracts",
     "resources/plugins",
     "scripts",
@@ -71,6 +73,8 @@ async function fixture() {
     "native/pty-job-owner/main.rs",
     "native/execd/Cargo.toml",
     "native/execd/src/main.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/crates/poracode-terminal/src/lib.rs",
     "src/shared/contracts/execd.ts",
     "src/shared/contracts/execdArtifact.ts",
     "src/shared/execdArtifact.ts",
@@ -234,6 +238,8 @@ it("declares execd inputs and checks its resource and source provenance", async 
   ).toThrow(/Unknown runtime resource discriminator/);
   for (const path of [
     "native/execd/src/main.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/crates/poracode-terminal/src/lib.rs",
     "scripts/prepare-execd.mjs",
     "src/shared/contracts/execdArtifact.ts",
   ]) {

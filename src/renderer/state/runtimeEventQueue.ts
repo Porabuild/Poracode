@@ -77,7 +77,75 @@ interface PendingThreadEvents {
   bytes: number;
 }
 
-const textEncoder = new TextEncoder();
+/** Sample window for non-ASCII detection; a full scan would cost the file size. */
+const UTF8_SAMPLE_CHARS = 4 * 1024;
+const NON_ASCII = /[\u0080-\uffff]/;
+
+/**
+ * UTF-8 admission estimate for one JSON string. Provider output is mostly
+ * ASCII, where the content length is the byte count plus JSON escaping; a
+ * sampled check avoids scanning every queued delta. A non-ASCII hit charges
+ * the 3-bytes-per-UTF-16-unit bound (conservative for Latin-1 and astral text),
+ * which keeps admission under the configured byte caps without serializing.
+ */
+function estimateStringAdmissionBytes(text: string): number {
+  const length = text.length;
+  if (length === 0) return 2;
+  const nonAscii =
+    length <= UTF8_SAMPLE_CHARS * 2
+      ? NON_ASCII.test(text)
+      : NON_ASCII.test(text.slice(0, UTF8_SAMPLE_CHARS)) ||
+        NON_ASCII.test(text.slice(-UTF8_SAMPLE_CHARS));
+  // 6.25% covers the common escaped newline/quote share of JSON output.
+  return 2 + (nonAscii ? length * 3 : length + (length >> 4));
+}
+
+function estimateValueAdmissionBytes(value: unknown, depth: number): number {
+  if (value === null) return 4;
+  switch (typeof value) {
+    case "string":
+      return estimateStringAdmissionBytes(value);
+    case "number":
+      return 8;
+    case "boolean":
+      return 5;
+    case "bigint":
+      return 16;
+    case "undefined":
+    case "function":
+    case "symbol":
+      return 0;
+    default:
+      break;
+  }
+  // Pathological depth is not expected from runtime events; bound recursion.
+  if (depth >= 32) return 64;
+  const object = value as object;
+  if (Array.isArray(object)) {
+    let bytes = 2;
+    for (let index = 0; index < object.length; index += 1) {
+      bytes += 1 + estimateValueAdmissionBytes(object[index], depth + 1);
+    }
+    return bytes;
+  }
+  let bytes = 2;
+  for (const key of Object.keys(object)) {
+    const entry = (object as Record<string, unknown>)[key];
+    if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") continue;
+    bytes +=
+      estimateStringAdmissionBytes(key) + 1 + estimateValueAdmissionBytes(entry, depth + 1) + 1;
+  }
+  return bytes;
+}
+
+/**
+ * Admission byte estimate without `JSON.stringify` or a UTF-8 encode. Walks
+ * primitives, arrays and plain objects; callers only compare it against the
+ * queue's byte budget, so string content is bounded rather than encoded.
+ */
+export function estimateRuntimeEventBytes(event: RuntimeEvent): number {
+  return estimateValueAdmissionBytes(event, 0);
+}
 
 export class RuntimeEventQueue {
   private readonly pending = new Map<string, PendingThreadEvents>();
@@ -129,7 +197,11 @@ export class RuntimeEventQueue {
     this.queuedEvents += events.length;
     this.queuedBytes += bytes;
     this.peakQueuedBytes = Math.max(this.peakQueuedBytes, this.queuedBytes);
-    return { accepted: true, overflowed: false, blocked: this.blockedThreads.has(threadId) };
+    return {
+      accepted: true,
+      overflowed: false,
+      blocked: this.blockedThreads.has(threadId),
+    };
   }
 
   /** Whole-batch drain: used by the synchronous `flushSync` ordering path and
@@ -313,7 +385,7 @@ function stampQueuedEvent(
 ): PendingEntry {
   // Size is measured exactly once, at admission. The removal/arbitration paths
   // reuse it instead of re-serializing the event.
-  const bytes = textEncoder.encode(JSON.stringify(event)).byteLength;
+  const bytes = estimateRuntimeEventBytes(event);
   return sequence !== undefined
     ? { event, sequence, space, bytes, transcriptComplete }
     : { event, space, bytes, transcriptComplete };

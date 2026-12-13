@@ -595,9 +595,9 @@ impl DirHandle {
                     buffer.as_mut_ptr() as *mut core::ffi::c_void,
                     buffer.len() as u32,
                     FileFullDirectoryInformation,
-                    false,
+                    0,
                     None,
-                    restart,
+                    u8::from(restart),
                 )
             };
             restart = false;

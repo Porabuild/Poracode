@@ -79,12 +79,10 @@ function packagedBinaryPath(target: ExecdTarget): string | undefined {
  * runtime artifact, then a cargo debug build.
  */
 export function resolveExecdBinaryPath(assets: ExecdPtyAssets = {}): string | undefined {
-  for (const key of ["PORACODE_EXECD_BIN", "PORACODE_CONTROLLED_WINDOWS_EXECD_PATH"]) {
-    const configured = process.env[key];
-    if (configured) {
-      const candidate = resolve(configured);
-      if (isFile(candidate)) return candidate;
-    }
+  const configured = process.env.PORACODE_EXECD_BIN;
+  if (configured) {
+    const candidate = resolve(configured);
+    if (isFile(candidate)) return candidate;
   }
   const target = execdTargetForHost();
   if (target) {

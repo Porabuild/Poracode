@@ -91,6 +91,22 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
     return useGitStore.getState().prData[prKey] ?? null;
   }
 
+  /**
+   * Shows `next` in the store before the host answers. Returns it so the caller
+   * can tell, after the await, whether the row is still its own optimistic copy
+   * (nothing newer replaced it) and may be confirmed or rolled back.
+   */
+  function showOptimistic(next: PrData): PrData {
+    if (prKey) useGitStore.getState().setPrData(prKey, next);
+    return getCurrentPrData() ?? next;
+  }
+
+  function rollbackOptimistic(optimistic: PrData, previous: PrData) {
+    if (prKey && getCurrentPrData() === optimistic) {
+      useGitStore.getState().setPrData(prKey, previous);
+    }
+  }
+
   // On-demand refetch of the live PR snapshot (state, mergeability, checks) plus
   // its details. Kept separate from `pendingAction` so the refresh spinner never
   // disables the merge/close/update buttons. No-ops without a key + head branch.
@@ -180,23 +196,55 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
     }
   }
 
-  async function handleClosePr(): Promise<void> {
-    const prData = getCurrentPrData();
-    if (!prData) return;
-    const generation = beginAction("close");
+  async function runOptimisticStateAction(options: {
+    action: PrWriteAction;
+    prData: PrData;
+    patch: Partial<PrData>;
+    run: () => Promise<unknown>;
+    errorLabel: string;
+    refreshOnSuccess?: boolean;
+  }): Promise<void> {
+    const { action, prData, patch, run, errorLabel, refreshOnSuccess = false } = options;
+    const identity = reviewSourceIdentity(prData.source);
+    const isSameReview = () => {
+      const current = getCurrentPrData();
+      return (
+        current !== null &&
+        current.number === prData.number &&
+        reviewSourceIdentity(current.source) === identity
+      );
+    };
+    const generation = beginAction(action);
+    const optimistic = showOptimistic({ ...prData, ...patch });
     try {
-      await reviewClient(prData.source).close({ projectLocation, prNumber: prData.number });
-      if (getCurrentPrData() !== prData) return;
-      if (prKey) {
-        useGitStore.getState().setPrData(prKey, { ...prData, state: "closed" });
+      await run();
+      if (!isSameReview()) return;
+      if (refreshOnSuccess) {
+        onRefresh();
+      } else if (getCurrentPrData() !== optimistic && prKey) {
+        const current = getCurrentPrData();
+        if (current) useGitStore.getState().setPrData(prKey, { ...current, ...patch });
       }
     } catch (err) {
-      if (getCurrentPrData() !== prData) return;
-      console.error("[git] close PR failed", err);
+      if (!isSameReview()) return;
+      rollbackOptimistic(optimistic, prData);
+      console.error(`[git] ${errorLabel} failed`, err);
       toast.danger(friendlyError(err));
     } finally {
       finishAction(generation);
     }
+  }
+
+  async function handleClosePr(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    await runOptimisticStateAction({
+      action: "close",
+      prData,
+      patch: { state: "closed" },
+      run: () => reviewClient(prData.source).close({ projectLocation, prNumber: prData.number }),
+      errorLabel: "close PR",
+    });
   }
 
   async function handleMarkPrReady(): Promise<void> {
@@ -222,42 +270,32 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
   async function handleReopenPr(): Promise<void> {
     const prData = getCurrentPrData();
     if (!prData) return;
-    const generation = beginAction("reopen");
-    try {
-      await reviewClient(prData.source).reopen({ projectLocation, prNumber: prData.number });
-      if (getCurrentPrData() !== prData) return;
-      if (prKey) useGitStore.getState().setPrData(prKey, { ...prData, state: "open" });
-      onRefresh();
-    } catch (err) {
-      if (getCurrentPrData() !== prData) return;
-      console.error("[git] reopen PR failed", err);
-      toast.danger(friendlyError(err));
-    } finally {
-      finishAction(generation);
-    }
+    await runOptimisticStateAction({
+      action: "reopen",
+      prData,
+      patch: { state: "open" },
+      run: () => reviewClient(prData.source).reopen({ projectLocation, prNumber: prData.number }),
+      errorLabel: "reopen PR",
+      refreshOnSuccess: true,
+    });
   }
 
   async function handleConvertPrToDraft(): Promise<void> {
     const prData = getCurrentPrData();
     const scoped = scopedReviewSource(prData?.source);
     if (!prData || !scoped?.capabilities.convertToDraft) return;
-    const generation = beginAction("draft");
-    try {
-      await scopedReviewClient(scoped).convertToDraft({
-        projectLocation,
-        prNumber: prData.number,
-      });
-      if (getCurrentPrData() !== prData) return;
-      if (prKey)
-        useGitStore.getState().setPrData(prKey, { ...prData, state: "draft", isDraft: true });
-      onRefresh();
-    } catch (err) {
-      if (getCurrentPrData() !== prData) return;
-      console.error("[git] convert PR to draft failed", err);
-      toast.danger(friendlyError(err));
-    } finally {
-      finishAction(generation);
-    }
+    await runOptimisticStateAction({
+      action: "draft",
+      prData,
+      patch: { state: "draft", isDraft: true },
+      run: () =>
+        scopedReviewClient(scoped).convertToDraft({
+          projectLocation,
+          prNumber: prData.number,
+        }),
+      errorLabel: "convert PR to draft",
+      refreshOnSuccess: true,
+    });
   }
 
   async function handleEditPr(input: {

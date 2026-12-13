@@ -79,6 +79,10 @@ interface GitActions {
   optimisticStageAll: (key: string, isWorktree: boolean) => void;
   /** Optimistically move all files from staged to unstaged. */
   optimisticUnstageAll: (key: string, isWorktree: boolean) => void;
+  /** Optimistically drop a single file's unstaged changes (staged changes are kept). */
+  optimisticRevertFile: (key: string, filePath: string, isWorktree: boolean) => void;
+  /** Optimistically drop every unstaged change (staged changes are kept). */
+  optimisticRevertAll: (key: string, isWorktree: boolean) => void;
 }
 
 type FileChange = GitStatusResult["staged"][number];
@@ -924,6 +928,31 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
             unstaged: upsertManySummingByPath(status.unstaged, moved),
           },
         },
+      };
+    }),
+
+  // `git checkout -- <path>` / `git clean` restore the worktree from the index,
+  // so only the unstaged rows disappear; staged rows stay as they are.
+  optimisticRevertFile: (key, filePath, isWorktree) =>
+    set((state) => {
+      const bucket = isWorktree ? "worktreeStatuses" : "statuses";
+      const status = state[bucket][key];
+      if (!status?.unstaged.some((f) => f.path === filePath)) return state;
+      return {
+        [bucket]: {
+          ...state[bucket],
+          [key]: { ...status, unstaged: removeByPath(status.unstaged, filePath) },
+        },
+      };
+    }),
+
+  optimisticRevertAll: (key, isWorktree) =>
+    set((state) => {
+      const bucket = isWorktree ? "worktreeStatuses" : "statuses";
+      const status = state[bucket][key];
+      if (!status || status.unstaged.length === 0) return state;
+      return {
+        [bucket]: { ...state[bucket], [key]: { ...status, unstaged: [] } },
       };
     }),
 }));

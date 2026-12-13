@@ -642,6 +642,75 @@ describe("experimentActions", () => {
     );
   });
 
+  it("paints a rename before the host answers", async () => {
+    const existing = experiment();
+    useExperimentStore.getState().addExperiment(existing);
+    useAppStore.setState({
+      threads: [
+        {
+          ...makeThread("thread-1", "/repo/one", "poracode/one"),
+          groupId: existing.id,
+          groupName: existing.title,
+        },
+      ],
+    });
+    const gate = Promise.withResolvers<void>();
+    mocks.authority.sendExperimentCommand.mockImplementationOnce(async (command) => {
+      await gate.promise;
+      if (command.kind === "replace") {
+        useExperimentStore.getState().upsertExperiment(experimentSchema.parse(command.record));
+      }
+      return { ok: true as const, revision: `rev-${(mocks.authority.revisionSeq += 1)}` };
+    });
+
+    const renaming = renameExperimentWithAuthority(existing.id, "Painted name");
+    expect(useExperimentStore.getState().experiments[existing.id]?.title).toBe("Painted name");
+    expect(useAppStore.getState().threads[0]?.groupName).toBe("Painted name");
+
+    gate.resolve();
+    await renaming;
+    expect(useExperimentStore.getState().experiments[existing.id]?.title).toBe("Painted name");
+    expect(useAppStore.getState().threads[0]?.groupName).toBe("Painted name");
+  });
+
+  it("restores the previous names when the host refuses a rename", async () => {
+    const existing = experiment();
+    useExperimentStore.getState().addExperiment(existing);
+    useAppStore.setState({
+      threads: [
+        {
+          ...makeThread("thread-1", "/repo/one", "poracode/one"),
+          groupId: existing.id,
+          groupName: existing.title,
+        },
+        {
+          ...makeThread("unrelated", "/repo/other", "poracode/other"),
+          groupId: "another-group",
+          groupName: "Other group",
+        },
+      ],
+    });
+    // The host still holds the old record, as it would for a refused rename.
+    mocks.authority.activation!.client.experimentState = async () => ({
+      revision: "rev-host",
+      experiments: { [existing.id]: existing },
+    });
+    const gate = Promise.withResolvers<never>();
+    mocks.authority.sendExperimentCommand.mockImplementationOnce(() => gate.promise);
+
+    const renaming = renameExperimentWithAuthority(existing.id, "Refused name");
+    expect(useExperimentStore.getState().experiments[existing.id]?.title).toBe("Refused name");
+    expect(useAppStore.getState().threads[0]?.groupName).toBe("Refused name");
+
+    gate.reject(new Error("host refused the rename"));
+    await renaming;
+    expect(useExperimentStore.getState().experiments[existing.id]).toEqual(existing);
+    expect(useAppStore.getState().threads.map((row) => row.groupName)).toEqual([
+      existing.title,
+      "Other group",
+    ]);
+  });
+
   it("refuses before any local effect when the loopback leg is down", async () => {
     mocks.authority.activation = null;
 

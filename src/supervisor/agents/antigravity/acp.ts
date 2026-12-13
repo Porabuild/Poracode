@@ -27,8 +27,11 @@ const ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS = 60_000;
 export const ANTIGRAVITY_DEFAULT_ACP_AUTH_METHOD_ID = "oauth-personal";
 export const ANTIGRAVITY_ACP_SESSION_BEHAVIOR = {
   promptUsageCounterKind: "per-call",
-  // `agy acp` emits usage_update reporting the true 1 MiB context window.
-  promptUsageReportsContext: true,
+  // `agy acp` emits `usage_update` reporting the true current context-window
+  // occupancy, whereas `session/prompt` `result.usage` sums tokens across every
+  // LLM step in the turn (multi-step turns easily exceed 1M). Keep
+  // `usage_update` as context truth while `usage.spent` records turn spend.
+  promptUsageReportsContext: false,
   suppressOutputAfterInterrupt: true,
   suppressStderrLogging: true,
 } as const;

@@ -59,6 +59,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
       },
     }).status;
   assert.equal(evaluate(good), 0);
+  assert.equal(evaluate({ ...good, browser_layout: undefined }), 1);
   const skippedHelpers = {
     rustHelper: false,
     mcpRelay: false,
@@ -109,7 +110,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
   const documentationOnly = Object.fromEntries(
     jobs.ci_gate.needs.map((name) => [
       name,
-      { result: name === "changes" || name === "fmt" ? "success" : "skipped" },
+      { result: ["changes", "fmt", "browser_layout"].includes(name) ? "success" : "skipped" },
     ]),
   );
   assert.equal(
@@ -193,15 +194,24 @@ void test("native qualification preserves every existing contract, build, and fo
   const script = /node - <<'NODE'\n([\s\S]*?)\nNODE/u.exec(jobs.native_gate.steps[0].run)?.[1];
   assert.ok(script, "Execute the native aggregate gate against scope fixtures");
   const evaluate = (scope, overrides = {}) => {
-    const { android, ios, shared, full, iosUi = false, serverInstall = shared && full } = scope;
+    const {
+      android,
+      ios,
+      iosAppTests = ios,
+      shared,
+      full,
+      androidRuntime = android && full,
+      iosUi = false,
+      serverInstall = shared && full,
+    } = scope;
     const contract = "contract" in scope ? scope.contract : shared;
     const required = {
       changes: true,
       remote_v3_contract: contract,
       android,
-      android_api34_runtime: android && full,
-      android_api37_runtime: android && full,
-      ios,
+      android_api34_runtime: androidRuntime,
+      android_api37_runtime: androidRuntime,
+      ios: iosAppTests,
       ios_swift_contracts: ios,
       ios_ui: iosUi,
       native_e2e_foundation: shared,
@@ -219,7 +229,9 @@ void test("native qualification preserves every existing contract, build, and fo
         ...process.env,
         JOB_RESULTS: JSON.stringify(results),
         ANDROID_REQUIRED: String(android),
+        ANDROID_RUNTIME_REQUIRED: String(androidRuntime),
         IOS_REQUIRED: String(ios),
+        IOS_APP_TESTS_REQUIRED: String(iosAppTests),
         IOS_UI_REQUIRED: String(iosUi),
         SERVER_INSTALL_REQUIRED: String(serverInstall),
         CONTRACT_REQUIRED: String(contract),
@@ -253,8 +265,26 @@ void test("native qualification preserves every existing contract, build, and fo
     1,
   );
   assert.equal(evaluate({ android: false, ios: false, shared: false, full: undefined }), 1);
+  const androidPr = { android: true, androidRuntime: false, ios: false, shared: false, full: true };
+  const androidMerge = { ...androidPr, android: false, androidRuntime: true };
+  assert.equal(evaluate(androidPr), 0);
+  assert.equal(evaluate(androidPr, { android: "skipped" }), 1);
+  assert.equal(evaluate({ ...androidPr, androidRuntime: "" }), 1);
+  assert.equal(evaluate(androidMerge), 0);
+  for (const name of ["android_api34_runtime", "android_api37_runtime"]) {
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      assert.equal(evaluate(androidMerge, { [name]: result }), 1);
+    }
+  }
   const iosScope = { android: false, ios: true, shared: false, full: false };
+  const iosPr = { ...iosScope, full: true, iosAppTests: false };
+  const iosMerge = { ...iosScope, full: true, ios: false, iosAppTests: true };
+  assert.equal(evaluate(iosPr), 0);
+  assert.equal(evaluate(iosMerge), 0);
+  assert.equal(evaluate({ ...iosPr, iosAppTests: "" }), 1);
   for (const result of ["failure", "cancelled", "skipped"]) {
+    assert.equal(evaluate(iosPr, { ios_swift_contracts: result }), 1);
+    assert.equal(evaluate(iosMerge, { ios: result }), 1);
     assert.equal(evaluate(iosScope, { ios_swift_contracts: result }), 1);
     assert.equal(evaluate(iosScope, { ios: result }), 1);
     assert.equal(evaluate({ ...iosScope, full: true, iosUi: true }, { ios_ui: result }), 1);
@@ -283,7 +313,7 @@ void test("each portable Swift contract suite is required, isolated, and fails c
   const contracts = jobs.ios_swift_contracts;
   assert.equal(contracts.needs, "changes");
   assert.equal(jobs.ios.needs, "changes");
-  assert.equal(contracts.if, jobs.ios.if);
+  assert.equal(contracts["timeout-minutes"], 20);
   const step = contracts.steps.find((item) => item.name === "Run portable Swift contract suites");
   assert.ok(step);
   assert.equal(step.shell, "bash");

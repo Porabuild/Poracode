@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "agentKind": "claude",
+  "pluginVersion": "1.1.4",
+  "sessionId": ["session_id"],
+  "extra": [
+    { "from": "matcher", "to": "matcher" },
+    { "from": "tool_name", "to": "tool" },
+    { "from": "message", "to": "message" }
+  ],
+  "rules": [
+    { "event": "SessionStart", "intent": "session.started" },
+    { "event": "UserPromptSubmit", "intent": "session.turn_started" },
+    { "event": "PermissionRequest", "intent": "session.needs_approval" },
+    { "event": "PermissionDenied", "intent": "session.turn_started" },
+    { "event": "PostToolUse", "intent": "session.turn_started" },
+    {
+      "event": "PostToolUseFailure",
+      "intent": "session.turn_finished",
+      "when": { "path": "is_interrupt", "op": "truthy" }
+    },
+    { "event": "PostToolUseFailure", "intent": "session.turn_started" },
+    {
+      "event": "ElicitationResult",
+      "intent": "session.turn_finished",
+      "when": { "path": "action", "op": "in", "values": ["cancel", "decline"] }
+    },
+    {
+      "event": "Notification",
+      "intent": "session.needs_reply",
+      "when": { "path": "matcher", "op": "equals", "value": "idle_prompt" }
+    },
+    { "event": "TaskCreated", "intent": "session.turn_started" },
+    { "event": "TaskCompleted", "intent": "session.turn_finished" },
+    { "event": "Stop", "intent": "session.turn_finished" },
+    { "event": "StopFailure", "intent": "session.turn_errored" }
+  ],
+  "stdout": {}
+}

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "agentKind": "grok",
+  "pluginVersion": "1.2.0",
+  "eventSource": "hookEventName",
+  "eventNormalize": "lowercase",
+  "sessionId": ["sessionId", "session_id"],
+  "extra": [
+    { "from": "hookEventName", "to": "hookEventName", "maxLength": 500 },
+    { "from": "toolName", "to": "tool", "maxLength": 500 },
+    { "from": "notificationType", "to": "notificationType", "maxLength": 500 },
+    { "from": "notification_type", "to": "notificationType", "maxLength": 500 },
+    { "from": "type", "to": "notificationType", "maxLength": 500 },
+    { "from": "message", "to": "message", "maxLength": 500 },
+    { "from": "source", "to": "source", "maxLength": 500 },
+    { "from": "timestamp", "to": "agentTimestamp" }
+  ],
+  "rules": [
+    {
+      "events": ["sessionstart", "session_start"],
+      "intent": "session.started"
+    },
+    {
+      "events": ["userpromptsubmit", "user_prompt_submit"],
+      "intent": "session.turn_started"
+    },
+    { "event": "stop", "intent": "session.turn_finished" },
+    {
+      "event": "notification",
+      "intent": "session.needs_approval",
+      "when": {
+        "any": [
+          { "path": "notificationType", "op": "includes", "value": "permission" },
+          { "path": "notificationType", "op": "includes", "value": "approval" },
+          { "path": "notification_type", "op": "includes", "value": "permission" },
+          { "path": "notification_type", "op": "includes", "value": "approval" },
+          { "path": "type", "op": "includes", "value": "permission" },
+          { "path": "type", "op": "includes", "value": "approval" },
+          { "path": "message", "op": "includes", "value": "permission" },
+          { "path": "message", "op": "includes", "value": "approval" }
+        ]
+      }
+    }
+  ],
+  "stdout": {}
+}

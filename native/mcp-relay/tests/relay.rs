@@ -113,12 +113,7 @@ fn missing_config_fails_closed() {
     let mut relay = RelayProcess::spawn(None, &[]);
     let status = relay.wait_exit(Duration::from_secs(3)).expect("exit");
     assert!(!status.success());
-    assert!(
-        relay
-            .stderr()
-            .iter()
-            .any(|line| line.contains("Missing MCP relay configuration"))
-    );
+    assert!(relay.stderr().contains("Missing MCP relay configuration"));
 }
 
 #[test]
@@ -174,13 +169,10 @@ fn unsupported_config_versions_and_schemes_fail_closed() {
         let mut relay = RelayProcess::spawn(Some(&config), &[]);
         let status = relay.wait_exit(Duration::from_secs(3)).expect("exit");
         assert!(!status.success(), "config {config} should fail");
+        let stderr = relay.stderr();
         assert!(
-            relay
-                .stderr()
-                .iter()
-                .any(|line| line.contains("Unsupported MCP relay configuration")),
-            "stderr: {:?}",
-            relay.stderr()
+            stderr.contains("Unsupported MCP relay configuration"),
+            "stderr: {stderr}"
         );
     }
 }
