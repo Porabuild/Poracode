@@ -22,7 +22,7 @@ const setup = new Set([
 const infrastructure = new Set(["changes", "ci_gate", "native_gate"]);
 const deviceJobs = new Set(["ios_ui", "android_api37_runtime", "android_api34_runtime"]);
 
-export function plan(paths, hosted = []) {
+export function plan(paths, hosted = [], platform = process.platform) {
   const scope = pullRequestScope(paths);
   const flags = {
     core: scope.core,
@@ -89,6 +89,10 @@ export function plan(paths, hosted = []) {
             .some(Boolean);
         }
         if (!enabled(job.if)) continue;
+        if (platform === "win32" && os === "macOS") {
+          hosted.push(`${os}/${id}`);
+          continue;
+        }
         for (const shard of matrix?.shard ?? [null]) {
           const steps = [];
           for (const step of job.steps) {
@@ -154,8 +158,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const paths = collectChanges({ since: "origin/master" }).map(({ path }) => path);
   const hosted = [];
   const jobs = plan(paths, hosted);
-  if (hosted.length)
-    console.warn("Separate qualification required outside the local runner:", hosted.join(", "));
+  if (hosted.length) console.warn("Skipped locally, required in hosted CI:", hosted.join(", "));
   const sha = git("status", "--porcelain") ? null : git("rev-parse", "HEAD");
   if (mode === "list") {
     for (const job of jobs) console.log(job.os, job.id, job.steps.length);

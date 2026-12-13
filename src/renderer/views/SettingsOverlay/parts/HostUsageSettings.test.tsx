@@ -350,4 +350,107 @@ describe("remote usage settings", () => {
     expect(screen.getByText(/4.32/)).toBeTruthy();
     expect(screen.queryByText("No windows reported")).toBeNull();
   });
+
+  it("renders canonical Grok Build profile cards flat without group headings or SDK/ACP labels", () => {
+    const store = useHostUsageStore.getState();
+    store.complete("connection", store.begin("connection"), [
+      {
+        providerId: "grok",
+        status: "ok",
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: Date.now(),
+      },
+      {
+        providerId: "grok:work",
+        status: "ok",
+        plan: "Grok Build Team",
+        windows: [],
+        fetchedAt: Date.now(),
+      },
+    ]);
+    useRemoteServersStore.setState({
+      runtime: {
+        ...useRemoteServersStore.getState().runtime,
+        connection: {
+          ...useRemoteServersStore.getState().runtime.connection!,
+          agentStatuses: {
+            windows: [
+              {
+                kind: "grok:work",
+                label: "Grok Build Work",
+                installed: true,
+                authState: "authenticated",
+                capabilities: {} as never,
+              },
+            ],
+            wsl: [],
+            updatedAt: "2026-12-12T00:00:00.000Z",
+          },
+        },
+      },
+    });
+
+    const { container } = render(<HostUsageSettings connectionId="connection" selector={null} />);
+
+    expect(container.querySelectorAll("h4")).toHaveLength(0);
+    const cardIds = [...container.querySelectorAll("[data-usage-provider-id]")].map((el) =>
+      el.getAttribute("data-usage-provider-id"),
+    );
+    expect(cardIds).toEqual(["grok", "grok:work"]);
+    expect(screen.getByText("Grok Build")).toBeInTheDocument();
+    expect(screen.getByText("Grok Build Work")).toBeInTheDocument();
+    expect(screen.getAllByText("Grok Build Team")).toHaveLength(2);
+    expect(screen.queryByText(/\b(SDK|CLI|ACP|Windows)\b/)).toBeNull();
+  });
+
+  it("shows one signed-in Grok Build card when an older host also reports a signed-out alias", () => {
+    const store = useHostUsageStore.getState();
+    store.complete("connection", store.begin("connection"), [
+      { providerId: "cursor:work", status: "ok", windows: [], fetchedAt: Date.now() },
+      {
+        providerId: "grok:work@native",
+        status: "auth-missing",
+        windows: [],
+        fetchedAt: Date.now(),
+      },
+    ]);
+    useRemoteServersStore.setState({
+      runtime: {
+        ...useRemoteServersStore.getState().runtime,
+        connection: {
+          ...useRemoteServersStore.getState().runtime.connection!,
+          agentStatuses: {
+            windows: [
+              {
+                kind: "grok:work",
+                label: "Grok Build Work",
+                installed: true,
+                authState: "authenticated",
+                capabilities: {} as never,
+              },
+            ],
+            wsl: [],
+            updatedAt: "2026-12-12T00:00:00.000Z",
+          },
+        },
+      },
+    });
+
+    const { container } = render(<HostUsageSettings connectionId="connection" selector={null} />);
+
+    expect(container.querySelectorAll("h4")).toHaveLength(0);
+    expect(screen.getByText("Grok Build Work")).toBeInTheDocument();
+    expect(container.querySelectorAll("[data-usage-provider-id]")).toHaveLength(1);
+    expect(container.querySelector("[data-usage-provider-id]")).toHaveAttribute(
+      "data-usage-provider-id",
+      "grok:work",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Grok Build Work" }));
+    expect(fetchHostUsage).toHaveBeenLastCalledWith("connection", true, {
+      providerIds: ["cursor:work"],
+      force: true,
+    });
+    expect(screen.queryByText(/\b(SDK|CLI|ACP)\b/)).toBeNull();
+  });
 });

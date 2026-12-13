@@ -6,6 +6,7 @@ import type { AgentInstanceConfigMap } from "@/shared/contracts";
 import {
   hasRailUsage,
   isClaudeUsageProvider,
+  legacyUsageProviderIdForAgent,
   needsBrowserSessionForUsage,
   pickUsageRings,
   resolveDisplayedProviders,
@@ -14,11 +15,10 @@ import {
   supportsApiKeyLogin,
   supportsBrowserLogin,
   usageAccountInventory,
-  usageRuntimeLabel,
+  usageProviderIdForAgent,
   usageProvidersForAgentInstances,
   groupUsageProviders,
   usageRingGroups,
-  usesSharedWindowReset,
 } from "./usageProviders";
 
 const agentInstances: AgentInstanceConfigMap = {
@@ -85,12 +85,14 @@ describe("usageProviders", () => {
     expect(isClaudeUsageProvider("codex")).toBe(false);
   });
 
-  it("derives API-key login support from provider descriptors", () => {
+  it("derives API-key and base-only browser login support from provider descriptors", () => {
     expect(supportsApiKeyLogin("zai")).toBe(true);
     expect(supportsApiKeyLogin("kimi")).toBe(true);
     expect(supportsApiKeyLogin("qwen")).toBe(true);
     expect(supportsApiKeyLogin("qoder")).toBe(true);
     expect(supportsApiKeyLogin("grok")).toBe(false);
+    expect(supportsBrowserLogin("grok")).toBe(true);
+    expect(supportsBrowserLogin("grok:work")).toBe(false);
     expect(supportsBrowserLogin("qwen")).toBe(true);
     expect(supportsBrowserLogin("qoder")).toBe(true);
   });
@@ -121,22 +123,22 @@ describe("usageProviders", () => {
     expect(providers.find((provider) => provider.id === "claude:home")?.label).toBe("Claude Home");
   });
 
-  it("adds Cursor profile providers after the base Cursor provider", () => {
+  it("maps legacy Cursor profile instances onto canonical grok:<id> without duplicate base cards", () => {
     const providers = usageProvidersForAgentInstances(agentInstances);
-    const cursorIndex = providers.findIndex((provider) => provider.id === "cursor");
+    const grokIndex = providers.findIndex((provider) => provider.id === "grok");
 
-    expect(providers.slice(cursorIndex, cursorIndex + 2).map((provider) => provider.id)).toEqual([
-      "cursor",
-      "cursor:yieldmo",
+    expect(grokIndex).toBeGreaterThanOrEqual(0);
+    expect(providers.some((provider) => provider.id.startsWith("cursor"))).toBe(false);
+    expect(providers.slice(grokIndex, grokIndex + 2).map((provider) => provider.id)).toEqual([
+      "grok",
+      "grok:yieldmo",
     ]);
-    expect(providers.find((provider) => provider.id === "cursor:yieldmo")?.label).toBe(
-      "Grok Build SDK Work",
+    expect(providers.find((provider) => provider.id === "grok:yieldmo")?.label).toBe(
+      "Grok Build Work",
     );
-    expect(usesSharedWindowReset("cursor")).toBe(false);
-    expect(usesSharedWindowReset("cursor:yieldmo")).toBe(false);
   });
 
-  it("keeps the SDK usage card on the companion kind after profile normalization", () => {
+  it("emits exactly one usage entry per Grok Build profile regardless of SDK API key", () => {
     const providers = usageProvidersForAgentInstances({
       work: {
         id: "work",
@@ -147,22 +149,21 @@ describe("usageProviders", () => {
       noKey: { id: "noKey", driver: "grok", displayName: "No key" },
     });
 
-    expect(providers.find((provider) => provider.id === "cursor:work")?.label).toBe(
-      "Grok Build Work SDK",
+    const grokProviders = providers.filter(
+      (provider) => provider.id.startsWith("grok") || provider.id.startsWith("cursor"),
     );
-    expect(providers.some((provider) => provider.id === "cursor:noKey")).toBe(false);
-    const groups = groupUsageProviders(providers);
-    expect(groups.find((group) => group.id === "grok:work")).toMatchObject({
-      label: "Grok Build Work",
-      runtimes: expect.arrayContaining([
-        expect.objectContaining({ id: "grok:work", label: "Grok Build Work" }),
-        expect.objectContaining({ id: "cursor:work" }),
-      ]),
-    });
-    expect(groups.some((group) => group.id === "cursor:work")).toBe(false);
+    expect(grokProviders.map(({ id, label }) => ({ id, label }))).toEqual([
+      { id: "grok", label: "Grok Build" },
+      { id: "grok:noKey", label: "Grok Build No key" },
+      { id: "grok:work", label: "Grok Build Work" },
+    ]);
+    expect(providers.find((provider) => provider.id === "grok")?.supportsBrowserLogin).toBe(true);
+    expect(providers.find((provider) => provider.id === "grok:work")?.supportsBrowserLogin).toBe(
+      undefined,
+    );
   });
 
-  it("replaces a Windows profile placeholder with scoped local and paired usage rows", () => {
+  it("presents one account per older host profile and retains its exact collector for refresh", () => {
     const providerIds = ["grok:work", "grok:work@native", "grok:work@wsl:Ubuntu%20Work"];
     const snapshots: UsageSnapshot[] = providerIds.map((providerId, index) => ({
       providerId,
@@ -180,9 +181,25 @@ describe("usageProviders", () => {
       expect.objectContaining({ id: providerIds[1], label: "Grok Build Work (Windows)" }),
       expect.objectContaining({ id: providerIds[2], label: "Grok Build Work (WSL: Ubuntu Work)" }),
     ]);
-    expect(resolveHostUsageProviders(snapshots, [], undefined).map(({ id }) => id)).toEqual(
-      providerIds.slice(1),
-    );
+    expect(
+      resolveHostUsageProviders(
+        [...snapshots, { providerId: "cursor:work", fetchedAt: 100, status: "ok", windows: [] }],
+        [],
+        {
+          windows: [
+            {
+              kind: "grok:work",
+              label: "Grok Build Work",
+              installed: true,
+              authState: "authenticated",
+              capabilities: {} as never,
+            },
+          ],
+          wsl: [],
+          updatedAt: "2026-12-12T00:00:00.000Z",
+        },
+      ),
+    ).toEqual([{ id: "grok:work", label: "Grok Build Work", sourceId: "cursor:work" }]);
     expect(
       usageProvidersForAgentInstances(undefined, usageAccountInventory(snapshots))
         .filter(({ id }) => id.startsWith("grok:work"))
@@ -190,18 +207,83 @@ describe("usageProviders", () => {
     ).toEqual(providerIds.slice(1));
     const group = groupUsageProviders([
       ...providers.filter(({ id }) => id.startsWith("grok:work")),
-      { id: "cursor:work", label: "Grok Build Work SDK" },
+      { id: "cursor:work", label: "Grok Build Work" },
     ])[0];
     expect(group?.label).toBe("Grok Build Work");
-    expect(group?.runtimes.map(({ id }) => usageRuntimeLabel(id))).toEqual([
-      "CLI / ACP (Windows)",
-      "CLI / ACP (WSL: Ubuntu Work)",
-      "SDK",
+    expect(group?.runtimes.map(({ label }) => label)).toEqual([
+      "Grok Build Work (Windows)",
+      "Grok Build Work (WSL: Ubuntu Work)",
+      "Grok Build Work",
     ]);
+
+    // Offline/WSL-only/older-host edge cases: never expose raw profile IDs or retired SDK/Cursor names.
+    expect(
+      resolveHostUsageProviders(
+        [
+          { providerId: "grok:work", fetchedAt: 100, status: "ok", windows: [] },
+          { providerId: "grok:wslonly@wsl:Ubuntu", fetchedAt: 100, status: "ok", windows: [] },
+          { providerId: "cursor", fetchedAt: 100, status: "ok", windows: [] },
+          { providerId: "cursor:work", fetchedAt: 100, status: "ok", windows: [] },
+        ],
+        [],
+        undefined,
+      ),
+    ).toEqual([
+      { id: "grok:work", label: "Grok Build work" },
+      { id: "grok:wslonly", label: "Grok Build wslonly", sourceId: "grok:wslonly@wsl:Ubuntu" },
+      { id: "grok", label: "Grok Build", sourceId: "cursor" },
+    ]);
+
+    expect(
+      resolveHostUsageProviders(
+        [
+          { providerId: "grok:work", fetchedAt: 100, status: "ok", windows: [] },
+          { providerId: "cursor", fetchedAt: 100, status: "ok", windows: [] },
+          { providerId: "cursor:work", fetchedAt: 100, status: "ok", windows: [] },
+        ],
+        [],
+        {
+          windows: [
+            {
+              kind: "cursor",
+              label: "Grok Build SDK",
+              installed: true,
+              authState: "authenticated",
+              capabilities: {} as never,
+            },
+            {
+              kind: "cursor:work",
+              label: "Grok Build SDK Work",
+              installed: true,
+              authState: "authenticated",
+              capabilities: {} as never,
+            },
+          ],
+          wsl: [
+            {
+              kind: "grok:work",
+              label: "Grok Build WSL Work",
+              installed: true,
+              authState: "authenticated",
+              capabilities: {} as never,
+            },
+          ],
+          updatedAt: "2026-12-12T00:00:00.000Z",
+        },
+      ),
+    ).toEqual([
+      { id: "grok:work", label: "Grok Build WSL Work" },
+      { id: "grok", label: "Grok Build", sourceId: "cursor" },
+    ]);
+
+    expect(usageProviderIdForAgent("cursor", undefined, undefined)).toBe("grok");
+    expect(usageProviderIdForAgent("cursor:work", undefined, undefined)).toBe("grok:work");
+    expect(legacyUsageProviderIdForAgent("cursor", undefined)).toBe("cursor");
+    expect(legacyUsageProviderIdForAgent("cursor:work", "work")).toBe("cursor:work");
   });
 
-  it.each(["cursor", "cursor:yieldmo"])(
-    "rings the shared weekly quota rather than paid spend for %s",
+  it.each(["grok", "grok:work", "cursor", "cursor:yieldmo"])(
+    "rings shared weekly and SDK model/API quotas cleanly for %s",
     (id) => {
       const weekly: UsageWindow = { id: "weekly", label: "Weekly", usedPercent: 9 };
       const extra: UsageWindow = {
@@ -211,9 +293,11 @@ describe("usageProviders", () => {
         unit: "usd",
       };
       expect(pickUsageRings(id, [weekly, extra])).toEqual({ outer: weekly });
-      const auto: UsageWindow = { id: "cursor-auto", label: "Cursor Models", usedPercent: 20 };
+      const auto: UsageWindow = { id: "cursor-auto", label: "Grok Build Models", usedPercent: 20 };
       const api: UsageWindow = { id: "cursor-api", label: "API", usedPercent: 30 };
       expect(pickUsageRings(id, [auto, api])).toEqual({ outer: auto, inner: api });
+      const monthly: UsageWindow = { id: "monthly", label: "Monthly credits", usedPercent: 45 };
+      expect(pickUsageRings(id, [monthly])).toEqual({ outer: monthly });
     },
   );
 

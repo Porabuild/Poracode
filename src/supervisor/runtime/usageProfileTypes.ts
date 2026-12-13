@@ -10,6 +10,8 @@ export interface UsageProfileCollector {
   /** Opaque source fingerprint, re-read before cached display and after collection.
    * A login/config change invalidates quota instead of showing another account. */
   cacheIdentity?(host: HostPort): Promise<string>;
+  /** Fingerprint of credentials rotated and persisted by this collection, verified against a fresh read. */
+  rotatedCacheIdentity?(): string | undefined;
 }
 
 /** Provider-specific profile discovery and accounting stay behind this registration. */

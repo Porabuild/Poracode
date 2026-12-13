@@ -4010,7 +4010,6 @@ msgid "CLI"
 msgstr "CLI"
 
 #: src/renderer/components/providers/grok/index.tsx
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "CLI / ACP"
 msgstr "CLI / ACP"
 
@@ -8912,6 +8911,7 @@ msgid "Green"
 msgstr "绿色"
 
 #: src/renderer/components/providers/grok/manifest.ts
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build"
 msgstr "Grok Build"
 
@@ -8922,10 +8922,6 @@ msgstr "Grok Build {instanceId}"
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build {profile}"
 msgstr "Grok Build {profile}"
-
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
-msgid "Grok Build {profile} SDK"
-msgstr "Grok Build {profile} SDK"
 
 #: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Grok Build SDK"
@@ -17358,7 +17354,6 @@ msgstr "滚动到提示：{preview}"
 msgid "Scrollable code block"
 msgstr "可滚动的代码块"
 
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
 msgstr "SDK"

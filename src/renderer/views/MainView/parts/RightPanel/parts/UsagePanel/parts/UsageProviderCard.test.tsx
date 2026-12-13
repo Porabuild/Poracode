@@ -178,11 +178,14 @@ describe("UsageProviderCard", () => {
     );
   });
 
-  it("removes and disables dragging for the current provider card", () => {
-    renderCard(true, false);
+  it("removes and disables dragging without making static cards focusable", () => {
+    const { container } = renderCard(true, false);
 
     expect(screen.queryByRole("button", { name: "Reorder Claude" })).not.toBeInTheDocument();
     expect(useSortableMock).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: true }));
+    const surface = container.querySelector<HTMLElement>('[data-usage-provider-id="claude"]')!;
+    expect(surface).not.toHaveAttribute("role", "button");
+    expect(surface).not.toHaveAttribute("tabindex");
   });
 
   it.each(["error", "rate-limited", "auth-missing"] as const)(

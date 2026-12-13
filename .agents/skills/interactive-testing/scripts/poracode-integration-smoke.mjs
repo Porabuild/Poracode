@@ -493,20 +493,26 @@ async function pluginsSectionDeepDive(client) {
     const pluginsScreenshotPath = join(outDir, "smoke-02-plugins.png");
     await screenshot(client, pluginsScreenshotPath);
 
-    const toggled = await evaluate(
-      client,
-      `(() => {
-        const control = [...document.querySelectorAll('[role="switch"]')].find((candidate) =>
-          (candidate.getAttribute("aria-labelledby") ?? "")
-            .split(/\\s+/u)
-            .some((id) => document.getElementById(id)?.textContent?.trim() === "Enable plugin"),
-        );
-        if (!(control instanceof HTMLElement)) return false;
-        control.click();
-        return true;
-      })()`,
-    );
-    assert(toggled, "Browser Tools plugin toggle was unavailable");
+    const togglePlugin = (from) =>
+      waitForValue(
+        () =>
+          evaluate(
+            client,
+            `(() => {
+              const control = [...document.querySelectorAll('[role="switch"]')].find((candidate) =>
+                (candidate.getAttribute("aria-labelledby") ?? "")
+                  .split(/\\s+/u)
+                  .some((id) => document.getElementById(id)?.textContent?.trim() === "Enable plugin"),
+              );
+              if (!(control instanceof HTMLInputElement) || control.disabled || control.checked !== ${JSON.stringify(from)}) return false;
+              control.click();
+              return true;
+            })()`,
+          ),
+        Boolean,
+        "Browser Tools plugin switch ready",
+      );
+    await togglePlugin(detailState.pluginEnabled);
     await waitForValue(
       () =>
         evaluate(
@@ -516,17 +522,7 @@ async function pluginsSectionDeepDive(client) {
       Boolean,
       "Browser Tools plugin toggle persistence",
     );
-    await evaluate(
-      client,
-      `(() => {
-        const control = [...document.querySelectorAll('[role="switch"]')].find((candidate) =>
-          (candidate.getAttribute("aria-labelledby") ?? "")
-            .split(/\\s+/u)
-            .some((id) => document.getElementById(id)?.textContent?.trim() === "Enable plugin"),
-        );
-        if (control instanceof HTMLElement) control.click();
-      })()`,
-    );
+    await togglePlugin(!detailState.pluginEnabled);
     await waitForValue(
       () =>
         evaluate(
@@ -635,7 +631,7 @@ async function skillsSectionDeepDive(client) {
   await screenshot(client, skillsTargetsScreenshotPath);
   await evaluate(
     client,
-    `[...document.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.trim().startsWith("Global"))?.click()`,
+    `document.querySelector('[role="menuitemradio"][data-key="user"]').click()`,
   );
   const opened = await evaluate(
     client,
@@ -677,7 +673,7 @@ async function skillsSectionDeepDive(client) {
   await screenshot(client, skillsImportDestinationsScreenshotPath);
   await evaluate(
     client,
-    `[...document.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.trim().startsWith("Global"))?.click()`,
+    `document.querySelector('[role="menuitemradio"][data-key="user"]').click()`,
   );
   const expanded = await evaluate(
     client,

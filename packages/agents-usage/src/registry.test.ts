@@ -15,7 +15,6 @@ describe("createUsageCollectorRegistry", () => {
       "codex",
       "commandcode",
       "copilot",
-      "cursor",
       "devin",
       "factory",
       "gemini",
@@ -27,8 +26,12 @@ describe("createUsageCollectorRegistry", () => {
     ]);
     expect(reg.descriptors()).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: "cursor", label: "Grok Build SDK" }),
-        expect.objectContaining({ id: "grok", label: "Grok Build" }),
+        expect.objectContaining({
+          id: "grok",
+          label: "Grok Build",
+          legacyIds: ["cursor"],
+          rings: { outer: ["weekly", "cursor-auto"], inner: ["cursor-api"] },
+        }),
       ]),
     );
     expect(reg.has("claude")).toBe(true);
@@ -55,7 +58,7 @@ describe("createUsageCollectorRegistry", () => {
         },
       }),
     );
-    expect(snap).toMatchObject({ providerId: "cursor", status: "auth-missing", windows: [] });
+    expect(snap).toMatchObject({ providerId: "cursor", status: "unsupported", windows: [] });
   });
 
   it("yields an unsupported snapshot for an unknown provider", async () => {
@@ -86,22 +89,22 @@ describe("createUsageCollectorRegistry", () => {
     const reg = createUsageCollectorRegistry([
       {
         descriptor: {
-          id: "cursor",
-          label: "Grok Build SDK",
+          id: "grok",
+          label: "Grok Build",
           mechanism: "cookie",
           needsLogin: true,
           windowIds: ["monthly"],
         },
         collect: (host) =>
           Promise.resolve({
-            providerId: "cursor",
+            providerId: "grok",
             status: "ok" as const,
             windows: [],
             fetchedAt: host.now(),
           }),
       },
     ]);
-    expect(reg.has("cursor")).toBe(true);
-    expect(reg.descriptors().find((d) => d.id === "cursor")?.needsLogin).toBe(true);
+    expect(reg.has("grok")).toBe(true);
+    expect(reg.descriptors().find((d) => d.id === "grok")?.needsLogin).toBe(true);
   });
 });
