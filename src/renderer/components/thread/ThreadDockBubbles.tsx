@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { Activity, ListChecks } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import type { ThreadDockKind, ThreadDocksPlacement } from "@/shared/settings";
+import {
+  normalizeThreadDocksOrder,
+  type ThreadDockKind,
+  type ThreadDocksPlacement,
+} from "@/shared/settings";
 import { toggleThreadDocksPanel } from "@/renderer/actions/panelActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
@@ -13,6 +17,7 @@ import { ThreadGoalStatusIcon } from "./ThreadGoalStatusIcon";
 import { ThreadArtifactsBubble } from "./ThreadArtifactsBubble";
 import { ThreadImagesBubble } from "./ThreadImagesBubble";
 import { useGoalElapsedSeconds } from "./threadGoalTiming";
+import { useRightPanelAgentKindCounts } from "./ChatPane/parts/items/ActiveSubAgentTile";
 import {
   useThreadBackgroundTasks,
   useVisibleThreadBackgroundTasks,
@@ -35,11 +40,31 @@ export function ThreadDockBubbles({
 }) {
   const { t } = useLingui();
   const panelShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
-  const order = useSharedSettings((s) => s.threadDocksOrder);
   // The bubbles are one group for one panel: while the Docks tab is showing,
   // every bubble is pressed and clicking any of them hides the panel, so the
   // "Hide <dock>" name always describes what the click does.
   const isActive = (_kind: ThreadDockKind) => panelShowing;
+  const order = normalizeThreadDocksOrder(useSharedSettings((s) => s.threadDocksOrder));
+  const agentKindCounts = useRightPanelAgentKindCounts(threadId);
+  const agentBubbleAnchor: ThreadDockKind =
+    order.find(
+      (kind) =>
+        (kind === "agents" && agentKindCounts.subagent > 0) ||
+        (kind === "crossagents" && agentKindCounts.crossagent > 0) ||
+        (kind === "workflows" && agentKindCounts.workflow > 0),
+    ) ?? "agents";
+  const agentBubble =
+    summary.activeAgentCount > 0 ? (
+      <DockBubble
+        key="agents"
+        kind="agents"
+        label={t`Agents`}
+        active={isActive("agents")}
+        icon={<WorkingAgentsBubbleIcon />}
+      >
+        <span className="[font-variant-numeric:tabular-nums]">{summary.activeAgentCount}</span>
+      </DockBubble>
+    ) : null;
 
   const bubbles: Record<ThreadDockKind, ReactNode> = {
     vision: null,
@@ -60,18 +85,9 @@ export function ThreadDockBubbles({
         </span>
       </DockBubble>
     ) : null,
-    agents:
-      summary.activeAgentCount > 0 ? (
-        <DockBubble
-          key="agents"
-          kind="agents"
-          label={t`Agents`}
-          active={isActive("agents")}
-          icon={<WorkingAgentsBubbleIcon />}
-        >
-          <span className="[font-variant-numeric:tabular-nums]">{summary.activeAgentCount}</span>
-        </DockBubble>
-      ) : null,
+    agents: agentBubbleAnchor === "agents" ? agentBubble : null,
+    crossagents: agentBubbleAnchor === "crossagents" ? agentBubble : null,
+    workflows: agentBubbleAnchor === "workflows" ? agentBubble : null,
     backgroundTasks: (
       <ThreadBackgroundTasksBubble
         key="backgroundTasks"
