@@ -14466,6 +14466,10 @@ msgstr "Популярні теми редакторів, адаптовані �
 msgid "Poracode"
 msgstr "Poracode"
 
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode і це розширення мають різні версії. Оновіть обидва, щоб користуватися чатами в браузері."
+
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
 msgstr "Poracode і ваші агенти працюють на віддаленому комп’ютері. SSH використовується лише для запуску віддаленого середовища та захисту його локального тунелю."

@@ -1,5 +1,9 @@
 import { sidebarThreadChoices } from "./sidebarChoices";
-import { installSidebarAutoConnect, takeOverSidebarConnection } from "./autoConnect";
+import {
+  installSidebarAutoConnect,
+  SIDEBAR_VERSION_MISMATCH,
+  takeOverSidebarConnection,
+} from "./autoConnect";
 import { useEffect, useState } from "react";
 import { Button, Spinner } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
@@ -29,7 +33,7 @@ const captureBrowserFocus = createBrowserFocusCapture();
 export function ChatSidebarView() {
   const { checked, initialConnectSettled } = useRemoteServerConnection({ autoConnect: false });
   const [autoError, setAutoError] = useState<
-    "upgradeRequired" | "inUseElsewhere" | "connection" | null
+    "upgradeRequired" | "inUseElsewhere" | typeof SIDEBAR_VERSION_MISMATCH | "connection" | null
   >(null);
   const [draftEpoch, setDraftEpoch] = useState(0);
   const server = useRemoteServersStore(selectBrowserBridgeServer);
@@ -60,7 +64,9 @@ export function ChatSidebarView() {
       setAutoError(
         error === null
           ? null
-          : error === "upgradeRequired" || error === "inUseElsewhere"
+          : error === "upgradeRequired" ||
+              error === "inUseElsewhere" ||
+              error === SIDEBAR_VERSION_MISMATCH
             ? error
             : "connection",
       ),
@@ -90,6 +96,11 @@ export function ChatSidebarView() {
                       <Trans>Update Poracode to use browser chats.</Trans>
                     ) : autoError === "inUseElsewhere" ? (
                       <Trans>Poracode is connected to another browser.</Trans>
+                    ) : autoError === SIDEBAR_VERSION_MISMATCH ? (
+                      <Trans>
+                        Poracode and this extension are different versions. Update both to use
+                        browser chats.
+                      </Trans>
                     ) : (
                       <Trans>Start Poracode to chat in your browser.</Trans>
                     )}

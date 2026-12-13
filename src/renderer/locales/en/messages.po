@@ -14466,6 +14466,10 @@ msgstr "Popular editor themes adapted to Poracode. Each follows the light or dar
 msgid "Poracode"
 msgstr "Poracode"
 
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode and this extension are different versions. Update both to use browser chats."
+
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
 msgstr "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
