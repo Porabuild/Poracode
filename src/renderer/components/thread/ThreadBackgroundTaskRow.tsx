@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Tooltip, useMediaQuery } from "@heroui/react";
 import {
   Activity,
   Bot,
@@ -17,6 +18,7 @@ import type { BackgroundTask } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { Button } from "@/renderer/components/common";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { formatElapsed } from "@/renderer/utils/formatTime";
@@ -80,22 +82,59 @@ export function ThreadBackgroundTaskRow({
   const command = task.command?.trim();
   const description = task.description.trim();
   const label = description || command || t`Background task`;
+  const compact = useCompactLayout();
+  const coarse = useMediaQuery("(hover: none), (pointer: coarse)");
+  const noHover = compact || coarse;
   const commandIsLabel = command !== undefined && (description === "" || description === command);
-  const expandedCommand = expanded && commandIsLabel;
-  const showDetailsCommand = command !== undefined && !commandIsLabel;
+  const showDetailsCommand = command !== undefined && (!commandIsLabel || noHover);
+  const showDetailsDescription = noHover && !commandIsLabel && description.length > 0;
   const progress = task.progress?.trim();
   const genuineProgress =
     progress && progress !== label && progress !== command ? progress : undefined;
   const inPanel = placement === "right";
-  const disclosureHeight = expandedCommand
-    ? inPanel
-      ? "h-auto max-h-40 overflow-y-auto"
-      : "h-auto max-h-20 overflow-y-auto"
-    : inPanel
-      ? "h-auto"
-      : "h-5";
+  const clampTwoLines = inPanel || expanded;
+  const disclosureHeight = clampTwoLines ? "h-auto" : "h-5";
   const showSummaryProgress = inPanel && genuineProgress !== undefined;
   const showDetailsProgress = !inPanel && genuineProgress !== undefined;
+  const labelRef = useRef<HTMLSpanElement>(null);
+  const tooltipHoveredRef = useRef(false);
+  const [prevLabel, setPrevLabel] = useState(label);
+  const [labelTooltipOpen, setLabelTooltipOpen] = useState(false);
+  if (prevLabel !== label) {
+    setPrevLabel(label);
+    setLabelTooltipOpen(false);
+  }
+
+  useEffect(() => {
+    if (!labelTooltipOpen) {
+      tooltipHoveredRef.current = false;
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      tooltipHoveredRef.current = false;
+      setLabelTooltipOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      tooltipHoveredRef.current = false;
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [labelTooltipOpen]);
+
+  function handleLabelTooltipOpenChange(open: boolean) {
+    if (!open) {
+      if (tooltipHoveredRef.current) return;
+      setLabelTooltipOpen(false);
+      return;
+    }
+    const element = labelRef.current;
+    const overflows =
+      element !== null &&
+      (element.scrollHeight > element.clientHeight + 1 ||
+        element.scrollWidth > element.clientWidth + 1);
+    setLabelTooltipOpen(overflows);
+  }
   const output = useThreadBackgroundTaskOutput(threadId, task, expanded);
   const outputBusy =
     output.state.status === "loading" ||
@@ -136,50 +175,79 @@ export function ThreadBackgroundTaskRow({
         >
           <CategoryIcon className="size-3.5" />
         </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={`${disclosureHeight} min-w-0 flex-1 justify-start gap-1 rounded-sm p-0 text-xs text-foreground hover:bg-transparent`}
-          aria-label={label}
-          aria-describedby={metadataId}
-          aria-expanded={expanded}
-          aria-controls={detailsId}
-          onPress={() => setExpanded(!expanded)}
-        >
-          <span className="flex min-w-0 flex-1 flex-col justify-center text-left">
-            <span
-              className={`${inPanel ? "leading-tight" : "leading-5"} ${
-                expandedCommand ? "whitespace-pre-wrap break-words" : "truncate"
-              } ${commandIsLabel ? "font-mono text-[0.95em]" : ""}`}
-            >
-              {label}
-            </span>
-            {inPanel ? (
+        <Tooltip delay={300} isOpen={labelTooltipOpen} onOpenChange={handleLabelTooltipOpenChange}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className={`${disclosureHeight} min-w-0 flex-1 justify-start gap-1 rounded-sm p-0 text-xs text-foreground hover:bg-transparent`}
+            aria-label={label}
+            aria-describedby={metadataId}
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            onPress={() => setExpanded(!expanded)}
+          >
+            <span className="flex min-w-0 flex-1 flex-col justify-center text-left">
               <span
-                id={metadataId}
-                className="flex min-w-0 items-baseline gap-1 text-[0.6875rem] leading-tight text-muted"
+                ref={labelRef}
+                className={`w-full ${
+                  clampTwoLines
+                    ? "line-clamp-2 whitespace-pre-wrap break-words leading-tight"
+                    : "truncate leading-5"
+                } ${commandIsLabel ? "font-mono text-[0.95em]" : ""}`}
               >
-                <span className="shrink-0">{categoryLabel}</span>
-                {task.startedAt !== undefined ? (
-                  <>
-                    <span aria-hidden>·</span>
-                    <TaskElapsed startedAt={task.startedAt} className="" />
-                  </>
-                ) : null}
-                {showSummaryProgress ? (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span className="truncate">{genuineProgress}</span>
-                  </>
-                ) : null}
+                {label}
               </span>
-            ) : null}
-          </span>
-          <ChevronRight
-            aria-hidden
-            className={`size-3 shrink-0 text-muted transition-transform ${expanded ? "rotate-90" : ""}`}
-          />
-        </Button>
+              {inPanel ? (
+                <span
+                  id={metadataId}
+                  className="flex min-w-0 items-baseline gap-1 text-[0.6875rem] leading-tight text-muted"
+                >
+                  <span className="shrink-0">{categoryLabel}</span>
+                  {task.startedAt !== undefined ? (
+                    <>
+                      <span aria-hidden>·</span>
+                      <TaskElapsed startedAt={task.startedAt} className="" />
+                    </>
+                  ) : null}
+                  {showSummaryProgress ? (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="truncate">{genuineProgress}</span>
+                    </>
+                  ) : null}
+                </span>
+              ) : null}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className={`size-3 shrink-0 text-muted transition-transform ${expanded ? "rotate-90" : ""}`}
+            />
+          </Button>
+          <Tooltip.Content
+            placement="top"
+            offset={4}
+            className="flex max-w-[min(28rem,90vw)] flex-col overflow-hidden p-0 text-xs"
+          >
+            <div
+              className="max-h-[min(18rem,45vh)] min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5"
+              onPointerEnter={() => {
+                tooltipHoveredRef.current = true;
+              }}
+              onPointerLeave={() => {
+                tooltipHoveredRef.current = false;
+                setLabelTooltipOpen(false);
+              }}
+            >
+              <span
+                className={`block whitespace-pre-wrap break-words ${
+                  commandIsLabel ? "font-mono text-[0.95em] leading-snug" : "leading-relaxed"
+                }`}
+              >
+                {label}
+              </span>
+            </div>
+          </Tooltip.Content>
+        </Tooltip>
         {!inPanel ? (
           <span
             id={metadataId}
@@ -215,6 +283,11 @@ export function ThreadBackgroundTaskRow({
       </div>
       {expanded ? (
         <div id={detailsId} className="space-y-2 px-8 py-1 text-xs text-muted">
+          {showDetailsDescription ? (
+            <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-foreground">
+              {description}
+            </p>
+          ) : null}
           {showDetailsCommand ? (
             <section className="space-y-1" aria-label={t`Command`}>
               <p className="text-[0.6875rem] font-medium text-muted">{t`Command`}</p>

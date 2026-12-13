@@ -47,14 +47,30 @@ import {
 } from "./requestPayloads";
 import { parseOpenCodeJsonRecord, readOpenCodeRecord } from "./readers";
 
-/** Session id carried by an event's `data` payload (or a form's nested form). */
+/** Session id carried by an event's `data` payload (or a form/job's nested payload). */
 export function readOpenCodeEventSessionID(event: V2Event): string | undefined {
-  const data = event.data as { sessionID?: unknown; form?: { sessionID?: unknown } } | undefined;
+  const data = event.data as
+    | { sessionID?: unknown; form?: { sessionID?: unknown }; info?: { sessionID?: unknown } }
+    | undefined;
   if (data === undefined || data === null) return undefined;
   if (typeof data.sessionID === "string" && data.sessionID.length > 0) return data.sessionID;
   const form = data.form;
-  if (form && typeof form === "object" && typeof form.sessionID === "string") {
+  if (
+    form &&
+    typeof form === "object" &&
+    typeof form.sessionID === "string" &&
+    form.sessionID.length > 0
+  ) {
     return form.sessionID;
+  }
+  const info = data.info;
+  if (
+    info &&
+    typeof info === "object" &&
+    typeof info.sessionID === "string" &&
+    info.sessionID.length > 0
+  ) {
+    return info.sessionID;
   }
   return undefined;
 }

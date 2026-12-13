@@ -509,6 +509,22 @@ commands in `src/renderer/components/providers/opencode/installCommands.ts`.
   per-subagent interrupt), while a failed parent leaves them running and
   tracked. Reverting turns closes the rows those turns still hold as
   cancelled and stops tracking their agents; it does not interrupt them.
+- **Background tasks:** `OpenCodeBackgroundTasks` (`backgroundTasks.ts`) maps
+  non-subagent OpenCode V2 jobs (`experimental.job.updated` live stream plus
+  `experimental.job.list({ sessionID, descendants: true, status: "running" })`
+  on resume, reconnect, and server reacquire) onto Poracode's shared
+  `background_tasks.changed` contract, preserving action tokens for unchanged
+  live jobs and overlaying in-flight SSE updates so stale snapshots cannot
+  resurrect finished work. `kind: "subagent"` jobs stay excluded (owned by
+  `OpenCodeSubagents` and the Subagents dock); `shell` maps to `command`, and
+  `codemode`, `image`, and `video` map to `tool`, with generic Code Mode
+  script titles enriched from `execute` tool `input.code`. Per-task Stop runs
+  through `experimental.job.cancel` (`background-task.stop.v1`) with SSE or
+  authoritative `job.list` confirmation, while `shell` jobs expose bounded live
+  output tailing through `client.shell.output` (`background-task.output.v1`)
+  using `cursor: Number.MAX_SAFE_INTEGER` size probing and UTF-16 tail caps.
+  Thread `interruptTurn` leaves independent background jobs running because
+  users can stop each job individually in the dock.
 - **Tool rows:** a wire name that is an identifier gets a readable title at
   the provider boundary. A Code Mode `execute` call is titled `Execute`, and
   once it finishes the title adds the tool paths its script invoked, read from
