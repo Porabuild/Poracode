@@ -68449,6 +68449,10 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "iconDataUrl": {
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "id": {
                   "minLength": 1,
                   "type": "string"
@@ -69409,6 +69413,10 @@
                     "x-poracode-unknownFields": "strip"
                   },
                   "icon": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "iconDataUrl": {
                     "minLength": 1,
                     "type": "string"
                   },
@@ -80525,6 +80533,10 @@
                     "x-poracode-unknownFields": "strip"
                   },
                   "icon": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "iconDataUrl": {
                     "minLength": 1,
                     "type": "string"
                   },
@@ -100221,7 +100233,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:d9d96295f9802fee4f7b9ddc3f86d0ea8fb6676f4568e344f6f11d41d10c43bf",
+  "sourceHash": "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [
