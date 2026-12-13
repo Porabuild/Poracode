@@ -8,8 +8,13 @@ import {
 } from "@/renderer/analytics/useProductViewTracking";
 import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
-import { useDevTerminalStore, type DevTerminalTab } from "@/renderer/state/devTerminalStore";
+import {
+  isTerminalTabInScope,
+  useDevTerminalStore,
+  type DevTerminalTab,
+} from "@/renderer/state/devTerminalStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { createScopedTerminalTab } from "@/renderer/actions/terminalActions";
 import { removeTerminalTab } from "@/renderer/actions/terminalTabActions";
 import {
   clearEagerShellStart,
@@ -40,7 +45,6 @@ export function DevTerminalPanel(props: {
   const activeTabId = useDevTerminalStore((s) => s.activeTabId);
   const focusRequestId = useDevTerminalStore((s) => s.focusRequestId);
   const setActiveTab = useDevTerminalStore((s) => s.setActiveTab);
-  const addTab = useDevTerminalStore((s) => s.addTab);
   const splitTabAction = useDevTerminalStore((s) => s.splitTab);
   const closeSplitAction = useDevTerminalStore((s) => s.closeSplit);
   const markTabActive = useDevTerminalStore((s) => s.markTabActive);
@@ -48,11 +52,9 @@ export function DevTerminalPanel(props: {
   const savedTerminalPosition = useSharedSettings((s) => s.terminalPosition);
   const terminalPosition = props.positionOverride ?? savedTerminalPosition;
 
-  const projectTabs = tabs.filter((tab) => {
-    if (tab.projectId !== activeProjectId) return false;
-    if (activeWorktreePath) return tab.worktreePath === activeWorktreePath;
-    return !tab.worktreePath;
-  });
+  const projectTabs = tabs.filter((tab) =>
+    isTerminalTabInScope(tab, activeProjectId, activeWorktreePath),
+  );
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const activeScopeLabel = activeProject
     ? formatProjectScopeLabel(activeProject.name, activeWorktreePath ?? undefined)
@@ -163,11 +165,7 @@ export function DevTerminalPanel(props: {
 
   function handleAddTab() {
     if (!activeProject) return;
-    const name = activeWorktreePath
-      ? (activeWorktreePath.split(/[/\\]/).pop() ?? activeProject.name)
-      : activeProject.name;
-    const tab = addTab(activeProject.id, name, activeWorktreePath ?? undefined);
-    setActiveTab(tab.id);
+    createScopedTerminalTab(activeProject, activeWorktreePath ?? undefined);
   }
 
   function handleSplitTab(tab: DevTerminalTab) {

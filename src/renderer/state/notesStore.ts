@@ -18,8 +18,12 @@ export interface ProjectNotesEntry {
 
 interface NotesStore {
   byProject: Record<string, ProjectNotesEntry>;
-  /** Refresh saved notes on open when clean, or discard a conflicted draft on explicit reload. */
-  refresh: (projectId: string, discardDraft?: boolean) => void;
+  /**
+   * Refresh saved notes on open when clean, or discard a conflicted draft on
+   * explicit reload. `quiet` skips the failure toast for passive loads such as
+   * a hover preview.
+   */
+  refresh: (projectId: string, discardDraft?: boolean, options?: { quiet?: boolean }) => void;
   setDoc: (projectId: string, doc: unknown | null) => void;
   addTodo: (projectId: string, text: string) => void;
   toggleTodo: (projectId: string, todoId: string) => void;
@@ -152,7 +156,7 @@ export const useNotesStore = create<NotesStore>((set, get) => {
   return {
     byProject: {},
 
-    refresh: (projectId, discardDraft = false) => {
+    refresh: (projectId, discardDraft = false, options) => {
       const entry = get().byProject[projectId];
       if (activeWrites.has(projectId) || entry?.status === "loading") return;
       if (
@@ -195,10 +199,16 @@ export const useNotesStore = create<NotesStore>((set, get) => {
               return;
             }
             console.error("[notes] failed to load project notes", error);
-            toast.danger(friendlyError(error));
+            if (!options?.quiet) toast.danger(friendlyError(error));
             if (!isCurrentLoad()) return;
             if (entry) {
               set((state) => ({ byProject: { ...state.byProject, [projectId]: entry } }));
+            } else if (options?.quiet) {
+              set((state) => {
+                if (!(projectId in state.byProject)) return {};
+                const { [projectId]: _removed, ...rest } = state.byProject;
+                return { byProject: rest };
+              });
             } else {
               setReady(null, [], null);
             }

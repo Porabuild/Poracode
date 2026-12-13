@@ -18,7 +18,7 @@ import { hasPendingThreadInput } from "@/renderer/state/pendingThreadInput";
 import { createArrayKeyedMap } from "@/renderer/state/derivations";
 import type { PendingLaunchProviderSwitch } from "@/renderer/state/slices/launchSlice";
 import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
-import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { isTerminalTabInScope, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { usePanelStore, type RightPanelTab } from "@/renderer/state/panelStore";
 import { resolveHostFileAccess } from "@/renderer/state/hostFileAccess";
 import { remoteOwner } from "@/renderer/state/remoteProjection";
@@ -290,8 +290,7 @@ export function useRunningProjectActionIds(
       state.tabs
         .filter(
           (tab) =>
-            tab.projectId === projectId &&
-            (tab.worktreePath ?? undefined) === worktreePath &&
+            isTerminalTabInScope(tab, projectId, worktreePath) &&
             tab.runActionId &&
             state.runningTabs[tab.id],
         )

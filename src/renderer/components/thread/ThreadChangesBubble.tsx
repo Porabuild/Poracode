@@ -22,6 +22,7 @@ import {
   aggregatePrChecksStatus,
   combineChecksStatus,
   getPrStatusTone,
+  isPrVisible,
   PR_TONE_TEXT_CLASS,
 } from "@/renderer/utils/prStatus";
 
@@ -84,9 +85,7 @@ export function ThreadChangesBubble(props: {
 
   const hasChanges = insertions > 0 || deletions > 0;
   const hasVisiblePr =
-    prNumber !== undefined &&
-    prState !== "closed" &&
-    (prState !== "merged" || props.worktreePath !== undefined);
+    prNumber !== undefined && isPrVisible(prState, props.worktreePath !== undefined);
   const worktreeName =
     props.worktreeName ?? (props.worktreePath ? getBasename(props.worktreePath) : undefined);
   const scopeName = worktreeName || branch || undefined;
