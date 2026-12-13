@@ -1,20 +1,5 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
-public enum RouteprojectU2DListQueryU2DMode_902ee7904a: String, Codable, Sendable {
-  case `page` = "page"
-  case `inventory` = "inventory"
-}
-
-public enum RouteprojectU2DListQueryU2DOrder_42146530bc: String, Codable, Sendable {
-  case `manual` = "manual"
-  case `updated` = "updated"
-  case `created` = "created"
-}
-
-public enum RouteprojectU2DListQueryU2DReads_4659e6d395: String, Codable, Sendable {
-  case `boundedU2DV1` = "bounded-v1"
-}
-
 public struct RouteprojectU2DListQuery_5e1b33a494: Codable, Sendable, RemoteModelMetadata {
   public var cursor: RemoteField<String> = .missing
   public var maxBytes: RemoteField<Int64> = .missing
@@ -45,15 +30,15 @@ public struct RouteprojectU2DListQuery_5e1b33a494: Codable, Sendable, RemoteMode
   }
 }
 
-public struct RouteprojectU2DListResponse_218e9e9bd7: Codable, Sendable, RemoteModelMetadata {
+public struct RouteprojectU2DListResponse_40b8ca409d: Codable, Sendable, RemoteModelMetadata {
   public var inventoryFrontier: RemoteField<String> = .missing
-  public var projects: [RouteprojectU2DCommandResponseU2DOptionU2D1U2DProject_d40327e0d0]
+  public var projects: [RouteprojectU2DCommandResponseU2DOptionU2D1U2DProject_5908bf4f6d]
   public var projectsNextCursor: RemoteField<String>
   public var reads: RouteprojectU2DListQueryU2DReads_4659e6d395
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
     .init(wireName: "inventoryFrontier", typeName: "String", required: false, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "projects", typeName: "[RouteprojectU2DCommandResponseU2DOptionU2D1U2DProject_d40327e0d0]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "projects", typeName: "[RouteprojectU2DCommandResponseU2DOptionU2D1U2DProject_5908bf4f6d]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "projectsNextCursor", typeName: "String", required: true, nullable: true, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "reads", typeName: "RouteprojectU2DListQueryU2DReads_4659e6d395", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]

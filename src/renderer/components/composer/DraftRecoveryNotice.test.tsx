@@ -11,6 +11,7 @@ import {
   type ClientDraftSubmission,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { DraftRecoveryNotice } from "./DraftRecoveryNotice";
+import { retainActiveDraftSubmission } from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import * as clientDraftDatabase from "@/renderer/state/composerDrafts/clientDraftDatabase";
 
 const content = {
@@ -150,6 +151,29 @@ describe("submission recovery", () => {
     render(<DraftRecoveryNotice kind="thread" ownerId="t" pending={false} onRestore={() => {}} />);
     expect(await screen.findByRole("button", { name: "Restore a copy" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Discard saved copy" })).toBeVisible();
+  });
+
+  it("keeps a thread send this window is still delivering out of recovery until it settles", async () => {
+    const record = await saved("dispatching");
+    const release = retainActiveDraftSubmission(record.id, {
+      formatVersion: 2,
+      draftId: record.draftId,
+      revision: record.revision,
+      content,
+      kind: "thread",
+      ownerId: "t",
+    });
+    const listed = vi.spyOn(clientDraftDatabase, "listClientSubmissionsForDraft");
+    render(<DraftRecoveryNotice kind="thread" ownerId="t" pending={false} onRestore={() => {}} />);
+    await waitFor(() => expect(listed).toHaveBeenCalled());
+    await act(async () => {
+      await listed.mock.results[0]?.value;
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Once this window stops delivering it, an unresolved outcome is recoverable.
+    act(() => release());
+    expect(await screen.findByRole("button", { name: "Restore a copy" })).toBeVisible();
   });
 
   it.each(["uncertain", "dispatching"] as const)(

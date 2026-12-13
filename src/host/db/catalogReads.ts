@@ -11,6 +11,10 @@ import {
   type CatalogPaintOrder,
   type CatalogReadMode,
 } from "@/shared/remote/catalogReadContract";
+import {
+  attachCachedProjectIcons,
+  readProjectIconCacheEntries,
+} from "@/host/projectIcons/projectIconCache";
 import { getSqlite } from "./connection";
 import { prepareCachedRead } from "./readStatementCache";
 import {
@@ -444,12 +448,20 @@ export function dbReadCatalogProjectPhase1(query: DbCatalogPhase1Query): DbCatal
     ORDER BY ${orderBy}
     LIMIT ?
   `;
-  const window = prepareCachedRead(getSqlite(), sql).all(
+  const sqlite = getSqlite();
+  const window = prepareCachedRead(sqlite, sql).all(
     ...params,
     query.limit + 1,
   ) as ThreadPhase1SqlRow[];
+  const iconCache = readProjectIconCacheEntries(sqlite);
   return {
-    rows: window.slice(0, query.limit).map(toRowMeta),
+    rows: window.slice(0, query.limit).map((row) => {
+      const meta = toRowMeta(row);
+      const cachedUrl = iconCache[row.id]?.dataUrl;
+      // Add upper bound for `"iconDataUrl":"..."` (pure ASCII base64, +24 bytes key/quotes/comma).
+      if (!cachedUrl) return meta;
+      return { ...meta, boundWireBytes: meta.boundWireBytes + cachedUrl.length + 24 };
+    }),
     moreBeyondWindow: window.length > query.limit,
     ...(frontier !== undefined ? { frontier } : {}),
   };
@@ -473,12 +485,14 @@ export function dbReadCatalogThreadPhase2(ids: readonly string[]): Thread[] {
 /** Phase 2: fetch exactly the packed project ids and restore page order. */
 export function dbReadCatalogProjectPhase2(ids: readonly string[]): Project[] {
   if (ids.length === 0) return [];
+  const sqlite = getSqlite();
   const placeholders = ids.map(() => "?").join(", ");
   const rows = prepareCachedRead(
-    getSqlite(),
+    sqlite,
     `SELECT ${PROJECT_PHASE2_COLUMNS} FROM projects WHERE id IN (${placeholders})`,
   ).all(...ids) as ProjectRow[];
-  const byId = new Map(rows.map((row) => [row.id, rowToProject(row)]));
+  const hydrated = attachCachedProjectIcons(rows.map(rowToProject), sqlite);
+  const byId = new Map(hydrated.map((project) => [project.id, project]));
   return ids.flatMap((id) => {
     const project = byId.get(id);
     return project ? [project] : [];

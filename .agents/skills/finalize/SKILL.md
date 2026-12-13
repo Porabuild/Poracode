@@ -23,11 +23,16 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires.
    Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs.
    Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
-4. Fix confirmed QA issues, then run the full `verify` gate and every applicable conditional gate on the final tree.
-   Run the full local unit suite, Chromium and the affected production-host foundation. Before pushing,
-   use the verify skill’s local CI procedure for every affected OS and shard. Missing, skipped required
-   jobs and unavailable runners block publication. Run the gate once, then rerun only failed checks or checks
-   invalidated by subsequent changes. A docs-only edit requires its applicable format/skill validation, not another
+4. Fix confirmed QA issues, then verify the final tree at the scope of its diff, plus every applicable conditional gate.
+   A focused diff uses the verify skill’s focused gate over the whole branch: lint and format the changed files, run
+   `bun run typecheck --force`, and run `bun run test --since origin/master`, which runs the affected Vitest, Node and
+   TUI tests. Escalate to the full gate (`bun run verify`) and the verify skill’s local CI procedure for every affected
+   OS and shard when the diff crosses shared runtime, IPC, build or test configuration, or native/Rust code, when
+   `bun run test` reports that it fell back to the full suite (`Running the full unit suite`), or when the user asks.
+   CI still runs the full suite for every non-docs PR, so it backs up a focused gate; do not use it as the test loop,
+   and handle what it reports as step 6 describes. For the full gate, missing or skipped required jobs and unavailable
+   runners block publication. Run the gate once, then rerun only failed checks or checks invalidated by subsequent
+   changes. A docs-only edit requires its applicable format/skill validation, not another
    app build, UI capture, or product test suite. Diagnose failures before retrying. For test failures, rerun the
    complete failing files after resolving the cause; for host contention, stop owned competing work and use supported
    worker limits without changing test thresholds. Preserve and report the original failures and retry results.

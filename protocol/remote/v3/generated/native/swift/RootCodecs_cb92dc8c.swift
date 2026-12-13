@@ -1,7 +1,7 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
-  static let routeU2EProjectU2DCommandU2EResponse: RemoteRootCodec<RouteprojectU2DCommandResponse_ad322e4a06> = .init(id: "route.project-command.response", schema: RemoteSchemas.schema_ad322e4a067c62f6)
+  static let routeU2EProjectU2DCommandU2EResponse: RemoteRootCodec<RouteprojectU2DCommandResponse_5de19e5ca0> = .init(id: "route.project-command.response", schema: RemoteSchemas.schema_5de19e5ca0441ae9)
 }
 
 public extension RemoteRootCodecs {
@@ -9,7 +9,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EProjectU2DListU2EResponse: RemoteRootCodec<RouteprojectU2DListResponse_218e9e9bd7> = .init(id: "route.project-list.response", schema: RemoteSchemas.schema_218e9e9bd72ef325)
+  static let routeU2EProjectU2DListU2EResponse: RemoteRootCodec<RouteprojectU2DListResponse_40b8ca409d> = .init(id: "route.project-list.response", schema: RemoteSchemas.schema_40b8ca409dcbd601)
 }
 
 public extension RemoteRootCodecs {
@@ -137,7 +137,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_a499dd80f5> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_a499dd80f5d3f4e5)
+  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_a19a82f62f> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_a19a82f62f132be5)
 }
 
 public extension RemoteRootCodecs {
