@@ -575,10 +575,9 @@ describe("SubAgentContent", () => {
       expect(icon).toHaveClass(`poracode-provider-icon--${tone}`);
       const slot = icon?.closest('[role="img"]');
       expect(slot).toHaveAttribute("aria-label", label);
-      // CrewMemberRow leading geometry: 8px spacer, then the 14px icon slot.
+      // CrewMemberRow leading geometry: the 14px icon slot, no spacer.
       expect(slot).toHaveClass("size-3.5");
-      expect(slot?.previousElementSibling).toHaveClass("w-2");
-      expect(slot?.parentElement).toHaveClass("inline-flex");
+      expect(slot?.previousElementSibling).toBeNull();
       expect(view.container.querySelector(".poracode-pixel-loader")).toBeNull();
     },
   );
@@ -623,7 +622,7 @@ describe("SubAgentContent", () => {
         ? view.container.querySelector('svg[aria-label="completed"]')
         : view.container.querySelector(".poracode-pixel-loader")?.parentElement;
       expect(slot).toHaveClass("size-3.5");
-      expect(slot?.previousElementSibling).toHaveClass("w-2");
+      expect(slot?.previousElementSibling).toBeNull();
     },
   );
 
@@ -651,7 +650,7 @@ describe("SubAgentContent", () => {
     useAgentStatusesStore.setState({ agentStatuses: [] });
 
     // No alignWithCrewRows: a plain right-panel Crossagents row keeps the
-    // legacy loader leading — no provider icon, no 8px spacer, no rich name.
+    // legacy loader leading — no provider icon, no rich name.
     const view = render(
       <ActiveSubAgentRow threadId={threadId} itemId={crossagent.id} placement="right" />,
     );
