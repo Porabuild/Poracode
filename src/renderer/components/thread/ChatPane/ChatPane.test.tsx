@@ -522,32 +522,42 @@ describe("ChatPane", () => {
     },
   );
 
-  it("shows the delayed loading indicator only when hydration exceeds 180ms", () => {
-    vi.useFakeTimers();
-    const thread = { ...makeThread(), status: "idle" as const };
-    useAppStore.setState({
-      threads: [thread],
-      runtimeHydrationStatus: { [thread.id]: "pending" },
-    });
-    useAppStore.getState().setRuntimeHydrationStatus(thread.id, null);
-    useAppStore.getState().setRuntimeHydrationStatus(thread.id, "pending");
-    try {
-      renderChatPane(thread);
-      expect(screen.queryByTestId("chat-delayed-hydration-loader")).not.toBeInTheDocument();
-
-      act(() => {
-        vi.advanceTimersByTime(175);
+  it.each([
+    ["local", 180],
+    ["paired", 350],
+  ] as const)(
+    "shows the delayed loading indicator for a slow %s read after %ims",
+    (host, delay) => {
+      vi.useFakeTimers();
+      const thread = {
+        ...makeThread(),
+        status: "idle" as const,
+        ...(host === "paired" ? { remoteServerId: "host", remoteId: "remote" } : {}),
+      };
+      useAppStore.setState({
+        threads: [thread],
+        runtimeHydrationStatus: { [thread.id]: "pending" },
       });
-      expect(screen.queryByTestId("chat-delayed-hydration-loader")).not.toBeInTheDocument();
+      useAppStore.getState().setRuntimeHydrationStatus(thread.id, null);
+      useAppStore.getState().setRuntimeHydrationStatus(thread.id, "pending");
+      try {
+        renderChatPane(thread);
+        expect(screen.queryByTestId("chat-delayed-hydration-loader")).not.toBeInTheDocument();
 
-      act(() => {
-        vi.advanceTimersByTime(10);
-      });
-      expect(screen.getByTestId("chat-delayed-hydration-loader")).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        act(() => {
+          vi.advanceTimersByTime(delay - 5);
+        });
+        expect(screen.queryByTestId("chat-delayed-hydration-loader")).not.toBeInTheDocument();
+
+        act(() => {
+          vi.advanceTimersByTime(10);
+        });
+        expect(screen.getByTestId("chat-delayed-hydration-loader")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not mount an unverified resident transcript before its authoritative replacement", async () => {
     const thread = { ...makeThread(), status: "idle" as const };

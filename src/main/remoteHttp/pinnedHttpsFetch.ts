@@ -21,7 +21,7 @@ const PINNED_AGENT_KEEP_ALIVE_MS = 30_000;
  * and safe bodyless GET/HEAD/OPTIONS requests already retry on a fresh socket
  * if an older host drops an idle connection early.
  */
-const PINNED_AGENT_FREE_SOCKET_IDLE_MS = 55_000;
+export const REMOTE_HTTP_FREE_SOCKET_IDLE_MS = 55_000;
 const PINNED_AGENT_IDLE_SWEEP_MS = 120_000;
 
 interface PooledPinnedAgent {
@@ -96,7 +96,7 @@ function getOrCreatePinnedAgent(
     keepAlive: true,
     keepAliveMsecs: PINNED_AGENT_KEEP_ALIVE_MS,
     scheduling: "lifo",
-    timeout: PINNED_AGENT_FREE_SOCKET_IDLE_MS,
+    timeout: REMOTE_HTTP_FREE_SOCKET_IDLE_MS,
     maxSockets: PINNED_AGENT_MAX_SOCKETS,
     maxFreeSockets: PINNED_AGENT_MAX_FREE_SOCKETS,
   });

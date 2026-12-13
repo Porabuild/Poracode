@@ -199,6 +199,17 @@ describe("entityHost", () => {
       for (const key of Object.keys(mocks.runtime)) delete mocks.runtime[key];
     });
 
+    it("only waits for startup or an active connection attempt before probing history", () => {
+      const host = entityHost(pairedRow("t1"))!;
+      expect(host.awaitingConnection).toBe(true);
+      mocks.runtime.pc = { status: "connecting" };
+      expect(host.awaitingConnection).toBe(true);
+      for (const status of ["online", "offline", "error"]) {
+        mocks.runtime.pc = { status };
+        expect(host.awaitingConnection).toBe(false);
+      }
+    });
+
     it("is bound to a verified, connected, persisted connection", () => {
       expect(entityHost(pairedRow("t1"))!.recentHistoryKey).toBeUndefined();
 
