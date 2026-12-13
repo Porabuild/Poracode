@@ -872,6 +872,21 @@ describe("Enter handling", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith([{ kind: "text", content: "한" }]);
   });
 
+  it("submits an empty editor on Enter only while dictation will fill it", () => {
+    const onSubmit = vi.fn<(segments: PromptSegment[]) => void>();
+    let dictating = false;
+    const voiceInputRef = {
+      current: { toggle: () => true, isDictating: () => dictating },
+    };
+    render(createElement(MentionInput, { ...baseProps, onSubmit, voiceInputRef }));
+    const editor = screen.getByRole("textbox");
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+    dictating = true;
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith([]);
+  });
+
   it("does not deduplicate unrelated zero-timestamp synthetic Enter presses", () => {
     const onSubmit = vi.fn<(segments: PromptSegment[]) => void>();
     render(createElement(MentionInput, { ...baseProps, onSubmit }));

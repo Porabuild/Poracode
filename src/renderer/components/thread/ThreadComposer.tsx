@@ -5,6 +5,7 @@ import { ToggleButton, Tooltip } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common/Button";
+import { ComposerProbeContext } from "@/renderer/components/composer/composerProbe";
 import type { ButtonProps } from "@/renderer/components/common/Button";
 import {
   EffortContextMenu,
@@ -888,30 +889,34 @@ export function ThreadComposer(props: {
           className="pointer-events-none absolute inset-0 opacity-0"
           style={{ visibility: "hidden", zIndex: -1 }}
         >
-          {COLLAPSE_LEVELS.map((level) => (
-            <div
-              key={`probe-${level}`}
-              data-wrap-level={level}
-              className={toolbarClassName.replace("relative", "")}
-              style={{ position: "absolute", inset: 0 }}
-            >
-              {leadingControls && (
-                <div className="flex shrink-0 items-end gap-1">
-                  {typeof leadingControls === "function" ? leadingControls(level) : leadingControls}
-                </div>
-              )}
+          <ComposerProbeContext value>
+            {COLLAPSE_LEVELS.map((level) => (
               <div
-                className="probe-wrap-container flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden [&>*]:shrink-0"
-                style={{ height: "2.25rem" }}
+                key={`probe-${level}`}
+                data-wrap-level={level}
+                className={toolbarClassName.replace("relative", "")}
+                style={{ position: "absolute", inset: 0 }}
               >
-                {renderProbeControlsList(level)}
+                {leadingControls && (
+                  <div className="flex shrink-0 items-end gap-1">
+                    {typeof leadingControls === "function"
+                      ? leadingControls(level)
+                      : leadingControls}
+                  </div>
+                )}
+                <div
+                  className="probe-wrap-container flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden [&>*]:shrink-0"
+                  style={{ height: "2.25rem" }}
+                >
+                  {renderProbeControlsList(level)}
+                </div>
+                <div className="flex shrink-0 items-end gap-1">
+                  {typeof afterControls === "function" ? afterControls(level) : afterControls}
+                  {!hideSubmitButton && <div className="size-8 shrink-0" />}
+                </div>
               </div>
-              <div className="flex shrink-0 items-end gap-1">
-                {typeof afterControls === "function" ? afterControls(level) : afterControls}
-                {!hideSubmitButton && <div className="size-8 shrink-0" />}
-              </div>
-            </div>
-          ))}
+            ))}
+          </ComposerProbeContext>
         </div>
       ),
     };
