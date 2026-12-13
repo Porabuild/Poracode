@@ -6736,10 +6736,6 @@ msgstr "Від'єднати оплачувані витрати"
 msgid "Disconnected"
 msgstr "Відключено"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "З’єднання розірвано — надішліть повідомлення, щоб підключитися знову"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Огляд"
@@ -14473,6 +14469,10 @@ msgstr "Популярні теми редакторів, адаптовані �
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode"
 msgstr "Poracode"
+
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode і це розширення мають різні версії. Оновіть обидва, щоб користуватися чатами в браузері."
 
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."

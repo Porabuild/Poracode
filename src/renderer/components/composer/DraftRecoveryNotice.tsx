@@ -9,7 +9,7 @@ import { toast } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common/Button";
 import { useAppStore } from "@/renderer/state/appStore";
-import { isActiveProjectDraftLaunch } from "@/renderer/state/composerDrafts/activeProjectDraftLaunches";
+import { isActiveDraftSubmission } from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import { composerDraftStorage, type DraftKind } from "@/renderer/state/composerDraftStorage";
 import {
   discardClientSubmission,
@@ -47,7 +47,7 @@ export function DraftRecoveryNotice(props: {
       const generation = ++refreshGeneration;
       const identity = composerDraftStorage()?.currentIdentity(props.kind, props.ownerId);
       const recoverableLaunch = (candidate: ClientDraftSubmission) =>
-        isUncertainProjectLaunch(candidate) && !isActiveProjectDraftLaunch(candidate.id);
+        isUncertainProjectLaunch(candidate) && !isActiveDraftSubmission(candidate.id);
       const visibleProjectRecord = (candidate: ClientDraftSubmission) =>
         candidate.target === "local-checkpoint" || recoverableLaunch(candidate);
       const list = (predicate?: (candidate: ClientDraftSubmission) => boolean) =>
@@ -60,7 +60,8 @@ export function DraftRecoveryNotice(props: {
               list((candidate) => candidate.target === "local-checkpoint"),
               list(recoverableLaunch),
             ]).then(([checkpoints, launches]) => [...checkpoints, ...launches])
-          : list();
+          : // A send still in flight from this window is not a lost message.
+            list((candidate) => !isActiveDraftSubmission(candidate.id));
       void pendingRecords
         .then((records) => {
           if (!active || refreshGeneration !== generation) return;

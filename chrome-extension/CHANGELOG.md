@@ -1,5 +1,10 @@
 # Poracode Chrome Extension Changelog
 
+## 0.2.4 - 2026-12-13
+
+- The sidebar connects to current Poracode builds again. Version 0.2.3 carried an older copy of Poracode's connection protocol, so newer apps refused it and the sidebar kept showing "Unable to connect. Retrying…" while browser control still worked.
+- When the app and the extension are different versions, the sidebar now says so and asks you to update both, and it retries once a minute instead of every few seconds.
+
 ## 0.2.3 - 2026-11-01
 
 - After Poracode restarts, for example after an update, the extension reconnects within a few seconds instead of up to a minute and a half. It goes back to the last port that worked between other attempts, and when the sidebar is waiting it asks Poracode's browser helper for the app's current port.

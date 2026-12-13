@@ -6736,10 +6736,6 @@ msgstr "Déconnecter les dépenses facturées"
 msgid "Disconnected"
 msgstr "Déconnecté"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "Déconnecté — envoyez un message pour vous reconnecter"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "Découvrir"
@@ -14472,6 +14468,10 @@ msgstr "Thèmes d'éditeur populaires adaptés à Poracode. Chacun suit le mode 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode"
 msgstr "Poracode"
+
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode et cette extension n’ont pas la même version. Mettez-les à jour tous les deux pour utiliser les chats du navigateur."
 
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."

@@ -6735,10 +6735,6 @@ msgstr "請求額を切断"
 msgid "Disconnected"
 msgstr "切断済み"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "切断されています — メッセージを送信して再接続してください"
-
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
 msgstr "見つける"
@@ -14471,6 +14467,10 @@ msgstr "人気のエディター テーマを Poracode に適合させました�
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode"
 msgstr "Poracode"
+
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode とこの拡張機能のバージョンが異なります。ブラウザーチャットを使うには両方を更新してください。"
 
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
