@@ -194,20 +194,17 @@ msgstr "{0} — Terminal"
 msgid "{0} · Installed"
 msgstr "{0} · Instalado"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) is already up to date."
-msgstr "{0} ({envName}) já está atualizado."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) is already up to date."
+msgstr "{agentLabel} ({envName}) já está atualizado."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) updated to v{newVersion}."
-msgstr "{0} ({envName}) atualizado para v{newVersion}."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated to v{newVersion}."
+msgstr "{agentLabel} ({envName}) atualizado para v{newVersion}."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) updated."
-msgstr "{0} ({envName}) atualizado."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated."
+msgstr "{agentLabel} ({envName}) atualizado."
 
 #. placeholder {0}: ""
 #. placeholder {0}: source.title
@@ -242,6 +239,10 @@ msgstr "{0} às {time}"
 msgid "{0} authenticated."
 msgstr "{0} autenticado."
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} authenticated."
+msgstr "{agentLabel} autenticado."
+
 #. placeholder {0}: selectedAgent?.capabilities.models.find((candidate) => candidate.id === model)?.label ?? model
 #: src/renderer/components/thread/ThreadDraftView.tsx
 msgid "{0} can't lead a crew. Pick another model first."
@@ -254,15 +255,13 @@ msgstr "{0} não pode liderar uma equipe. Escolha outro modelo primeiro."
 msgid "{0} copy"
 msgstr "Cópia de {0}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} credentials removed."
-msgstr "Credenciais de {0} removidas."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials removed."
+msgstr "Credenciais de {agentLabel} removidas."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} credentials saved."
-msgstr "Credenciais de {0} salvas."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials saved."
+msgstr "Credenciais de {agentLabel} salvas."
 
 #. placeholder {0}: devices.length
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
@@ -299,10 +298,9 @@ msgstr "{0} neste projeto"
 msgid "{0} is already in the list."
 msgstr "{0} já está na lista."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} is already up to date."
-msgstr "{0} já está atualizado."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} is already up to date."
+msgstr "{agentLabel} já está atualizado."
 
 #. placeholder {0}: entry.judgeLabel
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
@@ -333,10 +331,9 @@ msgstr "{0} não está disponível, então {1} continuará como líder."
 msgid "{0} limit"
 msgstr "Limite de {0}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} logged out."
-msgstr "{0} desconectado."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} logged out."
+msgstr "{agentLabel} desconectado."
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -471,6 +468,10 @@ msgstr "{0} atualizado para v{latestRegistryVersion}."
 msgid "{0} updated to v{newVersion}."
 msgstr "{0} atualizado para v{newVersion}."
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated to v{newVersion}."
+msgstr "{agentLabel} atualizado para v{newVersion}."
+
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
@@ -480,6 +481,10 @@ msgstr "{0} atualizado para v{newVersion}."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0} atualizado."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated."
+msgstr "{agentLabel} atualizado."
 
 #. placeholder {0}: summary.usedLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
@@ -11766,6 +11771,12 @@ msgstr "Monitoramento"
 msgid "More"
 msgstr "Mais"
 
+#. Collapsed disclosure label for additional settled agent runs
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgctxt "threadDockOverflow"
+msgid "More"
+msgstr "Mais"
+
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -11824,6 +11835,14 @@ msgstr "Mais de 16 agentes podem ser executados ao mesmo tempo."
 #: src/renderer/components/providers/UsageOverflowChip.tsx
 msgid "More usage providers — open usage panel"
 msgstr "Mais provedores de uso — abrir o painel de uso"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# run} other {# runs}}"
+msgstr "Mais, {count, plural, one {# execução} other {# execuções}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Mais, {count, plural, one {# execução} other {# execuções}}, {failedCount, plural, one {# falhou} other {# falhou}}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
@@ -21503,6 +21522,10 @@ msgstr "Interface"
 msgid "Unable to authenticate {0}."
 msgstr "Não foi possível autenticar {0}."
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to authenticate {agentLabel}."
+msgstr "Não foi possível autenticar {agentLabel}."
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -21587,6 +21610,10 @@ msgstr "Não foi possível instalar os ganchos do {0}."
 msgid "Unable to install {0}."
 msgstr "Não foi possível instalar {0}."
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to install {agentLabel}."
+msgstr "Não foi possível instalar {agentLabel}."
+
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "Não foi possível carregar o diff."
@@ -21611,10 +21638,9 @@ msgstr "Não foi possível carregar as senhas salvas."
 msgid "Unable to load voice models."
 msgstr "Não foi possível carregar os modelos de voz."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to log out {0}."
-msgstr "Não foi possível desconectar {0}."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to log out {agentLabel}."
+msgstr "Não foi possível desconectar {agentLabel}."
 
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
@@ -21704,10 +21730,9 @@ msgstr "Não foi possível atualizar os perfis do Claude."
 msgid "Unable to refresh Codex profiles."
 msgstr "Não foi possível atualizar os perfis do Codex."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to remove {0} credentials."
-msgstr "Não foi possível remover as credenciais do {0}."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to remove {agentLabel} credentials."
+msgstr "Não foi possível remover as credenciais do {agentLabel}."
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to remove memory entry."
@@ -21741,10 +21766,9 @@ msgstr "Não foi possível revelar a senha."
 msgid "Unable to revoke remote session."
 msgstr "Não foi possível revogar a sessão remota."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to save {0} credentials."
-msgstr "Não foi possível salvar as credenciais do {0}."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to save {agentLabel} credentials."
+msgstr "Não foi possível salvar as credenciais do {agentLabel}."
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Unable to save Claude {displayLabel} profile."
@@ -21770,15 +21794,13 @@ msgstr "Não foi possível iniciar {label}."
 msgid "Unable to start Tailscale."
 msgstr "Não foi possível iniciar o Tailscale."
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0} ({envName}): {detailText}"
-msgstr "Não foi possível atualizar {0} ({envName}): {detailText}"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName}): {detailText}"
+msgstr "Não foi possível atualizar {agentLabel} ({envName}): {detailText}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0} ({envName})."
-msgstr "Não foi possível atualizar {0} ({envName})."
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName})."
+msgstr "Não foi possível atualizar {agentLabel} ({envName})."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
@@ -21794,10 +21816,9 @@ msgstr "Não foi possível atualizar os ganchos do {0}."
 msgid "Unable to update {0}: {1}"
 msgstr "Não foi possível atualizar {0}: {1}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0}: {detailText}"
-msgstr "Não foi possível atualizar {0}: {detailText}"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel}: {detailText}"
+msgstr "Não foi possível atualizar {agentLabel}: {detailText}"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label

@@ -65,7 +65,7 @@ export interface TerminalSubAgentParentSelection {
   /**
    * Parallel to `itemIds`: whether the settled run reported failure. Computed
    * inside the cached window/index scans so index-only rows — absent from the
-   * hydrated window — still feed the Older failure whisper.
+   * hydrated window — still feed the collapsed overflow failure whisper.
    */
   failed: readonly boolean[];
 }
@@ -410,10 +410,10 @@ function mergeTerminalSelections(
 
 /**
  * Root-level delegated-agent rows that already settled — the right-panel
- * Agents dock keeps them under its collapsed "Older" disclosure so finished
- * conversations stay reopenable. Raw-window scan retained for
- * selectThreadHasDockContent; dock surfaces use the view variant so
- * history-indexed sessions are included. Cached by the same
+ * Agents dock surfaces the latest 4 inline when idle and keeps remaining rows
+ * under its collapsed disclosure so finished conversations stay reopenable.
+ * Raw-window scan retained for selectThreadHasDockContent; dock surfaces use the
+ * view variant so history-indexed sessions are included. Cached by the same
  * source/structural keys; the prior array is reused when membership is
  * unchanged so subscribers keep a stable reference.
  */
