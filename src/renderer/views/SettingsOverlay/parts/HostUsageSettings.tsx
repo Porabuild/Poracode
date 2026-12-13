@@ -45,7 +45,7 @@ export function HostUsageSettings(props: {
   };
 
   function renderProvider(provider: UsageProvider, index: number) {
-    const snapshot = snapshotById.get(provider.id);
+    const snapshot = snapshotById.get(provider.sourceId ?? provider.id);
     if (!snapshot) return null;
     const fetchedAt = i18n.date(snapshot.fetchedAt, {
       dateStyle: "short",
@@ -74,7 +74,7 @@ export function HostUsageSettings(props: {
         refreshDisabled={!view.canRefresh}
         onRefresh={() =>
           void fetchHostUsage(connectionId, true, {
-            providerIds: [provider.id],
+            providerIds: [snapshot.providerId],
             force: true,
           })
         }

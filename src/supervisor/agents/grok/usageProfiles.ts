@@ -253,6 +253,17 @@ function grokProfileUsageCollector(input: {
       };
     })());
 
+  // The same card may contain a CLI fallback after an SDK request failed.
+  const identity = ({ scope, authPath, token, accountIdentity }: ResolvedCliAuth) =>
+    sha256Hex([
+      "grok-profile-usage-v3",
+      apiKey ?? null,
+      scope,
+      authPath ?? null,
+      Boolean(token),
+      accountIdentity ?? null,
+    ]);
+  let rotatedIdentity: string | undefined;
   const collectScopedCli = async (host: HostPort, auth: ResolvedCliAuth) => {
     const scoped: HostPort = {
       ...host,
@@ -262,7 +273,10 @@ function grokProfileUsageCollector(input: {
         ...(auth.authPath
           ? {
               refreshOAuthToken: (_id, rejected) =>
-                refreshProfileToken(host, auth.authPath!, rejected),
+                refreshProfileToken(host, auth.authPath!, rejected, (content) => {
+                  const rotated = parseCliAuthWithIdentity(content);
+                  if (rotated) rotatedIdentity = identity({ ...auth, ...rotated });
+                }),
             }
           : {}),
       },
@@ -272,18 +286,8 @@ function grokProfileUsageCollector(input: {
 
   return {
     providerId,
-    cacheIdentity: async () => {
-      // The same card may contain a CLI fallback after an SDK request failed.
-      const { scope, authPath, token, accountIdentity } = await resolveProfileCliAuth();
-      return sha256Hex([
-        "grok-profile-usage-v3",
-        apiKey ?? null,
-        scope,
-        authPath ?? null,
-        Boolean(token),
-        accountIdentity ?? null,
-      ]);
-    },
+    cacheIdentity: async () => identity(await resolveProfileCliAuth()),
+    rotatedCacheIdentity: () => rotatedIdentity,
     collect: async (host) => {
       if (apiKey) {
         const sdkSnap = await collectCursorFromApiKey(host, apiKey, providerId);
@@ -306,6 +310,7 @@ async function refreshProfileToken(
   host: HostPort,
   authPath: string,
   rejected: OAuthToken,
+  onPersisted: (content: string) => void,
 ): Promise<OAuthToken | undefined> {
   const before = await readFile(authPath, "utf8").catch(() => undefined);
   // A concurrent login or logout owns the replacement credential.
@@ -317,8 +322,9 @@ async function refreshProfileToken(
       refresh: (input, now) => refreshGrokOAuthToken(host.http, input, now),
       readFile: () => before,
       writeFile: (path, data) => {
-        if (readFileSync(path, "utf8") === before)
-          writeFileAtomic(path, data, { encoding: "utf8", mode: 0o600 });
+        if (readFileSync(path, "utf8") !== before) return;
+        writeFileAtomic(path, data, { encoding: "utf8", mode: 0o600 });
+        onPersisted(data);
       },
     },
     authPath,

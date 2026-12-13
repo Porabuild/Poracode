@@ -37,6 +37,18 @@ internal object SettingsUsagePresentation {
             else -> providerId
         }
 
+    fun cards(rows: List<SettingsProviderUsageRow>): List<SettingsProviderUsageRow> =
+        rows.groupBy { providerGroupId(it.providerId) }.map { (id, accounts) ->
+            val selected = accounts.minWith(compareBy<SettingsProviderUsageRow> {
+                when (it.status) {
+                    "ok" -> 0
+                    "auth-missing", "unsupported" -> 2
+                    else -> 1
+                }
+            }.thenBy { it.providerId != id }.thenBy { '@' in it.providerId })
+            if (selected.providerId == id) selected else selected.copy(displayName = providerLabel(id))
+        }
+
     fun providerLabel(providerId: String): String {
         val kind = providerId.substringBefore(':')
         if (kind == "grok" && '@' in providerId) {

@@ -26,6 +26,8 @@ export { isClaudeUsageProvider } from "./claude/usageProfileSupport";
 export type UsageProvider = {
   id: string;
   label: string;
+  /** Older hosts may use a different collector ID for reads and refreshes. */
+  sourceId?: string;
   /** Offers an in-app browser login (web-session cookie or OAuth device flow). */
   supportsBrowserLogin?: boolean;
   /**
@@ -289,17 +291,26 @@ export function resolveHostUsageProviders(
     const index = providerOrder.indexOf(id);
     return index < 0 ? providerOrder.length : index;
   };
-  return snapshots
-    .flatMap((snapshot) => {
-      const id = snapshot.providerId;
-      const account = describeUsageAccount(id);
-      if (snapshot.status === "unsupported" && account?.profileScope) return [];
-      const ownerLabel = account
-        ? (labels.get(account.groupId) ?? account.profileScope?.fallbackLabel)
-        : undefined;
-      const label = account?.accountLabel?.(ownerLabel) ?? labels.get(id) ?? id;
-      return [{ id, label }];
-    })
+  const selected = new Map<string, { provider: UsageProvider; priority: number }>();
+  for (const snapshot of snapshots) {
+    const sourceId = snapshot.providerId;
+    const account = describeUsageAccount(sourceId);
+    if (snapshot.status === "unsupported" && account?.profileScope) continue;
+    const id = account?.groupId ?? sourceId;
+    // Prefer a usable reading, then the canonical account, secondary account and scoped fallbacks.
+    const priority =
+      (snapshot.status === "ok" ? 0 : hasRailUsage(snapshot) ? 3 : 6) +
+      (sourceId === id ? 0 : account?.secondary ? 1 : 2);
+    const previous = selected.get(id);
+    if (previous && previous.priority <= priority) continue;
+    const label = labels.get(id) ?? account?.profileScope?.fallbackLabel ?? id;
+    selected.set(id, {
+      provider: { id, label, ...(sourceId !== id ? { sourceId } : {}) },
+      priority,
+    });
+  }
+  return [...selected.values()]
+    .map(({ provider }) => provider)
     .sort((a, b) => rank(a.id) - rank(b.id));
 }
 

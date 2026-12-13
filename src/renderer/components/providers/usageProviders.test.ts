@@ -163,7 +163,7 @@ describe("usageProviders", () => {
     );
   });
 
-  it("retains older remote host scoped Windows/WSL and legacy SDK labels for backward compatibility", () => {
+  it("presents one account per older host profile and retains its exact collector for refresh", () => {
     const providerIds = ["grok:work", "grok:work@native", "grok:work@wsl:Ubuntu%20Work"];
     const snapshots: UsageSnapshot[] = providerIds.map((providerId, index) => ({
       providerId,
@@ -199,11 +199,7 @@ describe("usageProviders", () => {
           updatedAt: "2026-12-12T00:00:00.000Z",
         },
       ),
-    ).toEqual([
-      { id: "grok:work@native", label: "Grok Build Work (Windows)" },
-      { id: "grok:work@wsl:Ubuntu%20Work", label: "Grok Build Work (WSL: Ubuntu Work)" },
-      { id: "cursor:work", label: "Grok Build Work" },
-    ]);
+    ).toEqual([{ id: "grok:work", label: "Grok Build Work", sourceId: "cursor:work" }]);
     expect(
       usageProvidersForAgentInstances(undefined, usageAccountInventory(snapshots))
         .filter(({ id }) => id.startsWith("grok:work"))
@@ -234,9 +230,8 @@ describe("usageProviders", () => {
       ),
     ).toEqual([
       { id: "grok:work", label: "Grok Build work" },
-      { id: "grok:wslonly@wsl:Ubuntu", label: "Grok Build wslonly (WSL: Ubuntu)" },
-      { id: "cursor", label: "Grok Build" },
-      { id: "cursor:work", label: "Grok Build work" },
+      { id: "grok:wslonly", label: "Grok Build wslonly", sourceId: "grok:wslonly@wsl:Ubuntu" },
+      { id: "grok", label: "Grok Build", sourceId: "cursor" },
     ]);
 
     expect(
@@ -278,8 +273,7 @@ describe("usageProviders", () => {
       ),
     ).toEqual([
       { id: "grok:work", label: "Grok Build WSL Work" },
-      { id: "cursor", label: "Grok Build" },
-      { id: "cursor:work", label: "Grok Build WSL Work" },
+      { id: "grok", label: "Grok Build", sourceId: "cursor" },
     ]);
 
     expect(usageProviderIdForAgent("cursor", undefined, undefined)).toBe("grok");

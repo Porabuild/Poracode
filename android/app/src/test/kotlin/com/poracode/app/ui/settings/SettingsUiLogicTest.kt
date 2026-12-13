@@ -22,6 +22,21 @@ import org.junit.Test
 
 class SettingsUiLogicTest {
     @Test
+    fun usageCardsPreferOneSignedInReadingPerProfileFromOlderHosts() {
+        fun row(id: String, status: String) =
+            SettingsProviderUsageRow(id, SettingsUsagePresentation.providerLabel(id), status, null, emptyList())
+        val cards = SettingsUsagePresentation.cards(listOf(
+            row("grok:work", "auth-missing"),
+            row("grok:work@native", "ok"),
+            row("cursor:work", "ok"),
+            row("grok", "ok"),
+            row("cursor", "ok"),
+        ))
+        assertEquals(listOf("cursor:work", "grok"), cards.map { it.providerId })
+        assertEquals(listOf("Grok Build - work", "Grok Build"), cards.map { it.displayName })
+    }
+
+    @Test
     fun usageLabelsDistinguishTheGrokBuildProviders() {
         assertEquals("Grok Build", SettingsUsagePresentation.providerLabel("cursor"))
         assertEquals("Grok Build - work", SettingsUsagePresentation.providerLabel("cursor:work"))

@@ -144,6 +144,18 @@ final class SettingsUICompositionTests: XCTestCase {
     )
   }
 
+  func testOlderHostShowsOneSignedInUsageReadingPerGrokProfile() {
+    let snapshots = [
+      usageSnapshot("grok:work", status: .authMissing),
+      usageSnapshot("grok:work@native"),
+      usageSnapshot("cursor:work"),
+      usageSnapshot("cursor"),
+      usageSnapshot("grok"),
+    ]
+    let cards = SettingsUsagePresentation.ordered(snapshots, providerOrder: ["grok", "grok:work"])
+    XCTAssertEqual(cards.map(\.providerId), ["grok", "cursor:work"])
+  }
+
   func testUsagePresentationUsesProductProviderNames() {
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("claude"), "Claude")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("codex"), "Codex")

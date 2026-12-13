@@ -176,28 +176,30 @@ enum SettingsUsagePresentation {
     _ snapshots: [SettingsUsageSnapshot],
     providerOrder: [String]
   ) -> [SettingsUsageSnapshot] {
-    let ranks = Dictionary(providerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-    let original = Dictionary(snapshots.enumerated().map { ($1.providerId, $0) }, uniquingKeysWith: min)
-    return snapshots.filter { snapshot in
-      !snapshot.providerId.hasPrefix("grok:") || snapshot.status != .unsupported
-    }.sorted { left, right in
-      let leftGroup = providerGroupID(left.providerId)
-      let rightGroup = providerGroupID(right.providerId)
-      let leftRank = ranks[left.providerId] ?? ranks[leftGroup]
-      let rightRank = ranks[right.providerId] ?? ranks[rightGroup]
-      switch (leftRank, rightRank) {
-      case (.some(let leftRank), .some(let rightRank)):
-        if leftRank != rightRank { return leftRank < rightRank }
-        let leftCanonical = left.providerId == leftGroup
-        let rightCanonical = right.providerId == rightGroup
-        if leftCanonical != rightCanonical { return leftCanonical }
-        return original[left.providerId, default: 0] < original[right.providerId, default: 0]
-      case (.some, .none): return true
-      case (.none, .some): return false
-      case (.none, .none):
-        return original[left.providerId, default: 0] < original[right.providerId, default: 0]
+    let ranks = Dictionary(providerOrder.enumerated().map { (providerGroupID($1), $0) }, uniquingKeysWith: min)
+    func priority(_ snapshot: SettingsUsageSnapshot) -> (Int, Int) {
+      let status = switch snapshot.status {
+      case .ok: 0
+      case .authMissing, .unsupported: 2
+      default: 1
       }
+      let id = snapshot.providerId
+      return (status, id == providerGroupID(id) ? 0 : (id.contains("@") ? 2 : 1))
     }
+    var selected: [String: SettingsUsageSnapshot] = [:]
+    var order: [String] = []
+    for snapshot in snapshots {
+      if snapshot.providerId.hasPrefix("grok:") && snapshot.status == .unsupported { continue }
+      let group = providerGroupID(snapshot.providerId)
+      if let current = selected[group] {
+        if priority(current) <= priority(snapshot) { continue }
+      } else {
+        order.append(group)
+      }
+      selected[group] = snapshot
+    }
+    return order.sorted { ranks[$0, default: Int.max] < ranks[$1, default: Int.max] }
+      .compactMap { selected[$0] }
   }
 
   static func metaLine(

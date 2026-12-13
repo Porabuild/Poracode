@@ -111,7 +111,7 @@ export function useHostProviderUsage(
       USAGE_PROVIDERS.find((provider) => provider.id === baseAgentKind(account.groupId))?.label)
     : undefined;
   const label =
-    providers.find((provider) => provider.id === providerId)?.label ??
+    providers.find((provider) => provider.id === (account?.groupId ?? providerId))?.label ??
     account?.accountLabel?.(accountOwnerLabel) ??
     USAGE_PROVIDERS.find((provider) => provider.id === driver)?.label ??
     driver;

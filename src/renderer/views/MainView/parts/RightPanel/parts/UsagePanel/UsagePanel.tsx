@@ -27,6 +27,7 @@ import {
   resolveDisplayedProviders,
   resolveHostUsageProviders,
   separateCurrentUsageProvider,
+  type UsageProvider,
   usageProviderIdForAgent,
 } from "@/renderer/components/providers/usageProviders";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
@@ -216,7 +217,7 @@ function UsagePanelContent(props: {
       )
     : snapshots;
 
-  function renderCard(provider: { id: string; label: string }, index: number, draggable = true) {
+  function renderCard(provider: UsageProvider, index: number, draggable = true) {
     const common = {
       id: provider.id,
       label: provider.label,
@@ -230,13 +231,13 @@ function UsagePanelContent(props: {
       <UsageProviderCardView
         key={provider.id}
         {...common}
-        snapshot={displayedSnapshots[provider.id]}
+        snapshot={displayedSnapshots[provider.sourceId ?? provider.id]}
         showAccount
         refreshing={hostView.usage.refreshing}
         refreshDisabled={!hostView.canRefresh}
         onRefresh={() =>
           void fetchHostUsage(effectiveDesktopId ?? "", true, {
-            providerIds: [provider.id],
+            providerIds: [provider.sourceId ?? provider.id],
             force: true,
           })
         }
@@ -249,7 +250,7 @@ function UsagePanelContent(props: {
   const lastUpdated = (() => {
     let max = 0;
     for (const provider of orderedProviders) {
-      const fetchedAt = displayedSnapshots[provider.id]?.fetchedAt;
+      const fetchedAt = displayedSnapshots[provider.sourceId ?? provider.id]?.fetchedAt;
       if (fetchedAt && fetchedAt > max) max = fetchedAt;
     }
     return max;

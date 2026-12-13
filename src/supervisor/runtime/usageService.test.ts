@@ -1917,93 +1917,39 @@ describe("UsageService", () => {
     }
   });
 
-  it("commits and caches refreshed grok:<profile> CLI quota across OAuth access-token rotation", async () => {
-    const home = tempCachePath();
-    const settingsPath = tempCachePath();
-    const cachePath = tempCachePath();
-    const env = { PORACODE_DATA_DIR: join(home, "host-data") };
-    const authDir = join(home, grokProfileHomePath("work", env).slice(2));
-    mkdirSync(authDir, { recursive: true });
-    const authFile = join(authDir, "auth.json");
-    writeFileSync(
-      authFile,
-      JSON.stringify({
-        "https://auth.x.ai::cli-client": {
-          key: "expired-access",
-          email: "work@example.com",
-          create_time: "2026-07-25T00:00:00Z",
-          refresh_token: "refresh-1",
-          oidc_issuer: "https://auth.x.ai",
-          oidc_client_id: "cli-client",
-          expires_at: "2026-07-24T00:00:00Z",
-        },
-      }),
-    );
-    writeFileSync(
-      settingsPath,
-      JSON.stringify({
-        agentInstances: { work: { id: "work", driver: "grok" } },
-        usage: { autoRefresh: false },
-      }),
-    );
-    const service = new UsageService({
-      emit: () => {},
-      cachePath,
-      settingsPath,
-      localCollectors: [],
-      host: {
-        now: () => NOW,
-        env,
-        homeDirectory: () => home,
-        credentials: {
-          getOAuthToken: async () => undefined,
-          getSecret: async () => undefined,
-        },
-        http: {
-          request: async (request) => {
-            if (request.url.includes("/oauth2/token")) {
-              return {
-                status: 200,
-                headers: {},
-                body: JSON.stringify({
-                  access_token: "rotated-access",
-                  refresh_token: "refresh-2",
-                  expires_in: 7200,
-                }),
-              };
-            }
-            if (request.headers?.Authorization === "Bearer expired-access") {
-              return { status: 401, headers: {}, body: "{}" };
-            }
-            if (request.headers?.Authorization !== "Bearer rotated-access") {
-              throw new Error(`Unexpected auth header: ${request.headers?.Authorization}`);
-            }
-            const body = request.url.endsWith("/settings")
-              ? { subscription_tier_display: "SuperGrok" }
-              : { config: { creditUsagePercent: 44 } };
-            return { status: 200, headers: {}, body: JSON.stringify(body) };
+  it.each(["account markers", "opaque tokens", "concurrent cache read"])(
+    "keeps refreshed Grok quota across OAuth rotation with %s",
+    async (scenario) => {
+      const home = tempCachePath();
+      const settingsPath = tempCachePath();
+      const cachePath = tempCachePath();
+      const env = { PORACODE_DATA_DIR: join(home, "host-data") };
+      const authDir = join(home, grokProfileHomePath("work", env).slice(2));
+      mkdirSync(authDir, { recursive: true });
+      const authFile = join(authDir, "auth.json");
+      writeFileSync(
+        authFile,
+        JSON.stringify({
+          "https://auth.x.ai::cli-client": {
+            key: "expired-access",
+            ...(scenario === "account markers"
+              ? { email: "work@example.com", create_time: "2026-07-25T00:00:00Z" }
+              : {}),
+            refresh_token: "refresh-1",
+            oidc_issuer: "https://auth.x.ai",
+            oidc_client_id: "cli-client",
+            expires_at: "2026-07-24T00:00:00Z",
           },
-        },
-      },
-      profileSources: (settings, host) => [createGrokUsageProfileSource(settings, host)],
-    });
-    try {
-      const refreshed = await service.refreshProviderUsage({ providerIds: ["grok:work"] });
-      expect(refreshed.snapshots).toMatchObject([
-        {
-          providerId: "grok:work",
-          status: "ok",
-          plan: "SuperGrok",
-          windows: [{ id: "monthly", usedPercent: 44 }],
-        },
-      ]);
-      const persistedAuth = JSON.parse(readFileSync(authFile, "utf8")) as Record<
-        string,
-        { key: string }
-      >;
-      expect(persistedAuth["https://auth.x.ai::cli-client"]?.key).toBe("rotated-access");
-      // A fresh service instance reading usage.json keeps the cached snapshot against the rotated token.
-      const reopened = new UsageService({
+        }),
+      );
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          agentInstances: { work: { id: "work", driver: "grok" } },
+          usage: { autoRefresh: false },
+        }),
+      );
+      const service = new UsageService({
         emit: () => {},
         cachePath,
         settingsPath,
@@ -2017,17 +1963,39 @@ describe("UsageService", () => {
             getSecret: async () => undefined,
           },
           http: {
-            request: async () => {
-              throw new Error("Cache read should not re-fetch after OAuth rotation");
+            request: async (request) => {
+              if (request.url.includes("/oauth2/token")) {
+                return {
+                  status: 200,
+                  headers: {},
+                  body: JSON.stringify({
+                    access_token: "rotated-access",
+                    refresh_token: "refresh-2",
+                    expires_in: 7200,
+                  }),
+                };
+              }
+              if (request.headers?.Authorization === "Bearer expired-access") {
+                return { status: 401, headers: {}, body: "{}" };
+              }
+              if (request.headers?.Authorization !== "Bearer rotated-access") {
+                throw new Error(`Unexpected auth header: ${request.headers?.Authorization}`);
+              }
+              if (scenario === "concurrent cache read" && request.url.endsWith("/settings")) {
+                await service.getProviderUsage({ providerIds: ["grok:work"] });
+              }
+              const body = request.url.endsWith("/settings")
+                ? { subscription_tier_display: "SuperGrok" }
+                : { config: { creditUsagePercent: 44 } };
+              return { status: 200, headers: {}, body: JSON.stringify(body) };
             },
           },
         },
         profileSources: (settings, host) => [createGrokUsageProfileSource(settings, host)],
       });
       try {
-        const cached = await reopened.getProviderUsage({ providerIds: ["grok:work"] });
-        expect(cached.fromCache).toBe(true);
-        expect(cached.snapshots).toMatchObject([
+        const refreshed = await service.refreshProviderUsage({ providerIds: ["grok:work"] });
+        expect(refreshed.snapshots).toMatchObject([
           {
             providerId: "grok:work",
             status: "ok",
@@ -2035,16 +2003,55 @@ describe("UsageService", () => {
             windows: [{ id: "monthly", usedPercent: 44 }],
           },
         ]);
-      } finally {
-        reopened.stop();
-      }
+        const persistedAuth = JSON.parse(readFileSync(authFile, "utf8")) as Record<
+          string,
+          { key: string }
+        >;
+        expect(persistedAuth["https://auth.x.ai::cli-client"]?.key).toBe("rotated-access");
+        // A fresh service instance reading usage.json keeps the cached snapshot against the rotated token.
+        const reopened = new UsageService({
+          emit: () => {},
+          cachePath,
+          settingsPath,
+          localCollectors: [],
+          host: {
+            now: () => NOW,
+            env,
+            homeDirectory: () => home,
+            credentials: {
+              getOAuthToken: async () => undefined,
+              getSecret: async () => undefined,
+            },
+            http: {
+              request: async () => {
+                throw new Error("Cache read should not re-fetch after OAuth rotation");
+              },
+            },
+          },
+          profileSources: (settings, host) => [createGrokUsageProfileSource(settings, host)],
+        });
+        try {
+          const cached = await reopened.getProviderUsage({ providerIds: ["grok:work"] });
+          expect(cached.fromCache).toBe(true);
+          expect(cached.snapshots).toMatchObject([
+            {
+              providerId: "grok:work",
+              status: "ok",
+              plan: "SuperGrok",
+              windows: [{ id: "monthly", usedPercent: 44 }],
+            },
+          ]);
+        } finally {
+          reopened.stop();
+        }
 
-      // In-place replacement with a different non-refreshable token still invalidates stale cache.
-      writeFileSync(authFile, JSON.stringify({ access_token: "static-acct-b" }));
-      const swapped = await service.getProviderUsage({ providerIds: ["grok:work"] });
-      expect(swapped.snapshots).toEqual([]);
-    } finally {
-      service.stop();
-    }
-  });
+        // In-place replacement with a different non-refreshable token still invalidates stale cache.
+        writeFileSync(authFile, JSON.stringify({ access_token: "static-acct-b" }));
+        const swapped = await service.getProviderUsage({ providerIds: ["grok:work"] });
+        expect(swapped.snapshots).toEqual([]);
+      } finally {
+        service.stop();
+      }
+    },
+  );
 });

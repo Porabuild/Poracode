@@ -397,6 +397,8 @@ export class UsageService {
     for (const snapshot of snapshots) {
       if (profileCollectors.has(snapshot.providerId)) {
         const collector = this.profileCollectors().get(snapshot.providerId);
+        const expected = expectedIdentities.get(snapshot.providerId);
+        const rotated = profileCollectors.get(snapshot.providerId)?.rotatedCacheIdentity?.();
         // Optional enrichment can await unrelated providers. Re-read account
         // custody after it, with no further await between admission and commit.
         if (
@@ -404,15 +406,15 @@ export class UsageService {
           !(await this.profileCacheIdentities.accepts(
             snapshot.providerId,
             collector,
-            expectedIdentities.get(snapshot.providerId),
+            expected,
+            rotated,
           ))
         )
           continue;
         // The credential read can resolve alongside reconciliation. Keep the
         // retained fingerprint and registry check synchronous with insertion.
         if (
-          this.profileCacheIdentities.get(snapshot.providerId) !==
-            expectedIdentities.get(snapshot.providerId) ||
+          this.profileCacheIdentities.get(snapshot.providerId) !== (rotated ?? expected) ||
           !this.profileCollectors().has(snapshot.providerId)
         )
           continue;

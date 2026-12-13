@@ -183,7 +183,7 @@ private fun SettingsAgentsAndUsagePane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    items(projection.usage, key = { it.providerId }) { usage ->
+                    items(SettingsUsagePresentation.cards(projection.usage), key = { it.providerId }) { usage ->
                         SettingsUsageCard(usage, usageNow, onRefresh = onRetry)
                     }
                 }

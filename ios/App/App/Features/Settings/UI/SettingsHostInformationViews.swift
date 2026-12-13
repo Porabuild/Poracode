@@ -154,7 +154,7 @@ struct SettingsUsageView: View {
       .id(snapshot.providerId)
     }
     .onMove { offsets, destination in
-      var visible = snapshots.map(\.providerId)
+      var visible = snapshots.map { SettingsUsagePresentation.providerGroupID($0.providerId) }
       visible.move(fromOffsets: offsets, toOffset: destination)
       let visibleSet = Set(visible)
       updateDisplay {
@@ -236,7 +236,7 @@ struct SettingsUsageProviderSection: View {
             .opacity(0.78)
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 2) {
-            Text(SettingsUsagePresentation.providerLabel(snapshot.providerId))
+            Text(SettingsUsagePresentation.providerLabel(SettingsUsagePresentation.providerGroupID(snapshot.providerId)))
               .font(.body.weight(.medium))
             if let account = snapshot.authenticatedAs {
               Text(account)

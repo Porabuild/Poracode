@@ -386,7 +386,7 @@ describe("remote usage settings", () => {
     expect(screen.queryByText(/\b(SDK|CLI|ACP|Windows)\b/)).toBeNull();
   });
 
-  it("retains legacy older-host scoped Grok Build cards flat when received from an older host", () => {
+  it("shows one signed-in Grok Build card when an older host also reports a signed-out alias", () => {
     const store = useHostUsageStore.getState();
     store.complete("connection", store.begin("connection"), [
       { providerId: "cursor:work", status: "ok", windows: [], fetchedAt: Date.now() },
@@ -423,7 +423,16 @@ describe("remote usage settings", () => {
 
     expect(container.querySelectorAll("h4")).toHaveLength(0);
     expect(screen.getByText("Grok Build Work")).toBeInTheDocument();
-    expect(screen.getByText("Grok Build Work (Windows)")).toBeInTheDocument();
+    expect(container.querySelectorAll("[data-usage-provider-id]")).toHaveLength(1);
+    expect(container.querySelector("[data-usage-provider-id]")).toHaveAttribute(
+      "data-usage-provider-id",
+      "grok:work",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Grok Build Work" }));
+    expect(fetchHostUsage).toHaveBeenLastCalledWith("connection", true, {
+      providerIds: ["cursor:work"],
+      force: true,
+    });
     expect(screen.queryByText(/\b(SDK|CLI|ACP)\b/)).toBeNull();
   });
 });
