@@ -134,8 +134,8 @@ final class GeneratedRichChatContractTests: XCTestCase {
     XCTAssertTrue(capability.isV1)
 
     let unknown = try canonicalEnvironmentDescriptor(
-      #"{"chunkedAttachmentUpload":{"versions":[2],"maxBytes":100,"chunkBytes":4}}"#)
-    XCTAssertFalse(unknown.capabilities?.chunkedAttachmentUpload?.isV1 == true)
+      #"{"chunkedAttachmentUpload":{"versions":[3],"maxBytes":100,"chunkBytes":4}}"#)
+    XCTAssertFalse(unknown.capabilities?.chunkedAttachmentUpload?.isSupported == true)
 
     let client = RemoteAPIClient(endpoint: "https://relay.test")
     await client.observeEnvironmentCapabilities(advertised)

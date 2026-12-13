@@ -66,9 +66,18 @@ extension RichChatRemoteAPI {
   }
 
   func richUploadAttachmentFile(
-    threadID _: String, fileURL _: URL, name _: String, byteCount _: Int64
+    threadID _: String, fileURL _: URL, name _: String, byteCount _: Int64,
+    parallelChunks _: Int
   ) async throws -> String {
     throw RichChatTransportFailure.rawTransportUnavailable
+  }
+
+  /// Sequential (v1) upload.
+  func richUploadAttachmentFile(
+    threadID: String, fileURL: URL, name: String, byteCount: Int64
+  ) async throws -> String {
+    try await richUploadAttachmentFile(
+      threadID: threadID, fileURL: fileURL, name: name, byteCount: byteCount, parallelChunks: 1)
   }
 }
 
@@ -150,8 +159,9 @@ protocol RichChatRemoteAPI: Sendable {
   ) async throws -> RichAttachmentChunkReceipt
   func richCancelAttachmentUpload(uploadID: String) async throws
   /// Reads `fileURL` in `chunkBytes` slices and returns the completed remote path.
+  /// `parallelChunks` > 1 (protocol v2 hosts only) keeps that many chunk requests in flight.
   func richUploadAttachmentFile(
-    threadID: String, fileURL: URL, name: String, byteCount: Int64
+    threadID: String, fileURL: URL, name: String, byteCount: Int64, parallelChunks: Int
   ) async throws -> String
 
   func richRollback(
@@ -730,14 +740,25 @@ struct GeneratedRichChatRemoteAPI: RichChatRemoteAPI, Sendable {
   }
 
   func richUploadAttachmentFile(
-    threadID: String, fileURL: URL, name: String, byteCount: Int64
+    threadID: String, fileURL: URL, name: String, byteCount: Int64, parallelChunks: Int
   ) async throws -> String {
     guard byteCount > 0 else { throw RichChatTransportFailure.invalidRequest }
     let actual = try Self.fileByteCount(fileURL)
     guard actual == byteCount else { throw RichChatTransportFailure.invalidRequest }
     let ticket = try await richCreateAttachmentUpload(
       threadID: threadID, name: name, size: byteCount)
+    let parallelism = min(
+      max(parallelChunks, 1), ChunkedAttachmentUploadCapability.maximumClientParallelChunks)
     do {
+      guard ticket.chunkBytes > 0, ticket.chunkBytes <= RichChatRawHTTPClient.maximumAttachmentBytes else {
+        throw RichChatTransportFailure.invalidResponse
+      }
+      let chunkCount = Int((byteCount + Int64(ticket.chunkBytes) - 1) / Int64(ticket.chunkBytes))
+      if parallelism > 1, chunkCount > 1 {
+        return try await transmitAttachmentChunksInParallel(
+          uploadID: ticket.uploadID, fileURL: fileURL, byteCount: byteCount,
+          chunkBytes: ticket.chunkBytes, chunkCount: chunkCount, parallelism: parallelism)
+      }
       return try await transmitAttachmentChunks(
         uploadID: ticket.uploadID, fileURL: fileURL, byteCount: byteCount, chunkBytes: ticket.chunkBytes)
     } catch is CancellationError {
@@ -1028,27 +1049,31 @@ struct GeneratedRichChatRemoteAPI: RichChatRemoteAPI, Sendable {
     }
   }
 
+  private static func readExactFileSlice(
+    at fileURL: URL, offset: Int64, count: Int
+  ) throws -> Data {
+    let slice: Data
+    do {
+      slice = try readFileSlice(at: fileURL, offset: offset, count: count)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let failure as RichChatTransportFailure {
+      throw failure
+    } catch {
+      throw RichChatTransportFailure.invalidRequest
+    }
+    guard slice.count == count else { throw RichChatTransportFailure.invalidResponse }
+    return slice
+  }
+
   private func transmitAttachmentChunks(
     uploadID: String, fileURL: URL, byteCount: Int64, chunkBytes: Int
   ) async throws -> String {
-    guard chunkBytes > 0, chunkBytes <= RichChatRawHTTPClient.maximumAttachmentBytes else {
-      throw RichChatTransportFailure.invalidResponse
-    }
     var offset: Int64 = 0
     while offset < byteCount {
       try Task.checkCancellation()
       let count = Int(min(Int64(chunkBytes), byteCount - offset))
-      let slice: Data
-      do {
-        slice = try Self.readFileSlice(at: fileURL, offset: offset, count: count)
-      } catch is CancellationError {
-        throw CancellationError()
-      } catch let failure as RichChatTransportFailure {
-        throw failure
-      } catch {
-        throw RichChatTransportFailure.invalidRequest
-      }
-      guard slice.count == count else { throw RichChatTransportFailure.invalidResponse }
+      let slice = try Self.readExactFileSlice(at: fileURL, offset: offset, count: count)
       let receipt = try await richUploadAttachmentChunk(
         uploadID: uploadID, offset: offset, body: slice)
       guard receipt.received == offset + Int64(slice.count) else {
@@ -1063,6 +1088,71 @@ struct GeneratedRichChatRemoteAPI: RichChatRemoteAPI, Sendable {
       offset = receipt.received
     }
     throw RichChatTransportFailure.invalidResponse
+  }
+
+  /// Protocol v2: up to `parallelism` chunk requests in flight, issued in index order. Each
+  /// slice is read from the file just before it is sent, so memory stays at
+  /// `parallelism * chunkBytes`. The first failure cancels the siblings (the group awaits
+  /// them) and rethrows; the caller then sends the cancel route.
+  private func transmitAttachmentChunksInParallel(
+    uploadID: String, fileURL: URL, byteCount: Int64, chunkBytes: Int, chunkCount: Int,
+    parallelism: Int
+  ) async throws -> String {
+    return try await withThrowingTaskGroup(of: String?.self) { group in
+      var nextIndex = 0
+      var completedPath: String?
+      func launchNext() {
+        let index = nextIndex
+        nextIndex += 1
+        group.addTask {
+          try Task.checkCancellation()
+          let offset = Int64(index) * Int64(chunkBytes)
+          let count = Int(min(Int64(chunkBytes), byteCount - offset))
+          let slice = try Self.readExactFileSlice(at: fileURL, offset: offset, count: count)
+          let receipt = try await self.sendChunkRetryingBusy(
+            uploadID: uploadID, offset: offset, body: slice)
+          // `received` is the total of completed chunks, so only bounds can be checked.
+          guard receipt.received >= Int64(count), receipt.received <= byteCount else {
+            throw RichChatTransportFailure.invalidResponse
+          }
+          if let path = receipt.path {
+            guard receipt.received == byteCount else { throw RichChatTransportFailure.invalidResponse }
+            return path
+          }
+          return nil
+        }
+      }
+      for _ in 0..<min(parallelism, chunkCount) { launchNext() }
+      while let result = try await group.next() {
+        if let path = result, completedPath == nil { completedPath = path }
+        if nextIndex < chunkCount { launchNext() }
+      }
+      guard let completedPath else { throw RichChatTransportFailure.invalidResponse }
+      return completedPath
+    }
+  }
+
+  static let attachmentBusyCode = "attachment_upload_busy"
+  static let attachmentBusyRetryLimit = 16
+
+  /// Retries a chunk the host refused with 429 `attachment_upload_busy` after a short backoff.
+  private func sendChunkRetryingBusy(
+    uploadID: String, offset: Int64, body: Data
+  ) async throws -> RichAttachmentChunkReceipt {
+    var attempt = 0
+    while true {
+      do {
+        return try await richUploadAttachmentChunk(uploadID: uploadID, offset: offset, body: body)
+      } catch let error as RemoteClientError
+        where error.status == 429 && error.code == Self.attachmentBusyCode
+        && attempt < Self.attachmentBusyRetryLimit
+      {
+        attempt += 1
+        let backoffMs = min(50 << min(attempt - 1, 5), 1_000)
+        let delayMs = min(max(error.retryAfterMs ?? 0, backoffMs), 2_000)
+        try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+      }
+    }
   }
 
   /// Best-effort cancel that survives caller cancellation. An unstructured task

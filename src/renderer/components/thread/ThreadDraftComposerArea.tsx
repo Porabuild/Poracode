@@ -90,6 +90,8 @@ import {
   acceptDraftSubmission,
   retireFailedDraftSubmission,
   wasDraftLaunchErrorNotified,
+  hasStagedClientDraftAsset,
+  draftSubmissionUploadScope,
   type DraftSubmission,
 } from "@/renderer/actions/clientDraftSubmission";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
@@ -893,13 +895,20 @@ export function ThreadDraftComposerArea(props: {
       if ("error" in captured) throw captured.error;
       if (captured.context) launchInput.clientContext = captured.context;
       if (submission) {
-        const wireSegments = await materializeDraftSegments(
-          props.project,
-          submission.segments,
-          `draft-${submission.id}`,
-          submission.isTargetCurrent,
-          { deferReadThreadAvailability: true, targetThreadId: submission.id },
-        );
+        // Staged attachments upload inside the launch, after the new thread is
+        // on screen (startThreadFromDraft keys on clientSubmissionId), so the
+        // draft never waits on a slow remote upload. Without them, resolve
+        // cross-host mentions here as before.
+        const scope = draftSubmissionUploadScope(submission.id);
+        const wireSegments = hasStagedClientDraftAsset(submission.segments)
+          ? submission.segments
+          : await materializeDraftSegments(
+              props.project,
+              submission.segments,
+              scope.attachmentThreadId,
+              submission.isTargetCurrent,
+              scope.options,
+            );
         if (wireSegments.length > 0) launchInput.segments = wireSegments;
         else delete launchInput.segments;
       }

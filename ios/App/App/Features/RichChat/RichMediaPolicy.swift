@@ -148,9 +148,9 @@ enum RichAttachmentPolicy {
   /// Matches JavaScript/Zod string length semantics used by the wire boundary.
   static let maximumNameUTF16Units = 255
 
-  /// File-picker cap: the legacy 20 MiB unless the host advertises chunked upload v1.
+  /// File-picker cap: the legacy 20 MiB unless the host advertises chunked upload v1 or v2.
   static func maximumFileBytes(_ capability: ChunkedAttachmentUploadCapability?) -> Int64 {
-    guard let capability, capability.isV1 else { return maximumBytes }
+    guard let capability, capability.isSupported else { return maximumBytes }
     return capability.maxBytes
   }
 
