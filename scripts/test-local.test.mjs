@@ -344,7 +344,7 @@ await test("related graph walks and full runs use the gate; file filters stay di
   assert.deepEqual(files, {
     command: process.execPath,
     args: [
-      "/repo/node_modules/vitest/vitest.mjs",
+      join(repo, "node_modules", "vitest", "vitest.mjs"),
       "run",
       "--configLoader",
       "runner",
@@ -356,10 +356,10 @@ await test("related graph walks and full runs use the gate; file filters stay di
   assert.deepEqual(related, {
     command: process.execPath,
     args: [
-      "/repo/scripts/heavy-run-gate.mjs",
+      join(repo, "scripts", "heavy-run-gate.mjs"),
       "--",
       process.execPath,
-      "/repo/node_modules/vitest/vitest.mjs",
+      join(repo, "node_modules", "vitest", "vitest.mjs"),
       "related",
       "--run",
       "--configLoader",
@@ -371,10 +371,10 @@ await test("related graph walks and full runs use the gate; file filters stay di
 
   const full = buildCommand(repo, { mode: "full" }, ["--shard=1/6"]);
   assert.deepEqual(full.args, [
-    "/repo/scripts/heavy-run-gate.mjs",
+    join(repo, "scripts", "heavy-run-gate.mjs"),
     "--",
     process.execPath,
-    "/repo/node_modules/vitest/vitest.mjs",
+    join(repo, "node_modules", "vitest", "vitest.mjs"),
     "run",
     "--configLoader",
     "runner",
