@@ -30,6 +30,7 @@ vi.mock("@/renderer/bridge", () => ({
   // sidebarBodyScrollClass (scroll gutter classes) reads the platform.
   isWindows: () => true,
   isMac: () => false,
+  isRemoteSession: () => false,
 }));
 
 vi.mock("@/renderer/dnd", () => ({

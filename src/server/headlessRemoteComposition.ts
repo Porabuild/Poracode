@@ -11,7 +11,10 @@ import {
   dbGetThread,
   dbGetThreads,
   dbUpdateProject,
+  onProjectThreadDataChanged,
 } from "@/host/db";
+import { getSqlite } from "@/host/db/connection";
+import { ProjectIconRefreshCoordinator } from "@/host/projectIcons/projectIconCache";
 import { resolveWorktreePlacement } from "@/shared/worktree";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
@@ -211,6 +214,8 @@ export async function composeHeadlessRemoteHost(
   let localStarting: Promise<void> | null = null;
   let localReady = false;
   let disposal: Promise<void> | null = null;
+  let stopProjectIconWatch: (() => void) | null = null;
+  let projectIconRefresher: ProjectIconRefreshCoordinator | null = null;
   const assertRunning = () => {
     options.signal?.throwIfAborted();
     if (stopping) throw new Error("Headless host is shutting down.");
@@ -287,6 +292,12 @@ export async function composeHeadlessRemoteHost(
             { cause: failures[0] },
           );
         }
+      },
+      async () => {
+        stopProjectIconWatch?.();
+        stopProjectIconWatch = null;
+        await projectIconRefresher?.dispose();
+        projectIconRefresher = null;
       },
       () => durableServices?.dispose(),
       // Drains queued authority commits before the lease is released.
@@ -522,6 +533,23 @@ export async function composeHeadlessRemoteHost(
       // the embedding callback actually consumes the full list.
       serverRef?.publishCatalogChanged();
     };
+    if (!process.env.VITEST) {
+      projectIconRefresher = new ProjectIconRefreshCoordinator({
+        getSqlite: () => {
+          try {
+            return getSqlite();
+          } catch {
+            return null;
+          }
+        },
+        getProjects: () => dbGetProjects(),
+        onUpdated: publishHeadlessProjectsChanged,
+      });
+      stopProjectIconWatch = onProjectThreadDataChanged(() => {
+        projectIconRefresher?.schedule();
+      });
+      projectIconRefresher.schedule();
+    }
     // One settings authority for the owned root: every settings writer commits through it.
     options.signal?.throwIfAborted();
     runtime.lease.assertActive();

@@ -169,15 +169,23 @@ describe("ProjectIconPicker", () => {
     expect(screen.queryByRole("button", { name: /Use an image/ })).toBeNull();
     // Bundled glyphs and the reset action still work for a mirrored project.
     expect(iconCells().length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Location glyph" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Automatic" })).toBeInTheDocument();
   });
 
   it("clears a custom icon through the footer action", async () => {
     await openPicker(projectWith({ icon: "lucide:rocket" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Location glyph" }));
+    fireEvent.click(screen.getByRole("button", { name: "Automatic" }));
 
     expect(updateProjectIcon).toHaveBeenCalledWith("project-1", undefined);
+  });
+
+  it("allows opting out of automatic discovery via the Default monogram action", async () => {
+    await openPicker(projectWith());
+
+    fireEvent.click(screen.getByRole("button", { name: "Default" }));
+
+    expect(updateProjectIcon).toHaveBeenCalledWith("project-1", "none");
   });
 
   it("hides file-based options in a remote session, where the bridge cannot serve them", async () => {
