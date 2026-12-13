@@ -4274,7 +4274,6 @@ msgstr "Alt aracıyı kapat"
 msgid "Close tab"
 msgstr "Sekmeyi kapat"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "Close terminal"
 msgstr "Terminali kapat"
@@ -4470,6 +4469,10 @@ msgstr "Grubu daralt"
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Collapse media"
 msgstr "Medyayı daralt"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+msgid "Collapse terminal"
+msgstr "Terminali daralt"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx

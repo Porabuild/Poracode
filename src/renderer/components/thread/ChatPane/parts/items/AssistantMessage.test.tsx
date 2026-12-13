@@ -1020,17 +1020,17 @@ describe("AssistantMessage", () => {
     it("retains the choice when the same stream settles", async () => {
       const rendered = render(view(item()));
       fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
 
       rendered.rerender(view(item({ state: "completed" })));
 
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
     });
 
     it("retains the choice when a completed authoritative payload appends prose", async () => {
       const rendered = render(view(item()));
       fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
 
       rendered.rerender(
         view(
@@ -1045,13 +1045,13 @@ describe("AssistantMessage", () => {
       );
       await waitFor(() => expect(screen.getByText("Final note.")).toBeTruthy());
 
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
     });
 
     it("retains the choice when a native visual starts streaming after a fence", async () => {
       const rendered = render(view(item()));
       fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
 
       rendered.rerender(
         view(
@@ -1060,7 +1060,7 @@ describe("AssistantMessage", () => {
       );
       await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
 
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
     });
 
     it("keeps duplicate fences distinct when a native visual splits the prose parts", async () => {
@@ -1078,17 +1078,17 @@ describe("AssistantMessage", () => {
       );
 
       const toggles = await screen.findAllByRole("button", { name: "Wrap lines" });
-      expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
-      expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+      expect(toggles[0]).toHaveAttribute("aria-pressed", "false");
+      expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
       const surfaces = document.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
-      expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
-      expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+      expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
+      expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
     });
 
-    it("starts wrapped when an authoritative payload replaces the fenced text", async () => {
+    it("starts unwrapped when an authoritative payload replaces the fenced text", async () => {
       const rendered = render(view(item()));
       fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
 
       rendered.rerender(
         view(
@@ -1103,17 +1103,17 @@ describe("AssistantMessage", () => {
       );
       await waitFor(() => expect(screen.getByText("unrelated block")).toBeTruthy());
 
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
     });
 
-    it("starts wrapped when a different message renders in the same row", async () => {
+    it("starts unwrapped when a different message renders in the same row", async () => {
       const rendered = render(view(item()));
       fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
 
       rendered.rerender(view(item({ id: "next-message" })));
 
-      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
     });
 
     it("rebuilds the fence ordinal map once when a reference definition regroups many fences", async () => {
