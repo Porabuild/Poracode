@@ -39,17 +39,6 @@ const COPILOT_COLLECTOR: UsageCollector = {
   collect: collectCopilot,
 };
 
-const CURSOR_COLLECTOR: UsageCollector = {
-  descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.cursor,
-  // The host's SDK-key source overrides this descriptor for its own account.
-  collect: async (host) => ({
-    providerId: "cursor",
-    status: "auth-missing",
-    windows: [],
-    fetchedAt: host.now(),
-  }),
-};
-
 const GROK_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.grok,
   collect: collectGrok,
@@ -103,7 +92,6 @@ const BUILT_IN: UsageCollector[] = [
   CLAUDE_COLLECTOR,
   CODEX_COLLECTOR,
   COPILOT_COLLECTOR,
-  CURSOR_COLLECTOR,
   GROK_COLLECTOR,
   GEMINI_COLLECTOR,
   COMMANDCODE_COLLECTOR,

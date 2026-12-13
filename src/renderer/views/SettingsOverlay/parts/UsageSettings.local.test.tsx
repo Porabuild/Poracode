@@ -137,4 +137,30 @@ describe("UsageSettings (current host)", () => {
     ).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Track Claude usage" })).toBeTruthy();
   });
+
+  it("shows only one toggle per Grok Build profile inside More providers", () => {
+    useSharedSettings.setState((state) => ({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          displayName: "work",
+          environment: { CURSOR_API_KEY: { value: "lc-redacted", sensitive: true } },
+        },
+      },
+      usage: {
+        ...state.usage,
+        disabledProviders: [...DEFAULT_USAGE_DISABLED_PROVIDER_IDS, "grok:work"],
+      },
+    }));
+
+    render(<UsageSettings />);
+    fireEvent.click(screen.getByRole("button", { name: /More providers/ }));
+
+    const switches = screen
+      .getAllByRole("switch")
+      .map((el) => el.getAttribute("aria-label"))
+      .filter((label) => label?.includes("Grok Build"));
+    expect(switches).toEqual(["Track Grok Build usage", "Track Grok Build work usage"]);
+  });
 });

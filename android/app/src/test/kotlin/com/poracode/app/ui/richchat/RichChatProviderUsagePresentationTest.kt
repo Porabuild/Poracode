@@ -1,5 +1,7 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.model.WindowsProjectLocation
+import com.poracode.app.model.WslProjectLocation
 import com.poracode.app.ui.settings.SettingsProviderUsageRow
 import com.poracode.app.ui.settings.SettingsUsageMeter
 import com.poracode.app.ui.settings.SettingsUsageRingLayout
@@ -26,14 +28,35 @@ class RichChatProviderUsagePresentationTest {
     }
 
     @Test
-    fun grokUsesTheSdkBillingSourceOrTheExactWslAccount() {
+    fun grokResolvesUnifiedProfileAcrossSdkAcpWindowsAndWslAndFallsBackToLegacyHostRows() {
+        val base = row("grok")
+        val work = row("grok:work")
+        val unified = listOf(base, work)
+        assertEquals(base, RichChatProviderUsagePresentation.resolve("grok", null, unified, runtimeVariant = "sdk"))
+        assertEquals(work, RichChatProviderUsagePresentation.resolve("grok:work", null, unified, runtimeVariant = "sdk", wslDistro = "Team Linux"))
+        assertEquals(work, RichChatProviderUsagePresentation.resolve("grok", "work", unified, runtimeVariant = "acp", location = WindowsProjectLocation("C:\\work")))
+        assertEquals(work, RichChatProviderUsagePresentation.resolve("grok:work", null, unified, wslDistro = "Team Linux"))
+
         val native = row("grok:work@native")
         val wsl = row("grok:work@wsl:Team%20Linux")
         val sdk = row("cursor:work")
         val rows = listOf(row("grok:work", status = "unsupported"), native, wsl, sdk)
         assertEquals(wsl, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, wslDistro = "Team Linux"))
+        assertEquals(native, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, location = WindowsProjectLocation("C:\\work")))
         assertEquals(sdk, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, runtimeVariant = "sdk", wslDistro = "Team Linux"))
         assertEquals(sdk, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, runtimeVariant = "acp", providerSessionId = "sdk:old"))
+        assertEquals(
+            native,
+            RichChatProviderUsagePresentation.resolve(
+                "grok:work",
+                null,
+                rows,
+                executionEnvironmentKind = "windows",
+                location = WslProjectLocation("Team Linux", "/work", "\\\\wsl$\\Team Linux\\work"),
+            ),
+        )
+        assertEquals(base, RichChatProviderUsagePresentation.resolve("cursor", null, unified))
+        assertEquals(sdk, RichChatProviderUsagePresentation.resolve("cursor:work", "work", rows))
         assertNull(RichChatProviderUsagePresentation.resolve("grok:work", null, rows))
         assertNull(RichChatProviderUsagePresentation.resolve("grok:work", null, rows, wslDistro = "Missing"))
     }

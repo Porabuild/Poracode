@@ -76,6 +76,7 @@ internal fun RichChatProviderUsageControl(
         runtimeVariant = thread.config.runtimeVariant,
         providerSessionId = thread.sessionRef?.providerSessionId,
         wslDistro = thread.config.executionEnvironment?.takeIf { it.kind == "wsl" }?.distro,
+        executionEnvironmentKind = thread.config.executionEnvironment?.kind,
         location = projectLocation,
     )
     val failure = entry?.failures?.get(SettingsInformationSlot.ProviderUsage)

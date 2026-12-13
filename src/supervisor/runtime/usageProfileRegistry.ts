@@ -3,7 +3,6 @@ import { createDevinUsageProfileSource } from "../agents/devin/usageProfiles";
 import type { SharedSettings } from "@/shared/settings";
 import { createClaudeUsageProfileSource } from "../agents/claude/claudeUsageProfiles";
 import { createCodexUsageProfileSource } from "../agents/codex/codexUsageProfiles";
-import { createCursorUsageProfileSource } from "../agents/cursor/cursorUsageProfiles";
 import { createGeminiUsageProfileSource } from "../agents/gemini/geminiUsageProfiles";
 import { createGrokUsageProfileSource } from "../agents/grok/usageProfiles";
 import { createMuseUsageProfileSource } from "../agents/muse/usageProfiles";
@@ -23,7 +22,6 @@ const profileSources: readonly ((
 ) => UsageProfileSource)[] = [
   createClaudeUsageProfileSource,
   createCodexUsageProfileSource,
-  createCursorUsageProfileSource,
   (settings) => createDevinUsageProfileSource(settings),
   createGeminiUsageProfileSource,
   (settings, host, activeWslDistros) =>

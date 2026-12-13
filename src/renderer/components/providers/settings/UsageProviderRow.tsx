@@ -15,10 +15,7 @@ import {
 } from "@/renderer/components/providers/UsageProviderCardView";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
 import { usageStatusText } from "@/renderer/components/providers/usageFormat";
-import {
-  browserSessionAddsDetails,
-  usesSharedWindowReset,
-} from "@/renderer/components/providers/usageProviders";
+import { browserSessionAddsDetails } from "@/renderer/components/providers/usageProviders";
 import { useProviderUsageRefresh } from "@/renderer/components/providers/useProviderUsageRefresh";
 import { useUsageProviderLogin } from "@/renderer/components/providers/useUsageProviderLogin";
 import { useProviderUsage } from "@/renderer/state/providerUsageStore";
@@ -346,9 +343,7 @@ export function UsageProviderRow(props: { id: string; label: string }) {
 
       {hasUsage && expanded && snapshot ? (
         <div className="space-y-2 border-t border-[var(--hairline-soft)] px-3.5 py-2.5">
-          {snapshot.windows.length > 0 ? (
-            <UsageWindowBars windows={snapshot.windows} showReset={!usesSharedWindowReset(id)} />
-          ) : null}
+          {snapshot.windows.length > 0 ? <UsageWindowBars windows={snapshot.windows} /> : null}
           {credits ? (
             <UsageCreditsRow credits={credits} showSeparator={snapshot.windows.length > 0} />
           ) : null}
