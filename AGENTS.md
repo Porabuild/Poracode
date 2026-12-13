@@ -12,7 +12,7 @@ Universal AI agent orchestrator with Electron, web/PWA, and independent native i
 - Develop the full Electron app: `bun run dev`. Launch Electron against an existing renderer server: `bun run dev:electron`. Watch and rebuild host bundles without launching Electron: `bun run dev:runtime`.
 - Get quick feedback while editing: `bun run checks` (format, lint, and types; cached). Fix lint or formatting: `bun run lint --fix`; `bun run fmt`.
 - Validate a focused change before handoff: the [verify skill's focused gate](.agents/skills/verify/SKILL.md#focused-gate-default): touched-file lint/format, nearby tests, and `bun run typecheck --force`.
-- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the local CI workflow for `finalize`.
+- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a broad PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the local CI workflow for `finalize`.
 - Build and package the desktop app: `bun run build`, then `bun run dist`.
 
 - Local renderer builds skip hidden source maps; set `PORACODE_SOURCEMAPS=1` to generate them. Release CI generates them on the Sentry upload job.
