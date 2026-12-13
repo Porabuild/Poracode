@@ -23,7 +23,7 @@ import {
   decodeSettingsDocument,
   parseSettingsDocument,
   preserveUnknownSettingsValues,
-  settingsDocumentVersionFor,
+  rawSettingsDocumentForDisk,
   type SettingsDocument,
 } from "./settingsDocument";
 import {
@@ -217,16 +217,21 @@ export class SettingsAuthority {
       );
       const revisions = affectedSettingsRevisions(next.settings, subjects, this.document.settings);
       this.assertWritable();
-      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = settingsDocumentVersionFor(next.settings);
-      await persistSettingsDocument(this.settingsPath, `${JSON.stringify(next.raw, null, 2)}\n`, {
-        assertActive: () => this.assertWritable(),
-        ...(this.options.platform ? { platform: this.options.platform } : {}),
-        committed: () => {
-          this.document = next;
-          this.sequence++;
+      const diskDocument = rawSettingsDocumentForDisk(next);
+      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = diskDocument[SETTINGS_DOCUMENT_VERSION_KEY];
+      await persistSettingsDocument(
+        this.settingsPath,
+        `${JSON.stringify(diskDocument, null, 2)}\n`,
+        {
+          assertActive: () => this.assertWritable(),
+          ...(this.options.platform ? { platform: this.options.platform } : {}),
+          committed: () => {
+            this.document = next;
+            this.sequence++;
+          },
+          ...(this.options.reportError ? { reportError: this.options.reportError } : {}),
         },
-        ...(this.options.reportError ? { reportError: this.options.reportError } : {}),
-      });
+      );
       const committed: SettingsMutationResult = {
         status: "committed",
         authorityId: this.authorityId,
