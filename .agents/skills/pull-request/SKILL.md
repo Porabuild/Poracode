@@ -18,7 +18,7 @@ older hosts. Reuse an existing PR for this branch/base. A `syncWarning` requires
 2. Run the `verify` skill. Use the full gate if the PR will be marked ready. Reuse a completed gate only when it covered the exact unchanged final tree.
 3. If `src/renderer` strings changed, confirm they are localized and all 12 non-English catalogs are filled (`.agents/docs/i18n.md`). If persisted state, caches, manifests, protocols, or deployed helpers changed, complete the audit in `.agents/docs/versioning.md`.
 4. Choose the screenshot level and capture only what it calls for (below).
-5. Push: `git push -u origin HEAD`.
+5. Sync with the latest target base before pushing: `git fetch origin` and merge `origin/<base>` (typically `origin/master`) into the working branch so the pushed branch is up to date. If the merge brings in changes, resolve conflicts and re-run affected verification from step 2 before pushing. Then push: `git push -u origin HEAD`.
 6. Write the body to `tmp/pr-body.md` following `.github/PULL_REQUEST_TEMPLATE.md`, then create the PR:
    ```sh
    gh pr create --draft --base master --title "<title>" --body-file tmp/pr-body.md \
