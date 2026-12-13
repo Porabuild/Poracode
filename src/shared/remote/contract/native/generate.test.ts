@@ -228,7 +228,8 @@ describe("remote v3 native binding generator", () => {
         // Chunked attachment uploads, foreign-read eligibility, optional repliesFromCursor,
         // and Protocol 17 terminal generation boundaries combine in the merged contract.
         // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
-        sourceHash: "sha256:d9d96295f9802fee4f7b9ddc3f86d0ea8fb6676f4568e344f6f11d41d10c43bf",
+        // Optional `iconDataUrl` on `Project` (host-cached project icon) moves only the source hash.
+        sourceHash: "sha256:5a8ca404e3277d5221e67421bc24d8fab79120627c95982a2267bdfbe31aae9e",
         manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,
