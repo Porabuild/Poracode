@@ -48,19 +48,63 @@ Run `bun run ci:local list` from the assigned checkout with a current `origin/ma
 
 **Windows hosts** skip local macOS jobs, including Swift contracts and macOS matrix entries. Run `list`, `export` and `check` from Windows, even when using WSL for Linux jobs. Do not ask for a Mac runner or block a push on missing local macOS results. Report the skipped jobs in the PR and require their hosted checks to pass before merge.
 
-1. Run `bun run verify`, fix failures and commit the reviewed changes locally. Run `bun run ci:local export`. Copy the resulting source archive and plan together to fresh isolated QA directories. Never run a plan supplied by another party. Install pinned dependencies as in the workflow, including `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js`, Chromium and Linux tools. Initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs only need the native directory, Node, the runner and Rust/MSVC. Hosted provisioning, caches and artifact transfers are external prerequisites.
-2. Run `bun run ci:local run` on the host if it has planned jobs and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. A focused, dirty or partial run alone cannot certify a push.
+1. Run `bun run verify`, fix failures and commit the reviewed changes locally. Run `bun run ci:local export`. Copy the resulting source archive and plan together to a fresh disposable checkout directory inside each guest. Never run a plan supplied by another party. Reuse the guest's persistent toolchain (documented below) instead of reinstalling Node, Rust, JDK, Android SDK, Playwright Chromium, or system packages on every run; install or upgrade a tool in the persistent toolchain location only when it is missing or no longer matches the workflow pin. Inside the disposable checkout, run `bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js` (for JS jobs) and initialize Git with the extracted source as the baseline for Git-dependent tests. The Windows Rust jobs only need the `native` directory, Node, the runner, and Rust/MSVC. Hosted provisioning, caches, and artifact transfers are external prerequisites.
+2. Run `bun run ci:local run` on the host if it has planned jobs and `node scripts/local-ci-runner.mjs /path/to/plan.json` from each guest checkout. Optional trailing job IDs select individual jobs. Build `test_native_helpers` before running individual shards. Keep logs and collect each printed directory’s `results.json`. Delete only the disposable per-run checkout afterward—never the persistent toolchain or caches. A focused, dirty or partial run alone cannot certify a push.
 3. Run `bun run ci:local check <results.json ...>` in the clean checkout with successful reports covering every job in the local plan. Resolve every failure before pushing. Report runner architecture and toolchain differences. Collect fresh reports after any commit.
 
-### Windows QA in SwiftVM
+### Persistent guest toolchains
+
+`scripts/local-ci-runner.mjs` only verifies the extracted source snapshot; it does not require reinstalling runtimes or SDKs per run. Keep two separate locations in every local-CI VM or WSL distro:
+
+- **Persistent toolchain & caches** (kept across runs; never deleted during test cleanup): pinned Node (`.nvmrc`), Bun (`package.json#devDependencies.bun` via `scripts/setup-bun.mjs`), Rust (`rustup`/`.cargo`), system packages (`apt`), JDK/Android SDK, and browser/package caches (`~/.cache/ms-playwright`, `~/.bun`, `~/.cargo`, `~/.gradle`). When a workflow pin changes, update the tool in place in the persistent location.
+- **Disposable per-run checkout** (created fresh per SHA, deleted after `results.json` is collected): extracted `source.tar.gz`, `plan.json`, checkout-local `node_modules`, and `tmp/local-ci/run-*` outputs. Never place reusable toolchains inside a disposable run directory.
+
+### Linux QA in SwiftVM (on Mac)
+
+On the development Mac, reuse the persistent Linux SwiftVM guest `poracode-linux-arm64-qa` (Ubuntu 24.04 ARM64, user `poracode`, home `/home/poracode`; start with `swiftvm start poracode-linux-arm64-qa` if stopped).
+
+Keep persistent CI tools under `~/poracode-ci-tools/` and standard user caches so they do not depend on the VM's default `PATH` (for example `/usr/local/bin/node` may be a different version) and survive checkout cleanup:
+
+- `~/poracode-ci-tools/node` — Node matching `.nvmrc` (`bin/node`, `bin/npm`)
+- `~/poracode-ci-tools/bin` — pinned user-space CLIs (e.g., `bun` installed via `scripts/setup-bun.mjs`, cached `actionlint` if used)
+- `~/poracode-ci-tools/jdk` — Temurin JDK matching `.github/workflows/native-ci.yml` (`JAVA_HOME`)
+- `~/poracode-ci-tools/android-sdk` — Android SDK matching `.github/workflows/native-ci.yml` (`ANDROID_HOME`)
+- System `apt` packages (persistent): `musl-tools` and any workflow-required build libraries
+- Standard user caches (persistent): `~/.cargo/bin`, `~/.rustup` (add the pinned Rust toolchain with `rustup` only if missing), `~/.cache/ms-playwright` (run `playwright install --with-deps chromium` only when the pinned Chromium revision is missing), `~/.bun`, `~/.gradle`
+
+Transfer the export with `swiftvm cp` into a fresh disposable checkout such as `~/poracode-local-ci/<sha>`. Prepend the persistent toolchain via `swiftvm exec poracode-linux-arm64-qa -- bash -lc`, then copy `results.json` back and delete only `~/poracode-local-ci/<sha>`:
+
+```bash
+export PATH="$HOME/poracode-ci-tools/node/bin:$HOME/poracode-ci-tools/bin:$HOME/.cargo/bin:$PATH"
+if [ -d "$HOME/poracode-ci-tools/jdk" ]; then export JAVA_HOME="$HOME/poracode-ci-tools/jdk" PATH="$HOME/poracode-ci-tools/jdk/bin:$PATH"; fi
+if [ -d "$HOME/poracode-ci-tools/android-sdk" ]; then export ANDROID_HOME="$HOME/poracode-ci-tools/android-sdk" PATH="$HOME/poracode-ci-tools/android-sdk/cmdline-tools/latest/bin:$HOME/poracode-ci-tools/android-sdk/platform-tools:$PATH"; fi
+cd "$HOME/poracode-local-ci/<sha>"
+node scripts/local-ci-runner.mjs plan.json
+```
+
+Note in the verification report that `poracode-linux-arm64-qa` ran on Linux ARM64 (`aarch64`) rather than hosted `ubuntu-latest` (`x86_64`).
+
+### Linux QA in WSL2 (on Windows)
+
+On a Windows host, reuse the WSL2 `Ubuntu` distro (`wsl.exe -d Ubuntu -- bash -lc ...`) with the exact same persistent toolchain layout (`~/poracode-ci-tools/`, `apt` packages, `~/.cargo`, `~/.rustup`, `~/.cache/ms-playwright`, `~/.bun`, `~/.gradle`), `PATH`/`JAVA_HOME`/`ANDROID_HOME` exports, and disposable per-run checkout (`~/poracode-local-ci/<sha>`) as `Linux QA in SwiftVM (on Mac)` above. Always prepend `~/poracode-ci-tools/...` because the default WSL2 `PATH` may expose a different `node` or `java` version. Delete only `~/poracode-local-ci/<sha>` after collecting `results.json`.
+
+### Windows QA in SwiftVM (on Mac)
 
 On the development Mac, use the dedicated standard account `PoracodeTest` in `Poracode Windows QA`. The desktop tests must run in the interactive session. The service account cannot exercise them. Use `swiftvm control "Poracode Windows QA" look` to check the screen. If signed out, select **PoracodeTest** and verify that its password field is focused. Use the macOS Keychain item named `SwiftVM Poracode Windows QA interactive tests` for that account only. Never log the value, store it in this repository, or enter it on another account.
 
-Use `swiftvm cp --user PoracodeTest` to transfer the reviewed export to a new guest directory. Extract `native` and `scripts/local-ci-runner.mjs` from the source archive and place `plan.json` beside them. Run the following as one argument to `swiftvm exec "Poracode Windows QA" --user PoracodeTest --timeout 7200 -- powershell.exe -NoProfile -NonInteractive -Command`, substituting the actual directory.
+Reuse the VM's persistent toolchain paths (upgrade in place only when a workflow pin changes; place any additional persistent Windows tools under `C:\pqwb\tools\`):
+
+- `C:\pqwb\tools\node` — pinned Node (`.nvmrc`)
+- `C:\PoracodeQaBuildTools` — Visual Studio Build Tools (`VC\Auxiliary\Build\vcvarsarm64.bat`)
+- `$HOME\.cargo\bin` and `$HOME\.rustup` — Rust toolchain and Cargo cache
+- `$HOME\MinGit\cmd` — Git
+- `C:\Program Files\LLVM\bin` — LLVM/Clang
+
+Use `swiftvm cp --user PoracodeTest` to transfer the reviewed export to a fresh disposable guest directory (e.g., `C:\Temp\poracode-ci\<sha>`). Extract `native` and `scripts/local-ci-runner.mjs` from the source archive and place `plan.json` beside them. Run the following as one argument to `swiftvm exec "Poracode Windows QA" --user PoracodeTest --timeout 7200 -- powershell.exe -NoProfile -NonInteractive -Command`, substituting the actual directory, and remove only that disposable checkout directory after collecting `results.json`:
 
 ```powershell
 $env:Path = "$HOME\.cargo\bin;$HOME\MinGit\cmd;C:\Program Files\LLVM\bin;C:\pqwb\tools\node;$env:Path"
-Set-Location C:\Temp\poracode-ci
+Set-Location C:\Temp\poracode-ci\<sha>
 cmd.exe /d /c "call C:\PoracodeQaBuildTools\VC\Auxiliary\Build\vcvarsarm64.bat && node scripts/local-ci-runner.mjs plan.json"
 exit $LASTEXITCODE
 ```
