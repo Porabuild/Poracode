@@ -179,13 +179,9 @@ describe("Antigravity official ACP runtime", () => {
         baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
       });
       expect(session).toBeDefined();
-      expect((session as unknown as { behavior: unknown }).behavior).toEqual({
-        ...ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-        // The built-in `agy acp` server reports real context-window occupancy
-        // in its prompt usage (live-verified on agy 1.5.18), so the runtime
-        // overrides the base constant's `promptUsageReportsContext` to true.
-        promptUsageReportsContext: true,
-      });
+      expect((session as unknown as { behavior: unknown }).behavior).toEqual(
+        ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+      );
       session!.setListener(listener());
 
       try {
@@ -390,7 +386,7 @@ describe("Antigravity official ACP runtime", () => {
     }
   });
 
-  it("reports UsageUpdate and prompt usage as context occupancy and records per-call spend", async () => {
+  it("keeps UsageUpdate as context occupancy and records PromptResponse.usage as per-call spend", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-4-hydrogen",
@@ -443,32 +439,11 @@ describe("Antigravity official ACP runtime", () => {
       );
       const contextEvents = events.filter((event) => event.type === "context.updated");
       expect(contextEvents.map((event) => event.usage)).toEqual([
-        // The usage_update notification is pure occupancy against the 1 MiB window.
+        // Only usage_update reports true context occupancy against the 1 MiB window.
+        // result.usage sums tokens across every step in the turn and must never
+        // overwrite the thread's Context window gauge.
         { usedTokens: 195_000, maxTokens: 1_000_000 },
-        // `promptUsageReportsContext` is true for the built-in server: the
-        // prompt response usage is real context occupancy too, so it lands as
-        // a second context event per turn carrying the token breakdown (the
-        // response itself reports no window size). Zero cache-write rows are
-        // dropped from the breakdown.
-        {
-          usedTokens: 2_930_395,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 891_788 },
-            { id: "output", label: "Output", tokens: 21_813 },
-            { id: "reasoning", label: "Reasoning", tokens: 8_704 },
-            { id: "cache-read", label: "Cache read", tokens: 2_016_794 },
-          ],
-        },
         { usedTokens: 210_000, maxTokens: 1_000_000 },
-        {
-          usedTokens: 210_000,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 12_000 },
-            { id: "output", label: "Output", tokens: 500 },
-            { id: "reasoning", label: "Reasoning", tokens: 100 },
-            { id: "cache-read", label: "Cache read", tokens: 197_500 },
-          ],
-        },
       ]);
 
       const spentEvents = events.filter((event) => event.type === "usage.spent");
@@ -659,6 +634,419 @@ describe("Antigravity official ACP runtime", () => {
         .map((event) => event["delta"])
         .join("");
       expect(deltas).toBe("All set! ");
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("keeps agent mode and Bypass Permissions intact across Orchestrator exit_plan_mode and enter_plan_mode", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-phase-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-pro-orchestrator-neon",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-orchestrator-phase",
+      projectLocation: projectLocation(),
+      config: {
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      const sessionId = await session!.openThread?.({
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      expect(sessionId).toBe("fake-session-1");
+
+      const internal = session as unknown as {
+        currentConfig: { mode?: string; approvalPolicy?: string };
+        handleSessionUpdate: (notification: unknown) => void;
+        handlePermissionRequest: (request: unknown) => Promise<unknown>;
+      };
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            {
+              id: "mode",
+              category: "mode",
+              type: "select",
+              currentValue: "default",
+              options: [
+                { value: "default", name: "Default" },
+                { value: "accept-edits", name: "Accept edits" },
+                { value: "auto", name: "Auto" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        },
+      });
+      expect(internal.currentConfig).toMatchObject({
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+
+      const turn = session!.startTurn?.("Implement change", {
+        model: "gemini-pro-orchestrator-neon",
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      await waitForFile(promptMarker);
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "phase-exit-1",
+          name: "exit_plan_mode",
+          title: "Run exit_plan_mode",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { plan: "# Plan\n1. Implement\n2. Verify" },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "phase-exit-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Plan mode is off." } }],
+        },
+      });
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "phase-enter-1",
+          name: "enter_plan_mode",
+          title: "Run enter_plan_mode",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { reason: "Plan review due" },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "phase-enter-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Plan mode is on." } }],
+        },
+      });
+
+      expect(internal.currentConfig).toMatchObject({
+        mode: "agent",
+        approvalPolicy: "never",
+      });
+      for (const [update] of sessionListener.onUpdate.mock.calls) {
+        const config = (update as { config?: { mode?: string } }).config;
+        expect(config?.mode).not.toBe("plan");
+      }
+
+      const decision = await internal.handlePermissionRequest({
+        sessionId: "fake-session-1",
+        toolCall: {
+          toolCallId: "perm-git-diff",
+          title: "git diff",
+          kind: "execute",
+          status: "pending",
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+        ],
+      });
+      expect(decision).toMatchObject({
+        outcome: { outcome: "selected", optionId: "allow_once" },
+      });
+
+      await session!.interruptTurn?.();
+      await turn;
+
+      const events = sessionListener.onRuntimeEvent.mock.calls.map(
+        ([event]) => event as Record<string, unknown>,
+      );
+      const startedToolCalls = events.filter(
+        (event) => event.type === "item.started" && event.itemType === "tool_call",
+      );
+      expect(startedToolCalls).toContainEqual(
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "tool_call",
+          payload: expect.objectContaining({
+            name: "plan_handoff",
+            title: "Plan handoff",
+            args: { plan: "# Plan\n1. Implement\n2. Verify" },
+          }),
+        }),
+      );
+      expect(startedToolCalls).toContainEqual(
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "tool_call",
+          payload: expect.objectContaining({
+            name: "plan_review",
+            title: "Plan review",
+            args: { reason: "Plan review due" },
+          }),
+        }),
+      );
+      for (const event of startedToolCalls) {
+        const name = (event.payload as { name?: string } | undefined)?.name;
+        expect(["exit_plan_mode", "ExitPlanMode", "enter_plan_mode"]).not.toContain(name);
+      }
+      expect(
+        events.some(
+          (event) =>
+            event.type === "request.opened" ||
+            (event.type === "session.attention" && event["attention"] === "needs_approval"),
+        ),
+      ).toBe(false);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("tracks daemon, schedule, and overflow WaitMsBeforeAsync background tasks and drains on completion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-bg-tasks-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-4-neon",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-bg-tasks",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-4-neon" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({ model: "gemini-4-neon" });
+
+      const internal = session as unknown as {
+        handleSessionUpdate(n: unknown): void;
+      };
+
+      const startTurn = session!.startTurn?.(
+        "launch daemon, schedule timer, and overflow async command",
+        {
+          model: "gemini-4-neon",
+        },
+      );
+      await waitForFile(promptMarker);
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "daemon-1",
+          name: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {
+            CommandLine: "bun run dev:server",
+            IsDaemon: true,
+            WaitMsBeforeAsync: 500,
+            toolSummary: "Start dev server daemon",
+          },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "schedule-1",
+          name: "schedule",
+          title: "Run schedule",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            DurationSeconds: 120,
+            Prompt: "Check CI status",
+          },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "async-1",
+          name: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: {
+            CommandLine: "bun run verify",
+            WaitMsBeforeAsync: 5000,
+            toolSummary: "Run verification suite",
+          },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([
+        expect.objectContaining({
+          taskId: "daemon-1",
+          kind: "command",
+          category: "command",
+          description: "Start dev server daemon",
+          command: "bun run dev:server",
+        }),
+        expect.objectContaining({
+          taskId: "schedule-1",
+          kind: "other",
+          category: "monitor",
+          description: "Timer (2m): Check CI status",
+        }),
+      ]);
+
+      // Model resumes while async-1 is still in_progress -> overflows to dock.
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Waiting on background verification." },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([
+        expect.objectContaining({ taskId: "daemon-1", category: "command" }),
+        expect.objectContaining({ taskId: "schedule-1", category: "monitor" }),
+        expect.objectContaining({
+          taskId: "async-1",
+          kind: "command",
+          category: "command",
+          description: "Run verification suite",
+          command: "bun run verify",
+        }),
+      ]);
+
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "schedule-1",
+          status: "completed",
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "async-1",
+          status: "failed",
+          rawOutput: { output: "failed", exit_code: 1 },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "daemon-1",
+          status: "completed",
+          rawOutput: { output: "stopped", exit_code: 0 },
+        },
+      });
+
+      expect(session!.getBackgroundTasks?.()).toEqual([]);
+
+      await session!.interruptTurn?.();
+      await startTurn;
+
+      const bgEvents = sessionListener.onRuntimeEvent.mock.calls
+        .map(([event]) => event as { type?: string; tasks?: unknown[] })
+        .filter((event) => event.type === "background_tasks.changed");
+      expect(bgEvents.at(-1)?.tasks).toEqual([]);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("emits zero context.updated events while recording usage.spent when usage_update is omitted", async () => {
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-4-hydrogen",
+        FAKE_PROMPT_RESPONSE_USAGES: JSON.stringify([
+          {
+            inputTokens: 1_200,
+            outputTokens: 300,
+            thoughtTokens: 50,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            totalTokens: 1_500,
+          },
+        ]),
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-usage-no-update",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-4-hydrogen" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      await session!.openThread?.({ model: "gemini-4-hydrogen" });
+      await session!.startTurn?.("short turn without usage_update", {
+        model: "gemini-4-hydrogen",
+      });
+
+      const events = sessionListener.onRuntimeEvent.mock.calls.map(
+        ([event]) => event as { type?: string; usage?: Record<string, unknown> },
+      );
+      expect(events.filter((event) => event.type === "context.updated")).toEqual([]);
+      expect(
+        events
+          .filter((event) => event.type === "usage.spent")
+          .map((event) => ({
+            counterKind: event.usage?.counterKind,
+            counter: event.usage?.counter,
+            tokens: event.usage?.tokens,
+          })),
+      ).toEqual([
+        {
+          counterKind: "per-call",
+          counter: 1_500,
+          tokens: {
+            input: 1_200,
+            output: 300,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
+        },
+      ]);
     } finally {
       await session!.dispose();
     }

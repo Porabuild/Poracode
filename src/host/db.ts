@@ -20,6 +20,8 @@ export {
   dbGetThreads,
   dbGetThreadsPage,
   dbGetThread,
+  dbGetTraySnapshot,
+  dbGetThreadSortOrder,
   dbGetState,
   dbSetState,
   dbUpsertProject,

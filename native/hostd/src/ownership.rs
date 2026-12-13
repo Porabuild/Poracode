@@ -23,8 +23,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use poracode_custody::{FencingEpoch, HostRootId};
 use rusqlite::Connection;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// Owner lease database, inside the host root.
 pub const OWNER_DB_FILE: &str = ".host-owner.sqlite";
@@ -34,6 +36,8 @@ pub const OWNER_JSON_FILE: &str = ".host-owner.json";
 pub const DATA_DB_FILE: &str = ".host-data.sqlite";
 /// `.host-owner.json` format version.
 pub const OWNER_JSON_FORMAT_VERSION: u64 = 1;
+/// Durable fencing-epoch counter, kept across owner releases.
+pub const FENCING_EPOCH_FILE: &str = ".host-fencing-epoch";
 /// Owned-root suffix shared with the TypeScript host layout: a
 /// `<namespace>.host-v1` data root pairs with the sibling TS owner lease
 /// `<namespace>.host-owner.sqlite` in the same parent directory.
@@ -42,6 +46,74 @@ const HOST_V1_SUFFIX: &str = ".host-v1";
 // SQLITE_BUSY / SQLITE_LOCKED primary result codes.
 const SQLITE_BUSY: i32 = 5;
 const SQLITE_LOCKED: i32 = 6;
+
+/// The long-lived custody identity for one held host root.
+///
+/// The root id is a hash of the canonical root path, so every incarnation of
+/// the same root observes the same identity. The fencing epoch is read from
+/// and durably advanced in `.host-fencing-epoch` before serving starts;
+/// skipped epochs are allowed, reuse is not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CustodyGuard {
+    root: HostRootId,
+    epoch: FencingEpoch,
+}
+
+impl CustodyGuard {
+    /// The stable host root identity.
+    pub fn host_root_id(&self) -> HostRootId {
+        self.root
+    }
+
+    /// The durable fencing epoch for this owner incarnation.
+    pub fn fencing_epoch(&self) -> FencingEpoch {
+        self.epoch
+    }
+
+    /// Lowercase hex encoding of the root identity for wire payloads.
+    pub fn host_root_id_hex(&self) -> String {
+        let mut hex = String::with_capacity(64);
+        for byte in self.root.0 {
+            use std::fmt::Write;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+}
+
+fn host_root_id(root: &Path) -> HostRootId {
+    let identity = std::fs::canonicalize(root)
+        .map(std::path::PathBuf::into_os_string)
+        .unwrap_or_else(|_| root.as_os_str().to_os_string());
+    let digest = Sha256::digest(identity.as_encoded_bytes());
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&digest);
+    HostRootId(bytes)
+}
+
+/// Read the durable fencing-epoch counter and advance it for this owner.
+///
+/// A missing file (fresh root) starts at epoch 1. The counter lives outside
+/// `.host-owner.json` because that metadata is removed on release; a counter
+/// that exists but cannot be parsed fails closed instead of reusing epochs.
+fn next_fencing_epoch(root: &Path) -> Result<FencingEpoch, OwnershipError> {
+    let path = root.join(FENCING_EPOCH_FILE);
+    let current = match std::fs::read_to_string(&path) {
+        Ok(text) => text.trim().parse::<u64>().map_err(|_| {
+            OwnershipError::Busy(format!(
+                "fencing epoch counter {} is invalid; refusing an unknown epoch",
+                path.display()
+            ))
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(OwnershipError::Io(error)),
+    };
+    let next = FencingEpoch(current)
+        .checked_next()
+        .ok_or_else(|| OwnershipError::Busy("owner lease fencing epoch is exhausted".to_owned()))?;
+    std::fs::write(&path, format!("{}\n", next.0))?;
+    Ok(next)
+}
 
 /// Why an owner lease or data fence could not be acquired.
 #[derive(Debug)]
@@ -83,7 +155,7 @@ impl From<std::io::Error> for OwnershipError {
 fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> OwnershipError {
     match &error {
         rusqlite::Error::SqliteFailure(failure, _) => {
-            let primary_code = failure.extended_code & 0xff;
+            let primary_code = failure.extended_code.get() & 0xff;
             if primary_code == SQLITE_BUSY || primary_code == SQLITE_LOCKED {
                 OwnershipError::Busy(format!(
                     "{label} lease for {} is held by another owner",
@@ -116,7 +188,7 @@ fn rollback_quietly(conn: &Connection) {
 fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => {
-            let primary_code = failure.extended_code & 0xff;
+            let primary_code = failure.extended_code.get() & 0xff;
             primary_code == SQLITE_BUSY || primary_code == SQLITE_LOCKED
         }
         _ => false,
@@ -241,6 +313,7 @@ pub struct OwnerLease {
     conn: Connection,
     root: PathBuf,
     generation: String,
+    custody: CustodyGuard,
     released: bool,
 }
 
@@ -251,6 +324,16 @@ impl OwnerLease {
         prepare_host_root(root)?;
         let db_path = root.join(OWNER_DB_FILE);
         let conn = open_exclusive(&db_path, "owner")?;
+        let custody = match next_fencing_epoch(root) {
+            Ok(epoch) => CustodyGuard {
+                root: host_root_id(root),
+                epoch,
+            },
+            Err(error) => {
+                rollback_quietly(&conn);
+                return Err(error);
+            }
+        };
         let generation = uuid::Uuid::new_v4().to_string();
         let started_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -259,6 +342,7 @@ impl OwnerLease {
         let metadata = json!({
             "formatVersion": OWNER_JSON_FORMAT_VERSION,
             "ownerGeneration": generation,
+            "fencingEpoch": custody.fencing_epoch().0,
             "pid": std::process::id(),
             "startedAtMs": started_at_ms,
         });
@@ -271,6 +355,7 @@ impl OwnerLease {
             conn,
             root: root.to_path_buf(),
             generation,
+            custody,
             released: false,
         })
     }
@@ -278,6 +363,11 @@ impl OwnerLease {
     /// The owner generation minted for this lease.
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+
+    /// The root identity and fencing epoch held for this lease.
+    pub fn custody(&self) -> CustodyGuard {
+        self.custody
     }
 
     /// Release the lease now rather than at drop. Safe to call twice.
@@ -403,6 +493,25 @@ mod tests {
         drop(holder);
         let mut lease = OwnerLease::acquire(&root).expect("takeover after TS release");
         lease.release();
+    }
+
+    #[test]
+    fn custody_root_is_stable_and_fencing_epochs_advance_monotonically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("host-root");
+
+        let mut first = OwnerLease::acquire(&root).expect("first lease");
+        let first_custody = first.custody();
+        assert_eq!(first_custody.fencing_epoch(), FencingEpoch(1));
+        assert_eq!(first_custody.host_root_id_hex().len(), 64);
+        first.release();
+        drop(first);
+
+        let mut second = OwnerLease::acquire(&root).expect("second lease");
+        let second_custody = second.custody();
+        assert_eq!(second_custody.fencing_epoch(), FencingEpoch(2));
+        assert_eq!(second_custody.host_root_id(), first_custody.host_root_id());
+        second.release();
     }
 
     #[test]

@@ -40,6 +40,12 @@ import {
   type ScheduleRunContext,
   type ScheduleTaskExecutionOutcome,
 } from "./types";
+import {
+  routeScheduleRunInsert,
+  routeScheduleRunInsertInBackground,
+  routeScheduleRunUpdate,
+  routeScheduleRunUpdateInBackground,
+} from "./writeRouting";
 
 const TERMINAL_STATUSES: ReadonlySet<ThreadStatus> = new Set<ThreadStatus>([
   "idle",
@@ -87,6 +93,7 @@ interface PendingRun {
   runId: string;
   runRecord: ScheduledTaskRun;
   persisted: boolean;
+  insertPromise: Promise<void> | null;
   signal: AbortSignal | undefined;
   threadId: string;
   task: ScheduledTask;
@@ -139,9 +146,7 @@ export class ScheduleRunCoordinator {
       });
     }
     this.disposal = Promise.allSettled([...this.launches, ...this.settlements])
-      .then(() => {
-        this.retryFailedSettlements();
-      })
+      .then(() => this.retryFailedSettlements())
       .catch((error: unknown) => {
         // Keep custody, but let the data owner retry shutdown after a failed write.
         this.disposal = null;
@@ -189,7 +194,11 @@ export class ScheduleRunCoordinator {
       pending.sawActive = true;
       if (pending.waiting) {
         pending.waiting = false;
-        this.deps.updateRun(pending.runId, { status: "running", error: null, result: null });
+        this.updateRunInBackground(pending.runId, {
+          status: "running",
+          error: null,
+          result: null,
+        });
         this.deps.onRunStatus?.(pending.task.id, "running", null);
       }
       return;
@@ -201,7 +210,7 @@ export class ScheduleRunCoordinator {
       const error = msg(
         replyRequired ? "automation.run.replyRequired" : "automation.run.approvalRequired",
       );
-      this.deps.updateRun(pending.runId, {
+      this.updateRunInBackground(pending.runId, {
         status: "waiting-for-approval",
         error,
         result: buildScheduleRunResult({
@@ -252,7 +261,9 @@ export class ScheduleRunCoordinator {
     },
   ): Promise<ScheduleTaskExecutionOutcome> {
     this.assertOpen();
-    this.retryFailedSettlements();
+    await this.retryFailedSettlements();
+    // Disposal can begin while failed settlements retry; never admit into a closing host.
+    this.assertOpen();
     // Current-master admission runs before even Home-project creation.
     this.deps.admitScheduleExecution(task);
     const automation = resolveScheduleAutomation(task.automation);
@@ -279,7 +290,7 @@ export class ScheduleRunCoordinator {
       automationSnapshot: automation,
     };
     if (this.pendingByThread.has(threadId)) {
-      this.deps.insertRun(runRecord);
+      await this.insertRun(runRecord);
       return this.finishUnstarted(
         runId,
         { status: "failed", error: msg("automation.run.targetInUse"), stopReason: "target-busy" },
@@ -290,7 +301,7 @@ export class ScheduleRunCoordinator {
     try {
       project = this.resolveProject(task);
     } catch (error) {
-      this.deps.insertRun(runRecord);
+      await this.insertRun(runRecord);
       return this.finishUnstarted(
         runId,
         { status: "failed", error: toErrorMessage(error), stopReason: "configuration-error" },
@@ -301,7 +312,7 @@ export class ScheduleRunCoordinator {
       try {
         this.requireHeartbeatTarget(task, project, threadId);
       } catch (error) {
-        this.deps.insertRun(runRecord);
+        await this.insertRun(runRecord);
         return this.finishUnstarted(
           runId,
           { status: "failed", error: toErrorMessage(error), stopReason: "configuration-error" },
@@ -314,6 +325,7 @@ export class ScheduleRunCoordinator {
       runId,
       runRecord,
       persisted: false,
+      insertPromise: null,
       signal: context.signal,
       threadId,
       task,
@@ -351,7 +363,17 @@ export class ScheduleRunCoordinator {
       () => context.signal?.removeEventListener("abort", abortPreparation),
       () => context.signal?.removeEventListener("abort", abortPreparation),
     );
-    const launch = this.launchPending(pending, project).catch((error: unknown) => {
+    const launch = this.launchPending(pending, project).catch(async (error: unknown) => {
+      // The insert may still be in flight when dispatch fails; join it so a
+      // persisted row is settled instead of being abandoned as running.
+      if (pending.insertPromise) {
+        try {
+          await pending.insertPromise;
+          pending.persisted = true;
+        } catch (insertError) {
+          this.report(insertError);
+        }
+      }
       if (!pending.persisted) {
         clearTimeout(pending.timer);
         if (this.pendingByThread.get(threadId) === pending) this.pendingByThread.delete(threadId);
@@ -395,8 +417,11 @@ export class ScheduleRunCoordinator {
     ) {
       throw new Error(msg("schedule.executionStale"));
     }
-    this.deps.insertRun(pending.runRecord);
-    pending.persisted = true;
+    // Reserve persistence before dispatch exactly as the synchronous store did:
+    // the routed insert is posted in order ahead of the settlement update, so
+    // a disposal that begins during the write still settles this run. The row
+    // only counts as persisted once the insert actually resolves.
+    this.trackRunInsert(pending);
     let freshThread = false;
     try {
       pending.phase = "dispatching";
@@ -489,7 +514,7 @@ export class ScheduleRunCoordinator {
       result,
       automationSnapshot: automation,
     };
-    this.deps.insertRun(run);
+    this.insertRunInBackground(run);
     return run;
   }
 
@@ -507,7 +532,11 @@ export class ScheduleRunCoordinator {
       pending.sawActive = true;
       if (pending.waiting) {
         pending.waiting = false;
-        this.deps.updateRun(pending.runId, { status: "running", error: null, result: null });
+        this.updateRunInBackground(pending.runId, {
+          status: "running",
+          error: null,
+          result: null,
+        });
         this.deps.onRunStatus?.(pending.task.id, "running", null);
       }
       return;
@@ -576,6 +605,15 @@ export class ScheduleRunCoordinator {
     pending.settling = true;
     pending.phase = "collecting";
     clearTimeout(pending.timer);
+
+    // The ledger row must exist before its settlement update runs, and the
+    // item collection below is only meaningful for a persisted run. A failed
+    // insert therefore rejects this settlement instead of resolving a run
+    // whose record was silently lost.
+    if (pending.insertPromise) {
+      await pending.insertPromise;
+      pending.persisted = true;
+    }
 
     let items: PersistedRuntimeItem[] = [];
     try {
@@ -671,7 +709,7 @@ export class ScheduleRunCoordinator {
     const patch = { completedAt, status, summary, error, result };
     if (pending.persisted) {
       this.failedSettlements.set(pending.runId, { pending, patch, outcome });
-      this.deps.updateRun(pending.runId, patch);
+      await this.updateRun(pending.runId, patch);
       this.failedSettlements.delete(pending.runId);
     }
     this.resolveFinished(pending, outcome);
@@ -690,11 +728,11 @@ export class ScheduleRunCoordinator {
     else pending.resolve(outcome);
   }
 
-  private retryFailedSettlements(): void {
+  private async retryFailedSettlements(): Promise<void> {
     const failures: unknown[] = [];
     for (const [runId, settlement] of this.failedSettlements) {
       try {
-        this.deps.updateRun(runId, settlement.patch);
+        await this.updateRun(runId, settlement.patch);
         this.failedSettlements.delete(runId);
         this.resolveFinished(settlement.pending, settlement.outcome);
       } catch (error) {
@@ -707,11 +745,11 @@ export class ScheduleRunCoordinator {
       });
   }
 
-  private finishUnstarted(
+  private async finishUnstarted(
     runId: string,
     completion: CompletionInput,
     completionPolicySnapshot: ScheduleCompletionPolicy,
-  ): ScheduleTaskExecutionOutcome {
+  ): Promise<ScheduleTaskExecutionOutcome> {
     const completedAt = this.nowIso();
     const result = buildScheduleRunResult({
       status: completion.status,
@@ -720,7 +758,7 @@ export class ScheduleRunCoordinator {
       completedAt,
       stopReason: completion.stopReason,
     });
-    this.deps.updateRun(runId, {
+    await this.updateRun(runId, {
       completedAt,
       status: completion.status,
       error: completion.error,
@@ -904,6 +942,63 @@ export class ScheduleRunCoordinator {
 
   private assertOpen(): void {
     if (this.disposed) throw new Error("Schedule run coordinator is shutting down.");
+  }
+
+  /**
+   * Run-ledger writes go through the Rust writer when it owns this database;
+   * an awaited route keeps a refused insert/update visible to the settlement
+   * failure path, and `routed: false` keeps the synchronous dependency.
+   */
+  private insertRun(run: ScheduledTaskRun): Promise<void> {
+    return routeScheduleRunInsert(run, () => this.deps.insertRun(run));
+  }
+
+  /**
+   * The insert is posted before dispatch but may still be in flight at
+   * settlement; the run is persisted only once that promise resolves, and the
+   * rejection remains available to every path that awaits it.
+   */
+  private trackRunInsert(pending: PendingRun): void {
+    const insertPromise = this.insertRun(pending.runRecord);
+    pending.insertPromise = insertPromise;
+    void insertPromise.then(
+      () => {
+        pending.persisted = true;
+      },
+      () => {
+        /* finishPending awaits this same promise and reports the failure. */
+      },
+    );
+  }
+
+  private updateRun(id: string, patch: ScheduleRunPatch): Promise<void> {
+    return routeScheduleRunUpdate(id, patch, () => this.deps.updateRun(id, patch));
+  }
+
+  /** Synchronous event bookkeeping posts to the writer when one is ready. */
+  private insertRunInBackground(run: ScheduledTaskRun): void {
+    routeScheduleRunInsertInBackground(
+      run,
+      () => this.deps.insertRun(run),
+      (error) => this.report(error),
+    );
+  }
+
+  private updateRunInBackground(id: string, patch: ScheduleRunPatch): void {
+    routeScheduleRunUpdateInBackground(
+      id,
+      patch,
+      () => this.deps.updateRun(id, patch),
+      (error) => this.report(error),
+    );
+  }
+
+  private report(error: unknown): void {
+    try {
+      this.deps.onError?.(error);
+    } catch {
+      /* Reporting never changes run ownership. */
+    }
   }
 
   private nowIso(): string {

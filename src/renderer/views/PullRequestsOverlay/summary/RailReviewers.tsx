@@ -9,7 +9,7 @@ import { usePrDetailScope } from "../detail/prDetailScope";
 import { PrAvatar } from "../parts/PrAvatar";
 import { RailSection } from "./RailSection";
 import { ReviewerPicker } from "./ReviewerPicker";
-import { buildReviewerRows } from "./reviewerModel";
+import { applyReviewerChange, buildReviewerRows } from "./reviewerModel";
 import { useRailMutation } from "./useRailMutation";
 
 const NO_REVIEWERS: readonly PrReviewer[] = [];
@@ -44,6 +44,28 @@ export function RailReviewers() {
   if (!canEdit && rows.length === 0) return null;
   const disabled = scope.readOnly || mutation.pending;
 
+  function updateReviewers(add: readonly PrReviewer[], remove: readonly PrReviewer[]) {
+    return mutation.run(
+      (client) =>
+        client.requestReviewers({
+          projectLocation: scope.location,
+          prNumber: scope.prNumber,
+          add: add.map(refOf),
+          remove: remove.map(refOf),
+        }),
+      (details) => ({
+        ...details,
+        requestedReviewers: applyReviewerChange(details.requestedReviewers ?? [], add, remove),
+      }),
+      (current, before) => ({
+        ...current,
+        ...(before.requestedReviewers !== undefined
+          ? { requestedReviewers: before.requestedReviewers }
+          : {}),
+      }),
+    );
+  }
+
   return (
     <RailSection
       title={<Trans>Reviewers</Trans>}
@@ -53,16 +75,7 @@ export function RailReviewers() {
             requested={requested ?? NO_REVIEWERS}
             authorLogin={authorLogin}
             disabled={disabled}
-            onPick={(reviewer) =>
-              mutation.run((client) =>
-                client.requestReviewers({
-                  projectLocation: scope.location,
-                  prNumber: scope.prNumber,
-                  add: [refOf(reviewer)],
-                  remove: [],
-                }),
-              )
-            }
+            onPick={(reviewer) => updateReviewers([reviewer], [])}
           />
         ) : null
       }
@@ -98,16 +111,7 @@ export function RailReviewers() {
                     aria-label={t`Remove ${row.login}`}
                     isDisabled={disabled}
                     className="size-6 min-h-0 min-w-0 text-muted hover:text-danger"
-                    onPress={() =>
-                      void mutation.run((client) =>
-                        client.requestReviewers({
-                          projectLocation: scope.location,
-                          prNumber: scope.prNumber,
-                          add: [],
-                          remove: [refOf(reviewer)],
-                        }),
-                      )
-                    }
+                    onPress={() => void updateReviewers([], [reviewer])}
                   >
                     <Trash2 className="size-3.5" />
                   </Button>

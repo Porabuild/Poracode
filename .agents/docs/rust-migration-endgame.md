@@ -46,10 +46,11 @@ matrix pass in both shutdown and force-close paths.
 ### Phase 3 — MCP coverage: DONE with documented caveats
 
 `isolateConnectionFailures` parity ported with mutation-tested evidence and
-per-arch WSL binary selection (`76c1d873e`). `https:` and legacy `sse`
-upstreams deliberately remain qualified JavaScript fallbacks with fail-closed
-native rejection pinned by tests. Provider adapters remain in TypeScript per
-the contract; qualified fallbacks retained.
+per-arch WSL binary selection (`76c1d873e`). MCP relay modes have no JavaScript
+fallback in production: a missing or incompatible `poracode-mcp-relay` fails
+that MCP operation closed without preventing app launch (matching
+[native-helpers.md](native-helpers.md)). Provider runtime migration is now
+governed by [performance-plan.md](performance-plan.md).
 
 ### Phase 4 — storage shadowing: DONE as evidence infrastructure
 
@@ -148,9 +149,13 @@ decision. The honest analysis:
 
 **Phases 1-4 delivered their value independently of phase 5.** Custody,
 continuity, containment, and parity evidence all stood before the Phase 5
-authority handoff. After #1593/#1594/#1596, Rust `hostdb-writer` (migrations +
-live `--serve` writes), `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`)
-are now live.
+authority handoff. After #1593/#1594/#1596, Rust `hostdb-writer` runs
+migrations and two runtime-event `--serve` operations, `git-helper`
+(`--exec-v1`/`--watch-v3`) is live, and `hostd` is packaged but not yet
+launched. Every other write still uses the in-process better-sqlite3 handle;
+`writerHandoffExecutor.ts` has no production importer, and phase 3 of
+[performance-plan.md](performance-plan.md) owns the remaining storage
+handoff.
 
 ## Part 3 — The remaining path
 
@@ -183,20 +188,26 @@ write-parity harness is implemented and unit-tested in
 across schema version, table sets, canonical row sets, seed immutability, and
 sidecar cleanliness).
 
-### Gate 1 — long-term Rust support direction: DECIDED & LIVE (#1593/#1594/#1596)
+### Gate 1 — long-term Rust support direction: DECIDED & PARTIALLY DELIVERED (#1593/#1594/#1596)
 
 With Slice 5a's classification and Slice 5b's measurement + harness in hand,
 the selected long-term Rust architecture is the **child-process Rust writer
 owning `state.sqlite` + migration semantics** (Q2 + Q4, no engine shim, no
-partial-table authority split). Rust `hostdb-writer` (migrations + live
-`--serve` writes), `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`) are now
-live after #1593/#1594/#1596.
+partial-table authority split). Rust `hostdb-writer` runs migrations and two
+runtime-event `--serve` operations, and `git-helper`
+(`--exec-v1`/`--watch-v3`) is live. `hostd` is packaged but not launched, and
+every other write still uses the in-process better-sqlite3 handle.
+`writerHandoffExecutor.ts` has no production importer; phase 3 of
+[performance-plan.md](performance-plan.md) owns the remaining storage handoff.
 
-### Slices 5c-5e — landed (#1593/#1594/#1596)
+### Slices 5c-5e — infrastructure landed (#1593/#1594/#1596)
 
-- **5c–5e**: Rust `hostdb-writer` migration engine, live `--serve` SQLite writes
-  behind the single-writer fence, `hostd`, and `git-helper` (`--exec-v1`/`--watch-v3`)
-  landed in #1593/#1594/#1596.
+- **5c–5e**: Rust `hostdb-writer` migration engine, two runtime-event `--serve`
+  operations behind the single-writer fence, packaged (not launched) `hostd`,
+  and `git-helper` (`--exec-v1`/`--watch-v3`) landed in #1593/#1594/#1596.
+  Every other SQLite write still uses the in-process better-sqlite3 handle, and
+  `writerHandoffExecutor.ts` has no production importer. Phase 3 of
+  [performance-plan.md](performance-plan.md) owns the remaining storage handoff.
 - **Credential custody migration** ([credential-migration.md](credential-migration.md)):
   `credstore` + `credentialMigration` + desktop auto-cutover landed in #1593/#1594;
   remaining close-out items are existing headless installs and native-only
@@ -228,8 +239,12 @@ to any production profile before 5e's full evidence chain exists.
   Slice 5a baseline (`baseSchema.ts` + `migration-engine-spike.md`), and Slice
   5b (`inventory-write-surface.md` + `writeParityHarness.ts`) are complete and
   verified. **Phase 6 (Rust UI) is excluded from this PR.**
-- **For the overall program:** Rust `hostdb-writer` (migrations + live `--serve`
-  writes), `hostd`, `git-helper` (`--exec-v1`/`--watch-v3`), and
-  `credstore`/`credentialMigration` desktop auto-cutover are live (#1593/#1594/#1596);
-  remaining credential close-out items are existing headless installs and
-  native-only backup/import.
+- **For the overall program:** Rust `hostdb-writer` (migrations and two
+  runtime-event `--serve` operations; every other write still on the
+  better-sqlite3 handle), `git-helper` (`--exec-v1`/`--watch-v3`), and
+  `credstore`/`credentialMigration` desktop auto-cutover are live
+  (#1593/#1594/#1596). `hostd` is packaged but not launched, and
+  `writerHandoffExecutor.ts` has no production importer; phase 3 of
+  [performance-plan.md](performance-plan.md) owns the remaining storage
+  handoff. Remaining credential close-out items are existing headless installs
+  and native-only backup/import.

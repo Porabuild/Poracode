@@ -163,6 +163,8 @@ export class GitStateService {
   /** Project id → epoch ms before which a refused fetch is not attempted again. */
   private readonly fetchRefusedUntil = new Map<string, number>();
   private readonly fannedOutFetches = new WeakSet<RemoteFetchOutcome>();
+  /** Watcher-driven reads of known, uninterested targets; `rerun` marks a change mid-read. */
+  private readonly knownTargetReads = new Map<string, { rerun: boolean }>();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
   private disposed = false;
@@ -222,16 +224,91 @@ export class GitStateService {
     const previous = this.interestsByOwner.get(ownerId);
     if (previous && this.interestsEqual(previous, interests)) return;
     this.interestsByOwner.set(ownerId, interests);
+    this.releaseUninterestedReviewBundles();
     this.schedulePollIfNeeded();
     void this.refreshInterests(interests, { fetchRemote: true });
   }
 
   clearInterests(ownerId: string): void {
     this.interestsByOwner.delete(ownerId);
+    this.releaseUninterestedReviewBundles();
     if (this.interestsByOwner.size === 0 && this.pollTimer) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+  }
+
+  private hasReviewBundleInterest(projectId: string, prNumber: number): boolean {
+    const key = pullRequestKey({
+      hostId: this.options.hostId,
+      projectId,
+      prNumber,
+    });
+    for (const interests of this.interestsByOwner.values()) {
+      for (const interest of interests) {
+        if (
+          interest.kind === "pull-request" &&
+          interest.includeReviewBundle === true &&
+          pullRequestKey({
+            hostId: this.options.hostId,
+            projectId: interest.projectId,
+            prNumber: interest.prNumber,
+          }) === key
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * B5: review bundles (diffs, files, threads) can be tens of megabytes and
+   * are fetched only for a client that declared `includeReviewBundle`. When the
+   * last such interest ends, drop the bundle fields and their freshness stamps
+   * from the snapshot while keeping the PR's core/details rows.
+   */
+  private releaseUninterestedReviewBundles(): void {
+    if (this.disposed) return;
+    const held = new Set<string>();
+    for (const interests of this.interestsByOwner.values()) {
+      for (const interest of interests) {
+        if (interest.kind === "pull-request" && interest.includeReviewBundle === true) {
+          held.add(
+            pullRequestKey({
+              hostId: this.options.hostId,
+              projectId: interest.projectId,
+              prNumber: interest.prNumber,
+            }),
+          );
+        }
+      }
+    }
+    const released: Record<string, PullRequestState> = {};
+    for (const [key, state] of Object.entries(this.snapshot.pullRequests)) {
+      if (held.has(key)) continue;
+      if (
+        state.files === undefined &&
+        state.diff === undefined &&
+        state.reviewThreads === undefined &&
+        state.freshness.files === undefined &&
+        state.freshness.diff === undefined &&
+        state.freshness.reviewThreads === undefined
+      )
+        continue;
+      released[key] = {
+        ...state,
+        files: undefined,
+        diff: undefined,
+        reviewThreads: undefined,
+        freshness: {
+          ...state.freshness,
+          files: undefined,
+          diff: undefined,
+          reviewThreads: undefined,
+        },
+      };
+    }
+    if (Object.keys(released).length > 0) this.publish({ pullRequests: released });
   }
 
   observeSupervisorEvent(event: SupervisorEvent): void {
@@ -253,6 +330,112 @@ export class GitStateService {
     if (event.type !== "git-changed" && event.type !== "project-tree-changed") return;
     if (event.type === "project-tree-changed" && event.gitChanged === false) return;
     void this.refreshInterestedProject(event.projectId, event.type === "git-changed");
+    this.refreshKnownTargetStatus(event.projectId, event.worktreePath);
+  }
+
+  /**
+   * Re-read a target the snapshot already serves when its watcher reports a
+   * change and no interest covers it. Interests are capped, but every known
+   * target keeps feeding remote thread summaries, so without this a checkout an
+   * agent commits in while out of interest would keep showing its pre-commit
+   * +/- until something else reads it. Watchers only run for checkouts some
+   * client keeps visible, so this stays bounded by what is on screen. A change
+   * during an in-flight read schedules one more read.
+   */
+  private refreshKnownTargetStatus(projectId: string, worktreePath?: string): void {
+    const ref: GitTargetRef = {
+      hostId: this.options.hostId,
+      projectId,
+      ...(worktreePath ? { worktreePath } : {}),
+    };
+    const targetKey = gitTargetKey(ref);
+    const projectKey = gitProjectKey({ hostId: this.options.hostId, projectId });
+    const hasStatus = Boolean(
+      this.snapshot.targets[targetKey]?.status ??
+      (!worktreePath ? this.snapshot.projects[projectKey]?.status : undefined),
+    );
+    if (!hasStatus) return;
+    for (const interests of this.interestsByOwner.values()) {
+      for (const interest of interests) {
+        if (
+          interest.kind === "target" &&
+          interest.projectId === projectId &&
+          interest.worktreePath === worktreePath
+        ) {
+          return;
+        }
+      }
+    }
+    const inFlight = this.knownTargetReads.get(targetKey);
+    if (inFlight) {
+      inFlight.rerun = true;
+      return;
+    }
+    const entry = { rerun: false };
+    this.knownTargetReads.set(targetKey, entry);
+    void this.track(async () => {
+      try {
+        do {
+          entry.rerun = false;
+          await this.statusLimiter
+            .run("background", () => this.readKnownTargetStatus(projectId, ref, targetKey))
+            .catch(() => undefined);
+        } while (entry.rerun && !this.disposed);
+      } finally {
+        this.knownTargetReads.delete(targetKey);
+      }
+    });
+  }
+
+  private async readKnownTargetStatus(
+    projectId: string,
+    ref: GitTargetRef,
+    targetKey: string,
+  ): Promise<void> {
+    const project = this.options.getProject(projectId);
+    if (this.disposed || !project) return;
+    const locationKey = projectLocationKey(project.location);
+    const projectLocation = ref.worktreePath
+      ? buildWorktreeLocation(project.location, ref.worktreePath)
+      : project.location;
+    const stamp = this.beginStatusRead();
+    const status = await this.options.executor.getGitStatus({ projectLocation });
+    const currentProject = this.options.getProject(projectId);
+    if (
+      this.disposed ||
+      !currentProject ||
+      projectLocationKey(currentProject.location) !== locationKey
+    ) {
+      return;
+    }
+    const projectKey = gitProjectKey({ hostId: this.options.hostId, projectId });
+    const existingTarget = this.snapshot.targets[targetKey];
+    const existingProject = ref.worktreePath ? undefined : this.snapshot.projects[projectKey];
+    if (!existingTarget && !existingProject) return;
+    if (!this.acceptStatusRead(targetKey, stamp)) return;
+    const refreshedAt = this.timestamp();
+    const branchChanged = existingTarget?.status?.branch !== status.branch;
+    const nextPullRequestKey = branchChanged
+      ? status.branch
+        ? (this.snapshot.pullRequestKeyByBranch[
+            pullRequestBranchKey({ hostId: this.options.hostId, projectId }, status.branch)
+          ] ?? null)
+        : null
+      : existingTarget?.pullRequestKey;
+    this.publish({
+      ...(existingProject
+        ? { projects: { [projectKey]: { ...existingProject, status, refreshedAt } } }
+        : {}),
+      targets: {
+        [targetKey]: {
+          ...existingTarget,
+          ref,
+          status,
+          ...(nextPullRequestKey !== undefined ? { pullRequestKey: nextPullRequestKey } : {}),
+          refreshedAt,
+        },
+      },
+    });
   }
 
   async refreshProject(
@@ -699,6 +882,10 @@ export class GitStateService {
     };
     const key = pullRequestKey(ref);
     await this.dedupe(`pr-bundle:${key}`, async () => {
+      // A bundle fetched for a declared interest must not be published after
+      // that last interest disappears while the `gh` calls are in flight.
+      // Explicit callers (no interest at all) still receive their bundle.
+      const demandedByInterest = this.hasReviewBundleInterest(input.projectId, input.prNumber);
       if (input.branch) {
         await this.refreshPullRequestForBranch(input.projectId, input.branch);
       } else if (
@@ -752,6 +939,8 @@ export class GitStateService {
         details.value.pr.state !== "merged";
       const updateCore = details.value.pr && !coreChanged && !staleMergeRead;
       const updateDetails = !coreChanged && !staleMergeRead && existing.details === initialDetails;
+      const publishBundle =
+        !demandedByInterest || this.hasReviewBundleInterest(input.projectId, input.prNumber);
       const fetchedAt = this.timestamp();
       this.publish({
         pullRequests: {
@@ -759,17 +948,21 @@ export class GitStateService {
             ...existing,
             ...(updateCore ? { data: details.value.pr } : {}),
             ...(updateDetails ? { details: details.value.details } : {}),
-            files: files.value.files,
-            diff: diff.value.diff,
-            reviewThreads: reviews.value.threads,
-            freshness: {
-              ...existing.freshness,
-              ...(updateCore ? { core: fetchedAt } : {}),
-              ...(updateDetails ? { details: fetchedAt } : {}),
-              files: fetchedAt,
-              diff: fetchedAt,
-              reviewThreads: fetchedAt,
-            },
+            ...(publishBundle
+              ? {
+                  files: files.value.files,
+                  diff: diff.value.diff,
+                  reviewThreads: reviews.value.threads,
+                  freshness: {
+                    ...existing.freshness,
+                    ...(updateCore ? { core: fetchedAt } : {}),
+                    ...(updateDetails ? { details: fetchedAt } : {}),
+                    files: fetchedAt,
+                    diff: fetchedAt,
+                    reviewThreads: fetchedAt,
+                  },
+                }
+              : {}),
           },
         },
       });

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useResolvedAppearance } from "@/renderer/components/ui/provider";
-import { ensureLanguage, highlightLoadedCode, type ShikiTheme } from "./shikiClient";
+import {
+  codeFingerprint,
+  ensureLanguage,
+  highlightLoadedCode,
+  MAX_HIGHLIGHT_CHARS,
+  type ShikiTheme,
+} from "./shikiClient";
 import type { HighlightLanguage } from "./languageDetect";
 import { SyntaxHighlightCache } from "./syntaxHighlightCache";
 
@@ -17,14 +23,19 @@ interface ImmediateHighlight {
 }
 
 /**
- * Bounded LRU keyed on `theme::lang::text`. Same body is highlighted only
- * once per theme; eviction caps the working set so a long thread doesn't
+ * Bounded LRU keyed on `theme::lang::fingerprint`. Same body is highlighted
+ * only once per theme; eviction caps the working set so a long thread doesn't
  * retain an unbounded amount of source and HTML.
  */
 const cache = new SyntaxHighlightCache();
 
 function cacheKey(theme: ShikiTheme, lang: string, text: string): string {
-  return `${theme}::${lang}::${text}`;
+  // Oversized blocks always return plain text, so skip hashing a body that can
+  // never be cached and whose UI is already a plain `<pre>`.
+  if (text.length > MAX_HIGHLIGHT_CHARS) {
+    return `${theme}::${lang}::oversized:${text.length}`;
+  }
+  return `${theme}::${lang}::${codeFingerprint(text)}`;
 }
 
 function resolveImmediateHighlight(

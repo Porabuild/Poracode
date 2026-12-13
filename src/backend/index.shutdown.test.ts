@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -117,11 +118,35 @@ vi.mock("./BackendDesktopServices", () => ({
     }
   },
 }));
-const ownedEvents = ["message", "disconnect", "SIGINT", "SIGTERM"] as const;
+// Exercise the real fork adapter without taking over Vitest's own process IPC.
+let parent: EventEmitter;
+let connected: boolean;
+vi.mock("@/shared/ipc/transport/framedIpcTransport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/ipc/transport/framedIpcTransport")>();
+  return {
+    ...actual,
+    createProcessIpcTransport: () =>
+      actual.createProcessIpcTransport({
+        get connected() {
+          return connected;
+        },
+        send(message, done) {
+          state.sent.push(message as BackendHostOutboundMessage);
+          done?.(null);
+          return true;
+        },
+        on: (event, listener) => parent.on(event, listener as (...args: unknown[]) => void),
+        off: (event, listener) => parent.off(event, listener as (...args: unknown[]) => void),
+      }),
+  };
+});
+
+const ownedEvents = ["SIGINT", "SIGTERM"] as const;
 let previousListeners: Map<string, Set<ReturnType<typeof process.listeners>[number]>>;
-let sendDescriptor: PropertyDescriptor | undefined;
-let connectedDescriptor: PropertyDescriptor | undefined;
-let deliver: (request: BackendHostRequest) => void;
+
+function deliver(request: BackendHostRequest): void {
+  if (!parent.emit("message", request)) throw new Error("Missing backend message listener");
+}
 
 beforeEach(async () => {
   vi.resetModules();
@@ -143,26 +168,10 @@ beforeEach(async () => {
   previousListeners = new Map(
     ownedEvents.map((event) => [event, new Set(process.listeners(event))]),
   );
-  sendDescriptor = Object.getOwnPropertyDescriptor(process, "send");
-  connectedDescriptor = Object.getOwnPropertyDescriptor(process, "connected");
-  Object.defineProperty(process, "connected", { configurable: true, value: true });
-  Object.defineProperty(process, "send", {
-    configurable: true,
-    value: (message: BackendHostOutboundMessage, done: (error: Error | null) => void) => {
-      state.sent.push(message);
-      done(null);
-      return true;
-    },
-  });
+  parent = new EventEmitter();
+  connected = true;
   vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
   await import("./index");
-  const onMessage = process
-    .listeners("message")
-    .find((listener) => !previousListeners.get("message")!.has(listener));
-  if (!onMessage) throw new Error("Backend entrypoint did not install its message listener");
-  deliver = (request) => {
-    onMessage(request, undefined);
-  };
 });
 
 afterEach(() => {
@@ -171,10 +180,6 @@ afterEach(() => {
       if (!previousListeners.get(event)!.has(listener)) process.off(event, listener);
     }
   }
-  if (sendDescriptor) Object.defineProperty(process, "send", sendDescriptor);
-  else Reflect.deleteProperty(process, "send");
-  if (connectedDescriptor) Object.defineProperty(process, "connected", connectedDescriptor);
-  else Reflect.deleteProperty(process, "connected");
   vi.restoreAllMocks();
 });
 
@@ -234,7 +239,7 @@ it("rechecks the desktop owner connection and grant for custody writes", async (
     throw new Error("owner generation changed");
   });
   expect(() => state.assertOwnerActive!()).toThrow("owner generation changed");
-  Object.defineProperty(process, "connected", { configurable: true, value: false });
+  connected = false;
   expect(() => state.assertOwnerActive!()).toThrow(/disconnected/u);
 });
 
@@ -345,11 +350,15 @@ async function reply(id: string) {
 }
 
 function signal(event: "SIGINT" | "SIGTERM" | "disconnect"): void {
+  if (event === "disconnect") {
+    if (!parent.emit("disconnect")) throw new Error("Missing backend disconnect listener");
+    return;
+  }
   const listener = process
     .listeners(event)
     .find((candidate) => !previousListeners.get(event)!.has(candidate));
   expect(listener).toBeDefined();
-  listener!();
+  listener!(event);
 }
 
 it("retains SQLite until an admitted IPC service continuation settles", async () => {
@@ -537,8 +546,12 @@ it.each(["SIGINT", "SIGTERM", "disconnect"] as const)(
       payload: { name: "getSharedSettings", payload: {} },
     });
     signal(event);
-    await expect(reply("service")).resolves.toMatchObject({ ok: false });
     await vi.waitFor(() => expect(process.exit).toHaveBeenCalled());
+    const replies = state.sent.filter(
+      (message) => message.kind === "reply" && message.replyTo === "service",
+    );
+    expect(replies).toMatchObject(event === "disconnect" ? [] : [{ ok: false }]);
+    expect(state.order).toContain("native-canceled");
     expect(state.order.indexOf("native-canceled")).toBeLessThan(
       state.order.indexOf("database-close"),
     );

@@ -207,6 +207,21 @@ describe("non-blocking message reply forms", () => {
     notify.mockRestore();
   });
 
+  it("hides the form as soon as a reply is sent and restores it, with the choice, on failure", async () => {
+    const notify = vi.spyOn(toast, "danger").mockImplementation(() => "toast");
+    const send = Promise.withResolvers<void>();
+    vi.mocked(submitThreadInput).mockReturnValueOnce(send.promise);
+    show();
+    fireEvent.click(screen.getByRole("option", { name: /A/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await act(async () => send.reject(new Error("Disconnected")));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(screen.getByRole("listbox", { name: "Which scope?" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /A/ })).toHaveAttribute("aria-selected", "true");
+    notify.mockRestore();
+  });
+
   it("does not retire a form for a real failed optimistic input, including after remount", async () => {
     const item = message();
     const view = show(item);

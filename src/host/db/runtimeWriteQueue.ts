@@ -318,8 +318,13 @@ export class RuntimeWriteQueue {
    * dropped silently by the queue itself: the caller decides the producer
    * signal and diagnostic.
    */
-  enqueue(threadId: string, events: readonly RuntimeEvent[]): RuntimeEnqueueResult {
-    return this.enqueueWithEstimates(threadId, events);
+  enqueue(
+    threadId: string,
+    events: readonly RuntimeEvent[],
+    /** S6: producer-side estimates, aligned with `events`, to skip re-serializing. */
+    estimates?: readonly number[],
+  ): RuntimeEnqueueResult {
+    return this.enqueueWithEstimates(threadId, events, estimates);
   }
 
   private enqueueWithEstimates(
@@ -418,8 +423,9 @@ export class RuntimeWriteQueue {
           refusalReason = "global-events";
           refusalScope = "global";
         }
-        for (let rest = index; rest < events.length; rest += 1) {
-          refusedEvents += 1;
+        refusedEvents = events.length - index;
+        refusedBytes = bytes;
+        for (let rest = index + 1; rest < events.length; rest += 1) {
           refusedBytes += estimates?.[rest] ?? estimateRuntimeEventBytes(events[rest]!);
         }
         break;

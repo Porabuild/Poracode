@@ -13,6 +13,11 @@ import {
 import type { ScheduleRunContext, ScheduleTaskRunner } from "./types";
 import type { ScheduledTask } from "@/shared/contracts";
 import { ScheduleService } from "./ScheduleService";
+import {
+  assertScheduleStoredSelectionReplaceable,
+  createRoutedScheduleStore,
+  routeScheduleRunState,
+} from "./writeRouting";
 
 export interface DeviceScheduleServiceOptions {
   /** Executes one due/manual run and resolves with its quick-glance summary. */
@@ -31,19 +36,31 @@ export function createDeviceScheduleService(
   options: DeviceScheduleServiceOptions,
 ): ScheduleService {
   return new ScheduleService({
-    store: {
-      list: dbGetSchedules,
-      get: dbGetSchedule,
-      upsert: dbUpsertSchedule,
-      patchRuntime: dbPatchScheduleRuntime,
-      delete: dbDeleteSchedule,
-    },
+    store: createRoutedScheduleStore(
+      {
+        list: dbGetSchedules,
+        get: dbGetSchedule,
+        upsert: dbUpsertSchedule,
+        patchRuntime: dbPatchScheduleRuntime,
+        delete: dbDeleteSchedule,
+      },
+      {
+        reportError: (scheduleId, error) => options.onError?.(scheduleId, error),
+        assertReplaceable: (task) => assertScheduleStoredSelectionReplaceable(task.id),
+      },
+    ),
     runTask: options.runTask,
     listRuns: dbListScheduleRuns,
     getRun: dbGetScheduleRun,
     listInbox: dbListScheduleRunInbox,
     unreadCount: dbGetUnreadScheduleRunCount,
-    updateRunState: dbUpdateScheduleRunState,
+    updateRunState: (payload) =>
+      routeScheduleRunState(payload, {
+        fallback: () => dbUpdateScheduleRunState(payload),
+        current: () => dbGetScheduleRun(payload.id),
+        now: () => new Date().toISOString(),
+        reportError: (scheduleId, error) => options.onError?.(scheduleId, error),
+      }),
     ...(options.cancelRun ? { cancelRun: options.cancelRun } : {}),
     ...(options.recordSkipped ? { recordSkipped: options.recordSkipped } : {}),
     ...(options.onRetryingRun ? { onRetryingRun: options.onRetryingRun } : {}),

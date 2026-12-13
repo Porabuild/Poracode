@@ -143,6 +143,55 @@ describe("RailLabels", () => {
     expect(scope.reload).not.toHaveBeenCalled();
   });
 
+  it("shows the new labels before the host answers and keeps them after it accepts", async () => {
+    const held = Promise.withResolvers<void>();
+    mocks.setLabels.mockReturnValueOnce(held.promise);
+    const { scope } = renderInPrDetail(<RailLabels />, {}, { details });
+
+    await openEditor();
+    fireEvent.click(screen.getByRole("checkbox", { name: "feature" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "docs" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Edit labels" }), { key: "Escape" });
+
+    await waitFor(() =>
+      expect(useGitStore.getState().prDetails[scope.cacheKey]?.labels?.map((l) => l.name)).toEqual([
+        "bug",
+        "feature",
+      ]),
+    );
+    expect(scope.reload).not.toHaveBeenCalled();
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+    await waitFor(() => expect(scope.reload).toHaveBeenCalledTimes(1));
+    expect(useGitStore.getState().prDetails[scope.cacheKey]?.labels?.map((l) => l.name)).toEqual([
+      "bug",
+      "feature",
+    ]);
+  });
+
+  it("restores the previous labels when the host refuses the change", async () => {
+    const held = Promise.withResolvers<void>();
+    mocks.setLabels.mockReturnValueOnce(held.promise);
+    const { scope } = renderInPrDetail(<RailLabels />, {}, { details });
+
+    await openEditor();
+    fireEvent.click(screen.getByRole("checkbox", { name: "feature" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Edit labels" }), { key: "Escape" });
+    await waitFor(() =>
+      expect(useGitStore.getState().prDetails[scope.cacheKey]?.labels).toHaveLength(3),
+    );
+    await act(async () => {
+      held.reject(new Error("Label refused"));
+      await held.promise.catch(() => undefined);
+    });
+
+    await waitFor(() => expect(mocks.toastDanger).toHaveBeenCalledTimes(1));
+    expect(useGitStore.getState().prDetails[scope.cacheKey]).toBe(details);
+    expect(scope.reload).not.toHaveBeenCalled();
+  });
+
   it("hides the editor without the labels capability but still shows the labels", () => {
     renderInPrDetail(
       <RailLabels />,

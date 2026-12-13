@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SubagentTranscript } from "./SubagentTranscript";
+import { MAX_RETAINED_TRANSCRIPT_CHARS, SubagentTranscript } from "./SubagentTranscript";
 
 // Released eager bookkeeping is the parity oracle, deliberately independent
 // of the indexed/lazy representation under test.
@@ -41,10 +41,19 @@ class ReleasedTranscript {
       const key = `${attemptIndex}:${itemId}`;
       this.cursorOutputEdits = this.cursorOutputEdits.filter((edit) => edit.key !== key);
       this.cursorOutputEdits.push(
-        ...segment.cursorRanges.map((range) => ({ key, ...range, replacement: text })),
+        ...segment.cursorRanges.map((range) => ({
+          key,
+          ...range,
+          replacement: text,
+        })),
       );
     } else {
-      this.segments.push({ itemId, text: "", override: text, cursorRanges: [] });
+      this.segments.push({
+        itemId,
+        text: "",
+        override: text,
+        cursorRanges: [],
+      });
     }
     this.output = this.displayMessages().join("");
   }
@@ -85,6 +94,18 @@ describe("SubagentTranscript", () => {
     expect(transcript.displayMessages()).toEqual(["acd", "Bg", "ef"]);
     transcript.replace("third", "E", 0);
     expect(transcript.output).toBe("acdBgE");
+  });
+
+  it("keeps only a bounded tail after settle", () => {
+    const transcript = new SubagentTranscript();
+    const text = "x".repeat(MAX_RETAINED_TRANSCRIPT_CHARS + 1_000);
+    transcript.append("item", text);
+    transcript.releaseSegments(transcript.output);
+
+    expect(transcript.output).toHaveLength(MAX_RETAINED_TRANSCRIPT_CHARS);
+    expect(transcript.output).toBe(text.slice(-MAX_RETAINED_TRANSCRIPT_CHARS));
+    expect(transcript.cursorOutput).toHaveLength(MAX_RETAINED_TRANSCRIPT_CHARS);
+    expect(transcript.cursorOutput).toBe(text.slice(-MAX_RETAINED_TRANSCRIPT_CHARS));
   });
 
   it("keeps authoritative-only messages out of the raw cursor and appends after suppression", () => {

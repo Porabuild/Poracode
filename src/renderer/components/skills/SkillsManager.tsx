@@ -1,5 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Input, Tooltip, toast } from "@heroui/react";
 import { Box, ChevronDown, Download, Plus, RefreshCw, Search, Store, Trash2 } from "lucide-react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
@@ -77,7 +77,12 @@ export function SkillsManager(props: {
     ]),
   ];
   const target = resolveSkillTarget(destinationId, props.projects);
-  const { scan, loading, error, reload } = useSkills(
+  const {
+    scan: loadedScan,
+    loading,
+    error,
+    reload,
+  } = useSkills(
     target.project?.location,
     undefined,
     target.wslDistro,
@@ -90,6 +95,11 @@ export function SkillsManager(props: {
   const [importOpen, setImportOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // Optimistic switch state keyed by host + destination + skill path; a host round trip must not delay the flip.
+  const [enabledOverrides, setEnabledOverrides] = useState<Readonly<Record<string, boolean>>>({});
+  const enabledRequestSeq = useRef(new Map<string, number>());
+  const enabledQueues = useRef(new Map<string, Promise<void>>());
+  const overrideScopePrefix = `${props.connectionKey ?? "local"}:${destinationId}:`;
   const [pendingDelete, setPendingDelete] = useState<SkillEntry>();
   const [viewingSkill, setViewingSkill] = useState<SkillEntry>();
 
@@ -107,6 +117,18 @@ export function SkillsManager(props: {
     };
   }, [platform, props.connectionKey]);
 
+  const scan =
+    loadedScan && Object.keys(enabledOverrides).length > 0
+      ? {
+          ...loadedScan,
+          skills: loadedScan.skills.map((skill) => {
+            const overrideKey = `${overrideScopePrefix}${skill.absolutePath}`;
+            return overrideKey in enabledOverrides
+              ? { ...skill, enabled: enabledOverrides[overrideKey]! }
+              : skill;
+          }),
+        }
+      : loadedScan;
   const normalizedQuery = query.trim().toLowerCase();
   const targetSkills = (scan?.skills ?? []).filter((skill) => skill.scope === target.scope);
   const visibleSkills = targetSkills.filter((skill) => {
@@ -188,14 +210,41 @@ export function SkillsManager(props: {
     }
   };
 
-  const setEnabled = (skill: SkillEntry, enabled: boolean) =>
-    runMutation(skill, () =>
-      setSkillEnabledForHost(props.connectionKey, {
-        absolutePath: skill.absolutePath,
-        enabled,
-        ...skillTargetRequest(target),
-      }),
-    );
+  const setEnabled = (skill: SkillEntry, enabled: boolean) => {
+    const key = `${overrideScopePrefix}${skill.absolutePath}`;
+    const seq = (enabledRequestSeq.current.get(key) ?? 0) + 1;
+    enabledRequestSeq.current.set(key, seq);
+    setEnabledOverrides((current) => ({ ...current, [key]: enabled }));
+    const previous = enabledQueues.current.get(key) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await setSkillEnabledForHost(props.connectionKey, {
+            absolutePath: skill.absolutePath,
+            enabled,
+            ...skillTargetRequest(target),
+          });
+          if (enabledRequestSeq.current.get(key) === seq) {
+            await reload();
+          }
+        } catch {
+          toast.danger(t`Couldn't update the skill.`);
+        } finally {
+          // The reload (or a failure) settles the real state; only the latest toggle may drop the override.
+          if (enabledRequestSeq.current.get(key) === seq) {
+            enabledRequestSeq.current.delete(key);
+            enabledQueues.current.delete(key);
+            setEnabledOverrides((current) => {
+              const { [key]: _settled, ...rest } = current;
+              return rest;
+            });
+          }
+        }
+      });
+    enabledQueues.current.set(key, run);
+    return run;
+  };
 
   const confirmDelete = async () => {
     const skill = pendingDelete;

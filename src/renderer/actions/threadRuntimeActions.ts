@@ -490,16 +490,40 @@ export function changeThreadConfig(threadId: string, config: ThreadConfig): void
 }
 
 /**
- * Drop a queued steer message through either local or remote transport.
+ * Drop a queued steer message through either local or remote transport. The
+ * strip disappears immediately; a failed request puts the message back unless
+ * the host has since staged a different one.
  */
+const provisionalSteerTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearProvisionalSteerTimer(threadId: string): void {
+  const timer = provisionalSteerTimers.get(threadId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    provisionalSteerTimers.delete(threadId);
+  }
+}
+
 export function clearThreadPendingSteer(threadId: string): void {
+  clearProvisionalSteerTimer(threadId);
+  const state = useAppStore.getState();
+  const previous = state.pendingSteerByThreadId[threadId];
+  state.clearAllPendingSteer(threadId);
   void readBridge()
     .clearPendingSteer({ threadId })
     .catch((error: unknown) => {
       console.error("[thread] failed to clear pending steer", error);
+      const current = useAppStore.getState();
+      if (previous && !current.pendingSteerByThreadId[threadId]) {
+        current.setPendingSteer(threadId, previous);
+      }
       toast.danger(friendlyError(error));
     });
 }
+
+let optimisticSteerSequence = 0;
+/** Drops a provisional steer strip if the host never sends its own event. */
+const PROVISIONAL_STEER_FALLBACK_MS = 3_000;
 
 export async function setThreadPendingSteer(
   thread: Thread,
@@ -507,12 +531,44 @@ export async function setThreadPendingSteer(
   segments: PromptSegment[] | undefined,
   clientContext?: TurnClientContext,
 ): Promise<void> {
+  clearProvisionalSteerTimer(thread.id);
   const wireSegments = bridgeThreadInputSegments(thread, segments);
-  await readBridge().setPendingSteer({
-    threadId: thread.id,
+  // Show the staged strip before the round trip. The host's `thread-pending-steer`
+  // event replaces this provisional entry (it carries the real id).
+  const provisionalId = `optimistic-steer-${++optimisticSteerSequence}`;
+  const state = useAppStore.getState();
+  const previous = state.pendingSteerByThreadId[thread.id];
+  state.setPendingSteer(thread.id, {
+    id: provisionalId,
     prompt,
     ...(wireSegments ? { segments: wireSegments } : {}),
-    config: thread.config,
-    ...(clientContext ? { clientContext } : {}),
+    stagedAt: Date.now(),
   });
+  try {
+    await readBridge().setPendingSteer({
+      threadId: thread.id,
+      prompt,
+      ...(wireSegments ? { segments: wireSegments } : {}),
+      config: thread.config,
+      ...(clientContext ? { clientContext } : {}),
+    });
+  } catch (error) {
+    const current = useAppStore.getState();
+    if (current.pendingSteerByThreadId[thread.id]?.id === provisionalId) {
+      current.setPendingSteer(thread.id, previous ?? null);
+    }
+    throw error;
+  }
+  // The host's event may arrive after this reply on a remote connection; keep
+  // the provisional strip until it does, and drop it only if it never comes.
+  const timer = setTimeout(() => {
+    if (provisionalSteerTimers.get(thread.id) === timer) {
+      provisionalSteerTimers.delete(thread.id);
+    }
+    const current = useAppStore.getState();
+    if (current.pendingSteerByThreadId[thread.id]?.id === provisionalId) {
+      current.setPendingSteer(thread.id, null);
+    }
+  }, PROVISIONAL_STEER_FALLBACK_MS);
+  provisionalSteerTimers.set(thread.id, timer);
 }

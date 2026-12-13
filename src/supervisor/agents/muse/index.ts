@@ -28,7 +28,11 @@ import {
   makeMuseWatchSessionRef,
   snapshotMusePreSpawnSessions,
 } from "./sessionFiles";
-import { detectMuseTerminalStatus, isMuseReadyForInitialPrompt } from "./terminal";
+import {
+  MUSE_TERMINAL_STATUS_RULES,
+  detectMuseTerminalStatus,
+  isMuseReadyForInitialPrompt,
+} from "./terminal";
 
 // Muse Code provider — Meta's terminal coding agent CLI.
 // Docs: https://dev.meta.ai/docs/muse-code
@@ -180,6 +184,7 @@ export function createMuseAdapter(): AgentAdapter {
     formatPromptSegments: formatMusePromptSegments,
 
     detectTerminalStatus: detectMuseTerminalStatus,
+    terminalStatusRules: MUSE_TERMINAL_STATUS_RULES,
 
     // `muse logout` removes the saved Meta credential (API key or login);
     // the shared registry logout action drives this on explicit user action.

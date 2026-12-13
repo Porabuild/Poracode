@@ -337,25 +337,26 @@ export async function resolveMcpServersForLaunch(
     }
   }
   const effectiveIdentity = adapter?.poolsDirectoryMcp ? { pooled: true } : identity;
-  const browserMcp = await resolveBrowserMcpForLaunch(
-    ctx,
-    location,
-    config,
-    mcpLaunchSnapshot,
-    effectiveIdentity,
-  );
+  // P5: these three resolvers are independent; run them together and fence the
+  // joined result before any later composition step.
+  const [browserMcp, crossagentMcp, appControlsMcp] = await Promise.all([
+    resolveBrowserMcpForLaunch(ctx, location, config, mcpLaunchSnapshot, effectiveIdentity),
+    crossagentThreadId
+      ? resolveCrossagentMcpForLaunch(
+          ctx,
+          crossagentThreadId,
+          location,
+          config,
+          mcpLaunchSnapshot,
+          providerSessionCrossagents,
+          adapter?.mcpMaxBlockingCallMs,
+        )
+      : Promise.resolve(undefined),
+    appControlsResolution
+      ? Promise.resolve(appControlsResolution.value)
+      : resolveAppControlsMcpForLaunch(ctx, location, mcpLaunchSnapshot, effectiveIdentity),
+  ]);
   if (isCurrent && !isCurrent()) return [];
-  const crossagentMcp = crossagentThreadId
-    ? await resolveCrossagentMcpForLaunch(
-        ctx,
-        crossagentThreadId,
-        location,
-        config,
-        mcpLaunchSnapshot,
-        providerSessionCrossagents,
-        adapter?.mcpMaxBlockingCallMs,
-      )
-    : undefined;
   const computerUseMcp = resolveComputerUseMcpForLaunch(
     location,
     config,
@@ -368,9 +369,6 @@ export async function resolveMcpServersForLaunch(
     mcpLaunchSnapshot,
     effectiveIdentity,
   );
-  const appControlsMcp = appControlsResolution
-    ? appControlsResolution.value
-    : await resolveAppControlsMcpForLaunch(ctx, location, mcpLaunchSnapshot, effectiveIdentity);
   onAppControlsResolved?.(appControlsMcp);
   return composeResolvedMcpServers(
     mcpLaunchSnapshot,

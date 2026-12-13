@@ -6,6 +6,7 @@ import { buildCopilotArgs } from "./argv";
 import { copilotDetectionSpec } from "./detection";
 import { buildCopilotMcpLaunchConfig } from "./mcp";
 import { createCopilotAdapter } from "./index";
+import { COPILOT_TERMINAL_STATUS_RULES } from "./terminal";
 
 describe("copilotDetectionSpec", () => {
   it("uses Copilot CLI login for terminal authentication", () => {
@@ -323,5 +324,22 @@ describe("createCopilotAdapter", () => {
       model: "gpt-5.4",
       effort: "xhigh",
     });
+  });
+});
+
+describe("COPILOT_TERMINAL_STATUS_RULES", () => {
+  it("declares unique compilable rules and wires them onto the adapter", () => {
+    const rules = COPILOT_TERMINAL_STATUS_RULES;
+    expect(rules.length).toBeGreaterThan(0);
+    const ids = rules.map((rule) => rule.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const rule of rules) {
+      expect(rule.id.length).toBeGreaterThan(0);
+      expect(rule.pattern.length).toBeGreaterThan(0);
+      // execd compiles the pattern as Rust regex. JS cannot parse the `(?i)`
+      // inline flag, so drop that supported prefix before checking the body.
+      expect(() => new RegExp(rule.pattern.replace(/^\(\?i\)/, ""))).not.toThrow();
+    }
+    expect(createCopilotAdapter().terminalStatusRules).toBe(rules);
   });
 });

@@ -1,19 +1,5 @@
-import {
-  assertProviderRuntimeSelection,
-  normalizeProviderRuntimeSelection,
-} from "@/shared/providerRuntimeSelection";
 import { randomUUID } from "node:crypto";
-import { spawnExecdPty } from "../../pty/execdPtySpawn";
-import {
-  managedPtyCustody,
-  type ControlledPtyExecution,
-  type ManagedPtyCustody,
-  type TerminalPtyFactory,
-} from "../../pty/managedPty";
-import {
-  MockAgentLaunchBlockedError,
-  assertAgentLaunchAllowed,
-} from "@/supervisor/agentLaunchGuard";
+import type { ControlledPtyExecution, ManagedPtyCustody } from "../../pty/managedPty";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import {
   type AgentKind,
@@ -37,7 +23,6 @@ import { parseCrossHostThreadReference } from "@/shared/contracts/appCrossHostTh
 import { ThreadReadUnavailableRefusalError } from "@/shared/threadLaunchRefusal";
 import { msg } from "@/shared/messages";
 import type { AgentNativePlugin } from "@/supervisor/agents/base";
-import { agentSettingsEnvironment } from "../../agents/base/settingEnvironment";
 import type { BrowserMcpHttpConfig } from "@/supervisor/agents/browserMcp";
 import type { CrossagentMcpHttpConfig } from "@/supervisor/agents/crossagentMcp";
 import type { ComputerUseMcpHttpConfig } from "@/supervisor/agents/computerUseMcp";
@@ -54,14 +39,10 @@ import {
   isCompletedWithoutTurn,
   createKnownSessionRef,
   defaultFormatPromptSegments,
-  injectWslEnv,
   primeProjectShellEnv,
   resolveAgentProjectLocation,
   resolveLaunchSpec,
-  mergeSpawnEnv,
-  StructuredSessionUnavailableError,
 } from "../../agents/base";
-import { captureSupervisorException } from "../../diagnostics/sentry";
 import {
   acquireOrHandoff,
   type HostResourceAdmission,
@@ -84,7 +65,6 @@ import {
 } from "../workspaceScope";
 import type { ThreadOutputPipeline } from "../threadOutputPipeline";
 import { rewriteSegmentsForWsl } from "../threadAttachments";
-import { launchMayReceiveContextSteers } from "../crewLeadEditNudge";
 import { formatTurnClientContext, structuredTurnTextOptions } from "../turnClientContext";
 import {
   buildProviderHandoffInstruction,
@@ -95,28 +75,18 @@ import { applyLaunchArgsConfigRewrite, mergeCliHookExtraArgs } from "./cliHookAr
 import type { CliHookSessionCoordinator } from "./cliHookPlugin";
 import { settleStructuredStartupWithoutTurn, shouldPrimeNativeProjectShellEnv } from "./helpers";
 import type { ThreadSessionManagerOptions } from "./managerOptions";
-import { bindHostDiagnosticsReader } from "../../lsp/hostDiagnosticsReader";
 import type { PtyLifecycle } from "./ptyLifecycle";
 import type { RuntimeEventRouter } from "./runtimeEventRouter";
 import type { SessionRetirement } from "./sessionRetirement";
-import {
-  StructuredRuntimeDiagnosticError,
-  structuredRuntimeFeatureArea,
-} from "./structuredRuntimeDiagnosticError";
 import {
   publishUnpublishedStartInterruption,
   retainUnpublishedStartSessionRef,
   type StartThreadAttemptOutcome,
 } from "./unpublishedStartFailure";
-import { describeSpawnFailure, sanitizeEnv, sanitizedProcessEnv } from "./spawnDiagnostics";
 import type { SessionRuntimeLifecycle } from "./sessionRuntimeLifecycle";
 import type { StructuredTurnQueue } from "./structuredTurnQueue";
 import { grantCrossHostPrompt, trackPromptAdmission } from "./crossHostPromptGrant";
-import {
-  getIterm2StatusL2TerminalEnv,
-  resolveTerminalColorEnv,
-  resolveTerminalColorEnvAsync,
-} from "./terminalEnv";
+import { resolveTerminalColorEnvAsync } from "./terminalEnv";
 import {
   composeLaunchOptions,
   hasCrossagentsMcp,
@@ -130,6 +100,8 @@ import {
   resolveMcpServersForLaunch,
   workspaceLaunchConfig,
 } from "./spawnPipelineMcp";
+import { spawnPtyLaunch } from "./spawnPipelinePty";
+import { createStructuredRuntimeSession } from "./spawnPipelineStructured";
 
 export {
   applyAgentSettingsMcpFlags,
@@ -1974,92 +1946,14 @@ export class SpawnPipeline {
     const isGuiPresentation =
       input.presentationMode !== undefined && input.presentationMode !== "terminal";
 
-    const agentEnv = this.resolveAgentProcessEnv(input.adapter, input.projectLocation);
-    const cliHookEnvInjected = Boolean(input.extraEnv?.PORACODE_HOOK_URL);
-    // `baseSpawnEnv` underlies every lane; the location-specific `spawnEnv`
-    // layers on top so a provider can still override per platform.
-    const providerEnv = mergeSpawnEnv(
-      input.adapter.baseSpawnEnv,
-      input.projectLocation.kind === "wsl"
-        ? input.adapter.spawnEnv?.wsl
-        : input.adapter.spawnEnv?.native,
-    );
-    if (providerEnv) {
-      Object.assign(agentEnv, providerEnv);
-    }
-    if (input.extraEnv) {
-      Object.assign(agentEnv, input.extraEnv);
-    }
-    Object.assign(
-      agentEnv,
-      getIterm2StatusL2TerminalEnv({
-        adapter: input.adapter,
-        disableCliHookPlugin: ctx.options.readDisableCliHookPlugin(),
-        cliHookEnvInjected,
-      }),
-    );
-    const terminalEnv = resolveTerminalColorEnv(input.projectLocation);
-    const terminalAgentEnv = { ...agentEnv, ...terminalEnv };
-    const command = input.command
-      ? injectWslEnv(input.command, input.projectLocation, terminalAgentEnv)
-      : undefined;
-    let pty;
-    if (command) {
-      // Mock-QA enforcement: mock sessions must never execute a real provider
-      // CLI — their sandboxed HOME/mock keychain do not extend to spawned
-      // processes. See `agentLaunchGuard`.
-      assertAgentLaunchAllowed("thread-pty");
-      const ptyEnv = {
-        ...sanitizedProcessEnv,
-        ...(command.env ?? {}),
-        ...agentEnv,
-        ...terminalEnv,
-      };
-      try {
-        const createPty: TerminalPtyFactory =
-          ctx.options.createPty ?? ((file, args, options) => spawnExecdPty(file, args, options));
-        const controlled = ctx.isExecutionControlled(input.threadId);
-        const execution = controlled ? ctx.getControlledPtyExecution(input.threadId) : undefined;
-        if (controlled) ctx.markExecutorStartAttempted(input.threadId);
-        pty = createPty(
-          command.command,
-          command.args,
-          {
-            name: process.platform === "win32" ? "xterm-color" : terminalEnv.TERM,
-            cols: input.initialSize.cols,
-            rows: input.initialSize.rows,
-            cwd: command.cwd ?? process.cwd(),
-            env: ptyEnv,
-          },
-          input.projectLocation,
-          controlled,
-          execution,
-        );
-        const custody = managedPtyCustody(pty);
-        if (controlled && custody) ctx.attachControlledPty(input.threadId, custody);
-      } catch (error) {
-        try {
-          void Promise.resolve(command.cleanup?.()).catch(() => {
-            // Best-effort cleanup must not hide the spawn failure.
-          });
-        } catch {
-          // Best-effort cleanup must not hide the spawn failure.
-        }
-        throw new Error(
-          describeSpawnFailure(
-            "agent",
-            {
-              command: command.command,
-              args: command.args,
-              ...(command.cwd ? { cwd: command.cwd } : {}),
-            },
-            sanitizeEnv(ptyEnv),
-            error,
-          ),
-          { cause: error },
-        );
-      }
-    }
+    const { pty, terminalSession, cliHookEnvInjected, launchCleanup } = spawnPtyLaunch(ctx, {
+      threadId: input.threadId,
+      adapter: input.adapter,
+      projectLocation: input.projectLocation,
+      initialSize: input.initialSize,
+      ...(input.command ? { command: input.command } : {}),
+      ...(input.extraEnv ? { extraEnv: input.extraEnv } : {}),
+    });
     const session: SessionRuntime = {
       instanceId: randomUUID(),
       threadId: input.threadId,
@@ -2071,7 +1965,7 @@ export class SpawnPipeline {
       adapter: input.adapter,
       ...(pty ? { pty } : {}),
       ...(input.resourceLease ? { resourceLease: input.resourceLease } : {}),
-      ...(pty && command?.cleanup ? { launchCleanup: command.cleanup } : {}),
+      ...(launchCleanup ? { launchCleanup } : {}),
       ...withLogicalProjectLocation(input),
       projectLocation: executionWorkspaceScope?.primaryLocation ?? input.projectLocation,
       ...(workspaceScope
@@ -2138,6 +2032,8 @@ export class SpawnPipeline {
       session.initialInstructionsApplied = true;
       ctx.outputPipeline.emitState(session);
     };
+    // Control frames from the executor now have a live pipeline session.
+    terminalSession.current = session;
     if (!isGuiPresentation) {
       ctx.options.emit({ type: "thread-reset", threadId: input.threadId });
     }
@@ -2249,23 +2145,6 @@ export class SpawnPipeline {
     );
   }
 
-  private resolveAgentProcessEnv(
-    adapter: AgentAdapter,
-    location?: ProjectLocation,
-  ): Record<string, string> {
-    const settingDefs = adapter.capabilities.settingDefs ?? [];
-    if (settingDefs.length === 0) {
-      return {};
-    }
-
-    // PTY setting definitions use the host platform, including WSL-routed launches.
-    return agentSettingsEnvironment(
-      settingDefs,
-      this.ctx.resolveAgentSettings(adapter, location),
-      process.platform,
-    );
-  }
-
   private requireAdapter(kind: AgentKind): AgentAdapter {
     const adapter = this.ctx.options.adapters.get(kind);
     if (!adapter) {
@@ -2274,7 +2153,7 @@ export class SpawnPipeline {
     return adapter;
   }
 
-  private async createStructuredSession(
+  private createStructuredSession(
     adapter: AgentAdapter,
     threadId: string,
     agentKind: AgentKind,
@@ -2287,130 +2166,19 @@ export class SpawnPipeline {
     presentationMode?: ThreadPresentationMode,
     workspaceScope?: ApprovedThreadWorkspaceScope,
   ): Promise<StructuredSessionHandle | undefined> {
-    const selection = normalizeProviderRuntimeSelection({
+    return createStructuredRuntimeSession(this.ctx, {
+      adapter,
+      threadId,
       agentKind,
+      projectLocation,
       config,
-      sessionRef,
-      presentationMode,
+      mcpServers,
+      mcpIdentity,
+      mcpLaunchSnapshot,
+      ...(sessionRef ? { sessionRef } : {}),
+      ...(presentationMode ? { presentationMode } : {}),
+      ...(workspaceScope ? { workspaceScope } : {}),
     });
-    assertProviderRuntimeSelection(selection);
-    config = selection.config;
-    assertWorkspaceLaunchSupported(workspaceScope, adapter, presentationMode);
-    if (!adapter.createStructuredSession) {
-      return undefined;
-    }
-    // Mock-QA enforcement: refuse every structured provider session (ACP,
-    // vendor SDKs, app-servers alike) before the adapter can spawn its process.
-    assertAgentLaunchAllowed("thread-structured");
-    try {
-      const handle = await adapter.createStructuredSession({
-        threadId,
-        projectLocation,
-        ...(workspaceScope ? { additionalDirectories: workspaceScope.additionalDirectories } : {}),
-        config,
-        agentSettings: this.ctx.resolveAgentSettings(adapter, projectLocation),
-        ...(adapter.baseSpawnEnv ? { baseSpawnEnv: adapter.baseSpawnEnv } : {}),
-        ...(mcpIdentity ? { mcpIdentity } : {}),
-        ...(mcpServers.length > 0 ||
-        adapter.capabilities.mcpConfigSource === "agentSettings" ||
-        adapter.poolsDirectoryMcp === true
-          ? { mcpServers }
-          : {}),
-        resolveMcpServersForTurn: async (turnConfig, isCurrent) => {
-          if (!isCurrent()) return [];
-          const turnPluginOverrides = resolveLaunchPluginOverrides(
-            mcpLaunchSnapshot.projectPluginOverrides,
-            turnConfig.pluginOverrides,
-          );
-          const contributions = await this.ctx.options.resolvePluginLaunchContributions?.(
-            projectLocation,
-            agentKind,
-            {
-              includeExternalServers: false,
-              ...(turnPluginOverrides ? { pluginOverrides: turnPluginOverrides } : {}),
-            },
-          );
-          if (!isCurrent()) return [];
-          const snapshot = {
-            ...mcpLaunchSnapshot,
-            pluginBuiltInMcpServerIds:
-              contributions?.builtInMcpServerIds ??
-              mcpLaunchSnapshot.pluginBuiltInMcpServerIds ??
-              [],
-          };
-          const servers = await this.resolveMcpServersForLaunch({
-            location: projectLocation,
-            config: this.resolveMcpLaunchConfig(
-              turnConfig,
-              snapshot,
-              adapter,
-              threadId,
-              projectLocation,
-              presentationMode ?? adapter.capabilities.presentationMode,
-            ),
-            mcpLaunchSnapshot: snapshot,
-            ...(mcpIdentity ? { identity: mcpIdentity } : {}),
-            crossagentThreadId: threadId,
-            adapter,
-            isCurrent,
-            ...(presentationMode ? { presentationMode } : {}),
-          });
-          const session = this.ctx.sessions.get(threadId);
-          if (session && isCurrent()) {
-            session.crossagentsMcpAttached = hasCrossagentsMcp(servers);
-          }
-          return servers;
-        },
-        ...(sessionRef ? { sessionRef } : {}),
-        ...(presentationMode ? { presentationMode } : {}),
-        ...(launchMayReceiveContextSteers(
-          presentationMode ?? adapter.capabilities.presentationMode,
-          hasCrossagentsMcp(mcpServers),
-        )
-          ? { mayReceiveContextSteers: true }
-          : {}),
-        ...(this.ctx.options.readHostDiagnostics
-          ? {
-              readHostDiagnostics: bindHostDiagnosticsReader(
-                projectLocation,
-                this.ctx.options.readHostDiagnostics,
-              ),
-            }
-          : {}),
-      });
-      if (workspaceScope?.additionalDirectories.length && !handle)
-        throw new Error("Qualified workspace factory returned no structured session.");
-      return handle;
-    } catch (error) {
-      // These refusals carry an actionable message authored for the caller.
-      if (
-        error instanceof MockAgentLaunchBlockedError ||
-        error instanceof StructuredSessionUnavailableError
-      ) {
-        throw error;
-      }
-      console.error("[supervisor] structured session creation failed:", error);
-      const diagnosticError = new StructuredRuntimeDiagnosticError(
-        "session-creation",
-        agentKind,
-        error,
-      );
-      if (workspaceScope?.additionalDirectories.length || presentationMode === "gui") {
-        // The startThread IPC boundary owns GUI startup failures. Throw one
-        // privacy-safe classified error instead of capturing here and then
-        // manufacturing a second "does not support GUI" failure below.
-        throw diagnosticError;
-      }
-      // Terminal presentation can safely fall back to its PTY path when the
-      // optional structured helper cannot be created, so report once here.
-      captureSupervisorException(diagnosticError, {
-        "poracode.feature_area": structuredRuntimeFeatureArea("session-creation"),
-        ...(presentationMode ? { "poracode.presentation": presentationMode } : {}),
-        "poracode.provider": agentKind,
-        "poracode.runtime_kind": "structured",
-      });
-      return undefined;
-    }
   }
 
   private emitOptimisticWorkingState(
