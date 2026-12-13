@@ -60,3 +60,15 @@ export function buildReviewerRows(input: {
   }
   return rows;
 }
+
+/** `requested` after the host accepts a request for `add` and a withdrawal of `remove`, by request id. */
+export function applyReviewerChange(
+  requested: readonly PrReviewer[],
+  add: readonly PrReviewer[],
+  remove: readonly PrReviewer[],
+): PrReviewer[] {
+  const removed = new Set(remove.map((reviewer) => reviewer.id));
+  const kept = requested.filter((reviewer) => !removed.has(reviewer.id));
+  const present = new Set(kept.map((reviewer) => reviewer.id));
+  return [...kept, ...add.filter((reviewer) => !present.has(reviewer.id))];
+}

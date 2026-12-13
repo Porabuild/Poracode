@@ -190,6 +190,126 @@ const bootEvidence = {
   capabilities,
 };
 
+/**
+ * Mirrors the executor's opt-in parser for `PORACODE_EXECD_TERMINAL_OSC`.
+ * Only `1`/`true` (case-insensitive) enable structured `terminal-osc` frames.
+ */
+export function parseExecdTerminalOscFlag(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
+}
+// OSC bodies are capped at 64 KiB by the executor's terminal stripper.
+const oscText = z.string().max(65_536);
+const oscTitleCode = z.union([z.literal(0), z.literal(1), z.literal(2)]);
+const oscNotificationCode = z.union([z.literal(9), z.literal(777), z.literal(99)]);
+const oscShellCode = z.union([z.literal(133), z.literal(633)]);
+const execdOscShellEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("prompt-start") }),
+  z.strictObject({ kind: z.literal("prompt-end") }),
+  z.strictObject({ kind: z.literal("command-pre-exec") }),
+  z.strictObject({ kind: z.literal("command-finished"), exitCode: z.int().nullable() }),
+  z.strictObject({
+    kind: z.literal("command-line"),
+    command: oscText,
+    nonce: oscText.nullable(),
+  }),
+  z.strictObject({ kind: z.literal("property"), key: oscText, value: oscText }),
+]);
+/** One OSC event already extracted by the executor from a PTY output chunk. */
+export const execdTerminalOscEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("title"), code: oscTitleCode, text: oscText }),
+  z.strictObject({ kind: z.literal("cwd"), path: oscText }),
+  z.strictObject({
+    kind: z.literal("notification"),
+    code: oscNotificationCode,
+    title: oscText,
+    body: oscText,
+    payload: oscText.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("shell"),
+    code: oscShellCode,
+    event: execdOscShellEventSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("program-status"),
+    code: z.literal(7501),
+    state: z.enum(["idle", "working", "blocked", "done", "error", "clear"]),
+    reason: oscText.nullable(),
+    app: oscText.nullable(),
+  }),
+]);
+export type ExecdTerminalOscEvent = z.infer<typeof execdTerminalOscEventSchema>;
+
+// Data-driven status and auto-response tables a `start` request may carry.
+// Absent keys leave both tables unset, so requests that predate them keep
+// their exact behavior. Values mirror the executor's opt-in parser.
+const MAX_START_RULES = 256;
+const MAX_RULE_TEXT = 8192;
+const ruleId = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((value) => !value.includes("\0"));
+const ruleText = z
+  .string()
+  .max(MAX_RULE_TEXT)
+  .refine((value) => !value.includes("\0"));
+const rulePattern = z
+  .string()
+  .min(1)
+  .max(MAX_RULE_TEXT)
+  .refine((value) => !value.includes("\0"));
+const ruleLine = z.string().max(EXECD_FRAME_MAX_BYTES);
+const ruleStatus = z.enum([
+  "inactive",
+  "launching",
+  "working",
+  "idle",
+  "finished",
+  "needs_approval",
+  "needs_reply",
+  "error",
+]);
+const ruleAttention = z.enum(["none", "working", "needs_approval", "needs_reply", "error"]);
+const ruleCondition = z.union([z.literal("always"), ruleStatus]);
+const ruleKind = z.enum(["substring", "regex"]);
+const rulePriority = z.int().min(-2_147_483_648).max(2_147_483_647);
+const ruleHints = z.strictObject({
+  planMode: z.boolean().optional(),
+  corroborated: z.boolean().optional(),
+  approvalPolicy: ruleText.nullable().optional(),
+  model: ruleText.nullable().optional(),
+  effort: ruleText.nullable().optional(),
+});
+const statusRuleSpec = z.strictObject({
+  id: ruleId,
+  status: ruleStatus,
+  attention: ruleAttention,
+  priority: rulePriority,
+  condition: ruleCondition,
+  kind: ruleKind,
+  pattern: rulePattern,
+  hints: ruleHints.nullable().optional(),
+});
+const autoResponseRuleSpec = z.strictObject({
+  id: ruleId,
+  response: rulePattern,
+  priority: rulePriority,
+  condition: ruleCondition,
+  kind: ruleKind,
+  pattern: rulePattern,
+});
+const startRules = {
+  statusRules: z.array(statusRuleSpec).max(MAX_START_RULES).optional(),
+  autoResponseRules: z.array(autoResponseRuleSpec).max(MAX_START_RULES).optional(),
+};
+/** Omitted `mode` keeps the historical PTY launch. */
+const startMode = z.enum(["pty", "pipe"]);
+/** One terminal-status rule carried by a `start` request. */
+export type ExecdStatusRuleSpec = z.infer<typeof statusRuleSpec>;
+/** One terminal auto-response rule carried by a `start` request. */
+export type ExecdAutoResponseRuleSpec = z.infer<typeof autoResponseRuleSpec>;
+
 /** The only stdio input; all subsequent control frames use the named pipe. */
 export const execdProvisioningSchema = z
   .strictObject({
@@ -329,6 +449,7 @@ export const execdServiceRequestSchema = z
       ...authority,
       ...execution,
       type: z.literal("start"),
+      ...startRules,
       scopeKey,
       command: nonemptyText,
       args: z.array(text).max(4096),
@@ -336,6 +457,7 @@ export const execdServiceRequestSchema = z
       env: z.record(envKey, text),
       cols: dimension,
       rows: dimension,
+      mode: startMode.optional(),
     }),
     z.strictObject({
       ...serviceCommon,
@@ -393,6 +515,8 @@ export const execdServiceRequestSchema = z
     "Re-adoption must rotate the lease.",
   );
 export type ExecdServiceRequest = z.infer<typeof execdServiceRequestSchema>;
+/** A service `start` request, including its optional rule tables. */
+export type ExecdStartRequest = Extract<ExecdServiceRequest, { type: "start" }>;
 
 export const execdServiceReplySchema = z
   .union([
@@ -468,6 +592,36 @@ export const execdServiceReplySchema = z
       z.strictObject({
         ...serviceCommon,
         ...execution,
+        type: z.literal("terminal-osc"),
+        events: z.array(execdTerminalOscEventSchema).min(1),
+        latestTitle: oscText.nullable(),
+        latestCwd: oscText.nullable(),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("terminal-status"),
+        ruleId,
+        status: ruleStatus,
+        attention: ruleAttention,
+        line: ruleLine,
+        planMode: z.boolean().optional(),
+        approvalPolicy: ruleText.optional(),
+        model: ruleText.optional(),
+        effort: ruleText.optional(),
+        corroborated: z.boolean().optional(),
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
+        type: z.literal("terminal-auto-response"),
+        ruleId,
+        response: rulePattern,
+        line: ruleLine,
+      }),
+      z.strictObject({
+        ...serviceCommon,
+        ...execution,
         type: z.literal("exited"),
         exitCode: z.int(),
       }),
@@ -486,6 +640,129 @@ export const execdServiceReplySchema = z
     "Replay output must lie within the retained range.",
   );
 export type ExecdServiceReply = z.infer<typeof execdServiceReplySchema>;
+export type ExecdTerminalOscFrame = Extract<ExecdServiceReply, { type: "terminal-osc" }>;
+export type ExecdTerminalStatusFrame = Extract<ExecdServiceReply, { type: "terminal-status" }>;
+export type ExecdTerminalAutoResponseFrame = Extract<
+  ExecdServiceReply,
+  { type: "terminal-auto-response" }
+>;
+
+/**
+ * Opt-in length-prefixed binary framing mirroring `poracode-framing`.
+ * Wire layout: `[u32 BE payload_len][u8 frame_kind][payload]`, where the
+ * payload is UTF-8 JSON for `EXECD_FRAME_KIND_JSON` and
+ * `[u32 BE exec_id_len][exec_id][u64 BE from_byte][u64 BE to_byte][raw bytes]`
+ * for `EXECD_FRAME_KIND_PTY_OUTPUT`. The handshake stays newline-delimited;
+ * binary frames start after `connect-accept`. The executor opts in through
+ * `PORACODE_EXECD_BINARY_FRAMING=1`; NDJSON remains the fallback for older
+ * executors, and the host detects each reply's framing from its first byte.
+ */
+export const EXECD_BINARY_FRAME_HEADER_BYTES = 5;
+export const EXECD_FRAME_KIND_JSON = 0x01;
+export const EXECD_FRAME_KIND_PTY_OUTPUT = 0x02;
+const EXECD_PTY_OUTPUT_HEADER_BYTES = 4 + 8 + 8;
+
+export type ExecdBinaryFrame =
+  | { kind: "json"; payload: Uint8Array }
+  | {
+      kind: "pty-output";
+      executionGenerationId: string;
+      fromByte: number;
+      toByte: number;
+      data: Uint8Array;
+    };
+
+function binaryPayload(payloadLength: number): Buffer {
+  if (payloadLength > EXECD_FRAME_MAX_BYTES) throw new Error("Executor frame is too large.");
+  const frame = Buffer.alloc(EXECD_BINARY_FRAME_HEADER_BYTES + payloadLength);
+  frame.writeUInt32BE(payloadLength, 0);
+  return frame;
+}
+
+export function encodeExecdBinaryJsonFrame(payload: Uint8Array): Buffer {
+  const frame = binaryPayload(payload.byteLength);
+  frame[4] = EXECD_FRAME_KIND_JSON;
+  Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength).copy(
+    frame,
+    EXECD_BINARY_FRAME_HEADER_BYTES,
+  );
+  return frame;
+}
+
+export function encodeExecdBinaryPtyOutputFrame(
+  executionGenerationId: string,
+  fromByte: number,
+  toByte: number,
+  data: Uint8Array,
+): Buffer {
+  const id = Buffer.from(executionGenerationId, "utf8");
+  if (id.length === 0) throw new Error("Executor output identity is empty.");
+  if (
+    !Number.isSafeInteger(fromByte) ||
+    !Number.isSafeInteger(toByte) ||
+    fromByte < 0 ||
+    toByte < fromByte ||
+    toByte - fromByte !== data.byteLength
+  )
+    throw new Error("Executor output cursors differ from their data.");
+  const payload = EXECD_PTY_OUTPUT_HEADER_BYTES + id.length + data.byteLength;
+  const frame = binaryPayload(payload);
+  frame[4] = EXECD_FRAME_KIND_PTY_OUTPUT;
+  let offset = EXECD_BINARY_FRAME_HEADER_BYTES;
+  frame.writeUInt32BE(id.length, offset);
+  offset += 4;
+  id.copy(frame, offset);
+  offset += id.length;
+  frame.writeBigUInt64BE(BigInt(fromByte), offset);
+  frame.writeBigUInt64BE(BigInt(toByte), offset + 8);
+  offset += 16;
+  Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(frame, offset);
+  return frame;
+}
+
+/**
+ * Decode one complete binary frame. Payloads are views into `bytes`; nothing
+ * is copied, base64-decoded, or JSON-scanned.
+ */
+export function decodeExecdBinaryFrame(bytes: Uint8Array): ExecdBinaryFrame {
+  const frame = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (frame.length < EXECD_BINARY_FRAME_HEADER_BYTES)
+    throw new Error("Executor frame is incomplete.");
+  const payloadLength = frame.readUInt32BE(0);
+  if (payloadLength > EXECD_FRAME_MAX_BYTES) throw new Error("Executor frame is too large.");
+  if (frame.length !== EXECD_BINARY_FRAME_HEADER_BYTES + payloadLength)
+    throw new Error("Executor frame length differs.");
+  const payload = frame.subarray(EXECD_BINARY_FRAME_HEADER_BYTES);
+  switch (frame[4]) {
+    case EXECD_FRAME_KIND_JSON:
+      return { kind: "json", payload };
+    case EXECD_FRAME_KIND_PTY_OUTPUT: {
+      if (payload.length < EXECD_PTY_OUTPUT_HEADER_BYTES)
+        throw new Error("Executor output header is truncated.");
+      const idLength = payload.readUInt32BE(0);
+      const cursors = 4 + idLength;
+      const dataAt = cursors + 16;
+      if (payload.length < dataAt) throw new Error("Executor output header is truncated.");
+      const executionGenerationId = new TextDecoder("utf-8", { fatal: true }).decode(
+        payload.subarray(4, cursors),
+      );
+      if (executionGenerationId.length === 0) throw new Error("Executor output identity is empty.");
+      const fromByte = Number(payload.readBigUInt64BE(cursors));
+      const toByte = Number(payload.readBigUInt64BE(cursors + 8));
+      const data = payload.subarray(dataAt);
+      if (
+        !Number.isSafeInteger(fromByte) ||
+        !Number.isSafeInteger(toByte) ||
+        toByte < fromByte ||
+        toByte - fromByte !== data.length
+      )
+        throw new Error("Executor output cursors differ from their data.");
+      return { kind: "pty-output", executionGenerationId, fromByte, toByte, data };
+    }
+    default:
+      throw new Error("Executor frame kind is unknown.");
+  }
+}
 
 /** Host-only IPC; phases keep admission closed while the host records inventory. */
 export const EXECD_AUTHORITY_REQUEST = "execution-authority-v1";

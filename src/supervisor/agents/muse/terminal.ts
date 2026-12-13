@@ -1,3 +1,4 @@
+import type { ExecdStatusRuleSpec } from "@/shared/contracts/execd";
 import { detectTerminalStatusFromHints, type TerminalStatusHint } from "../base";
 
 // Heuristics verified against captured Muse Code TUI output: the 0.1.0
@@ -61,6 +62,74 @@ const MUSE_FALLBACK_IDLE = [
 export function detectMuseTerminalStatus(text: string): TerminalStatusHint | null {
   return detectTerminalStatusFromHints(text, MUSE_STRONG, MUSE_FALLBACK_IDLE);
 }
+
+/**
+ * Declarative mirror of `detectMuseTerminalStatus` for executor-backed
+ * terminals. Strong interactive/working rows outrank the idle chrome rows;
+ * the idle rows stay uncorroborated, matching the Node helper's rule that
+ * fallback idle needs every fallback entry to match.
+ */
+export const MUSE_TERMINAL_STATUS_RULES: readonly ExecdStatusRuleSpec[] = [
+  {
+    id: "muse-needs-reply-select",
+    status: "needs_reply",
+    attention: "needs_reply",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Enter to select|Choose an option",
+    hints: { corroborated: true },
+  },
+  {
+    id: "muse-needs-approval",
+    status: "needs_approval",
+    attention: "needs_approval",
+    priority: 40,
+    condition: "always",
+    kind: "regex",
+    pattern:
+      "(?i)\\[y/n\\]|\\(y/N\\)|Allow\\s+.*\\?|Do you want to proceed|Continue\\?|Approve\\??",
+    hints: { corroborated: true },
+  },
+  {
+    id: "muse-working-interrupt",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\besc\\s+to\\s+interrupt\\b",
+    hints: { corroborated: true },
+  },
+  {
+    id: "muse-working-state",
+    status: "working",
+    attention: "working",
+    priority: 30,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)[◆◇]\\s*(?:Working|Finishing|Thinking|Double\\s+checking)\\b",
+    hints: { corroborated: true },
+  },
+  {
+    id: "muse-idle-composer",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)Voice\\s+input|@\\s+to\\s+search\\s+and\\s+insert",
+  },
+  {
+    id: "muse-idle-header",
+    status: "idle",
+    attention: "none",
+    priority: 10,
+    condition: "always",
+    kind: "regex",
+    pattern: "(?i)\\bMuse\\s+Code\\b",
+  },
+];
 
 /**
  * True once the interactive TUI has painted enough chrome that typing the

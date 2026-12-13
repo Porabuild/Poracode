@@ -26,7 +26,7 @@ vi.mock("./connection", () => ({ bumpProfileDataGeneration: vi.fn<() => void>() 
 const resolverState = vi.hoisted(() => ({
   binary: "/fixture/poracode-hostdb-writer" as string | undefined,
 }));
-vi.mock("./shadow/rustWriter", () => ({
+vi.mock("./rustWriter", () => ({
   tryResolveHostDbWriterBinary: () => resolverState.binary,
 }));
 vi.mock("node:child_process", async () => {

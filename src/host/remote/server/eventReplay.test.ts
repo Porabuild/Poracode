@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { BufferedSupervisorEvent } from "./context";
+import { pushEventBufferEntry } from "./eventSizeGuard";
 import { replayEvents } from "./eventReplay";
 
 beforeEach(() => vi.useFakeTimers());
@@ -59,6 +60,19 @@ it("keeps one frame in flight and catches events published during the drain", ()
   expect(context.replayingClients.size).toBe(0);
 });
 
+it("maintains the replay byte budget while pushing entries", () => {
+  const buffer: BufferedSupervisorEvent[] = [];
+  const sized = (seq: number, bytes: number): BufferedSupervisorEvent => ({
+    ...entry(seq),
+    bytes,
+  });
+  pushEventBufferEntry(buffer, sized(1, 6), 10, 10);
+  pushEventBufferEntry(buffer, sized(2, 6), 10, 10);
+  expect(buffer.map((item) => item.seq)).toEqual([2]);
+  pushEventBufferEntry(buffer, sized(3, 6), 10, 10);
+  expect(buffer.map((item) => item.seq)).toEqual([3]);
+});
+
 it("requests resync if history expires while a send is blocked", () => {
   const { context, socket, sent, drain } = fixture();
   replayEvents(context, socket, 0);
@@ -92,7 +106,13 @@ it("terminates on asynchronous send failure instead of admitting live events aft
 
 function catalogEntry(seq: number): BufferedSupervisorEvent {
   const event = { type: "remote-projects-changed", mode: "signal" } as const;
-  return { seq, bytes: 40, event, json: JSON.stringify(event), catalogChange: "signal" };
+  return {
+    seq,
+    bytes: 40,
+    event,
+    json: JSON.stringify(event),
+    catalogChange: "signal",
+  };
 }
 
 it("replays the canonical catalog signal frame to a declared socket", () => {

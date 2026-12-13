@@ -15,7 +15,7 @@ import {
 } from "./smoke-scenarios.mjs";
 import { finalizeManualOutcomes, recordManualGate } from "./smoke-gate-outcomes.mjs";
 import { inspectCdpWindowTargets } from "./poracode-cdp-target.mjs";
-import { resolveDebugConnection } from "./poracode-debug-session.mjs";
+import { readDebugSession, resolveDebugConnection } from "./poracode-debug-session.mjs";
 import { mockLiveVoiceGate } from "./smoke-live-voice.mjs";
 import { runEverythingSearchScenario } from "./smoke-everything-search.mjs";
 import { findActiveDialogCloseButton, runSettingsScenario } from "./smoke-settings.mjs";
@@ -67,7 +67,11 @@ try {
     port = connection.port;
     appUrl = connection.appUrl;
     sessionFile = connection.sessionFile;
-    await runSmoke(buildPlan(scope));
+    const sessionManifest = sessionFile ? await readDebugSession(sessionFile) : null;
+    await runSmoke(buildPlan(scope), {
+      runtime: connection.runtime ?? null,
+      timings: sessionManifest?.timings ?? null,
+    });
   } else {
     usage();
     process.exitCode = 2;
@@ -172,7 +176,7 @@ function printPlan(plan) {
   }
 }
 
-async function runSmoke(plan) {
+async function runSmoke(plan, session = {}) {
   if (!new Set(["mock", "real"]).has(mode)) {
     throw new Error(`invalid mode: ${mode}; use mock or real`);
   }
@@ -182,6 +186,12 @@ async function runSmoke(plan) {
     startedAt: new Date().toISOString(),
     scope: plan.scope,
     outDir,
+    rendererMode: session.runtime?.rendererMode ?? session.runtime?.renderer ?? null,
+    coldStart: {
+      appLaunchToReadyMs: finiteOrNull(session.timings?.appLaunchToReadyMs),
+      firstPaintMs: null,
+      firstContentfulPaintMs: null,
+    },
     files: plan.files,
     areas: plan.areas.map((area) => area.id),
     automated: [],
@@ -214,6 +224,7 @@ async function runSmoke(plan) {
       (visibility) => visibility === "visible",
       "visible main window",
     );
+    report.coldStart = { ...report.coldStart, ...(await capturePaintTimings(client)) };
     await runScenario(report, "welcome-dismissal", () =>
       runWelcomeDismissalScenario({ client, evaluate, waitForValue }),
     );
@@ -1330,8 +1341,15 @@ async function runMockIntegrations(report, client, gates) {
     try {
       // A previous gate may leave Settings covering the next gate's draft controls.
       await resetDrivenState(client);
-      const detail = await runMockGate(client, gate, fixture);
+      const gateResult = await runMockGate(client, gate, fixture);
+      const detail = typeof gateResult === "string" ? gateResult : gateResult.detail;
       recordManualGate(report, gate, "mocked", detail);
+      report.automated.push({
+        id: `mock:${gate}`,
+        status: "pass",
+        detail,
+        ...(gateResult?.coverage ? { coverage: gateResult.coverage } : {}),
+      });
       passed.push(gate);
       console.log(`MOCK PASS: ${gate} - ${detail}`);
     } catch (error) {
@@ -1552,7 +1570,6 @@ async function runMockGate(client, gate, fixture) {
         opencode: "prompt",
         copilot: "slash",
         commandcode: "slash",
-        cursor: "slash",
         grok: "slash",
         antigravity: "prompt",
         pi: "skill",
@@ -1879,6 +1896,34 @@ async function screenshot(client, path) {
     fromSurface: true,
   });
   await writeFile(path, Buffer.from(result.data, "base64"));
+}
+
+function finiteOrNull(value) {
+  return Number.isFinite(value) ? value : null;
+}
+
+async function capturePaintTimings(client) {
+  try {
+    const timings = await evaluate(
+      client,
+      `(() => {
+        const paints = {};
+        for (const entry of performance.getEntriesByType("paint")) paints[entry.name] = entry.startTime;
+        return {
+          firstPaintMs: Number.isFinite(paints["first-paint"]) ? paints["first-paint"] : null,
+          firstContentfulPaintMs: Number.isFinite(paints["first-contentful-paint"])
+            ? paints["first-contentful-paint"]
+            : null,
+        };
+      })()`,
+    );
+    return {
+      firstPaintMs: finiteOrNull(timings?.firstPaintMs),
+      firstContentfulPaintMs: finiteOrNull(timings?.firstContentfulPaintMs),
+    };
+  } catch {
+    return { firstPaintMs: null, firstContentfulPaintMs: null };
+  }
 }
 
 async function waitForValue(read, predicate, label) {

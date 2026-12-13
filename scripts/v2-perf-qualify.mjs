@@ -38,6 +38,9 @@
  *                             full copy to run helpers from frozen bytes.
  *   --dry-run                 Validate everything and print the resolved plan
  *                             as JSON; do not create the run or launch vitest.
+ *   --prod                    Launch the managed session with the production
+ *                             renderer build and performance-optimized helpers.
+ *   --no-retention-scenarios  Disable the sustained cell's R1/R2/R3 workloads.
  *   -h, --help
  *
  * Exit codes: 0 pass; 1+ the vitest cell's own exit code (an interrupted run
@@ -144,7 +147,32 @@ export function resolveModeDuration(mode, durationMs) {
  * steady-state PTY soak; structured soak and restart-cycle evidence remain
  * separate qualification gates and are not implied by this spec.
  */
-export function buildCellSpec(mode, durationMs) {
+
+/**
+ * Regression ceilings from the 2026-12-10 sustained baseline (renderer 478 MB,
+ * V8 heap +2 MB/min, Node hosts 359 MB), with headroom for run-to-run noise.
+ * They are budgets for the perf lane, not capacity claims.
+ */
+export const MEMORY_BUDGETS = Object.freeze({
+  maxRendererRssMb: 768,
+  maxRendererHeapGrowthMbPerMin: 4,
+  maxNodeHostsRssMb: 512,
+});
+
+/** Renderer-retention workloads added to the sustained cell (plan Phase 0.6). */
+export const DEFAULT_RETENTION_SCENARIOS = Object.freeze({
+  r1StreamPastCap: true,
+  r2GrowingBackgroundThreads: true,
+  r3LongRunningSubagent: true,
+});
+
+/** The memory budgets a cell spec carries into the qualification test. */
+export function buildMemoryBudgets() {
+  return { ...MEMORY_BUDGETS };
+}
+
+export function buildCellSpec(mode, durationMs, options = {}) {
+  const retentionScenariosEnabled = options.retentionScenarios !== false;
   const shared = Object.freeze({
     producers: 8,
     clients: 4,
@@ -157,6 +185,7 @@ export function buildCellSpec(mode, durationMs) {
     protocol: "longtask",
     assertBudgets: true,
     trustedInput: {},
+    memoryBudgets: Object.freeze(buildMemoryBudgets()),
   });
   if (mode === "sustained") {
     return Object.freeze({
@@ -167,6 +196,9 @@ export function buildCellSpec(mode, durationMs) {
         "4 clients, 10k catalog, 2 chat panes + terminal panel, " +
         "slow/legacy/reconnect pressure and trusted input",
       structuredWorkload: Object.freeze({}),
+      ...(retentionScenariosEnabled
+        ? { retentionScenarios: Object.freeze({ ...DEFAULT_RETENTION_SCENARIOS }) }
+        : {}),
       durationMs,
     });
   }
@@ -191,6 +223,8 @@ export function parseArgs(argv, env = process.env) {
     acknowledgedBy: undefined,
     repo: undefined,
     dryRun: false,
+    prod: false,
+    retentionScenarios: true,
     help: false,
   };
   const positional = [];
@@ -220,6 +254,10 @@ export function parseArgs(argv, env = process.env) {
       parsed.repo = value();
     } else if (token === "--dry-run") {
       parsed.dryRun = true;
+    } else if (token === "--prod") {
+      parsed.prod = true;
+    } else if (token === "--no-retention-scenarios") {
+      parsed.retentionScenarios = false;
     } else if (token.startsWith("-")) {
       throw new Error(`unknown option ${token}`);
     } else {
@@ -475,13 +513,14 @@ export function requireQualificationTest(repoRootOverride = repoRoot) {
   }
 }
 
-export function buildVitestEnv(baseEnv, { armRoot, ackPath, outDir, specJson }) {
+export function buildVitestEnv(baseEnv, { armRoot, ackPath, outDir, specJson, prod = false }) {
   return {
     ...baseEnv,
     V2Q_ARM_ROOT: armRoot,
     V2Q_OBSERVER_ACK: ackPath,
     V2Q_OUT_DIR: outDir,
     V2Q_CELL_SPEC: specJson,
+    ...(prod ? { V2Q_RENDERER_PROD: "1", V2Q_OPTIMIZED_HELPERS: "1" } : {}),
   };
 }
 
@@ -549,6 +588,7 @@ export function buildProvenance(input) {
     schema: "poracode.v2-perf-qualify.provenance/1",
     mode: input.mode,
     durationMs: input.durationMs,
+    prod: input.prod === true,
     status: input.status,
     startedAtIso: input.startedAtIso,
     finishedAtIso: input.finishedAtIso ?? null,
@@ -602,7 +642,10 @@ export async function runQualification(options, deps = {}) {
   requireQualificationTest(effectiveRepoRoot);
 
   const durationMs = resolveModeDuration(mode, options.durationMs);
-  const spec = buildCellSpec(mode, durationMs);
+  const prod = options.prod === true;
+  const spec = buildCellSpec(mode, durationMs, {
+    retentionScenarios: options.retentionScenarios !== false,
+  });
   const specJson = JSON.stringify(spec);
 
   const repo = getRepoGitInfo(effectiveRepoRoot);
@@ -628,6 +671,7 @@ export async function runQualification(options, deps = {}) {
     const plan = {
       mode,
       durationMs,
+      prod,
       arm: { root: arm.armRoot, head: arm.gitHead, srcClean: arm.srcClean },
       ack: {
         generated: ackGenerated,
@@ -663,11 +707,13 @@ export async function runQualification(options, deps = {}) {
       ackPath,
       outDir: runDir,
       specJson,
+      prod,
     }),
   };
   const provenanceBase = {
     mode,
     durationMs,
+    prod,
     startedAtIso,
     dryRun: false,
     repo,
@@ -732,6 +778,9 @@ Options:
   --acknowledged-by <text>  Acknowledgment attribution
   --repo <dir>              Checkout that runs vitest (default: this repo)
   --dry-run                 Validate and print the resolved plan only
+  --prod                    Managed session uses the production renderer build
+                            and performance-optimized Rust helpers
+  --no-retention-scenarios  Disable the sustained cell's R1/R2/R3 workloads
   -h, --help
 
 Exit codes: 0 pass; 1+ vitest cell status (128+signal when interrupted); 2 precondition error.`);
@@ -762,6 +811,8 @@ export async function main(argv) {
       acknowledgedBy: parsed.acknowledgedBy,
       repoRoot: parsed.repo,
       dryRun: parsed.dryRun,
+      prod: parsed.prod,
+      retentionScenarios: parsed.retentionScenarios,
     });
     if (result.dryRun === true) {
       // The resolved plan is the dry run's stdout payload; logs stay on stderr.

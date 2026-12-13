@@ -225,7 +225,10 @@ export function writeError(res: ServerResponse, error: unknown): void {
       res,
       400,
       remoteHttpErrorSchema.parse({
-        error: { code: "invalid_json", message: "Request body must be valid JSON." },
+        error: {
+          code: "invalid_json",
+          message: "Request body must be valid JSON.",
+        },
       }),
     );
     return;
@@ -235,11 +238,22 @@ export function writeError(res: ServerResponse, error: unknown): void {
       res,
       400,
       remoteHttpErrorSchema.parse({
-        error: { code: "invalid_request", message: "Request payload is invalid." },
+        error: {
+          code: "invalid_request",
+          message: "Request payload is invalid.",
+        },
       }),
     );
     return;
   }
+  // B8: an unexpected route failure must leave a host-side trace. The client
+  // still receives the generic body, so no internal detail leaks over HTTP.
+  const request = (res as ServerResponse & { req?: { method?: string; url?: string } }).req;
+  const method = request?.method ?? "unknown";
+  const path = request?.url ?? "unknown";
+  const detail =
+    error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.trim() : String(error);
+  console.error(`[remote] ${method} ${path} failed with HTTP 500: ${detail}`);
   writeJson(
     res,
     500,

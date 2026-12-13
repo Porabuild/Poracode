@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import {
   ManagedCdpClient,
+  buildLauncherEnv,
   editableTextInsertedExactlyOnce,
   extractJsonObject,
   launchManagedAppSession,
@@ -61,6 +62,13 @@ writeFileSync(sessionFile, JSON.stringify({
   appPid: 4321,
   mode,
   envProbe: process.env.V2Q_ENV_PROBE ?? "unset",
+  vitestProbe: {
+    vitest: process.env.VITEST ?? null,
+    workerId: process.env.VITEST_WORKER_ID ?? null,
+    poolId: process.env.VITEST_POOL_ID ?? null,
+  },
+  rendererModeProbe: process.env.PORACODE_SMOKE_RENDERER_MODE ?? "unset",
+  optimizedHelpersProbe: process.env.PORACODE_SMOKE_OPTIMIZED_HELPERS ?? "unset",
   runtime: { entrypoint: "electron" },
   token: "launcher-secret",
   args: process.argv.slice(2),
@@ -255,6 +263,34 @@ describe("launcher lifecycle mapping", () => {
     );
   });
 
+  it("strips VITEST from the launcher environment and forwards the prod smoke contract", () => {
+    const env = buildLauncherEnv(
+      {
+        PATH: "/usr/bin:/bin",
+        VITEST: "1",
+        VITEST_WORKER_ID: "3",
+        VITEST_POOL_ID: "1",
+        V2Q_RENDERER_PROD: "1",
+        V2Q_OPTIMIZED_HELPERS: "1",
+      },
+      {},
+    );
+    expect(env.VITEST).toBeUndefined();
+    expect(env.VITEST_WORKER_ID).toBeUndefined();
+    expect(env.VITEST_POOL_ID).toBeUndefined();
+    expect(env.PORACODE_SMOKE_RENDERER_MODE).toBe("prod");
+    expect(env.PORACODE_SMOKE_OPTIMIZED_HELPERS).toBe("1");
+    // An explicit launcher contract override is never replaced.
+    const explicit = buildLauncherEnv(
+      { V2Q_RENDERER_PROD: "1", V2Q_OPTIMIZED_HELPERS: "1" },
+      { PORACODE_SMOKE_RENDERER_MODE: "dev", PORACODE_SMOKE_OPTIMIZED_HELPERS: "0" },
+    );
+    expect(explicit.PORACODE_SMOKE_RENDERER_MODE).toBe("dev");
+    expect(explicit.PORACODE_SMOKE_OPTIMIZED_HELPERS).toBe("0");
+    // Without the V2Q flags the launcher keeps its own defaults.
+    expect(buildLauncherEnv({ PATH: "/bin" }, {}).PORACODE_SMOKE_RENDERER_MODE).toBeUndefined();
+  });
+
   it("launches through the arm's own launcher and returns the mapped session", async () => {
     const armRoot = makeTempRoot();
     writeLauncherScript(armRoot, LAUNCH_SCRIPT);
@@ -272,6 +308,23 @@ describe("launcher lifecycle mapping", () => {
     expect(session.raw.token).toBe("launcher-secret");
     expect(session.raw.args).toContain("--timeout");
     expect((session.raw.args as string[]).at(-1)).toBe("30");
+    // The qualification runner itself is a vitest process; the launcher must
+    // never inherit that environment (it skips the shipped Rust DB writer).
+    expect(session.raw.vitestProbe).toEqual({ vitest: null, workerId: null, poolId: null });
+  });
+
+  it("forwards the prod renderer and optimized-helper contract to the launcher", async () => {
+    const armRoot = makeTempRoot();
+    writeLauncherScript(armRoot, LAUNCH_SCRIPT);
+    const sessionRoot = join(makeTempRoot(), "session-root");
+    const session = await launchManagedAppSession({
+      armRoot,
+      sessionRoot,
+      env: { V2Q_RENDERER_PROD: "1", V2Q_OPTIMIZED_HELPERS: "1" },
+      timeoutMs: 10_000,
+    });
+    expect(session.raw.rendererModeProbe).toBe("prod");
+    expect(session.raw.optimizedHelpersProbe).toBe("1");
   });
 
   it("forwards an explicit real mode and can clear an inherited environment variable", async () => {

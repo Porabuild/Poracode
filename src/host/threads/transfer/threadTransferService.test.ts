@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -24,8 +25,18 @@ import {
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
+import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { readThreadForkInitialInstructions } from "@/host/db/threadForks";
 import { ThreadTransferService, type ThreadTransferServiceOptions } from "./threadTransferService";
+
+// The streaming importer is a child process; spy on spawn so a commit can be
+// proven to route through it while the real helper still runs.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn<typeof actual.spawn>(actual.spawn) };
+});
+
+const hostDbWriterBinary = tryResolveHostDbWriterBinary();
 
 const HEAD = "a".repeat(40);
 const BASIS = "b".repeat(40);
@@ -1006,5 +1017,59 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
     expect(transferred).toHaveLength(80);
     expect(transferred.at(0)?.id).toBe("m-0");
     expect(transferred.at(-1)?.id).toBe("m-79");
+  });
+});
+
+describe.skipIf(!sqliteAvailable || !hostDbWriterBinary)("thread transfer Rust import", () => {
+  it("streams a commit through poracode-hostdb-writer --import-transfer", async () => {
+    const sourceDir = openHost("poracode-rust-import-source-");
+    await seedSource(sourceDir);
+    const { instance: source } = service(sourceDir, "Laptop", []);
+    const exported = await source.run({
+      kind: "export",
+      transferId: TRANSFER_ID,
+      threadId: "thread-1",
+      haves: [BASIS],
+    });
+    if (exported.kind !== "export") throw new Error("expected an export");
+    const bytes = await readAll(source, exported);
+    closeDatabase();
+
+    const targetDir = openHost("poracode-rust-import-target-");
+    dbUpsertProject(
+      {
+        id: "project-b",
+        name: "Widgets",
+        location: { kind: "posix", path: join(targetDir, "repo") },
+        createdAt: "2026-11-01T10:00:00Z",
+      },
+      0,
+    );
+    const target = service(targetDir, "Server", []);
+    await uploadAll(target.instance, bytes, exported);
+    const spawnMock = vi.mocked(spawn);
+    const committed = await target.instance.run({
+      kind: "commit",
+      transferId: TRANSFER_ID,
+      threadId: "moved-rust",
+      projectId: "project-b",
+      byteLength: exported.byteLength,
+      sha256: exported.sha256,
+    });
+    if (committed.kind !== "commit") throw new Error("expected a commit");
+    expect(spawnMock).toHaveBeenCalledWith(
+      hostDbWriterBinary,
+      expect.arrayContaining(["--import-transfer", "--database"]),
+      expect.anything(),
+    );
+
+    // The helper wrote the same rows the TypeScript path writes.
+    const items = await dbGetThreadRuntimeItems("moved-rust");
+    expect(items.map((item) => item.id)).toEqual(["u1", "a1"]);
+    const image = (
+      items[0]!.payload as { content: Array<{ kind: string; path?: string }> }
+    ).content.find((block) => block.kind === "image")!;
+    expect(image.path!.startsWith(resolvePoracodePaths(targetDir).attachmentsDir)).toBe(true);
+    expect(readThreadForkInitialInstructions("moved-rust")).toContain("Build the widget picker");
   });
 });

@@ -400,12 +400,8 @@ impl<'a> UnicodeRegexParser<'a> {
                 '*' | '+' | '?' | '{' | '}' | ']' => {
                     return false;
                 }
-                '[' => {
-                    if !self.parse_character_class() {
-                        return false;
-                    }
-                    true
-                }
+                '[' if self.parse_character_class() => true,
+                '[' => return false,
                 '(' => match self.parse_group(depth + 1, active_names) {
                     Some(quantifiable) => quantifiable,
                     None => return false,

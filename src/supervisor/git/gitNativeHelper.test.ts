@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
+  copyFileSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -33,6 +34,7 @@ import {
   isNativeGitHelperIdle,
   nativeGitHelperBinaryPath,
   nativeGitHelperTargetId,
+  queryNativeCheckpoint,
   queryNativeGitStatusBatch,
   queryNativeListTree,
   queryNativeSearchTree,
@@ -1875,5 +1877,76 @@ describe("poracode-git-helper parity & fallback", () => {
       ["linked-file.txt", "file"],
       ["linked-missing.txt", "file"],
     ]);
+  });
+
+  it("writes the same checkpoint tree as git add -A without touching HEAD or the index", async () => {
+    const bin = nativeGitHelperBinaryPath();
+    if (!bin) {
+      if (initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
+      return;
+    }
+    const root = makeTempDir("poracode-native-checkpoint-");
+    runGit(root, ["init", "-b", "main"]);
+    runGit(root, ["config", "user.name", "Checkpoint Test"]);
+    runGit(root, ["config", "user.email", "checkpoint@example.test"]);
+    writeFileSync(join(root, ".gitignore"), "ignored/\n");
+    writeFileSync(join(root, "keep.txt"), "base\n");
+    writeFileSync(join(root, "delete.txt"), "gone\n");
+    runGit(root, ["add", "."]);
+    runGit(root, ["commit", "-qm", "base"]);
+
+    writeFileSync(join(root, "keep.txt"), "base\nchanged\n");
+    unlinkSync(join(root, "delete.txt"));
+    writeFileSync(join(root, "new.txt"), "new\n");
+    mkdirSync(join(root, "ignored"));
+    writeFileSync(join(root, "ignored/skip.txt"), "skip\n");
+    mkdirSync(join(root, "nested/deep"), { recursive: true });
+    writeFileSync(join(root, "nested/deep/file.txt"), "deep\n");
+
+    const head = readGit(root, ["rev-parse", "HEAD"]).trim();
+    const index = readGit(root, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "index",
+    ]).trim();
+    const tempIndex = `${index}.poracode-expected`;
+    let expectedTree: string;
+    try {
+      copyFileSync(index, tempIndex);
+      const env = { ...process.env, GIT_INDEX_FILE: tempIndex };
+      execFileSync("git", ["add", "-A", "--", "."], { cwd: root, env, windowsHide: true });
+      expectedTree = execFileSync("git", ["write-tree"], {
+        cwd: root,
+        env,
+        encoding: "utf8",
+        windowsHide: true,
+      }).trim();
+    } finally {
+      rmSync(tempIndex, { force: true });
+    }
+    const statusBefore = readGit(root, ["status", "--porcelain=v1"]);
+    const stagedBefore = readGit(root, ["diff", "--cached", "--name-status"]);
+
+    const checkpoint = await queryNativeCheckpoint({
+      rootPath: root,
+      refName: "refs/poracode/checkpoints/test/item",
+      message: 'Poracode checkpoint\n\n{"threadId":"test"}\n',
+      timeoutMs: 10_000,
+    });
+
+    expect(checkpoint).not.toBeNull();
+    expect(checkpoint!.tree).toBe(expectedTree);
+    expect(readGit(root, ["rev-parse", `${checkpoint!.commit}^`]).trim()).toBe(head);
+    expect(readGit(root, ["rev-parse", "refs/poracode/checkpoints/test/item"]).trim()).toBe(
+      checkpoint!.commit,
+    );
+    expect(readGit(root, ["log", "-1", "--format=%B", checkpoint!.commit]).trim()).toBe(
+      'Poracode checkpoint\n\n{"threadId":"test"}',
+    );
+    // The checkpoint must never stage the user's real index or move HEAD.
+    expect(readGit(root, ["status", "--porcelain=v1"])).toBe(statusBefore);
+    expect(readGit(root, ["diff", "--cached", "--name-status"])).toBe(stagedBefore);
+    expect(readGit(root, ["rev-parse", "HEAD"]).trim()).toBe(head);
   });
 });

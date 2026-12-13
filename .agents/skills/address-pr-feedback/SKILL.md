@@ -71,7 +71,7 @@ Ask the user about "Needs owner decision" items before acting on them.
 - Fix accepted items. Add or update a test wherever behavior changed; the test is the proof for the reply.
 - Keep fixes scoped to the feedback. Unrelated improvements go in a separate PR.
 - Run the `verify` skill.
-- Commit with the `commit` skill conventions and push to the PR branch with a plain `git push`. Do not force-push unless the user asks; it breaks reviewers' "changes since last review" view.
+- Commit with the `commit` skill conventions, fetch `origin` and merge the latest target base branch (`origin/<base>`, typically `origin/master`) into the PR branch (re-running affected verification if the merge brings in changes), and push with a plain `git push`. Do not force-push unless the user asks; it breaks reviewers' "changes since last review" view.
 
 ## 5. Reply and re-request
 

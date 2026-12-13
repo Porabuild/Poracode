@@ -1,3 +1,17 @@
+/** S5: settled transcripts keep only this bounded tail (UTF-16 units). */
+export const MAX_RETAINED_TRANSCRIPT_CHARS = 512 * 1024;
+
+function trimEdits(edits: readonly CursorOutputEdit[], overflow: number): CursorOutputEdit[] {
+  if (overflow <= 0) return [...edits];
+  return edits
+    .filter((edit) => edit.end > overflow)
+    .map((edit) => ({
+      ...edit,
+      start: Math.max(0, edit.start - overflow),
+      end: edit.end - overflow,
+    }));
+}
+
 interface OutputSegment {
   position: number;
   text: string;
@@ -78,7 +92,11 @@ export class SubagentTranscript {
       segment.text += delta;
       const lastRange = segment.cursorRanges.at(-1);
       if (lastRange?.end === cursorStart) lastRange.end += delta.length;
-      else segment.cursorRanges.push({ start: cursorStart, end: cursorStart + delta.length });
+      else
+        segment.cursorRanges.push({
+          start: cursorStart,
+          end: cursorStart + delta.length,
+        });
     } else {
       this.addSegment(itemId, delta, [{ start: cursorStart, end: cursorStart + delta.length }]);
     }
@@ -97,7 +115,11 @@ export class SubagentTranscript {
       this.editsByItem.delete(key);
       this.editsByItem.set(
         key,
-        segment.cursorRanges.map((range) => ({ key, ...range, replacement: text })),
+        segment.cursorRanges.map((range) => ({
+          key,
+          ...range,
+          replacement: text,
+        })),
       );
       this.cursorEdits = this.completedEdits;
       this.editsDirty = true;
@@ -131,7 +153,19 @@ export class SubagentTranscript {
     this.projectionSegmentCount = 0;
     this.displayDirty = false;
     this.displayTail = "";
-    this.displayOutput = finalOutput;
+    // S5: a settled run is retained until the parent thread closes (up to 256
+    // runs). Keep a bounded tail instead of the complete transcript and cursor
+    // evidence; cursor offsets are rebased onto the retained suffix.
+    const cursorOverflow = Math.max(0, this.cursorText.length - MAX_RETAINED_TRANSCRIPT_CHARS);
+    if (cursorOverflow > 0) {
+      this.cursorText = this.cursorText.slice(cursorOverflow);
+      this.completedEdits = trimEdits(this.completedEdits, cursorOverflow);
+      this.cursorEdits = this.completedEdits;
+    }
+    this.displayOutput =
+      finalOutput.length > MAX_RETAINED_TRANSCRIPT_CHARS
+        ? finalOutput.slice(-MAX_RETAINED_TRANSCRIPT_CHARS)
+        : finalOutput;
   }
 
   private addSegment(

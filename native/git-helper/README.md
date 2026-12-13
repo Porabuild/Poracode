@@ -11,7 +11,7 @@ When many background agent threads run across sibling worktrees or large reposit
 - Concurrency & memory: request parsing stays on the query helper's main thread; status batches use bounded Rust workers and in-process Git. Search can run bounded Git subprocesses with per-command timeouts (`CREATE_NO_WINDOW` on Windows). Thread-safe untracked `(size, mtime)` caching and contiguous `String` arenas keep file statistics and 50k–100k file search indexes off the V8 heap. Filesystem callbacks, filters and debounce run in the separate watch helper.
 - Fallback: WSL projects, complex extglob exclude patterns, and targets without a staged binary (`linux-arm64`, SSH hosts without target binaries) transparently fall back to the TypeScript supervisor implementations.
 - Native status refuses unsupported command configuration, applied content filters or working-tree encodings, alternate attribute sources, unsupported repository/index formats (including intent-to-add), changed repository layouts, and installation-prefix includes. These requests use canonical Git through the TypeScript fallback. Ordinary `hasconfig` includes remain native.
-- The watcher pins `notify` 9.0.0-rc.7 for Windows overflow-rescan and shutdown fixes missing from 8.x; OS event loss triggers scoped invalidation without periodic filesystem polling.
+- The watcher pins `notify` 9.0.0 for Windows overflow-rescan and shutdown fixes missing from 8.x; OS event loss triggers scoped invalidation without periodic filesystem polling.
 
 Build: `cargo build --release`. Stage: `node scripts/prepare-git-helper.mjs`.
 

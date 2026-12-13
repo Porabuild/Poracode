@@ -7,9 +7,12 @@ mod security;
 mod transport;
 mod workers;
 
-use crate::protocol::{Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, v3};
+use crate::protocol::{
+    Action, Authority, Execution, Identity, Request, StartMode, encode_control_frame,
+    encode_output_frame, framing, v3,
+};
 use crate::store::{Readoption, Store, StoreOpenError};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use crate::terminal_events::{TerminalOsc, TerminalRules, live_frames};
 use execution::{Controller, Event, EventKind};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,16 +56,86 @@ fn queue(
     } else {
         None
     };
-    let mut bytes = identity.frame(kind, fields).to_string().into_bytes();
-    bytes.push(b'\n');
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(());
-    }
+    let bytes = encode_control_frame(identity, framing(), kind, fields)?;
     pending.push_back(if let Some(id) = completion {
         WriteItem::Completion(bytes, id)
     } else {
         WriteItem::Frame(bytes)
     });
+    Ok(())
+}
+/// Only the live output path can trigger status and response events.
+/// The retained replay queue must remain byte-only.
+struct LiveTerminal {
+    decoder: poracode_terminal::Utf8StreamDecoder,
+    osc: TerminalOsc,
+    rules: TerminalRules,
+    next: u64,
+}
+
+impl LiveTerminal {
+    fn new(rules: crate::protocol::StartRules) -> Option<Self> {
+        if rules.is_empty() && !crate::protocol::terminal_osc_enabled() {
+            return None;
+        }
+        Some(Self {
+            decoder: poracode_terminal::Utf8StreamDecoder::new(),
+            osc: TerminalOsc::new(),
+            rules: TerminalRules::new(rules),
+            next: 0,
+        })
+    }
+
+    fn queue(
+        &mut self,
+        pending: &mut VecDeque<WriteItem>,
+        identity: &Identity,
+        execution: &Execution,
+        from: u64,
+        data: &[u8],
+    ) -> Result<(), ()> {
+        if from != self.next {
+            // Orphaned bytes are retained without live events. Never join an
+            // incomplete code point or escape sequence across that gap.
+            self.decoder = poracode_terminal::Utf8StreamDecoder::new();
+            self.osc = TerminalOsc::new();
+            self.rules.reset_status();
+        }
+        self.next = from + data.len() as u64;
+        let scanned = self.osc.scan(&self.decoder.push(data));
+        let control = self.osc.frame(identity, execution, &scanned.events);
+        let (status, response) = self.rules.evaluate(&scanned.text);
+        let output = encode_output_frame(identity, framing(), execution, from, data)?;
+        let frames = live_frames(
+            identity,
+            framing(),
+            execution,
+            control,
+            output,
+            status.as_ref(),
+            response.as_ref(),
+        );
+        if pending.len() + frames.iter().flatten().count() > 16 {
+            return Err(());
+        }
+        pending.extend(frames.into_iter().flatten().map(WriteItem::Frame));
+        Ok(())
+    }
+}
+
+fn queue_output(
+    pending: &mut VecDeque<WriteItem>,
+    identity: &Identity,
+    framing: crate::protocol::Framing,
+    execution: &Execution,
+    from: u64,
+    data: &[u8],
+) -> Result<(), ()> {
+    if pending.len() >= 16 {
+        return Err(());
+    }
+    let bytes = encode_output_frame(identity, framing, execution, from, data)?;
+    pending.push_back(WriteItem::Frame(bytes));
     Ok(())
 }
 fn stop_all(controllers: &HashMap<String, Controller>) {
@@ -817,6 +890,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             execution,
                             scope,
                             start,
+                            rules,
                         } => {
                             let _gate =
                                 authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -825,7 +899,9 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             {
                                 continue;
                             }
-                            if active.as_ref() != Some(&authority) {
+                            // Pipe custody is POSIX-only; never silently fall
+                            // back to a ConPTY when a caller asked for pipes.
+                            if start.mode != StartMode::Pty || active.as_ref() != Some(&authority) {
                                 invalid = true;
                             } else {
                                 let job = format!(
@@ -911,7 +987,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                                                 id,
                                                                 Controller::spawn(
                                                                     execution,
-                                                                    start,
+                                                                    (start, rules),
                                                                     job_handle,
                                                                     events_tx.clone(),
                                                                     active_connection.clone(),
@@ -1419,8 +1495,16 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 continue;
             }
             replay.position = from + data.len() as u64;
-            if queue(&mut pending, &identity, "output", merge(replay.execution.fields(),
-                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() {
+            if queue_output(
+                &mut pending,
+                &identity,
+                framing(),
+                &replay.execution,
+                from,
+                &data,
+            )
+            .is_err()
+            {
                 fatal = true;
                 ending = true;
                 stop_all(&controllers);
@@ -1500,7 +1584,24 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                             }
                             controller.skip_before = None;
                         }
-                        if queue(&mut pending, &identity, "output", merge(id_fields, json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(data)}))).is_err() { failed = true; }
+                        failed = match &mut controller.terminal {
+                            Some(terminal) => terminal.queue(
+                                &mut pending,
+                                &identity,
+                                &controller.execution,
+                                from,
+                                &data,
+                            ),
+                            None => queue_output(
+                                &mut pending,
+                                &identity,
+                                framing(),
+                                &controller.execution,
+                                from,
+                                &data,
+                            ),
+                        }
+                        .is_err();
                     }
                 }
                 EventKind::Exited(code) => {
@@ -1737,6 +1838,101 @@ mod tests {
     }
 
     #[test]
+    fn live_terminal_sends_status_before_output_and_resets_across_replay_gaps() {
+        let identity = Identity::new(Uuid::new_v4().to_string()).unwrap();
+        let execution = Execution {
+            operation_id: Uuid::new_v4().to_string(),
+            operation_seq: 1,
+            generation_id: Uuid::new_v4().to_string(),
+            lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
+        };
+        let mut fields = json!({
+            "statusRules": [{"id":"ready","status":"needs_reply","attention":"needs_reply",
+                "priority":1,"condition":"always","kind":"substring","pattern":"ready"}],
+            "autoResponseRules": [{"id":"answer","response":"ok","priority":1,
+                "condition":"needs_reply","kind":"substring","pattern":"prompt"}]
+        });
+        let rules = crate::protocol::take_start_rules(fields.as_object_mut().unwrap()).unwrap();
+        let mut terminal = LiveTerminal::new(rules).unwrap();
+        let mut pending = VecDeque::new();
+        terminal
+            .queue(
+                &mut pending,
+                &identity,
+                &execution,
+                0,
+                b"\x1b[32mready prompt",
+            )
+            .unwrap();
+        // Missing live bytes may have changed status. Never act on stale state.
+        terminal
+            .queue(&mut pending, &identity, &execution, 100, b"prompt")
+            .unwrap();
+        let kinds: Vec<_> = pending
+            .into_iter()
+            .map(|item| {
+                let WriteItem::Frame(bytes) = item else {
+                    return Value::Null;
+                };
+                serde_json::from_slice::<Value>(&bytes).unwrap()["type"].clone()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "terminal-status",
+                "output",
+                "terminal-auto-response",
+                "output"
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_output_frames_carry_raw_bytes() {
+        use crate::protocol::{Framing, MAX_FRAME_BYTES};
+        use poracode_framing::{Frame, FrameLimit, decode_frame};
+
+        let identity = Identity::new(Uuid::new_v4().to_string()).unwrap();
+        let execution = Execution {
+            operation_id: Uuid::new_v4().to_string(),
+            operation_seq: 1,
+            generation_id: Uuid::new_v4().to_string(),
+            lease_id: Uuid::new_v4().to_string(),
+            stream_id: Uuid::new_v4().to_string(),
+        };
+        let data = [0xff, 0x00, 0x1b, b'[', b'0', b'm'];
+        let mut pending = VecDeque::new();
+        queue_output(
+            &mut pending,
+            &identity,
+            Framing::Binary,
+            &execution,
+            9,
+            &data,
+        )
+        .unwrap();
+        let frame = match pending.pop_front().unwrap() {
+            WriteItem::Frame(frame) => frame,
+            _ => Vec::new(),
+        };
+        assert!(!frame.is_empty());
+        let (decoded, consumed) = decode_frame(FrameLimit::new(MAX_FRAME_BYTES), &frame)
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed, frame.len());
+        match decoded {
+            Frame::PtyOutput(output) => {
+                assert_eq!(output.exec_id, execution.generation_id);
+                assert_eq!((output.from_byte, output.to_byte), (9, 15));
+                assert_eq!(output.data, data);
+            }
+            Frame::Json(_) => assert_eq!(decoded.kind(), poracode_framing::FRAME_KIND_PTY_OUTPUT),
+        }
+    }
+
+    #[test]
     fn classify_retires_only_well_formed_prior_boot_records() {
         let dir = CrashDir(std::env::temp_dir().join(format!("execd-reboot-{}", Uuid::new_v4())));
         let root = Uuid::new_v4().to_string();
@@ -1866,6 +2062,7 @@ mod tests {
                     env: std::env::vars().collect(),
                     cols: 80,
                     rows: 24,
+                    mode: StartMode::Pty,
                 };
                 let running = pty::launch(start, job, &execution::LaunchGate::default())
                     .ok()

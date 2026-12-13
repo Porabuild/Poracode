@@ -16,7 +16,7 @@ import { productNameFor } from "@/shared/channel";
 import type { RemoteHostUpdateStatus } from "@/shared/remote";
 import { RemoteHttpBridgeSupervisor } from "./remoteHttp/RemoteHttpBridgeSupervisor";
 import { registerRemoteHttpBridgeIpc } from "./remoteHttp/registerRemoteHttpBridgeIpc";
-import { createAutoUpdaterController } from "./updates/autoUpdater";
+import type { AutoUpdaterController } from "./updates/autoUpdater";
 import { readKeybindingsFile } from "./keybindingsFile";
 import { QuickComposerShortcutManager } from "./quickComposerShortcut";
 import { repairLegacyMacAppPath } from "./macAppPathMigration";
@@ -33,7 +33,6 @@ import {
   ensureMainWindow,
   toggleQuickComposerWindow,
 } from "./desktopAppWindows";
-import { admitDesktopStartup } from "./desktopAppAdmission";
 import { prepareDesktopNativeShell, updatePowerSaveBlocker } from "./desktopAppShell";
 import { buildDesktopBackendInitialize } from "./backend/desktopBackendInitialize";
 import {
@@ -58,6 +57,9 @@ import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
 
 export async function startDesktopApp(): Promise<void> {
   // Seam 1: authority admission (attach mode returns after its own startup).
+  // Imported here so the admission/attach graph (and the browser/updater
+  // modules it statically reaches) loads after app-ready instead of at boot.
+  const { admitDesktopStartup } = await import("./desktopAppAdmission");
   if ((await admitDesktopStartup()).kind === "attached") return;
 
   if (preserveLegacySafeStorageIdentity) app.setName(productNameFor(channel));
@@ -141,31 +143,63 @@ export async function startDesktopApp(): Promise<void> {
       },
     }),
     // Assigned later in this startup; consumers read it lazily.
-    getAutoUpdater: () => autoUpdaterController,
+    getAutoUpdater: () => autoUpdater,
     browser: lazyBrowserControl,
   });
   const backendHost = backend.backendHost;
 
-  const autoUpdaterController = createAutoUpdaterController(
-    (status) => {
-      desktopApp.mainWindow?.webContents.send(IPC_EVENT_CHANNELS.updateStatus, status);
-      void backendHost.callService("updateStatusChanged", {
-        status: status as RemoteHostUpdateStatus,
-      });
+  // M3: `electron-updater` is only imported when the updater is first used
+  // (lifecycle initialize or an explicit check), not while main boots.
+  let autoUpdaterController: AutoUpdaterController | null = null;
+  let autoUpdaterLoading: Promise<AutoUpdaterController> | null = null;
+  const loadAutoUpdater = (): Promise<AutoUpdaterController> => {
+    autoUpdaterLoading ??= import("./updates/autoUpdater").then(
+      ({ createAutoUpdaterController }) => {
+        const controller = createAutoUpdaterController(
+          (status) => {
+            desktopApp.mainWindow?.webContents.send(IPC_EVENT_CHANNELS.updateStatus, status);
+            void backendHost.callService("updateStatusChanged", {
+              status: status as RemoteHostUpdateStatus,
+            });
+          },
+          channel,
+          isDev,
+          captureMainException,
+          () => {
+            desktopApp.isQuitting = true;
+          },
+        );
+        autoUpdaterController = controller;
+        return controller;
+      },
+    );
+    return autoUpdaterLoading;
+  };
+  const autoUpdater: AutoUpdaterController = {
+    initialize: () => {
+      void loadAutoUpdater()
+        .then((controller) => controller.initialize())
+        .catch((error) => {
+          captureMainException(error, { "poracode.feature_area": "updates" });
+        });
     },
-    channel,
-    isDev,
-    captureMainException,
-    () => {
-      desktopApp.isQuitting = true;
+    getStatus: () => autoUpdaterController?.getStatus() ?? null,
+    checkForUpdate: async () => {
+      await (await loadAutoUpdater()).checkForUpdate();
     },
-  );
+    startUpdateDownload: async () => {
+      await (await loadAutoUpdater()).startUpdateDownload();
+    },
+    installUpdate: () => {
+      void loadAutoUpdater().then((controller) => controller.installUpdate());
+    },
+  };
 
   await backend.preloadShellState();
 
   // Seam 4: host services — the SAME composition the standalone server runs,
   // plus the native-shell browser panel and computer-use overlay.
-  const hostShell = createDesktopHostServices({
+  const hostShell = await createDesktopHostServices({
     paths: shell.paths,
     dirs,
     shellState: backend.shellState,
@@ -213,7 +247,7 @@ export async function startDesktopApp(): Promise<void> {
   registerDesktopIpc({
     backendHost,
     ssh,
-    autoUpdater: autoUpdaterController,
+    autoUpdater,
     quickComposerShortcutManager: desktopApp.quickComposerShortcutManager,
     quickComposerLifecycle: desktopApp.quickComposerLifecycle,
   });
@@ -257,7 +291,7 @@ export async function startDesktopApp(): Promise<void> {
     shellState: backend.shellState,
     ssh,
     disposeBrowserGateway: hostShell.disposeBrowserGateway,
-    autoUpdater: autoUpdaterController,
+    autoUpdater,
     supervisorPath: dirs.supervisorPath,
   });
 }
