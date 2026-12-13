@@ -18,6 +18,8 @@ const { bridgeMock, setPrMergeMethodMock, syncMergedPrBaseMock, toastDangerMock 
         vi.fn<(input: IpcProcedurePayload<"forgeMergePrAtHead">) => Promise<void>>(),
       forgeGetPrDetails: vi.fn<() => Promise<unknown>>(),
       forgeClosePr: vi.fn<() => Promise<void>>(),
+      forgeReopenPr: vi.fn<() => Promise<void>>(),
+      forgeConvertPrToDraft: vi.fn<() => Promise<void>>(),
       forgeMarkPrReady: vi.fn<() => Promise<void>>(),
       forgeUpdatePrBranch: vi.fn<() => Promise<void>>(),
       forgeEditPr: vi.fn<(input: IpcProcedurePayload<"forgeEditPr">) => Promise<void>>(),
@@ -788,6 +790,146 @@ describe("usePrWriteActions", () => {
       expect(scoped ? bridgeMock.forgeMergePr : bridgeMock.ghMergePr).toHaveBeenCalledOnce();
       expect(bridgeMock.forgeMergePrAtHead).not.toHaveBeenCalled();
       expect(bridgeMock.ghMergePrAtHead).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("optimistic state changes", () => {
+    const key = "__branchname:p1:feature";
+    const draftSource = {
+      ...source,
+      capabilities: { ...source.capabilities, convertToDraft: true },
+    };
+    const actions = {
+      close: {
+        method: "forgeClosePr",
+        start: { ...openPr, source } as PrData,
+        expected: { state: "closed" },
+        run: (hook: ReturnType<typeof usePrWriteActions>) => hook.handleClosePr(),
+      },
+      reopen: {
+        method: "forgeReopenPr",
+        start: { ...openPr, state: "closed", source } as PrData,
+        expected: { state: "open" },
+        run: (hook: ReturnType<typeof usePrWriteActions>) => hook.handleReopenPr(),
+      },
+      draft: {
+        method: "forgeConvertPrToDraft",
+        start: { ...openPr, source: draftSource } as PrData,
+        expected: { state: "draft", isDraft: true },
+        run: (hook: ReturnType<typeof usePrWriteActions>) => hook.handleConvertPrToDraft(),
+      },
+    } as const;
+
+    function mount(start: PrData) {
+      useGitStore.setState({ prData: { [key]: start } });
+      return renderHook(() =>
+        usePrWriteActions({
+          projectLocation: { kind: "posix", path: "/repo" },
+          projectId: "p1",
+          prKey: key,
+          onRefresh: () => {},
+        }),
+      );
+    }
+
+    it.each(Object.keys(actions) as (keyof typeof actions)[])(
+      "shows %s in the store before the host answers and keeps it on success",
+      async (name) => {
+        const { method, start, expected, run } = actions[name];
+        const held = Promise.withResolvers<void>();
+        bridgeMock[method].mockReturnValue(held.promise);
+        const { result } = mount(start);
+        let completion!: Promise<void>;
+        act(() => {
+          completion = run(result.current);
+        });
+        expect(useGitStore.getState().prData[key]).toMatchObject(expected);
+        await act(async () => {
+          held.resolve();
+          await completion;
+        });
+        expect(useGitStore.getState().prData[key]).toMatchObject(expected);
+        expect(toastDangerMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(Object.keys(actions) as (keyof typeof actions)[])(
+      "restores the previous review and reports the error when %s fails",
+      async (name) => {
+        const { method, start, run } = actions[name];
+        const held = Promise.withResolvers<void>();
+        bridgeMock[method].mockReturnValue(held.promise);
+        const { result } = mount(start);
+        let completion!: Promise<void>;
+        act(() => {
+          completion = run(result.current);
+        });
+        expect(useGitStore.getState().prData[key]).not.toBe(start);
+        await act(async () => {
+          held.reject(new Error("host refused"));
+          await completion;
+        });
+        expect(useGitStore.getState().prData[key]).toBe(start);
+        expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("host refused");
+        expect(result.current.pendingAction).toBeNull();
+      },
+    );
+
+    it("does not roll back over a newer poll of the same review but still surfaces the error", async () => {
+      const held = Promise.withResolvers<void>();
+      bridgeMock.forgeClosePr.mockReturnValue(held.promise);
+      const start = { ...openPr, source } as PrData;
+      const { result } = mount(start);
+      let completion!: Promise<void>;
+      act(() => {
+        completion = result.current.handleClosePr();
+      });
+      const newer: PrData = { ...start, title: "Refetched", state: "open" };
+      act(() => useGitStore.getState().setPrData(key, newer));
+      await act(async () => {
+        held.reject(new Error("host refused"));
+        await completion;
+      });
+      expect(useGitStore.getState().prData[key]).toBe(newer);
+      expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("host refused");
+    });
+
+    it("suppresses the error toast when a different review replaced the optimistic one", async () => {
+      const held = Promise.withResolvers<void>();
+      bridgeMock.forgeClosePr.mockReturnValue(held.promise);
+      const start = { ...openPr, source } as PrData;
+      const { result } = mount(start);
+      let completion!: Promise<void>;
+      act(() => {
+        completion = result.current.handleClosePr();
+      });
+      const differentPr: PrData = { ...start, number: 999, title: "Other PR", state: "open" };
+      act(() => useGitStore.getState().setPrData(key, differentPr));
+      await act(async () => {
+        held.reject(new Error("host refused"));
+        await completion;
+      });
+      expect(useGitStore.getState().prData[key]).toBe(differentPr);
+      expect(toastDangerMock).not.toHaveBeenCalled();
+    });
+
+    it("re-applies closed state if a background poll overwrote it before close succeeded", async () => {
+      const held = Promise.withResolvers<void>();
+      bridgeMock.forgeClosePr.mockReturnValue(held.promise);
+      const start = { ...openPr, source } as PrData;
+      const { result } = mount(start);
+      let completion!: Promise<void>;
+      act(() => {
+        completion = result.current.handleClosePr();
+      });
+      const polled: PrData = { ...start, title: "Refetched", state: "open" };
+      act(() => useGitStore.getState().setPrData(key, polled));
+      await act(async () => {
+        held.resolve();
+        await completion;
+      });
+      expect(useGitStore.getState().prData[key]?.state).toBe("closed");
+      expect(useGitStore.getState().prData[key]?.title).toBe("Refetched");
     });
   });
 });

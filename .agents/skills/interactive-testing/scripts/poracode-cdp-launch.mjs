@@ -8,6 +8,11 @@ import {
   resolveSessionFile,
   resolveSmokeRoot,
 } from "./poracode-debug-session.mjs";
+import {
+  resolveSmokeOptimizedHelpers,
+  resolveSmokeRendererMode,
+  SMOKE_RENDERER_MODES,
+} from "./smoke-runner-cli.mjs";
 
 export async function launchDetachedSession({ flags, repoRoot, scriptDir }) {
   if (flags.new !== true) {
@@ -19,6 +24,25 @@ export async function launchDetachedSession({ flags, repoRoot, scriptDir }) {
   if (mode !== "mock" && mode !== "real") {
     throw new Error(`--mode must be mock or real, got: ${mode}`);
   }
+  const rendererViteHMR = flags.rendererViteHMR === true;
+  const rendererMode = resolveSmokeRendererMode({
+    rendererViteHMR,
+    rendererProd: flags["renderer-prod"] === true || flags.rendererProd === true,
+    envMode: process.env.PORACODE_SMOKE_RENDERER_MODE,
+  });
+  const optimizedHelpers = resolveSmokeOptimizedHelpers({
+    flag: flags["optimized-helpers"] === true || flags.optimizedHelpers === true,
+    envValue: process.env.PORACODE_SMOKE_OPTIMIZED_HELPERS,
+  });
+  const env = {
+    ...process.env,
+    // The managed runner and its CDP readiness checker read these; a
+    // production renderer has no DEV bridge for the checker to find.
+    PORACODE_SMOKE_RENDERER_MODE:
+      rendererMode === SMOKE_RENDERER_MODES.production ? "prod" : "development",
+    PORACODE_SMOKE_OPTIMIZED_HELPERS: optimizedHelpers ? "1" : "0",
+  };
+
   const root = resolve(
     String(flags.root ?? join(resolveSmokeRoot(), `debug-${Date.now()}-${process.pid}`)),
   );
@@ -45,12 +69,15 @@ export async function launchDetachedSession({ flags, repoRoot, scriptDir }) {
         "--new",
         "--mode",
         mode,
-        ...(flags.rendererViteHMR === true ? ["--rendererViteHMR"] : []),
+        ...(rendererViteHMR ? ["--rendererViteHMR"] : []),
+        ...(rendererMode === SMOKE_RENDERER_MODES.production ? ["--renderer-prod"] : []),
+        ...(optimizedHelpers ? ["--optimized-helpers"] : []),
         "--root",
         root,
       ],
       {
         cwd: repoRoot,
+        env,
         detached: true,
         windowsHide: process.platform === "win32",
         stdio: ["ignore", stdout, stderr],

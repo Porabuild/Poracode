@@ -1,21 +1,21 @@
 import { StringDecoder } from "node:string_decoder";
+import type { ExecdServiceReply } from "@/shared/contracts/execd";
 import {
   registerManagedPty,
   type ControlledPtyExecution,
   type IPty,
   type ManagedPtyCustody,
 } from "./managedPty";
-import type { ExecdExecutorService } from "./execdExecutorService";
+import type { ExecdExecutorService, ExecdPtyOutputFrame } from "./execdExecutorService";
 import {
   scanUtf8CommitHighWater,
   utf8ScanInitialState,
   type Utf8ScanState,
 } from "./utf8StreamBoundary";
 
-type ExecutionReply = Extract<
-  import("@/shared/contracts/execd").ExecdServiceReply,
-  { executionGenerationId: string }
->;
+type ExecutionReply =
+  | Exclude<Extract<ExecdServiceReply, { executionGenerationId: string }>, { type: "output" }>
+  | ExecdPtyOutputFrame;
 
 export interface FinalRecordCollectorInput {
   execution: ControlledPtyExecution;
@@ -110,9 +110,10 @@ export class ExecdFinalRecordCollector implements IPty, ManagedPtyCustody {
 
   receive(frame: ExecutionReply): void {
     if (this.finished || frame.type !== "output" || !this.matches(frame)) return;
-    const bytes = Buffer.from(frame.data, "base64");
+    // Binary replay frames stay raw views; NDJSON replay frames are base64.
+    const bytes = typeof frame.data === "string" ? Buffer.from(frame.data, "base64") : frame.data;
     if (
-      bytes.toString("base64") !== frame.data ||
+      (typeof frame.data === "string" && bytes.toString("base64") !== frame.data) ||
       frame.toByte - frame.fromByte !== bytes.length ||
       frame.fromByte < this.input.startByte ||
       frame.toByte > this.input.finalToByte

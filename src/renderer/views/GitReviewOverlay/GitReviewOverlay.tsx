@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Columns2, GitBranch, RefreshCw, Rows2 } from "lucide-react";
-import { Button, Dropdown, Label, toast, Tooltip } from "@heroui/react";
+import { Button, Dropdown, Label, Tooltip } from "@heroui/react";
 import type { Selection } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Project, ProjectLocation, GitStatusResult } from "@/shared/contracts";
-import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshGitProject } from "@/renderer/state/gitRefresh";
 import { BranchSelector } from "@/renderer/components/common";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { switchBranchOptimistically } from "./switchBranch";
 import { GitReviewSidebar } from "./parts/GitReviewSidebar/GitReviewSidebar";
 import { GitDiffContent, type DiffFilter } from "./parts/GitDiffContent/GitDiffContent";
 import { addGitRemote, initGitRepository } from "./parts/initGitRepository";
@@ -117,29 +117,13 @@ function DesktopGitReviewOverlay(props: GitReviewOverlayProps) {
   }
 
   function handleSwitchBranch(branch: string, createNew: boolean) {
-    readBridge()
-      .gitSwitchBranch({
-        projectLocation: effectiveLocation,
-        branch,
-        createNew,
-      })
-      .then((result) => {
-        const store = useGitStore.getState();
-        const status = store.statuses[project.id];
-        if (status) {
-          store.setStatus(project.id, {
-            ...status,
-            branch: result.branch,
-            tracking: result.tracking,
-            ahead: result.ahead,
-            behind: result.behind,
-          });
-        }
-      })
-      .catch((err: unknown) => {
-        console.error("[git] switch branch failed", err);
-        toast.danger(friendlyError(err));
-      });
+    switchBranchOptimistically({
+      projectId: project.id,
+      statusKey,
+      projectLocation: effectiveLocation,
+      branch,
+      createNew,
+    });
   }
 
   async function handleRefresh() {

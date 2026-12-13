@@ -16,13 +16,15 @@ import { buildAgentCommand, execInWsl, quotePosixShellArg } from "../../base";
 import { resolveAgentBinaryPath } from "../../binaryResolver";
 import {
   FORWARD_RUNTIME_FILE,
+  buildNativeHookBinaryCommandHeads,
   buildNativeHookCommandHeads,
+  buildWslHookBinaryCommandHead,
   copyForwardRuntimeFile,
   copyPluginAssetsIfStale,
   createPluginSourceResolver,
   ensureNativeStateLink,
-  getNativeHookWrapperFilename,
   getNativePluginBaseDir,
+  hasNativeHookCommand,
   isWslPluginContext,
   parseExistingHooksJson,
   readBundledPluginVersion,
@@ -35,7 +37,9 @@ import {
   readWslTextFile,
   removeStagedPluginDir,
   removeWithoutFollowingSymlinks,
+  stageNativeHookBinary,
   stagePluginAssetsToWsl,
+  stageWslHookBinary,
   writeWslTextFile,
   writeHooksJsonFile,
   writeNativeHookWrapper,
@@ -70,9 +74,9 @@ const CODEX_HOOK_EVENTS = [
  * entry point).
  */
 const PORACODE_FORWARD_RE =
-  /agent-plugins(?:[/\\]+)codex(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)codex(?:[/\\]+)(?:forward\.mjs|poracode-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 const MANAGED_FORWARD_RE =
-  /agent-plugins(?:[/\\]+)codex(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)codex(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook(?:\.(?:sh|cmd|ps1|exe))?)/;
 
 const callerDir =
   typeof __dirname !== "undefined"
@@ -416,9 +420,7 @@ export async function installCodexPlugin(
   });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
-  const wrapperPath = writeNativeHookWrapper(pluginDir, {
-    ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
-  });
+  const hookBinaryPath = stageNativeHookBinary(pluginDir);
 
   const hooksPath = join(codexHomeDir, "hooks.json");
   const existing = parseExistingHooksJson(hooksPath);
@@ -426,10 +428,16 @@ export async function installCodexPlugin(
     return { ok: false, reason: "malformed private Codex hooks.json (invalid JSON)" };
   }
 
-  // Native command shape: `<wrapper-command-head> <event>`. The wrapper sets
-  // ELECTRON_RUN_AS_NODE=1 and execs the bundled Electron Node on
-  // forward.mjs (which lives next to the wrapper).
-  const commandHead = buildNativeHookCommandHeads(wrapperPath).command;
+  // Native command shape: `<hook-command-head> <event>`. A staged native
+  // binary receives the event directly; without one the wrapper sets
+  // ELECTRON_RUN_AS_NODE=1 and execs forward.mjs (which lives next to it).
+  const commandHead = hookBinaryPath
+    ? buildNativeHookBinaryCommandHeads(hookBinaryPath).command
+    : buildNativeHookCommandHeads(
+        writeNativeHookWrapper(pluginDir, {
+          ...(options?.resolvedNodePath ? { nodePath: options.resolvedNodePath } : {}),
+        }),
+      ).command;
 
   try {
     const merged = mergeCodexHooksDocument(existing, commandHead);
@@ -488,10 +496,13 @@ async function installCodexPluginWsl(
     };
   }
 
-  // WSL command shape: `"<absolute-node-path>" "<forward.mjs-path>" <event>`.
-  // /bin/sh -c never has to resolve `node` from PATH because both are
-  // absolute paths.
-  const commandHead = `${JSON.stringify(resolvedNodePath)} ${JSON.stringify(linuxForward)}`;
+  // WSL command shape: `"<absolute-node-path>" "<forward.mjs-path>" <event>`,
+  // or a staged linux binary followed by the event. /bin/sh -c never has to
+  // resolve `node` from PATH because both are absolute paths.
+  const linuxHookBinary = await stageWslHookBinary(distro, "codex", staged.linuxPluginDir);
+  const commandHead = linuxHookBinary
+    ? buildWslHookBinaryCommandHead(linuxHookBinary)
+    : `${JSON.stringify(resolvedNodePath)} ${JSON.stringify(linuxForward)}`;
 
   try {
     const merged = mergeCodexHooksDocument(existing, commandHead);
@@ -596,10 +607,7 @@ async function verifyCodexInstallAt(
   for (const asset of CODEX_VERIFY_ASSETS) {
     if (!(await io.pathExists(io.joinPath(readableDir, asset)))) return { installed: false };
   }
-  if (
-    target === "native" &&
-    !(await io.pathExists(io.joinPath(readableDir, getNativeHookWrapperFilename())))
-  ) {
+  if (target === "native" && !hasNativeHookCommand(readableDir)) {
     return { installed: false };
   }
   const hooksPath = io.joinPath(homeDir ?? io.joinPath(readableDir, "home"), "hooks.json");

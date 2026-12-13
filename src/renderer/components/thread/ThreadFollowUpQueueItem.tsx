@@ -5,6 +5,7 @@ import { useLingui } from "@lingui/react/macro";
 import type { PendingSteerState } from "@/shared/contracts";
 import { Button } from "@/renderer/components/common";
 import { readBridge } from "@/renderer/bridge";
+import { withOptimisticFollowUpEdit } from "@/renderer/state/threadFollowUpQueueStore";
 import { ThreadDockIconButton } from "./ThreadDockUI";
 import { ThreadFollowUpEditor } from "./ThreadFollowUpEditor";
 
@@ -135,12 +136,20 @@ export function ThreadFollowUpQueueItem({
             <ThreadDockIconButton
               label={t`Edit queued follow-up`}
               isDisabled={pending || editingItem !== null}
-              onPress={() =>
+              onPress={() => {
+                // Open the editor now; the pause only has to land before a save.
+                setEditingItem(item);
                 run(async () => {
-                  await readBridge().pauseThreadFollowUps({ threadId, id: item.id });
-                  setEditingItem(item);
-                })
-              }
+                  try {
+                    await withOptimisticFollowUpEdit(threadId, { kind: "pause" }, () =>
+                      readBridge().pauseThreadFollowUps({ threadId, id: item.id }),
+                    );
+                  } catch (error) {
+                    setEditingItem(null);
+                    throw error;
+                  }
+                });
+              }}
             >
               <Pencil className="size-3.5" />
             </ThreadDockIconButton>
@@ -148,7 +157,11 @@ export function ThreadFollowUpQueueItem({
               label={t`Remove queued follow-up`}
               isDisabled={pending || editingItem !== null}
               onPress={() =>
-                run(() => readBridge().removeQueuedThreadFollowUp({ threadId, id: item.id }))
+                run(() =>
+                  withOptimisticFollowUpEdit(threadId, { kind: "remove", id: item.id }, () =>
+                    readBridge().removeQueuedThreadFollowUp({ threadId, id: item.id }),
+                  ),
+                )
               }
             >
               <Trash2 className="size-3.5" />

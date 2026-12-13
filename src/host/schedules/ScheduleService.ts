@@ -15,6 +15,7 @@ import {
   type UpdateScheduleRunStatePayload,
 } from "@/shared/contracts";
 import type { ScheduleRuntimePatch } from "@/host/db/schedules";
+import { routeScheduleRunsInterrupt } from "./writeRouting";
 import { normalizeCronExpression } from "@/shared/contracts/schedule";
 import { advanceScheduleRunAt, nextScheduleRunAt } from "@/shared/schedules";
 import { toErrorMessage } from "@/shared/errorMessage";
@@ -545,7 +546,14 @@ export class ScheduleService {
         const wasRunning =
           task.lastStatus === "running" || task.lastStatus === "waiting-for-approval";
         // Sweep orphan active attempts even when the latest task status was changed.
-        this.options.onStartupInterrupted?.(task.id);
+        // A ready Rust writer owns the sweep; the wired callback stays the
+        // synchronous fallback (it runs the same statement against SQLite).
+        routeScheduleRunsInterrupt(
+          task.id,
+          new Date(now).toISOString(),
+          () => this.options.onStartupInterrupted?.(task.id),
+          (error) => this.report(task.id, error),
+        );
         if (skipped && task.nextRunAt) {
           this.options.recordSkipped?.(task, {
             scheduledFor: task.nextRunAt,

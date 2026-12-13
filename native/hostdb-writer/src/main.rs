@@ -1,9 +1,12 @@
 //! CLI entry point for `poracode-hostdb-writer`:
 //! `--hello`, `--migrate --database <path> [--data-dir <dir>]`,
-//! `--serve --database <path> [--data-dir <dir>]` (NDJSON RPC over stdio), and
+//! `--serve --database <path> [--data-dir <dir>]` (NDJSON RPC over stdio),
 //! `--export-session --database <path> --thread-id <id> [--runtime-notice <json>]`
 //! (read-only session export JSON to stdout; ready/complete/error JSON lines
-//! on stderr).
+//! on stderr), and
+//! `--import-transfer <package> [--parse-only] [--items-out <path>] |
+//!  --import-transfer <package> --database <path> --thread-file <json>`
+//! (streaming thread-transfer import).
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +15,7 @@ use std::process::ExitCode;
 use poracode_hostdb_writer::migrations::{
     LATEST_SCHEMA_VERSION, clean_shutdown, migrate_database, open_and_migrate, registry_digest,
 };
+use poracode_hostdb_writer::transfer_import::{ImportMode, import_transfer};
 use poracode_hostdb_writer::writer::{error_json, execute_op};
 use serde_json::{Value, json};
 
@@ -35,6 +39,10 @@ struct CliOptions {
     serve: bool,
     batch: bool,
     export_session: bool,
+    import_transfer: Option<PathBuf>,
+    parse_only: bool,
+    items_out: Option<PathBuf>,
+    thread_file: Option<PathBuf>,
     database: Option<PathBuf>,
     thread_id: Option<String>,
     runtime_notice: Option<String>,
@@ -49,6 +57,10 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         serve: false,
         batch: false,
         export_session: false,
+        import_transfer: None,
+        parse_only: false,
+        items_out: None,
+        thread_file: None,
         database: None,
         thread_id: None,
         runtime_notice: None,
@@ -63,6 +75,28 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             "--serve" => options.serve = true,
             "--batch" => options.batch = true,
             "--export-session" => options.export_session = true,
+            "--parse-only" => options.parse_only = true,
+            "--import-transfer" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--import-transfer requires a package path".to_string())?;
+                options.import_transfer = Some(PathBuf::from(value));
+            }
+            "--items-out" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--items-out requires a path".to_string())?;
+                options.items_out = Some(PathBuf::from(value));
+            }
+            "--thread-file" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--thread-file requires a path".to_string())?;
+                options.thread_file = Some(PathBuf::from(value));
+            }
             "--thread-id" => {
                 index += 1;
                 let value = args
@@ -257,6 +291,43 @@ fn main() -> ExitCode {
         println!("{}", hello_json());
         return ExitCode::SUCCESS;
     }
+    if let Some(package) = options.import_transfer.as_deref() {
+        let mode = if options.parse_only {
+            ImportMode::ParseOnly {
+                items_out: options.items_out.as_deref(),
+            }
+        } else {
+            let Some(database) = options.database.as_deref() else {
+                eprintln!(
+                    "error[bad-request]: --database <path> is required for --import-transfer"
+                );
+                return ExitCode::from(2);
+            };
+            let Some(thread_file) = options.thread_file.as_deref() else {
+                eprintln!(
+                    "error[bad-request]: --thread-file <path> is required for --import-transfer"
+                );
+                return ExitCode::from(2);
+            };
+            ImportMode::Database {
+                database,
+                thread_file,
+            }
+        };
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        return match import_transfer(package, mode, &mut out) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error[{}]: {}", error.code, error.message);
+                match error.code {
+                    "bad-request" => ExitCode::from(2),
+                    "invalid-package" => ExitCode::from(3),
+                    _ => ExitCode::FAILURE,
+                }
+            }
+        };
+    }
     let Some(database) = options.database else {
         eprintln!("error[bad-request]: --database <path> is required");
         return ExitCode::from(2);
@@ -321,7 +392,7 @@ fn main() -> ExitCode {
         };
     }
     eprintln!(
-        "error[bad-request]: one of --hello, --migrate, --batch, --serve, or --export-session is required"
+        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, or --import-transfer is required"
     );
     ExitCode::from(2)
 }

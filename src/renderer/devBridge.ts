@@ -48,6 +48,8 @@ export function installDevBridge(): void {
     // Vite HMR. CDP scripts must not depend on Vite's /src module URL namespace.
     loadLiveVoice: () => import("./speech/liveVoice"),
     loadHostUsage: () => import("./state/hostUsageStore"),
+    loadMcpPersistence: async () =>
+      (await import("./components/mcp/mcpServersMutation")).sharedSettingsServerPersistence(),
     loadBrowserAttachInbox: () => import("./state/browserAttachInbox"),
     // Inspect the real editor and document owner in frozen smoke builds. The
     // local editor configures its bundled workers before exposing Monaco.

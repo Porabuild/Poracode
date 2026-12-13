@@ -11,7 +11,9 @@ import {
   buildObserverAck,
   buildVitestEnv,
   createRunDir,
+  DEFAULT_RETENTION_SCENARIOS,
   inspectArm,
+  MEMORY_BUDGETS,
   MODES,
   OBSERVER_FILES,
   MANAGED_LAUNCHER_RELATIVE_PATH,
@@ -110,6 +112,14 @@ void test("parseArgs requires an explicit valid mode and resolves the arm from t
   // Even a dry run validates an arm: without --arm or the environment it is refused.
   assert.equal(parseArgs(["sustained", "--dry-run", "--arm", "/arms/r0"], {}).dryRun, true);
   assert.equal(parseArgs(["--help"], {}).help, true);
+  assert.equal(parseArgs(["sustained", "--prod", "--arm", "/arms/r0"], {}).prod, true);
+  assert.equal(
+    parseArgs(["sustained", "--no-retention-scenarios", "--arm", "/arms/r0"], {})
+      .retentionScenarios,
+    false,
+  );
+  // Retention scenarios stay enabled unless explicitly disabled.
+  assert.equal(parseArgs(["sustained", "--arm", "/arms/r0"], {}).retentionScenarios, true);
   // No implicit mode, no unknown modes, no unknown options, no missing values.
   assert.throws(() => parseArgs([], {}));
   assert.throws(() => parseArgs(["sustained", "soak"], {}));
@@ -117,6 +127,7 @@ void test("parseArgs requires an explicit valid mode and resolves the arm from t
   assert.throws(() => parseArgs(["sustained"], {}));
   assert.throws(() => parseArgs(["sustained", "--wat"], {}));
   assert.throws(() => parseArgs(["sustained", "--arm"], {}));
+  assert.throws(() => parseArgs(["sustained", "--prod=1", "--arm", "/arms/r0"], {}));
 });
 
 void test("buildCellSpec emits plan-aligned sustained and soak specs", () => {
@@ -134,8 +145,16 @@ void test("buildCellSpec emits plan-aligned sustained and soak specs", () => {
   assert.equal(sustained.assertBudgets, true);
   assert.deepEqual(sustained.trustedInput, {});
   assert.deepEqual(sustained.structuredWorkload, {});
+  assert.deepEqual(sustained.memoryBudgets, MEMORY_BUDGETS);
+  assert.deepEqual(sustained.retentionScenarios, DEFAULT_RETENTION_SCENARIOS);
   assert.equal(sustained.durationMs, 30 * 60_000);
   assert.ok(sustained.label.length > 0);
+
+  const withoutScenarios = buildCellSpec("sustained", 30 * 60_000, {
+    retentionScenarios: false,
+  });
+  assert.equal(withoutScenarios.retentionScenarios, undefined);
+  assert.deepEqual(withoutScenarios.memoryBudgets, MEMORY_BUDGETS);
 
   const soak = buildCellSpec("soak", 24 * 60 * 60_000);
   assert.equal(soak.id, "v2q-soak");
@@ -149,6 +168,9 @@ void test("buildCellSpec emits plan-aligned sustained and soak specs", () => {
   assert.equal(soak.assertBudgets, true);
   assert.equal(soak.terminalSurface, "panel");
   assert.equal(soak.structuredWorkload, null);
+  assert.deepEqual(soak.memoryBudgets, MEMORY_BUDGETS);
+  // R1/R2/R3 are sustained-cell scenarios; the soak keeps its steady state.
+  assert.equal(soak.retentionScenarios, undefined);
   assert.equal(soak.durationMs, 24 * 60 * 60_000);
 
   // The spec must survive the exact JSON round trip the cell consumes.
@@ -297,6 +319,7 @@ void test("runQualification launches the cell once, forwards signals, propagates
         outRoot,
         durationMs: 24 * 60 * 60_000,
         acknowledgedBy: "unit test",
+        prod: true,
       },
       {
         baseEnv: { PATH: "/usr/bin:/bin", PORACODE_MOCK_AGENTS: "1" },
@@ -335,8 +358,11 @@ void test("runQualification launches the cell once, forwards signals, propagates
     assert.equal(launch.opts.env.V2Q_ARM_ROOT, armRoot);
     assert.equal(launch.opts.env.V2Q_OUT_DIR, result.runDir);
     assert.equal(launch.opts.env.V2Q_OBSERVER_ACK, join(result.runDir, "observer-ack.json"));
+    assert.equal(launch.opts.env.V2Q_RENDERER_PROD, "1");
+    assert.equal(launch.opts.env.V2Q_OPTIMIZED_HELPERS, "1");
     const spec = JSON.parse(launch.opts.env.V2Q_CELL_SPEC);
     assert.equal(spec.id, "v2q-soak");
+    assert.deepEqual(spec.memoryBudgets, MEMORY_BUDGETS);
     assert.equal(launch.opts.env.PORACODE_MOCK_AGENTS, "1");
 
     // The acknowledgment on disk validates and the provenance records the failure.
@@ -347,6 +373,7 @@ void test("runQualification launches the cell once, forwards signals, propagates
     assert.equal(provenance.schema, "poracode.v2-perf-qualify.provenance/1");
     assert.equal(provenance.status, "failed");
     assert.equal(provenance.mode, "soak");
+    assert.equal(provenance.prod, true);
     assert.equal(provenance.durationMs, 24 * 60 * 60_000);
     assert.equal(provenance.arm.head, armHead(armRoot));
     assert.equal(provenance.arm.srcClean, true);
@@ -374,7 +401,22 @@ void test("buildVitestEnv layers the V2Q contract over the inherited environment
   assert.equal(env.V2Q_OBSERVER_ACK, "/evidence/observer-ack.json");
   assert.equal(env.V2Q_OUT_DIR, "/evidence/run");
   assert.equal(env.V2Q_CELL_SPEC, '{"id":"x"}');
+  assert.equal(env.V2Q_RENDERER_PROD, undefined);
+  assert.equal(env.V2Q_OPTIMIZED_HELPERS, undefined);
   assert.equal(env.EXISTING, "yes");
+
+  const prod = buildVitestEnv(
+    { PATH: "/usr/bin:/bin" },
+    {
+      armRoot: "/arms/r0",
+      ackPath: "/evidence/observer-ack.json",
+      outDir: "/evidence/run",
+      specJson: '{"id":"x"}',
+      prod: true,
+    },
+  );
+  assert.equal(prod.V2Q_RENDERER_PROD, "1");
+  assert.equal(prod.V2Q_OPTIMIZED_HELPERS, "1");
 });
 
 void test("resolveVitestCommand runs local Vitest under Node and falls back to bun run", () => {

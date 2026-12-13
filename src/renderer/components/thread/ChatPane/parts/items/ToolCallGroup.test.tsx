@@ -9,6 +9,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCallGroup } from "./ToolCallGroup";
 import { ToolCallGroupSummary } from "./ToolCallGroupSummary";
+import { MAX_COMMAND_OUTPUT_CHARS } from "./CommandOutputViewport";
 import { byTextContent } from "@/renderer/testUtils/text";
 import { acquireHistoryItemDetails } from "@/renderer/state/historyItemDetails";
 import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
@@ -813,6 +814,24 @@ describe("ToolCallGroup", () => {
     await waitFor(() => {
       expect(view.container.querySelector(".lc-shiki")).toBeInTheDocument();
     });
+  });
+
+  it("renders only a bounded tail of an oversized command output", () => {
+    const threadId = "thread-1";
+    const output = `HEAD-OF-OUTPUT\n${"filler line\n".repeat(20_000)}TAIL-OF-OUTPUT`;
+    const item: RuntimeChatItem = {
+      ...makeCommandItem("cmd-huge-output", `/bin/zsh -lc "sed -n '1,99999p' huge.log"`),
+      streams: { command_output: output },
+    };
+    seedThread(threadId, [item]);
+
+    const view = renderToolCallGroup(threadId, [item.id]);
+    fireEvent.click(screen.getByText("huge.log"));
+
+    const rendered = view.container.querySelector("pre")?.textContent ?? "";
+    expect(rendered).toContain("TAIL-OF-OUTPUT");
+    expect(rendered).not.toContain("HEAD-OF-OUTPUT");
+    expect(rendered.length).toBeLessThanOrEqual(MAX_COMMAND_OUTPUT_CHARS);
   });
 
   it("categorizes persisted compacted tool summaries by their labels", () => {

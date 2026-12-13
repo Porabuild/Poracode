@@ -1,6 +1,6 @@
 import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { EventEmitter } from "node:events";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,10 +26,13 @@ import {
   dbArchiveDoneThreads,
   dbDeleteThread,
   dbGetProject,
+  dbGetScheduleRun,
   dbGetThread,
   dbIsThreadPurgeEligible,
+  dbPatchScheduleRuntime,
   dbReconcileProjectWorktrees,
   dbSelectPurgeCandidateThreadIds,
+  dbUpdateScheduleRun,
   dbUpsertThread,
 } from "@/host/db";
 import { SupervisorClient, SupervisorUnavailableError } from "@/host/supervisor/SupervisorClient";
@@ -41,6 +44,7 @@ import {
   type PrWatch,
   type Project,
   type ScheduledTask,
+  type ScheduledTaskRun,
   type Thread,
 } from "@/shared/contracts";
 
@@ -50,6 +54,11 @@ const mocks = vi.hoisted(() => ({
     start: ReturnType<typeof vi.fn<() => Promise<{ url: string; token: string }>>>;
   }>,
   runScheduleTask: null as ((task: ScheduledTask) => Promise<string>) | null,
+  scheduleServiceOptions: null as {
+    runTask(task: ScheduledTask): Promise<string>;
+    onRetryingRun?(runId: string): void;
+    onRetryWaitFinished?(runId: string, continuing: boolean): void;
+  } | null,
   threadsDeletedListeners: [] as Array<(threadIds: readonly string[]) => void>,
   liveThreadIds: [] as string[],
   retireWatchThread: null as ((watch: PrWatch, threadId: string) => Promise<boolean>) | null,
@@ -61,6 +70,30 @@ const mocks = vi.hoisted(() => ({
 mocks.refreshAfterTurn = vi.fn<
   (target: { projectId: string; worktreePath?: string }) => Promise<void>
 >(async () => {});
+
+const scheduleWriter = vi.hoisted(() => {
+  const state = { ready: false };
+  const executeOp = vi.fn<(op: string, params: Record<string, unknown>) => Promise<unknown>>(
+    async () => null,
+  );
+  return { state, executeOp };
+});
+
+vi.mock("@/host/db/asyncWrites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/asyncWrites")>();
+  return {
+    ...actual,
+    isAsyncDatabaseWritesReady: () => scheduleWriter.state.ready,
+    tryExecuteAsyncDatabaseOp: async (op: string, params: Record<string, unknown>) =>
+      scheduleWriter.state.ready
+        ? { routed: true as const, result: await scheduleWriter.executeOp(op, params) }
+        : { routed: false as const },
+  };
+});
+
+afterEach(() => {
+  scheduleWriter.state.ready = false;
+});
 
 // Real SupervisorClient restarts run against fake children (see the project
 // watch re-apply tests); nothing else in this file forks.
@@ -108,7 +141,7 @@ vi.mock("@/host/db", () => ({
   dbGetProjects: vi.fn<() => never[]>(() => []),
   dbGetState: vi.fn<() => string | null>(() => null),
   dbGetThread: vi.fn<() => Thread | null>(() => null),
-  dbGetScheduleRun: vi.fn<() => null>(() => null),
+  dbGetScheduleRun: vi.fn<() => ScheduledTaskRun | null>(() => null),
   dbGetThreadRuntimeItemCursor: vi.fn<() => Promise<number>>(async () => -1),
   dbGetThreadRuntimeItemsAfter: vi.fn<() => Promise<never[]>>(async () => []),
   dbPatchScheduleRuntime: vi.fn<() => void>(),
@@ -210,8 +243,13 @@ vi.mock("@/host/schedules", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/host/schedules")>();
   return {
     ScheduleRunCoordinator: actual.ScheduleRunCoordinator,
-    createDeviceScheduleService: (options: { runTask(task: ScheduledTask): Promise<string> }) => {
+    createDeviceScheduleService: (options: {
+      runTask(task: ScheduledTask): Promise<string>;
+      onRetryingRun?(runId: string): void;
+      onRetryWaitFinished?(runId: string, continuing: boolean): void;
+    }) => {
       mocks.runScheduleTask = options.runTask;
+      mocks.scheduleServiceOptions = options;
       return { start: () => {}, dispose: () => {} };
     },
     ensureHomeProjectRow: () => ({
@@ -661,6 +699,136 @@ describe("BackendDurableServices host-local invalidation", () => {
         canResumeWithConfig: false,
       });
       await expect(completion).resolves.toMatchObject({ status: "succeeded", summary: null });
+    } finally {
+      await durable.dispose();
+    }
+  });
+});
+
+describe("BackendDurableServices schedule ledger routing", () => {
+  const task: ScheduledTask = {
+    id: "fixture-schedule",
+    name: "Fixture",
+    prompt: "Synthetic task",
+    agentKind: "fixture-agent",
+    config: { model: "fixture-model" },
+    recurrence: { kind: "hourly", minute: 0 },
+    enabled: true,
+    nextRunAt: null,
+    lastRunAt: null,
+    lastCompletedAt: null,
+    lastStatus: "never",
+    lastResult: null,
+    lastError: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const run: ScheduledTaskRun = {
+    id: "fixture-run",
+    scheduleId: task.id,
+    threadId: "fixture-thread",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:01:00.000Z",
+    status: "failed",
+    summary: null,
+    error: "fixture failure",
+    result: {
+      outcome: "findings",
+      summary: "Fixture result",
+      severity: "warning",
+      unread: true,
+      archivedAt: null,
+      changedFiles: [],
+      stopReason: null,
+    },
+  };
+
+  it("routes run-status patches through the writer instead of Node SQLite", async () => {
+    scheduleWriter.state.ready = true;
+    const call = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async (name) =>
+      name === "getAgentStatuses"
+        ? agentStatusesResponseSchema.parse({ fromCache: true, windows: [], wsl: [] })
+        : null,
+    );
+    const durable = createDurable({
+      supervisor: { call } as unknown as BackendDurableServicesOptions["supervisor"],
+      getSharedSettings: () => defaultSharedSettings,
+    });
+    try {
+      const completion = mocks.runScheduleTask!(task);
+      void completion.catch(() => undefined);
+      await vi.waitFor(() => expect(dbUpsertThread).toHaveBeenCalledOnce());
+      const threadId = (vi.mocked(dbUpsertThread).mock.calls[0]![0] as Thread).id;
+
+      durable.observeSupervisorEvent({
+        type: "thread-state",
+        threadId,
+        status: "needs_approval",
+        attention: "none",
+        canResumeWithConfig: false,
+      });
+
+      await vi.waitFor(() =>
+        expect(scheduleWriter.executeOp).toHaveBeenCalledWith("patch_schedule_runtime", {
+          id: task.id,
+          patch: {
+            lastStatus: "waiting-for-approval",
+            lastError: expect.any(String),
+            updatedAt: expect.any(String),
+          },
+        }),
+      );
+      expect(dbPatchScheduleRuntime).not.toHaveBeenCalled();
+
+      durable.observeSupervisorEvent({
+        type: "thread-state",
+        threadId,
+        status: "finished",
+        attention: "none",
+        canResumeWithConfig: false,
+      });
+      await expect(completion).resolves.toMatchObject({ status: "succeeded" });
+    } finally {
+      await durable.dispose();
+    }
+  });
+
+  it("routes retry bookkeeping through the writer with a SQLite fallback", async () => {
+    vi.mocked(dbGetScheduleRun)
+      .mockReturnValueOnce(run)
+      .mockReturnValueOnce(run)
+      .mockReturnValueOnce(run);
+    scheduleWriter.state.ready = true;
+    const durable = createDurable();
+    try {
+      mocks.scheduleServiceOptions!.onRetryingRun!(run.id);
+      expect(dbUpdateScheduleRun).not.toHaveBeenCalled();
+      expect(scheduleWriter.executeOp).toHaveBeenCalledWith("update_schedule_run", {
+        id: run.id,
+        patch: {
+          result: expect.objectContaining({
+            unread: false,
+            archivedAt: null,
+            stopReason: "retry-pending",
+          }),
+        },
+      });
+
+      mocks.scheduleServiceOptions!.onRetryWaitFinished!(run.id, true);
+      expect(scheduleWriter.executeOp).toHaveBeenCalledWith("update_schedule_run", {
+        id: run.id,
+        patch: {
+          result: expect.objectContaining({
+            unread: false,
+            archivedAt: expect.any(String),
+            stopReason: "retry-attempt",
+          }),
+        },
+      });
+
+      scheduleWriter.state.ready = false;
+      mocks.scheduleServiceOptions!.onRetryingRun!(run.id);
+      expect(dbUpdateScheduleRun).toHaveBeenCalledTimes(1);
     } finally {
       await durable.dispose();
     }

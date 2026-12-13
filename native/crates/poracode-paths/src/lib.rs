@@ -22,17 +22,17 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path};
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod fallback_impl;
-#[cfg(target_os = "linux")]
-mod linux_impl;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_impl;
 #[cfg(target_os = "windows")]
 mod windows_impl;
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 use fallback_impl as platform;
-#[cfg(target_os = "linux")]
-use linux_impl as platform;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use unix_impl as platform;
 #[cfg(target_os = "windows")]
 use windows_impl as platform;
 

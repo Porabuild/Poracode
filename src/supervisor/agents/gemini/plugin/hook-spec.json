@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "agentKind": "gemini",
+  "pluginVersion": "1.2.3",
+  "eventSource": "hook_event_name",
+  "sessionId": ["session_id"],
+  "extra": [
+    { "from": "hook_event_name", "to": "hookEventName", "maxLength": 500 },
+    { "from": "source", "to": "source", "maxLength": 500 },
+    { "from": "tool_name", "to": "tool", "maxLength": 500 },
+    { "from": "original_request_name", "to": "originalRequestName", "maxLength": 500 },
+    { "from": "notification_type", "to": "notificationType", "maxLength": 500 },
+    { "from": "message", "to": "message", "maxLength": 500 },
+    { "from": "details", "to": "details", "kind": "object" },
+    { "from": "stop_hook_active", "to": "stopHookActive", "kind": "boolean" }
+  ],
+  "rules": [
+    { "event": "SessionStart", "intent": "session.started" },
+    { "event": "BeforeAgent", "intent": "session.turn_started" },
+    { "event": "AfterAgent", "intent": "session.turn_finished" },
+    {
+      "event": "Notification",
+      "intent": "session.needs_approval",
+      "when": {
+        "any": [
+          { "path": "notification_type", "op": "equals", "value": "toolpermission" },
+          { "path": "notification_type", "op": "includes", "value": "permission" },
+          { "path": "type", "op": "includes", "value": "permission" },
+          { "path": "message", "op": "includes", "value": "permission" },
+          { "path": "message", "op": "includes", "value": "approval" }
+        ]
+      }
+    }
+  ],
+  "stdout": {
+    "*": "{\"suppressOutput\":true}\n"
+  }
+}

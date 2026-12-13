@@ -73,6 +73,20 @@ it("reads and edits one remote row through the existing credential-masking API",
   });
 });
 
+it("flips the switch before the host answers and undoes it when the command fails", async () => {
+  const command = Promise.withResolvers<Response>();
+  const fetch = vi.fn<RemoteFetch>(async (url) =>
+    String(url).endsWith("/command") ? command.promise : Response.json({ servers: [server] }),
+  );
+  setupRemote(fetch);
+  await screen.findByText(server.name);
+  fireEvent.click(screen.getByRole("switch", { name: `Disable ${server.name}` }));
+  expect(await screen.findByRole("switch", { name: `Enable ${server.name}` })).toBeInTheDocument();
+  // The command is still unanswered, yet the row already shows the new state.
+  command.resolve(new Response("denied", { status: 500 }));
+  expect(await screen.findByRole("switch", { name: `Disable ${server.name}` })).toBeInTheDocument();
+});
+
 it.each([true, false])(
   "moves a masked server on its paired host (to Global: %s)",
   async (toGlobal) => {

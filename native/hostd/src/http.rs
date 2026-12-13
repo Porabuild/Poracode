@@ -11,10 +11,36 @@
 //!   the Remote-v3 environment descriptor (`protocolVersion` 17 plus the
 //!   hostd capabilities).
 //! - `GET /api/*` reads (projects, threads, snapshot, paged history, notes,
-//!   schedules, PR watches, settings, conversation search) require a bearer
-//!   with `session:read`; `PUT /api/settings` and `PUT /api/projects/{id}/notes`
-//!   require `session:operate` and publish to the WS event bus. Reads and
-//!   writes go through the embedded `state.sqlite`.
+//!   schedules, PR watches, settings, conversation search, memory entries,
+//!   usage summary) require a bearer with `session:read`; `PUT /api/settings`
+//!   and `PUT /api/projects/{id}/notes` require `session:operate` and publish
+//!   to the WS event bus. Reads and writes go through the embedded
+//!   `state.sqlite`.
+//! - `/api/v1/*` stateful mutations (`PUT projects/{id}/notes`,
+//!   `POST`/`PATCH`/`DELETE` projects and threads,
+//!   `POST threads/{id}/runtime-events`, `POST`/`DELETE` schedules
+//!   and PR watches, `POST`/`DELETE` memory entries, `POST` usage events)
+//!   require `session:operate`, dispatch the matching writer op, and publish
+//!   the live event under the writer lock.
+//! - `GET /api/v1/auth/sessions` (`session:read`) lists sanitized paired
+//!   sessions and `DELETE /api/v1/auth/sessions/{id}` (`session:operate`)
+//!   revokes one, publishing `auth-session-revoked`.
+//! - `GET /api/v1/supervisor/sessions`, `.../providers/{id}/plan`, and
+//!   `.../skills` (`session:read`) project the live session registry, typed
+//!   provider launch plans, and bounded `SKILL.md` scans; `.../skills` takes
+//!   an optional `?root=<dir>` and refuses a root outside the host skills
+//!   tree and registered projects. The default `<base_dir>/skills` root is
+//!   refused when it is itself a symlink.
+//! - `POST /api/v1/attachments` (`session:operate`) stores a strict,
+//!   content-addressed upload; `GET /api/v1/attachments/{id}` (`session:read`)
+//!   serves the raw bytes with a one-year immutable cache policy.
+//! - `POST /v1/agent-event` is the loopback-only hook ingress. It requires
+//!   the bearer hook secret, caps the body at 64 KiB, validates the universal
+//!   agent-event envelope through `HookCoordinator` (426 for an older
+//!   protocol, 200 `downgraded` for a newer one, 400 for a shape violation),
+//!   and publishes accepted events with their normalized status/attention
+//!   transition onto the bus. It is disabled (404) unless
+//!   `--hook-ingress`/a hook secret configures it.
 //! - `GET /ws` upgrades (ticket-authed) to the RFC 6455 endpoint in `ws`,
 //!   with `afterSeq`/`epoch` replay against the in-memory event log.
 //! - With `--web-root`, allowlisted static assets and the SPA fallback are
@@ -32,7 +58,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use poracode_supervisor::hook_coordinator::{
+    AgentEventDisposition, HookCoordinator, HookEventRejection,
+};
+use poracode_supervisor::{
+    AcpProviderManifest, DispatcherError, ProviderClass, ProviderRuntimeDispatcher, RuntimeLane,
+    RuntimeLaunchPlan, SupervisorSession, SupervisorSessionRegistry,
+};
+
+use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{
     EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
@@ -40,6 +76,7 @@ use crate::db::{
 };
 use crate::events::EventBus;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
+use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
 const MAX_HANDLERS: usize = 64;
@@ -48,7 +85,9 @@ const MAX_HANDLERS: usize = 64;
 pub(crate) const MAX_WS_HANDLERS: u64 = 8;
 /// Max request-head bytes read before headers must terminate.
 const MAX_HEAD_BYTES: usize = 128 * 1024;
-/// Max request body bytes buffered (auth/profile JSON payloads are small).
+/// Max request body bytes buffered for ordinary JSON payloads. Attachment
+/// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
+/// [`head_allows_large_body`].
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
@@ -128,7 +167,12 @@ pub struct ServerState {
     db: Option<Arc<EmbeddedDb>>,
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
+    supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    supervisor_sessions: Option<Arc<SupervisorSessionRegistry>>,
+    provider_dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+    hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
+    ws_revocations: crate::ws::WsRevocationRegistry,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
@@ -148,7 +192,12 @@ impl ServerState {
             db: None,
             auth: None,
             web: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
+            ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
@@ -256,6 +305,35 @@ impl ServerState {
     /// Attach the static web root (`--web-root`).
     pub fn with_web(mut self, web: Arc<StaticWeb>) -> Self {
         self.web = Some(web);
+        self
+    }
+
+    /// Attach the supervisor framed IPC bridge
+    /// (`--supervisor-framed-addr`); without one the RPC route is 503.
+    pub fn with_supervisor_bridge(mut self, bridge: Arc<SupervisorBridgeClient>) -> Self {
+        self.supervisor_bridge = Some(bridge);
+        self
+    }
+
+    /// Attach the live supervisor session registry
+    /// (`GET /api/v1/supervisor/sessions`); without one the route is 503.
+    pub fn with_supervisor_sessions(mut self, sessions: Arc<SupervisorSessionRegistry>) -> Self {
+        self.supervisor_sessions = Some(sessions);
+        self
+    }
+
+    /// Attach the provider runtime dispatcher
+    /// (`GET /api/v1/supervisor/providers/{id}/plan`); without one the route
+    /// is 503.
+    pub fn with_provider_dispatcher(mut self, dispatcher: Arc<ProviderRuntimeDispatcher>) -> Self {
+        self.provider_dispatcher = Some(dispatcher);
+        self
+    }
+
+    /// Attach the loopback hook-ingress bearer secret; without one
+    /// `POST /v1/agent-event` is disabled and answers 404.
+    pub fn with_hook_secret(mut self, secret: String) -> Self {
+        self.hook_secret = Some(secret);
         self
     }
 
@@ -493,6 +571,7 @@ enum Dispatch {
         bus: Arc<EventBus>,
         after_seq: Option<u64>,
         declared_epoch: Option<String>,
+        revocation: crate::ws::WsRevocation,
     },
 }
 
@@ -501,6 +580,7 @@ struct Response {
     content_type: String,
     body: Vec<u8>,
     content_length: Option<usize>,
+    cache_control: Option<String>,
 }
 
 impl Response {
@@ -510,6 +590,19 @@ impl Response {
             content_type: "application/json".to_owned(),
             body: value.to_string().into_bytes(),
             content_length: None,
+            cache_control: None,
+        }
+    }
+
+    /// A raw immutable attachment body: one-year private caching, with the
+    /// content length pinned so HEAD can report it without a body.
+    fn attachment(content_type: &str, body: Vec<u8>) -> Self {
+        Response {
+            status: 200,
+            content_type: content_type.to_owned(),
+            content_length: Some(body.len()),
+            body,
+            cache_control: Some("private, max-age=31536000, immutable".to_owned()),
         }
     }
 
@@ -558,6 +651,10 @@ fn default_error_message(code: &str) -> &'static str {
         "invalid_settings" => "Settings must be a JSON object.",
         "invalid_notes" => "Project notes must be a JSON object.",
         "project_notes_conflict" => "Project notes changed since they were read.",
+        "invalid_schedule" => "The request body is not a valid schedule write.",
+        "invalid_pr_watch" => "The request body is not a valid PR watch write.",
+        "invalid_project" => "The request body is not a valid project write.",
+        "invalid_thread" => "The request body is not a valid thread write.",
         "invalid_request" => "The request body is not a recognized notes write.",
         "unsupported_grant_type" => "Unsupported grant type.",
         "invalid_search_query" => "Conversation search requires a non-empty q.",
@@ -565,6 +662,22 @@ fn default_error_message(code: &str) -> &'static str {
         "request_body_too_large" => "Request body is too large.",
         "request_timeout" => "The request was not received in time.",
         "malformed_request" => "The HTTP request is malformed.",
+        "supervisor_bridge_not_configured" => "The supervisor bridge is not configured.",
+        "supervisor_bridge_error" => "The supervisor request failed.",
+        "supervisor_sessions_not_configured" => {
+            "The supervisor session registry is not configured."
+        }
+        "provider_dispatcher_not_configured" => {
+            "The provider runtime dispatcher is not configured."
+        }
+        "provider_not_found" => "Provider not found.",
+        "invalid_provider_id" => "Invalid provider id.",
+        "forbidden_skill_root" => "The skill root is outside the allowed host directories.",
+        "attachments_not_configured" => "Attachment storage is not configured.",
+        "invalid_attachment" => "The request is not a valid attachment upload.",
+        "attachment_too_large" => "The attachment exceeds the 16 MiB limit.",
+        "attachment_not_found" => "Attachment not found.",
+        "attachment_store_error" => "The attachment could not be stored or read.",
         _ => "Request failed.",
     }
 }
@@ -618,6 +731,7 @@ fn handle_connection(
             bus,
             after_seq,
             declared_epoch,
+            revocation,
         } => {
             crate::ws::serve_connection(
                 stream,
@@ -630,6 +744,7 @@ fn handle_connection(
                     after_seq,
                     declared_epoch,
                 },
+                revocation,
             );
         }
     }
@@ -644,7 +759,9 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
     );
     // JSON/auth/API bodies are per-request state: never store them. Every
     // response forbids content sniffing (including static assets).
-    if response.content_type.starts_with("application/json") {
+    if let Some(cache_control) = &response.cache_control {
+        head.push_str(&format!("Cache-Control: {cache_control}\r\n"));
+    } else if response.content_type.starts_with("application/json") {
         head.push_str("Cache-Control: no-store\r\n");
     }
     head.push_str(&format!(
@@ -662,6 +779,8 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
 fn reason_for(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -670,8 +789,10 @@ fn reason_for(status: u16) -> &'static str {
         409 => "Conflict",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
     }
@@ -759,7 +880,12 @@ fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
     let Some(content_length) = content_length_of(&head) else {
         return HeadRead::Malformed;
     };
-    if content_length > MAX_BODY_BYTES {
+    let body_limit = if head_allows_large_body(&head) {
+        crate::attachments::MAX_UPLOAD_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if content_length > body_limit {
         return HeadRead::BodyTooLarge;
     }
     while data.len() < content_length {
@@ -774,6 +900,22 @@ fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
     let leftover = data.split_off(body_len);
     let body = data;
     HeadRead::Complete(head, body, leftover)
+}
+
+/// Attachment uploads are the one route allowed a body larger than
+/// [`MAX_BODY_BYTES`]: only an exact `POST /api/v1/attachments` request line
+/// gets the base64-expanded cap, so every other route keeps the small limit.
+fn head_allows_large_body(head: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(head);
+    let Some(request_line) = text.lines().next() else {
+        return false;
+    };
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    method == "POST" && normalized_path(path) == "/api/v1/attachments"
 }
 
 /// A request line with exactly method, target, and an `HTTP/1.x` version.
@@ -929,6 +1071,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
     if route_path == "/api/auth/websocket-ticket" && method == "POST" {
         return Dispatch::Respond(websocket_ticket(request, state));
     }
+    if route_path == "/v1/agent-event" {
+        return Dispatch::Respond(agent_event_ingress(request, peer, state));
+    }
     if route_path == "/api" || route_path.starts_with("/api/") {
         return Dispatch::Respond(api_dispatch(request, state));
     }
@@ -990,8 +1135,15 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
     let Some(ticket) = request.query_param("ticket") else {
         return Dispatch::Respond(Response::error(401, "invalid_websocket_ticket"));
     };
-    if let Err(error) = auth.consume_ws_ticket(ticket) {
-        return Dispatch::Respond(Response::from_auth(error));
+    let session_id = match auth.consume_ws_ticket(ticket) {
+        Ok(session_id) => session_id,
+        Err(error) => return Dispatch::Respond(Response::from_auth(error)),
+    };
+    // The upgrade is authorized: record the connection for the session list.
+    // A persistence failure keeps the in-memory timestamp and never refuses
+    // the socket (the TS host logs the same caught error).
+    if let Err(error) = auth.mark_session_connected(&session_id) {
+        eprintln!("poracode-hostd: failed to persist remote connection time: {error}");
     }
     // Optional replay cursor: `afterSeq` (aliases `lastSeenSeq`/`lastSeq`/
     // `seq`) plus the `epoch` the client last saw (alias `lastSeenEpoch`).
@@ -1012,12 +1164,19 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
         .or_else(|| request.query_param("lastSeenEpoch"))
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
+    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
+    // A revocation racing the handshake may have flipped latches before this
+    // one existed; re-checking the store after registration closes that window.
+    if !auth.session_exists(&session_id) {
+        crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
+    }
     Dispatch::Upgrade {
         key: key.to_owned(),
         reservation,
         bus: Arc::clone(&state.events),
         after_seq,
         declared_epoch,
+        revocation,
     }
 }
 
@@ -1041,13 +1200,13 @@ fn oauth_token(request: &Request, state: &ServerState) -> Response {
                         .map(str::to_owned)
                         .collect()
                 });
-            // Pairing-exchange client metadata rides on the session; any
-            // schema-valid fields (including ones this host does not model)
-            // are preserved verbatim in the auth file.
-            let client = body
-                .get("client")
-                .filter(|metadata| metadata.is_object())
-                .cloned();
+            // Pairing-exchange client metadata is validated at this boundary
+            // and persisted on the session, so `GET /api/v1/auth/sessions`
+            // can never echo a row `remoteAccessSessionSchema` rejects.
+            let client = match validated_client_metadata(&body) {
+                Ok(client) => client,
+                Err(response) => return response,
+            };
             match auth.exchange_pairing(&credential, scopes.as_deref(), client) {
                 Ok(result) => Response::json(200, result),
                 Err(error) => Response::from_auth(error),
@@ -1066,6 +1225,50 @@ fn oauth_token(request: &Request, state: &ServerState) -> Response {
     }
 }
 
+/// Validate the optional pairing-exchange `client` field against the
+/// TypeScript `remoteClientMetadataSchema` (`src/shared/remote/protocol/core.ts`):
+/// an object whose present `label` and `os` are non-empty strings and whose
+/// present `deviceType` is one of the five known values. Unknown keys are
+/// stripped, like the schema's object parse. A present but non-conforming
+/// value is the same typed 400 the TS host answers for a Zod failure.
+fn validated_client_metadata(body: &Value) -> Result<Option<Value>, Response> {
+    let Some(raw) = body.get("client") else {
+        return Ok(None);
+    };
+    let Some(object) = raw.as_object() else {
+        return Err(invalid_client_metadata());
+    };
+    let mut client = serde_json::Map::new();
+    if let Some(label) = object.get("label") {
+        let Some(label) = label.as_str().filter(|label| !label.is_empty()) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("label".to_owned(), json!(label));
+    }
+    if let Some(device_type) = object.get("deviceType") {
+        let Some(device_type) = device_type.as_str().filter(|value| {
+            matches!(
+                *value,
+                "desktop" | "mobile" | "tablet" | "browser" | "unknown"
+            )
+        }) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("deviceType".to_owned(), json!(device_type));
+    }
+    if let Some(os) = object.get("os") {
+        let Some(os) = os.as_str().filter(|os| !os.is_empty()) else {
+            return Err(invalid_client_metadata());
+        };
+        client.insert("os".to_owned(), json!(os));
+    }
+    Ok(Some(Value::Object(client)))
+}
+
+fn invalid_client_metadata() -> Response {
+    Response::error_with_message(400, "invalid_request", "Request payload is invalid.")
+}
+
 fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
     let Some(auth) = &state.auth else {
         return Response::error(404, "not_found");
@@ -1081,20 +1284,114 @@ fn websocket_ticket(request: &Request, state: &ServerState) -> Response {
     }
 }
 
+/// `POST /v1/agent-event`: the loopback hook ingress.
+///
+/// Rust counterpart of `src/supervisor/runtime/hookIngress.ts`: loopback
+/// peers only, a bearer hook secret, a 64 KiB body cap, JSON plus envelope
+/// validation through `poracode_supervisor::hook_coordinator::HookCoordinator`
+/// (a 426 for an envelope older than the supported window, a 200
+/// `downgraded` for a newer protocol, a 400 for malformed JSON or an invalid
+/// envelope, and a 202 for every accepted in-window envelope). Accepted
+/// envelopes are published onto the event bus as `agent-event` for connected
+/// WebSocket clients, carrying the coordinator's normalized `status` and
+/// `attention` transition; bookkeeping intents (`session.started`) publish
+/// without those fields because they apply no transition. Error bodies use
+/// the ingress's flat `{ "error": "<code>" }` shape rather than the nested
+/// hostd API error object, matching the TypeScript receiver.
+fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
+    let Some(secret) = &state.hook_secret else {
+        return Response::error(404, "not_found");
+    };
+    if !peer.ip().is_loopback() {
+        return Response::error(403, "forbidden");
+    }
+    if request.method != "POST" {
+        return Response::json(405, json!({ "error": "method_not_allowed" }));
+    }
+    let authorized = request
+        .bearer_token()
+        .is_some_and(|token| secret_matches(&token, secret));
+    if !authorized {
+        return Response::json(401, json!({ "error": "unauthorized" }));
+    }
+    let acceptance = match HookCoordinator::new().accept(&request.body) {
+        Ok(acceptance) => acceptance,
+        Err(rejection) => return hook_rejection_response(&rejection),
+    };
+    let mut frame = serde_json::Map::new();
+    frame.insert("type".to_owned(), json!("agent-event"));
+    frame.insert("kind".to_owned(), json!("agent-event"));
+    frame.insert("event".to_owned(), json!(acceptance.envelope));
+    if let Some(transition) = acceptance.transition {
+        frame.insert("status".to_owned(), json!(transition.status.as_str()));
+        frame.insert("attention".to_owned(), json!(transition.attention.as_str()));
+    }
+    state.events.publish(Value::Object(frame));
+    match acceptance.disposition {
+        AgentEventDisposition::Accepted => Response::json(202, json!({ "ok": true })),
+        AgentEventDisposition::AcceptedDowngraded { supported_protocol } => Response::json(
+            200,
+            json!({
+                "ok": true,
+                "downgraded": true,
+                "supportedProtocol": supported_protocol,
+            }),
+        ),
+    }
+}
+
+/// The flat ingress error body for one coordinator rejection: the error code,
+/// plus the protocol window for 426 and the concrete issues for 400.
+fn hook_rejection_response(rejection: &HookEventRejection) -> Response {
+    let mut body = json!({ "error": rejection.error_code() });
+    if let Some(object) = body.as_object_mut() {
+        if let HookEventRejection::UpgradeRequired {
+            supported_protocol,
+            min_protocol,
+        } = rejection
+        {
+            object.insert("supportedProtocol".to_owned(), json!(supported_protocol));
+            object.insert("minProtocol".to_owned(), json!(min_protocol));
+        }
+        if let HookEventRejection::InvalidEnvelope { issues } = rejection {
+            object.insert("issues".to_owned(), json!(issues));
+        }
+    }
+    Response::json(rejection.http_status(), body)
+}
+
+/// Compare fixed-size SHA-256 digests so the bearer comparison does not leak
+/// the secret through length or prefix timing.
+fn secret_matches(candidate: &str, expected: &str) -> bool {
+    let candidate = Sha256::digest(candidate.as_bytes());
+    let expected = Sha256::digest(expected.as_bytes());
+    candidate.as_slice() == expected.as_slice()
+}
+
 /// Bearer gate for `/api/*`: reads need `session:read`, writes
 /// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
-/// `session:operate`.
+/// `session:operate`. The v1 POST/DELETE mutation routes gate themselves
+/// explicitly with `session:operate`.
 fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
+    let required: &[&str] = if request.method == "PUT" {
+        &["session:operate"]
+    } else {
+        &["session:read"]
+    };
+    require_api_scopes(request, state, required)
+}
+
+/// Bearer gate for one `/api/*` route with an explicit scope requirement.
+fn require_api_scopes(
+    request: &Request,
+    state: &ServerState,
+    required: &[&str],
+) -> Result<(), Response> {
     let Some(auth) = &state.auth else {
         return Err(Response::error(503, "auth_not_configured"));
     };
     let Some(token) = request.bearer_token() else {
         return Err(Response::error(401, "invalid_access_token"));
-    };
-    let required: &[&str] = if request.method == "PUT" {
-        &["session:operate"]
-    } else {
-        &["session:read"]
     };
     auth.authenticate(&token, required)
         .map(|_| ())
@@ -1102,15 +1399,151 @@ fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Respon
 }
 
 fn api_dispatch(request: &Request, state: &ServerState) -> Response {
+    let method = request.method.as_str();
+    let path = request.path.as_str();
+    // Authenticated supervisor RPC: a POST command, so it needs
+    // `session:operate` like the other command routes. It is served without
+    // an embedded database (the host may route everything to a supervisor).
+    if method == "POST" && normalized_path(path) == "/api/v1/supervisor/rpc" {
+        if let Err(response) = require_api_scopes(request, state, &["session:operate"]) {
+            return response;
+        }
+        return supervisor_rpc(request, state);
+    }
     if let Err(response) = require_api_auth(request, state) {
         return response;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Paired-session management is auth-store backed and needs no embedded
+    // database, so it is served before the `db` requirement. `GET` already
+    // passed the `session:read` gate above; `DELETE` needs `session:operate`.
+    // The supervisor session/dispatcher reads are in-memory host state and
+    // likewise need no embedded database.
+    match (method, segments.as_slice()) {
+        ("GET", ["api", "v1", "auth", "sessions"]) => return list_v1_auth_sessions(state),
+        ("DELETE", ["api", "v1", "auth", "sessions", session_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_auth_session(state, session_id),
+                Err(response) => response,
+            };
+        }
+        ("GET", ["api", "v1", "supervisor", "sessions"]) => {
+            return list_supervisor_sessions(state);
+        }
+        ("GET", ["api", "v1", "supervisor", "providers", provider_id, "plan"]) => {
+            return supervisor_provider_plan(state, provider_id);
+        }
+        ("GET", ["api", "v1", "supervisor", "skills"]) => {
+            return list_supervisor_skills(request, state);
+        }
+        // Attachments are host-root files, not database rows, so they are
+        // served before the embedded-db requirement. A GET id keeps every
+        // segment so malformed traversal attempts reach the id validator
+        // (400) instead of falling through to a generic 404.
+        ("POST", ["api", "v1", "attachments"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_attachment(request, state),
+                Err(response) => response,
+            };
+        }
+        ("GET", ["api", "v1", "attachments", rest @ ..]) => {
+            return get_v1_attachment(state, rest);
+        }
+        _ => {}
     }
     let Some(db) = &state.db else {
         return Response::error(500, "database_not_configured");
     };
-    let method = request.method.as_str();
-    let path = request.path.as_str();
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Stateful v1 mutation routes are backed by the writer ops and publish
+    // their live events under the writer lock. Every one requires
+    // `session:operate`, including POST and DELETE.
+    match (method, segments.as_slice()) {
+        ("PUT", ["api", "v1", "projects", project_id, "notes"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => put_v1_project_notes(request, state, db, project_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "projects"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_project(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "projects", project_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_project(state, db, project_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "threads"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_thread(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("PATCH", ["api", "v1", "threads", thread_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => patch_v1_thread(request, state, db, thread_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "threads", thread_id, "runtime-events"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_thread_runtime_events(request, state, db, thread_id),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "threads", thread_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_thread(state, db, thread_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "schedules"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_schedule(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "schedules", schedule_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_schedule(state, db, schedule_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "pr-watches"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_pr_watch(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "pr-watches", watch_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_pr_watch(state, db, watch_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "memory", "entries"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_memory_entry(request, state, db),
+                Err(response) => response,
+            };
+        }
+        ("DELETE", ["api", "v1", "memory", "entries", entry_id]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => delete_v1_memory_entry(state, db, entry_id),
+                Err(response) => response,
+            };
+        }
+        ("POST", ["api", "v1", "usage", "events"]) => {
+            return match require_api_scopes(request, state, &["session:operate"]) {
+                Ok(()) => post_v1_usage_events(request, state, db),
+                Err(response) => response,
+            };
+        }
+        _ => {}
+    }
     // Write routes return their own responses (they publish bus events).
     match (method, segments.as_slice()) {
         ("PUT", ["api", "settings"]) => return put_settings(request, state, db),
@@ -1128,6 +1561,14 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         ("GET", ["api", "settings"]) => db.settings(),
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
+        ("GET", ["api", "v1", "memory", "entries"]) => db.memory_entries(),
+        ("GET", ["api", "v1", "usage", "summary"]) => {
+            let offset = request.query_i64("offset").unwrap_or(0);
+            let today_index = request
+                .query_i64("todayIndex")
+                .unwrap_or_else(|| current_day_index(offset));
+            db.usage_summary(offset, today_index)
+        }
         ("GET", ["api", "search", "conversations"]) => {
             let query = request.query_param("q").unwrap_or("").trim();
             if query.is_empty() {
@@ -1209,6 +1650,263 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     match result {
         Ok(value) => Response::json(200, value),
         Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `GET /api/v1/supervisor/sessions`: the live supervisor sessions, ordered
+/// by thread id.
+fn list_supervisor_sessions(state: &ServerState) -> Response {
+    let Some(sessions) = &state.supervisor_sessions else {
+        return Response::error(503, "supervisor_sessions_not_configured");
+    };
+    let sessions: Vec<Value> = sessions
+        .list()
+        .iter()
+        .map(supervisor_session_json)
+        .collect();
+    Response::json(200, json!({ "sessions": sessions }))
+}
+
+/// `GET /api/v1/supervisor/providers/{id}/plan`: resolve one provider id
+/// (`provider` or `provider:instance`) to its typed launch plan.
+fn supervisor_provider_plan(state: &ServerState, provider_id: &str) -> Response {
+    let Some(dispatcher) = &state.provider_dispatcher else {
+        return Response::error(503, "provider_dispatcher_not_configured");
+    };
+    if provider_id.trim().is_empty() {
+        return Response::error(400, "invalid_provider_id");
+    }
+    match dispatcher.resolve(provider_id) {
+        Ok(plan) => Response::json(200, json!({ "plan": launch_plan_json(&plan) })),
+        Err(DispatcherError::UnknownProvider(_)) => Response::error(404, "provider_not_found"),
+        Err(_) => Response::error(400, "invalid_provider_id"),
+    }
+}
+
+/// `GET /api/v1/supervisor/skills`: the `SKILL.md` definitions under one
+/// skill root (`?root=<dir>`) or the host's own `<base_dir>/skills`
+/// directory when no root is given.
+///
+/// An explicit root is authorized before it is read: a symlinked request path
+/// is refused, and the canonicalized target must be contained in the host's
+/// `<base_dir>/skills` tree or a registered project's canonical path. Every
+/// refusal is the same `403 forbidden_skill_root`, so an unregistered path
+/// cannot be probed for existence. The scan itself is bounded (depth and file
+/// size) and skips hidden, `node_modules`, and symlinked entries. A missing
+/// default root yields an empty list.
+fn list_supervisor_skills(request: &Request, state: &ServerState) -> Response {
+    let root = match request.query_param("root").filter(|root| !root.is_empty()) {
+        Some(root) => match authorized_skill_root(Path::new(root), state) {
+            Some(root) => root,
+            None => return Response::error(403, "forbidden_skill_root"),
+        },
+        None => match &state.base_dir {
+            Some(base_dir) => {
+                let root = base_dir.join("skills");
+                // The default host skills root is as security-sensitive as an
+                // explicit one (Wave 22): a symlink there could point the
+                // scan outside the host-owned tree, so refuse it even though
+                // no request path named it.
+                if std::fs::symlink_metadata(&root)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Response::error(403, "forbidden_skill_root");
+                }
+                root
+            }
+            None => return Response::json(200, json!({ "skills": [] })),
+        },
+    };
+    let skills: Vec<Value> = if root.is_dir() {
+        poracode_supervisor::skills_scanner::scan_skills(&[&root])
+            .into_iter()
+            .map(|skill| {
+                json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "path": skill.path.to_string_lossy(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Response::json(200, json!({ "skills": skills }))
+}
+
+/// `POST /api/v1/attachments`: strict content-addressed upload. Returns the
+/// stored record (201) with the SHA-256 id clients use for downloads.
+fn post_v1_attachment(request: &Request, state: &ServerState) -> Response {
+    let Some(base_dir) = &state.base_dir else {
+        return Response::error(503, "attachments_not_configured");
+    };
+    match AttachmentStore::new(base_dir).put_json(&request.json_body()) {
+        Ok(record) => Response::json(201, json!(record)),
+        Err(error) => attachment_error_response(error),
+    }
+}
+
+/// `GET /api/v1/attachments/{id}`: raw bytes for one stored attachment. The
+/// id is validated here (400), never joined before validation, so a path
+/// traversal cannot address any file outside the attachments directory.
+fn get_v1_attachment(state: &ServerState, segments: &[&str]) -> Response {
+    let Some(base_dir) = &state.base_dir else {
+        return Response::error(503, "attachments_not_configured");
+    };
+    let id = segments.join("/");
+    match AttachmentStore::new(base_dir).get(&id) {
+        Ok(stored) => Response::attachment(&stored.record.mime_type, stored.bytes),
+        Err(error) => attachment_error_response(error),
+    }
+}
+
+/// Wire projection of one attachment failure.
+fn attachment_error_response(error: AttachmentError) -> Response {
+    match error {
+        AttachmentError::InvalidRequest | AttachmentError::UnsupportedMimeType => {
+            Response::error(400, "invalid_attachment")
+        }
+        AttachmentError::TooLarge => Response::error(413, "attachment_too_large"),
+        AttachmentError::NotFound => Response::error(404, "attachment_not_found"),
+        AttachmentError::Storage => Response::error(500, "attachment_store_error"),
+    }
+}
+
+/// Resolve one explicit skill root to the canonical directory it may scan.
+///
+/// Returns `None` for a symlinked, missing, non-directory, or unregistered
+/// request path. Containment is checked after canonicalization so a symlink
+/// anywhere in the path cannot escape the host skills tree or a registered
+/// project.
+fn authorized_skill_root(root: &Path, state: &ServerState) -> Option<PathBuf> {
+    let metadata = std::fs::symlink_metadata(root).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(root).ok()?;
+    if let Some(base_dir) = &state.base_dir {
+        let host_skills = base_dir.join("skills");
+        // A symlinked `<root>/skills` must not register the link target as an
+        // allowed tree: canonicalizing it would authorize any external
+        // directory the link points at.
+        let host_skills_is_real_tree = std::fs::symlink_metadata(&host_skills)
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+        if host_skills_is_real_tree
+            && let Ok(canonical_host_skills) = std::fs::canonicalize(&host_skills)
+            && canonical.starts_with(&canonical_host_skills)
+        {
+            return Some(canonical);
+        }
+    }
+    let project_paths = state.db.as_ref()?.canonical_project_paths().ok()?;
+    project_paths
+        .iter()
+        .any(|project| canonical.starts_with(project))
+        .then_some(canonical)
+}
+
+/// Wire projection of one live supervisor session.
+pub fn supervisor_session_json(session: &SupervisorSession) -> Value {
+    json!({
+        "threadId": session.thread_id(),
+        "providerId": session.provider_id(),
+        "instanceId": session.instance_id(),
+        "runtimeLane": runtime_lane_name(session.runtime_lane()),
+        "generation": generation_hex(session.generation()),
+        "status": session.status().as_str(),
+        "attention": session.attention().as_str(),
+        "startedAtMs": session.started_at_ms(),
+        "updatedAtMs": session.updated_at_ms(),
+    })
+}
+
+/// Wire projection of one resolved provider launch plan.
+pub fn launch_plan_json(plan: &RuntimeLaunchPlan) -> Value {
+    json!({
+        "providerId": plan.provider_id,
+        "instanceId": plan.instance_id,
+        "class": provider_class_name(plan.class),
+        "lane": runtime_lane_name(plan.lane),
+        "manifest": plan.manifest.as_ref().map(manifest_json),
+    })
+}
+
+fn manifest_json(manifest: &AcpProviderManifest) -> Value {
+    json!({
+        "id": manifest.id,
+        "displayName": manifest.display_name,
+        "binary": manifest.binary,
+        "acpArgs": manifest.acp_args,
+        "supportsMcp": manifest.supports_mcp,
+        "supportsSteering": manifest.supports_steering,
+        "supportsSessionResume": manifest.supports_session_resume,
+        "hookSupported": manifest.hook_supported,
+    })
+}
+
+fn provider_class_name(class: ProviderClass) -> &'static str {
+    match class {
+        ProviderClass::Class1Acp => "class1_acp",
+        ProviderClass::Class2Native => "class2_native",
+        ProviderClass::Class3NodeSidecar => "class3_node_sidecar",
+    }
+}
+
+fn runtime_lane_name(lane: RuntimeLane) -> &'static str {
+    match lane {
+        RuntimeLane::Acp => "acp",
+        RuntimeLane::CodexJsonRpc => "codex_json_rpc",
+        RuntimeLane::OpenCodeHttpSse => "opencode_http_sse",
+        RuntimeLane::MuseMsp => "muse_msp",
+        RuntimeLane::PiJsonl => "pi_jsonl",
+        RuntimeLane::DevinAcp => "devin_acp",
+        RuntimeLane::AntigravityAcp => "antigravity_acp",
+        RuntimeLane::GrokAcp => "grok_acp",
+        RuntimeLane::ClaudeStreamJson => "claude_stream_json",
+        RuntimeLane::NodeSidecar => "node_sidecar",
+    }
+}
+
+fn generation_hex(generation: poracode_custody::ExecutionGeneration) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(32);
+    for byte in generation.0 {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// `POST /api/v1/supervisor/rpc`: forward one authenticated supervisor RPC.
+///
+/// The body is `{ "method": string, "payload"?: unknown }`; the correlated
+/// supervisor reply becomes `200 {"ok":true,"result":...}`. Without a
+/// configured bridge the route is `503 supervisor_bridge_not_configured`;
+/// transport, handshake, or supervisor refusal errors are `502
+/// supervisor_bridge_error`.
+fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
+    let body = request.json_body();
+    let Some(method) = body
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|method| !method.is_empty())
+    else {
+        return Response::error_with_message(
+            400,
+            "invalid_request",
+            "method must be a non-empty string.",
+        );
+    };
+    let Some(bridge) = &state.supervisor_bridge else {
+        return Response::error(503, "supervisor_bridge_not_configured");
+    };
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match bridge.request(method, payload) {
+        Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),
+        Err(error) => Response::error_with_message(
+            502,
+            "supervisor_bridge_error",
+            &format!("Supervisor request failed: {error}"),
+        ),
     }
 }
 
@@ -1372,6 +2070,436 @@ fn put_project_notes(
     }
 }
 
+/// `PUT /api/v1/projects/{id}/notes`: the stateful notes mutation route.
+///
+/// A canonical guarded write (`{ baseRevision, replacement: { doc, todos } }`)
+/// dispatches the writer's `compare_and_set_project_notes` op; a legacy
+/// one-shot write (`{ notes: ... }` or `{ doc, todos }`) dispatches
+/// `set_project_notes`. Both paths publish `project-notes-updated` from
+/// `EmbeddedDb`.
+fn put_v1_project_notes(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    project_id: &str,
+) -> Response {
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_request");
+    };
+    if body_map.contains_key("replacement") {
+        let Some(replacement_map) = body_map.get("replacement").and_then(Value::as_object) else {
+            return Response::error(400, "invalid_request");
+        };
+        let caller_base = body_map
+            .get("baseRevision")
+            .or_else(|| body_map.get("expectedRevision"))
+            .or_else(|| body_map.get("revision"))
+            .cloned();
+        let replacement = json!({
+            "doc": replacement_map.get("doc").cloned().unwrap_or(Value::Null),
+            "todos": replacement_map.get("todos").cloned().unwrap_or_else(|| json!([])),
+        });
+        let updated_at = body_map
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(now_iso);
+        return match db.compare_and_set_project_notes(
+            project_id,
+            caller_base,
+            &replacement,
+            &updated_at,
+            &state.events,
+        ) {
+            Ok(ProjectNotesSave::Saved(notes)) => {
+                Response::json(200, json!({ "projectId": project_id, "notes": notes }))
+            }
+            Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
+            Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
+            Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+        };
+    }
+    let notes_map = if let Some(notes) = body_map.get("notes").filter(|v| v.is_object()) {
+        notes.as_object()
+    } else if body_map.contains_key("doc") || body_map.contains_key("todos") {
+        Some(body_map)
+    } else {
+        None
+    };
+    let Some(notes_map) = notes_map else {
+        return Response::error(400, "invalid_request");
+    };
+    let replacement = json!({
+        "doc": notes_map.get("doc").cloned().unwrap_or(Value::Null),
+        "todos": notes_map.get("todos").cloned().unwrap_or_else(|| json!([])),
+    });
+    let updated_at = body_map
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .or_else(|| notes_map.get("updatedAt").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_else(now_iso);
+    match db.set_project_notes(project_id, &replacement, &updated_at, &state.events) {
+        Ok(ProjectNotesSave::Saved(notes)) => {
+            Response::json(200, json!({ "projectId": project_id, "notes": notes }))
+        }
+        Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
+        Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
+        Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+    }
+}
+
+/// The schedule (or nested `task`) object from a v1 schedule write body.
+fn schedule_task_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("task") {
+        Some(task) if task.is_object() => Some(task.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// The PR watch (or nested `watch`) object from a v1 PR-watch write body.
+fn pr_watch_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("watch") {
+        Some(watch) if watch.is_object() => Some(watch.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/schedules`: upsert one task (`{ task }` or a flat task).
+fn post_v1_schedule(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(task) = schedule_task_from_body(&body) else {
+        return Response::error(400, "invalid_schedule");
+    };
+    match db.upsert_schedule(&task, &state.events) {
+        Ok(schedule) => Response::json(200, json!({ "ok": true, "schedule": schedule })),
+        Err(message) => Response::error_with_message(400, "invalid_schedule", &message),
+    }
+}
+
+/// `DELETE /api/v1/schedules/{id}`: idempotent task delete.
+fn delete_v1_schedule(state: &ServerState, db: &EmbeddedDb, schedule_id: &str) -> Response {
+    if schedule_id.trim().is_empty() {
+        return Response::error(400, "invalid_schedule");
+    }
+    match db.delete_schedule(schedule_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "scheduleId": schedule_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/pr-watches`: upsert one watch (`{ watch }` or a flat watch).
+fn post_v1_pr_watch(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(watch) = pr_watch_from_body(&body) else {
+        return Response::error(400, "invalid_pr_watch");
+    };
+    match db.upsert_pr_watch(&watch, &state.events) {
+        Ok(stored) => Response::json(200, json!({ "ok": true, "watch": stored })),
+        Err(message) => Response::error_with_message(400, "invalid_pr_watch", &message),
+    }
+}
+
+/// Parse `DELETE /api/v1/pr-watches/{projectId}:{prNumber}`.
+fn parse_pr_watch_id(raw: &str) -> Option<(String, i64)> {
+    let (project_id, pr_number) = raw.rsplit_once(':')?;
+    let project_id = project_id.trim();
+    let pr_number: i64 = pr_number.trim().parse().ok()?;
+    if project_id.is_empty() || pr_number <= 0 {
+        return None;
+    }
+    Some((project_id.to_owned(), pr_number))
+}
+
+/// `DELETE /api/v1/pr-watches/{projectId}:{prNumber}`: idempotent delete.
+fn delete_v1_pr_watch(state: &ServerState, db: &EmbeddedDb, watch_id: &str) -> Response {
+    let Some((project_id, pr_number)) = parse_pr_watch_id(watch_id) else {
+        return Response::error_with_message(
+            400,
+            "invalid_pr_watch",
+            "PR watch id must be <projectId>:<prNumber>.",
+        );
+    };
+    match db.delete_pr_watch(&project_id, pr_number, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({
+                "ok": true,
+                "deleted": deleted,
+                "projectId": project_id,
+                "prNumber": pr_number,
+            }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// The memory entry (or nested `entry`) object from a v1 memory write body.
+fn memory_entry_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("entry") {
+        Some(entry) if entry.is_object() => Some(entry.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/memory/entries`: upsert one entry (`{ entry }` or flat),
+/// dispatch `upsert_memory_entry`, and publish `memory-entry-upserted`.
+fn post_v1_memory_entry(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(entry) = memory_entry_from_body(&body) else {
+        return Response::error(400, "invalid_memory_entry");
+    };
+    match db.upsert_memory_entry(&entry, &state.events) {
+        Ok(stored) => Response::json(200, json!({ "ok": true, "entry": stored })),
+        Err(message) => Response::error_with_message(400, "invalid_memory_entry", &message),
+    }
+}
+
+/// `DELETE /api/v1/memory/entries/{id}`: idempotent entry delete that
+/// publishes `memory-entry-deleted` only when a row was removed.
+fn delete_v1_memory_entry(state: &ServerState, db: &EmbeddedDb, entry_id: &str) -> Response {
+    if entry_id.trim().is_empty() {
+        return Response::error(400, "invalid_memory_entry");
+    }
+    match db.delete_memory_entry(entry_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "entryId": entry_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/usage/events`: append durable usage events
+/// (`{ events: [...] }`) and publish `usage-events-appended` with the count.
+fn post_v1_usage_events(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    match db.append_usage_events(&body, &state.events) {
+        Ok(count) => Response::json(200, json!({ "ok": true, "count": count })),
+        Err(message) => Response::error_with_message(400, "invalid_usage_events", &message),
+    }
+}
+
+/// The current local day index for a usage timezone offset, matching the
+/// writer reader's `local_day_index` (`(ts + offsetMinutes * 60_000) / day`).
+fn current_day_index(offset_minutes: i64) -> i64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    (ms + offset_minutes.saturating_mul(60_000)).div_euclid(86_400_000)
+}
+
+/// The project (or nested `project`) object from a v1 project write body.
+fn project_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("project") {
+        Some(project) if project.is_object() => Some(project.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// The thread (or nested `thread`) object from a v1 thread write body.
+fn thread_from_body(body: &Value) -> Option<Value> {
+    let map = body.as_object()?;
+    match map.get("thread") {
+        Some(thread) if thread.is_object() => Some(thread.clone()),
+        Some(_) => None,
+        None => Some(body.clone()),
+    }
+}
+
+/// `POST /api/v1/projects`: upsert one project (`{ project }` or flat).
+fn post_v1_project(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(project) = project_from_body(&body) else {
+        return Response::error(400, "invalid_project");
+    };
+    let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+    match db.upsert_project(&project, sort_order, &state.events) {
+        Ok(project) => Response::json(200, json!({ "ok": true, "project": project })),
+        Err(message) => Response::error_with_message(400, "invalid_project", &message),
+    }
+}
+
+/// `DELETE /api/v1/projects/{id}`: idempotent project delete.
+fn delete_v1_project(state: &ServerState, db: &EmbeddedDb, project_id: &str) -> Response {
+    if project_id.trim().is_empty() {
+        return Response::error(400, "invalid_project");
+    }
+    match db.delete_project(project_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "projectId": project_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `POST /api/v1/threads`: upsert one thread (`{ thread }` or flat).
+fn post_v1_thread(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Response {
+    let body = request.json_body();
+    let Some(thread) = thread_from_body(&body) else {
+        return Response::error(400, "invalid_thread");
+    };
+    let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+    match db.upsert_thread(&thread, sort_order, &state.events) {
+        Ok(thread) => Response::json(200, json!({ "ok": true, "thread": thread })),
+        Err(message) => Response::error_with_message(400, "invalid_thread", &message),
+    }
+}
+
+/// `PATCH /api/v1/threads/{id}`: update one thread's metadata
+/// (`{ update: { ... } }` or the flat metadata fields).
+fn patch_v1_thread(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    thread_id: &str,
+) -> Response {
+    const THREAD_METADATA_FIELDS: [&str; 7] = [
+        "title",
+        "done",
+        "doneAt",
+        "starred",
+        "archived",
+        "archivedAt",
+        "updatedAt",
+    ];
+    let body = request.json_body();
+    let Some(body_map) = body.as_object() else {
+        return Response::error(400, "invalid_thread");
+    };
+    let update = match body_map.get("update") {
+        Some(update) if update.is_object() => update.clone(),
+        Some(_) => return Response::error(400, "invalid_thread"),
+        None => body.clone(),
+    };
+    let Some(update_map) = update.as_object() else {
+        return Response::error(400, "invalid_thread");
+    };
+    if !THREAD_METADATA_FIELDS
+        .iter()
+        .any(|field| update_map.contains_key(*field))
+    {
+        return Response::error_with_message(
+            400,
+            "invalid_thread",
+            "update must contain at least one thread metadata field.",
+        );
+    }
+    match db.update_thread_metadata(thread_id, &update, &state.events) {
+        Ok(Some(thread)) => Response::json(
+            200,
+            json!({ "ok": true, "threadId": thread_id, "thread": thread }),
+        ),
+        Ok(None) => Response::error(404, "thread_not_found"),
+        Err(message) => Response::error_with_message(400, "invalid_thread", &message),
+    }
+}
+
+/// `POST /api/v1/threads/{id}/runtime-events`: apply one batch
+/// (`{ events: [...] }`) through the writer's `apply_thread_runtime_events`
+/// op and publish `thread-runtime-events` under the writer lock. An empty
+/// batch commits idempotently without a broadcast.
+fn post_v1_thread_runtime_events(
+    request: &Request,
+    state: &ServerState,
+    db: &EmbeddedDb,
+    thread_id: &str,
+) -> Response {
+    if thread_id.trim().is_empty() {
+        return Response::error(400, "invalid_thread");
+    }
+    let body = request.json_body();
+    let Some(events) = body.get("events").and_then(Value::as_array) else {
+        return Response::error_with_message(
+            400,
+            "invalid_runtime_events",
+            "events must be an array.",
+        );
+    };
+    if events.iter().any(|event| !event.is_object()) {
+        return Response::error_with_message(
+            400,
+            "invalid_runtime_events",
+            "Every runtime event must be an object.",
+        );
+    }
+    match db.apply_thread_runtime_events(thread_id, events, &state.events) {
+        Ok(Some(count)) => Response::json(
+            200,
+            json!({ "ok": true, "threadId": thread_id, "count": count }),
+        ),
+        Ok(None) => Response::error(404, "thread_not_found"),
+        Err(message) => Response::error_with_message(400, "invalid_runtime_events", &message),
+    }
+}
+
+/// `DELETE /api/v1/threads/{id}`: idempotent thread delete.
+fn delete_v1_thread(state: &ServerState, db: &EmbeddedDb, thread_id: &str) -> Response {
+    if thread_id.trim().is_empty() {
+        return Response::error(400, "invalid_thread");
+    }
+    match db.delete_thread(thread_id, &state.events) {
+        Ok(deleted) => Response::json(
+            200,
+            json!({ "ok": true, "deleted": deleted, "threadId": thread_id }),
+        ),
+        Err(_) => Response::error(500, "database_error"),
+    }
+}
+
+/// `GET /api/v1/auth/sessions`: paired-session summaries in the
+/// `remoteAccessSessionSchema` wire shape (never token hashes), with live
+/// `connected` state from the WebSocket latch registry.
+fn list_v1_auth_sessions(state: &ServerState) -> Response {
+    let Some(auth) = &state.auth else {
+        return Response::error(503, "auth_not_configured");
+    };
+    let connected = crate::ws::connected_session_ids(&state.ws_revocations);
+    Response::json(
+        200,
+        json!({ "sessions": auth.list_sessions(|id| connected.contains(id)) }),
+    )
+}
+
+/// `DELETE /api/v1/auth/sessions/{id}`: revoke one paired session, close its
+/// live WebSockets with 1008, and publish `auth-session-revoked` to the
+/// remaining connections (mirrors `RemoteAccessServer.releaseLiveSession`).
+fn delete_v1_auth_session(state: &ServerState, session_id: &str) -> Response {
+    let Some(auth) = &state.auth else {
+        return Response::error(503, "auth_not_configured");
+    };
+    let revoked = match auth.revoke_session(session_id) {
+        Ok(revoked) => revoked,
+        Err(error) => return Response::from_auth(error),
+    };
+    if revoked {
+        crate::ws::revoke_ws_session(&state.ws_revocations, session_id);
+        state.events.publish(json!({
+            "type": "auth-session-revoked",
+            "kind": "auth-session-revoked",
+            "sessionId": session_id,
+        }));
+    }
+    Response::json(
+        200,
+        json!({ "ok": true, "deleted": revoked, "sessionId": session_id }),
+    )
+}
+
 fn now_iso() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1391,6 +2519,7 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
             content_type,
             body,
             content_length: Some(content_length),
+            cache_control: None,
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),
@@ -1419,6 +2548,688 @@ mod tests {
         // Leak the tempdir so the auth file stays valid for the test.
         std::mem::forget(dir);
         (state, auth, access)
+    }
+
+    fn v1_request(method: &str, path: &str, access: &str) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: b"{}".to_vec(),
+        }
+    }
+
+    fn request_with_body(method: &str, path: &str, access: &str, body: Value) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    fn request_with_query(
+        method: &str,
+        path: &str,
+        access: &str,
+        query: &[(&str, &str)],
+    ) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
+            body: b"{}".to_vec(),
+        }
+    }
+
+    fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: "/v1/agent-event".to_owned(),
+            query: Vec::new(),
+            headers: secret
+                .map(|secret| ("authorization".to_owned(), format!("Bearer {secret}")))
+                .into_iter()
+                .collect(),
+            body,
+        }
+    }
+
+    fn loopback_peer() -> SocketAddr {
+        "127.0.0.1:50123".parse().expect("loopback peer")
+    }
+
+    fn next_event(receiver: &std::sync::mpsc::Receiver<(u64, String)>) -> Value {
+        let frame = receiver.recv().expect("event frame");
+        serde_json::from_str(&frame.1).expect("event frame JSON")
+    }
+
+    #[test]
+    fn v1_mutations_require_operate_scope_even_for_post_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+            .expect("read-only exchange");
+        let read_access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        for (method, path) in [
+            ("PUT", "/api/v1/projects/p1/notes"),
+            ("POST", "/api/v1/projects"),
+            ("DELETE", "/api/v1/projects/p1"),
+            ("POST", "/api/v1/threads"),
+            ("PATCH", "/api/v1/threads/t1"),
+            ("DELETE", "/api/v1/threads/t1"),
+            ("POST", "/api/v1/threads/t1/runtime-events"),
+            ("DELETE", "/api/v1/auth/sessions/session-1"),
+            ("POST", "/api/v1/schedules"),
+            ("DELETE", "/api/v1/schedules/s1"),
+            ("POST", "/api/v1/pr-watches"),
+            ("DELETE", "/api/v1/pr-watches/p1:1"),
+            ("POST", "/api/v1/memory/entries"),
+            ("DELETE", "/api/v1/memory/entries/m1"),
+            ("POST", "/api/v1/usage/events"),
+        ] {
+            let response = api_dispatch(&v1_request(method, path, &read_access), &state);
+            assert_eq!(response.status, 403, "{method} {path}");
+            let body: Value = serde_json::from_slice(&response.body).expect("error body");
+            assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
+        }
+    }
+
+    #[test]
+    fn v1_project_and_thread_mutations_round_trip_and_publish_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange");
+        let access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        let (_id, events) = state.events().subscribe();
+
+        let project = json!({
+            "id": "p1",
+            "name": "Project One",
+            "location": {"kind": "posix", "path": "/tmp/p1"},
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/projects",
+                &access,
+                json!({ "project": project }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("project body");
+        assert_eq!(body["project"]["id"], json!("p1"), "{body}");
+        assert_eq!(body["project"]["name"], json!("Project One"), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("project-upserted"), "{frame}");
+        assert_eq!(frame["event"]["kind"], json!("project-upserted"), "{frame}");
+        assert_eq!(frame["event"]["project"]["id"], json!("p1"), "{frame}");
+
+        let thread = json!({
+            "id": "t1",
+            "projectId": "p1",
+            "title": "Thread One",
+            "agentKind": "claude",
+            "config": {"model": "m"},
+            "status": "inactive",
+            "attention": "none",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/threads",
+                &access,
+                json!({ "thread": thread }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("thread-upserted"), "{frame}");
+        assert_eq!(
+            frame["event"]["thread"]["title"],
+            json!("Thread One"),
+            "{frame}"
+        );
+
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({
+                    "title": "Renamed",
+                    "done": false,
+                    "starred": true,
+                    "updatedAt": "2026-01-02T00:00:00.000Z"
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread body");
+        assert_eq!(body["thread"]["title"], json!("Renamed"), "{body}");
+        assert_eq!(body["thread"]["starred"], json!(1), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("thread-metadata-updated"),
+            "{frame}"
+        );
+        assert_eq!(
+            frame["event"]["thread"]["title"],
+            json!("Renamed"),
+            "{frame}"
+        );
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("thread-deleted"), "{frame}");
+        assert_eq!(frame["event"]["threadId"], json!("t1"), "{frame}");
+
+        // A second delete is a no-op: no row, no event, still 200.
+        let seq = state.events().current_seq();
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
+        assert_eq!(body["deleted"], json!(false), "{body}");
+        assert_eq!(state.events().current_seq(), seq);
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/projects/p1", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("project delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("project-deleted"), "{frame}");
+        assert_eq!(frame["event"]["projectId"], json!("p1"), "{frame}");
+
+        // Missing ids are refused before any writer dispatch.
+        let response = api_dispatch(
+            &request_with_body("POST", "/api/v1/projects", &access, json!({"project": {}})),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/t1",
+                &access,
+                json!({"update": {}}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let response = api_dispatch(
+            &request_with_body(
+                "PATCH",
+                "/api/v1/threads/missing",
+                &access,
+                json!({"title": "x", "updatedAt": "2026-01-02T00:00:00.000Z"}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 404);
+    }
+
+    #[test]
+    fn v1_memory_and_usage_routes_round_trip_and_publish_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let grant = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange");
+        let access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        let (_id, events) = state.events().subscribe();
+
+        let unauthenticated = Request {
+            method: "GET".to_owned(),
+            path: "/api/v1/memory/entries".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
+
+        let entry = json!({
+            "id": "m-old",
+            "scope": "global",
+            "projectId": null,
+            "repoKey": null,
+            "category": "fact",
+            "summary": "Older entry",
+            "body": "old body",
+            "confidence": 0.5,
+            "polarity": "positive",
+            "quote": null,
+            "lockedByUser": false,
+            "pinned": false,
+            "archived": false,
+            "usageCount": 0,
+            "lastUsedAt": null,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+            "source": "manual"
+        });
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({ "entry": entry }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("entry body");
+        assert_eq!(body["entry"]["id"], json!("m-old"), "{body}");
+        assert_eq!(body["entry"]["summary"], json!("Older entry"), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("memory-entry-upserted"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["entry"]["id"], json!("m-old"), "{frame}");
+
+        // The flat body shape is accepted, and the newer entry sorts first.
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({
+                    "id": "m-new",
+                    "scope": "global",
+                    "category": "fact",
+                    "summary": "Newer entry",
+                    "body": "new body",
+                    "confidence": 0.9,
+                    "polarity": "positive",
+                    "updatedAt": "2026-02-01T00:00:00.000Z",
+                    "createdAt": "2026-02-01T00:00:00.000Z",
+                    "source": "manual"
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let _ = next_event(&events);
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/memory/entries", &access),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("entries body");
+        assert_eq!(body["count"], json!(2), "{body}");
+        assert_eq!(body["entries"][0]["id"], json!("m-new"), "{body}");
+        assert_eq!(body["entries"][1]["id"], json!("m-old"), "{body}");
+
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
+        assert_eq!(body["deleted"], json!(true), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("memory-entry-deleted"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["entryId"], json!("m-new"), "{frame}");
+
+        // Idempotent delete: no row, no event, still 200.
+        let seq = state.events().current_seq();
+        let response = api_dispatch(
+            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
+        assert_eq!(body["deleted"], json!(false), "{body}");
+        assert_eq!(state.events().current_seq(), seq);
+
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/usage/events",
+                &access,
+                json!({
+                    "events": [
+                        {"ts": 1_700_000_000_000i64, "kind": "turn", "provider": "claude", "value": 1},
+                        {"ts": 1_700_000_100_000i64, "kind": "tokens_v2", "provider": "claude", "model": "m", "value": 120}
+                    ]
+                }),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("usage body");
+        assert_eq!(body["count"], json!(2), "{body}");
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["type"],
+            json!("usage-events-appended"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["count"], json!(2), "{frame}");
+
+        let response = api_dispatch(
+            &request_with_query(
+                "GET",
+                "/api/v1/usage/summary",
+                &access,
+                &[("offset", "0"), ("todayIndex", "20000")],
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
+        assert_eq!(body["offset"], json!(0), "{body}");
+        assert_eq!(body["todayIndex"], json!(20000), "{body}");
+        assert_eq!(body["coreRollup"]["offset"], json!(0), "{body}");
+        assert_eq!(body["coreRollup"]["lastRowId"], json!(2), "{body}");
+        assert_eq!(
+            body["tokenRollup"]["scanTodayIndex"],
+            json!(20000),
+            "{body}"
+        );
+
+        // Without query params the route derives the current local day.
+        let response = api_dispatch(&v1_request("GET", "/api/v1/usage/summary", &access), &state);
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
+        assert!(
+            body["todayIndex"]
+                .as_i64()
+                .is_some_and(|index| index > 20_000),
+            "{body}"
+        );
+
+        // Malformed write bodies are refused before the writer dispatch.
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/memory/entries",
+                &access,
+                json!({"entry": {}}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("error body");
+        assert_eq!(
+            body["error"]["code"],
+            json!("invalid_memory_entry"),
+            "{body}"
+        );
+        let response = api_dispatch(
+            &request_with_body(
+                "POST",
+                "/api/v1/usage/events",
+                &access,
+                json!({"events": "nope"}),
+            ),
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("error body");
+        assert_eq!(
+            body["error"]["code"],
+            json!("invalid_usage_events"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn agent_event_ingress_validates_auth_size_schema_and_protocol_then_publishes() {
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_hook_secret("hook-secret".to_owned());
+        let (_id, events) = state.events().subscribe();
+        let peer = loopback_peer();
+        let valid = json!({
+            "protocolVersion": 1,
+            "agentKind": "claude",
+            "pluginVersion": "1.0.0",
+            "threadId": "t1",
+            "ts": 1_700_000_000_000u64,
+            "intent": "session.turn_started"
+        });
+
+        // Disabled ingress answers like an unknown route.
+        let disabled = ServerState::new("owner-gen".to_owned(), json!({}));
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            peer,
+            &disabled,
+        );
+        assert_eq!(response.status, 404);
+
+        // Loopback only, POST only, and a valid bearer secret.
+        let remote_peer: SocketAddr = "192.0.2.10:50123".parse().expect("remote peer");
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            remote_peer,
+            &state,
+        );
+        assert_eq!(response.status, 403);
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "GET", Vec::new()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 405);
+        for secret in [None, Some("wrong-secret")] {
+            let response = agent_event_ingress(
+                &ingress_request(secret, "POST", valid.to_string().into_bytes()),
+                peer,
+                &state,
+            );
+            assert_eq!(response.status, 401, "secret {secret:?}");
+            let body: Value = serde_json::from_slice(&response.body).expect("auth body");
+            assert_eq!(body["error"], json!("unauthorized"));
+        }
+
+        // Malformed JSON, schema failures, an older protocol, and oversized
+        // bodies never reach the bus.
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", b"{oops".to_vec()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("json body");
+        assert_eq!(body["error"], json!("invalid_json"));
+
+        let unroutable = json!({
+            "protocolVersion": 1,
+            "agentKind": "claude",
+            "pluginVersion": "1.0.0",
+            "ts": 1,
+            "intent": "session.turn_started"
+        });
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                unroutable.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 400);
+        let body: Value = serde_json::from_slice(&response.body).expect("schema body");
+        assert_eq!(body["error"], json!("invalid_envelope"));
+        assert!(
+            body["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|issue| issue
+                    .as_str()
+                    .is_some_and(|text| text.contains("threadId or sessionId"))),
+            "{body}"
+        );
+
+        let mut legacy = valid.clone();
+        legacy["protocolVersion"] = json!(0);
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", legacy.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 426);
+        let body: Value = serde_json::from_slice(&response.body).expect("protocol body");
+        assert_eq!(body["error"], json!("upgrade_required"));
+        assert_eq!(body["supportedProtocol"], json!(1));
+        assert_eq!(body["minProtocol"], json!(1));
+
+        let oversized = vec![b'x'; poracode_supervisor::hook_coordinator::MAX_BODY_BYTES + 1];
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", oversized),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 413);
+        let body: Value = serde_json::from_slice(&response.body).expect("size body");
+        assert_eq!(body["error"], json!("payload_too_large"));
+        assert_eq!(state.events().current_seq(), 0);
+
+        // A valid in-window envelope is accepted and published exactly once,
+        // carrying the coordinator's normalized transition.
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        let body: Value = serde_json::from_slice(&response.body).expect("accept body");
+        assert_eq!(body["ok"], json!(true));
+        assert_eq!(state.events().current_seq(), 1);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["type"], json!("agent-event"), "{frame}");
+        assert_eq!(frame["event"]["event"]["threadId"], json!("t1"), "{frame}");
+        assert_eq!(
+            frame["event"]["event"]["intent"],
+            json!("session.turn_started"),
+            "{frame}"
+        );
+        assert_eq!(frame["event"]["status"], json!("working"), "{frame}");
+        assert_eq!(frame["event"]["attention"], json!("working"), "{frame}");
+
+        // `sessionId` alone satisfies routing, and the normalized transition
+        // follows the intent table (`turn_finished` -> idle/none).
+        let session_only = json!({
+            "protocolVersion": 1,
+            "agentKind": "codex",
+            "pluginVersion": "1.0.0",
+            "sessionId": "s1",
+            "ts": 2,
+            "intent": "session.turn_finished"
+        });
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                session_only.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        assert_eq!(state.events().current_seq(), 2);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["status"], json!("idle"), "{frame}");
+        assert_eq!(frame["event"]["attention"], json!("none"), "{frame}");
+
+        // A newer protocol is accepted with a downgraded 200 acknowledgement
+        // and still applies its transition.
+        let mut future = session_only.clone();
+        future["protocolVersion"] = json!(2);
+        future["intent"] = json!("session.needs_approval");
+        let response = agent_event_ingress(
+            &ingress_request(Some("hook-secret"), "POST", future.to_string().into_bytes()),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("downgraded body");
+        assert_eq!(body["ok"], json!(true));
+        assert_eq!(body["downgraded"], json!(true));
+        assert_eq!(body["supportedProtocol"], json!(1));
+        assert_eq!(state.events().current_seq(), 3);
+        let frame = next_event(&events);
+        assert_eq!(frame["event"]["status"], json!("needs_approval"), "{frame}");
+        assert_eq!(
+            frame["event"]["attention"],
+            json!("needs_approval"),
+            "{frame}"
+        );
+
+        // `session.started` is bookkeeping: it is acknowledged and published
+        // without a status/attention transition.
+        let mut started = valid.clone();
+        started["intent"] = json!("session.started");
+        let response = agent_event_ingress(
+            &ingress_request(
+                Some("hook-secret"),
+                "POST",
+                started.to_string().into_bytes(),
+            ),
+            peer,
+            &state,
+        );
+        assert_eq!(response.status, 202);
+        assert_eq!(state.events().current_seq(), 4);
+        let frame = next_event(&events);
+        assert_eq!(
+            frame["event"]["event"]["intent"],
+            json!("session.started"),
+            "{frame}"
+        );
+        assert!(frame["event"].get("status").is_none(), "{frame}");
+        assert!(frame["event"].get("attention").is_none(), "{frame}");
     }
 
     fn ws_request(ticket: &str, omit: &[&str]) -> Request {
@@ -1526,6 +3337,39 @@ mod tests {
         let loopback = SocketAddr::from(([127, 0, 0, 1], 4242));
         let response = dispatch_line("GET /api/projects HTTP/1.1", loopback);
         assert_eq!(response.status, 503);
+    }
+
+    #[test]
+    fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
+        let (state, _auth, access) = state_with_auth();
+        let authorized = |body: &str| {
+            let head = format!(
+                "POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            parse_request(head.as_bytes(), body.as_bytes().to_vec())
+        };
+
+        // Without a configured bridge the authenticated route is 503.
+        let request = authorized(r#"{"method":"getResourceAdmissionStatus"}"#);
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 503);
+        assert_eq!(error_code(&response), "supervisor_bridge_not_configured");
+
+        // A malformed method is refused before the bridge lookup.
+        let request = authorized(r#"{"method":""}"#);
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 400);
+        assert_eq!(error_code(&response), "invalid_request");
+
+        // No bearer: the same 401 as every other /api/* route.
+        let request = parse_request(
+            b"POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+            b"{}".to_vec(),
+        );
+        let response = api_dispatch(&request, &state);
+        assert_eq!(response.status, 401);
+        assert_eq!(error_code(&response), "invalid_access_token");
     }
 
     #[test]
@@ -1821,6 +3665,211 @@ mod tests {
         ] {
             assert_eq!(wrap(malformed), Err(()));
         }
+    }
+
+    #[test]
+    fn oauth_token_validates_pairing_client_metadata_before_burning_the_credential() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let state = ServerState::new("owner-gen".to_owned(), json!({})).with_auth(auth);
+        let exchange = |client: Value| {
+            let request = request_with_body(
+                "POST",
+                "/oauth/token",
+                "",
+                json!({
+                    "grantType": "pairing-token",
+                    "credential": pairing,
+                    "client": client,
+                }),
+            );
+            match dispatch(&request, loopback_peer(), &state) {
+                Dispatch::Respond(response) => response,
+                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            }
+        };
+
+        // Every non-conforming shape is refused before the single-use
+        // credential is consumed.
+        for client in [
+            json!("Mac"),
+            Value::Null,
+            json!([1]),
+            json!({"label": ""}),
+            json!({"label": 7}),
+            json!({"deviceType": "toaster"}),
+            json!({"deviceType": null}),
+            json!({"os": ""}),
+            json!({"os": true}),
+        ] {
+            let response = exchange(client.clone());
+            assert_eq!(response.status, 400, "{client}");
+            assert_eq!(error_code(&response), "invalid_request", "{client}");
+        }
+
+        // The credential survived those refusals; a conforming value is
+        // accepted and unknown keys are stripped like the schema's parse.
+        let response = exchange(json!({
+            "label": "Studio Mac",
+            "deviceType": "desktop",
+            "os": "macOS",
+            "trackpad": true,
+        }));
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let grant: Value = serde_json::from_slice(&response.body).expect("grant JSON");
+        assert!(grant["sessionId"].is_string(), "{grant}");
+
+        let response = list_v1_auth_sessions(&state);
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
+        assert_eq!(
+            body["sessions"][0]["client"],
+            json!({"label": "Studio Mac", "deviceType": "desktop", "os": "macOS"}),
+            "{body}"
+        );
+        // An absent `client` stays optional.
+        let (second_pairing, _, _) = {
+            let auth = state.auth.clone().expect("auth attached");
+            auth.mint_pairing().expect("mint second pairing")
+        };
+        let request = request_with_body(
+            "POST",
+            "/oauth/token",
+            "",
+            json!({ "grantType": "pairing-token", "credential": second_pairing }),
+        );
+        let response = match dispatch(&request, loopback_peer(), &state) {
+            Dispatch::Respond(response) => response,
+            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+        };
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+    }
+
+    #[test]
+    fn supervisor_sessions_route_lists_live_sessions_and_requires_auth() {
+        let (state, _auth, access) = state_with_auth();
+        let sessions = Arc::new(SupervisorSessionRegistry::new());
+        sessions
+            .register(poracode_supervisor::SupervisorSessionRegistration {
+                thread_id: "thread-1".to_owned(),
+                provider_id: "claude".to_owned(),
+                instance_id: Some("work".to_owned()),
+                runtime_lane: RuntimeLane::NodeSidecar,
+                generation: poracode_custody::ExecutionGeneration([7; 16]),
+                started_at_ms: 1_000,
+            })
+            .expect("register session");
+        let state = state.with_supervisor_sessions(sessions);
+
+        let unauthenticated = Request {
+            method: "GET".to_owned(),
+            path: "/api/v1/supervisor/sessions".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
+
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/supervisor/sessions", &access),
+            &state,
+        );
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
+        assert_eq!(body["sessions"].as_array().map(Vec::len), Some(1), "{body}");
+        assert_eq!(body["sessions"][0]["threadId"], json!("thread-1"), "{body}");
+        assert_eq!(body["sessions"][0]["providerId"], json!("claude"), "{body}");
+        assert_eq!(body["sessions"][0]["instanceId"], json!("work"), "{body}");
+        assert_eq!(
+            body["sessions"][0]["runtimeLane"],
+            json!("node_sidecar"),
+            "{body}"
+        );
+        assert_eq!(
+            body["sessions"][0]["generation"],
+            json!("07070707070707070707070707070707"),
+            "{body}"
+        );
+        assert_eq!(body["sessions"][0]["status"], json!("launching"), "{body}");
+        assert_eq!(body["sessions"][0]["attention"], json!("none"), "{body}");
+        assert_eq!(body["sessions"][0]["startedAtMs"], json!(1_000), "{body}");
+
+        // Without an attached registry the route is unavailable, not empty.
+        let (bare, _bare_auth, bare_access) = state_with_auth();
+        let response = api_dispatch(
+            &v1_request("GET", "/api/v1/supervisor/sessions", &bare_access),
+            &bare,
+        );
+        assert_eq!(response.status, 503);
+        assert_eq!(error_code(&response), "supervisor_sessions_not_configured");
+    }
+
+    #[test]
+    fn supervisor_plan_route_resolves_class1_class2_and_class3_providers() {
+        let manifests = json!([{
+            "id": "qwen",
+            "displayName": "Qwen Code",
+            "binary": "qwen",
+            "acpArgs": ["--acp"],
+            "supportsMcp": true,
+            "supportsSteering": false,
+            "supportsSessionResume": true,
+            "hookSupported": false
+        }]);
+        let dispatcher = ProviderRuntimeDispatcher::from_manifests_json(&manifests.to_string())
+            .expect("dispatch");
+        let (state, _auth, access) = state_with_auth();
+        let state = state.with_provider_dispatcher(Arc::new(dispatcher));
+        let plan_for = |provider_id: &str| {
+            api_dispatch(
+                &v1_request(
+                    "GET",
+                    &format!("/api/v1/supervisor/providers/{provider_id}/plan"),
+                    &access,
+                ),
+                &state,
+            )
+        };
+
+        let response = plan_for("codex");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(body["plan"]["providerId"], json!("codex"), "{body}");
+        assert_eq!(body["plan"]["class"], json!("class2_native"), "{body}");
+        assert_eq!(body["plan"]["lane"], json!("codex_json_rpc"), "{body}");
+        assert_eq!(body["plan"]["manifest"], Value::Null, "{body}");
+
+        let response = plan_for("claude:work");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(
+            body["plan"]["class"],
+            json!("class3_node_sidecar"),
+            "{body}"
+        );
+        assert_eq!(body["plan"]["lane"], json!("node_sidecar"), "{body}");
+        assert_eq!(body["plan"]["instanceId"], json!("work"), "{body}");
+
+        let response = plan_for("qwen");
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
+        assert_eq!(body["plan"]["class"], json!("class1_acp"), "{body}");
+        assert_eq!(body["plan"]["lane"], json!("acp"), "{body}");
+        assert_eq!(body["plan"]["manifest"]["id"], json!("qwen"), "{body}");
+        assert_eq!(
+            body["plan"]["manifest"]["supportsSteering"],
+            json!(false),
+            "{body}"
+        );
+
+        let response = plan_for("not-a-provider");
+        assert_eq!(response.status, 404);
+        assert_eq!(error_code(&response), "provider_not_found");
+
+        let response = plan_for(" ");
+        assert_eq!(response.status, 400);
+        assert_eq!(error_code(&response), "invalid_provider_id");
     }
 
     #[test]

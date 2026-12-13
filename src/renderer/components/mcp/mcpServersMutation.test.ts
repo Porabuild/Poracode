@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { settingsSubjectId, type SettingsMutation } from "@/shared/settingsTransactions";
 import type { McpServer } from "@/shared/contracts";
 import {
+  type McpServersSink,
   readCurrentServers,
   removeServerRow,
   sharedSettingsServerPersistence,
@@ -76,6 +77,50 @@ describe("mcpServersMutation", () => {
       updateServerRow(sink, server.id, (item) => ({ ...item, enabled: false })),
     ).rejects.toThrow("refused");
     expect(saveServers).toHaveBeenCalledExactlyOnceWith([{ ...server, enabled: false }], [server]);
+  });
+
+  it("updateServerRow shows the edit before the fresh read resolves", async () => {
+    let shown: McpServer[] = [server];
+    const read = Promise.withResolvers<McpServer[]>();
+    const saveServers = vi.fn<(servers: McpServer[]) => Promise<void>>(async () => undefined);
+    const sink = {
+      ...makeSink({ servers: [server], loadServers: () => read.promise, saveServers }),
+      applyOptimistic: (edit: (servers: McpServer[]) => McpServer[]) => {
+        shown = edit(shown);
+        return () => undefined;
+      },
+    };
+    const pending = updateServerRow(sink, server.id, (item) => ({ ...item, enabled: false }));
+    expect(shown).toEqual([{ ...server, enabled: false }]);
+    expect(saveServers).not.toHaveBeenCalled();
+    read.resolve([server]);
+    await pending;
+    expect(saveServers).toHaveBeenCalledOnce();
+  });
+
+  it("updateServerRow reverts the optimistic edit on refusal or a vanished row", async () => {
+    const revert = vi.fn<() => void>();
+    const applyOptimistic = vi.fn<McpServersSink["applyOptimistic"] & object>(() => revert);
+    const refusing = {
+      ...makeSink({
+        servers: [server],
+        loadServers: async () => [server],
+        saveServers: async () => {
+          throw new Error("refused");
+        },
+      }),
+      applyOptimistic,
+    };
+    await expect(
+      updateServerRow(refusing, server.id, (item) => ({ ...item, enabled: false })),
+    ).rejects.toThrow("refused");
+    expect(revert).toHaveBeenCalledTimes(1);
+    const vanished = {
+      ...makeSink({ servers: [server], loadServers: async () => [teammate] }),
+      applyOptimistic,
+    };
+    await updateServerRow(vanished, server.id, (item) => ({ ...item, enabled: false }));
+    expect(revert).toHaveBeenCalledTimes(2);
   });
 
   it("removeServerRow removes only the targeted id from the fresh list", async () => {
@@ -170,6 +215,42 @@ describe("sharedSettingsServerPersistence", () => {
       edits: [{ subject, expectedRevision: revision, operation: "set", value: [teammate] }],
     });
     expect(useSharedSettings.getState().mcpServers).toEqual([teammate]);
+  });
+
+  it("applyOptimistic edits the store at once and its undo spares a newer list", () => {
+    useSharedSettings.setState({ mcpServers: [server] });
+    const sink = sharedSettingsServerPersistence();
+    const undo = sink.applyOptimistic((servers) =>
+      servers.map((item) => ({ ...item, enabled: false })),
+    );
+    expect(useSharedSettings.getState().mcpServers).toEqual([{ ...server, enabled: false }]);
+    undo();
+    expect(useSharedSettings.getState().mcpServers).toEqual([server]);
+    const undoStale = sink.applyOptimistic((servers) =>
+      servers.map((item) => ({ ...item, enabled: false })),
+    );
+    useSharedSettings.setState({ mcpServers: [teammate] });
+    undoStale();
+    expect(useSharedSettings.getState().mcpServers).toEqual([teammate]);
+  });
+
+  it("applyOptimistic layers overlapping edits and restores the authoritative base if both undo", () => {
+    useSharedSettings.setState({ mcpServers: [server] });
+    const sink = sharedSettingsServerPersistence();
+    const undoFirst = sink.applyOptimistic((servers) =>
+      servers.map((item) => ({ ...item, disabledTools: ["tool-a"] })),
+    );
+    const undoSecond = sink.applyOptimistic((servers) =>
+      servers.map((item) => ({
+        ...item,
+        disabledTools: [...(item.disabledTools ?? []), "tool-b"],
+      })),
+    );
+    expect(useSharedSettings.getState().mcpServers[0]?.disabledTools).toEqual(["tool-a", "tool-b"]);
+    undoFirst();
+    expect(useSharedSettings.getState().mcpServers[0]?.disabledTools).toEqual(["tool-b"]);
+    undoSecond();
+    expect(useSharedSettings.getState().mcpServers).toEqual([server]);
   });
 
   it("saveServers commits the store list once hydrated", async () => {

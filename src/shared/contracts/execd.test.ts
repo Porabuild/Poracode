@@ -9,6 +9,7 @@ import {
   execdServiceReplySchema,
   execdServiceRequestSchema,
   parseExecdServiceReply,
+  parseExecdTerminalOscFlag,
 } from "./execd";
 import { execdManifestSchema } from "./execdArtifact";
 import { execdControlRequestSchema } from "@/shared/execdControl";
@@ -254,6 +255,177 @@ describe("executor service v4 contracts", () => {
     ];
     for (const frame of replies)
       expect(parseExecdServiceReply(encoder.encode(JSON.stringify(frame)))).toEqual(frame);
+  });
+
+  it("parses the executor terminal-osc event stream", () => {
+    expect([undefined, "0", "false", "1", "TRUE"].map(parseExecdTerminalOscFlag)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    const terminalOsc = {
+      ...service,
+      ...execution,
+      type: "terminal-osc",
+      events: [
+        { kind: "title", code: 0, text: "Build" },
+        { kind: "cwd", path: "/work/project" },
+        {
+          kind: "notification",
+          code: 99,
+          title: "T",
+          body: "B",
+          payload: '{"k":1}',
+        },
+        {
+          kind: "shell",
+          code: 633,
+          event: { kind: "command-finished", exitCode: 0 },
+        },
+        {
+          kind: "program-status",
+          code: 7501,
+          state: "working",
+          reason: null,
+          app: "demo",
+        },
+      ],
+      latestTitle: "Build",
+      latestCwd: "/work/project",
+    };
+    expect(parseExecdServiceReply(encoder.encode(JSON.stringify(terminalOsc)))).toEqual(
+      terminalOsc,
+    );
+    expect(
+      parseExecdServiceReply(
+        encoder.encode(
+          JSON.stringify({
+            ...terminalOsc,
+            events: [
+              {
+                kind: "shell",
+                code: 133,
+                event: { kind: "command-pre-exec" },
+              },
+            ],
+            latestTitle: null,
+            latestCwd: null,
+          }),
+        ),
+      ),
+    ).toMatchObject({ type: "terminal-osc", latestTitle: null });
+    for (const invalid of [
+      { ...terminalOsc, events: [] },
+      { ...terminalOsc, latestTitle: undefined },
+      { ...terminalOsc, events: [{ kind: "title", code: 4, text: "x" }] },
+      { ...terminalOsc, events: [{ kind: "notification", code: 8, title: "", body: "" }] },
+      { ...terminalOsc, events: [{ kind: "program-status", code: 7501, state: "busy" }] },
+      { ...terminalOsc, events: [{ kind: "unknown" }] },
+    ])
+      expect(execdServiceReplySchema.safeParse(invalid).success).toBe(false);
+  });
+
+  it("carries optional start rule tables and their match frames", () => {
+    const statusRules = [
+      {
+        id: "ready",
+        status: "needs_reply",
+        attention: "needs_reply",
+        priority: 10,
+        condition: "always",
+        kind: "regex",
+        pattern: "^ready-for-prompt",
+        hints: { corroborated: true, approvalPolicy: null, model: "" },
+      },
+    ];
+    const autoResponseRules = [
+      {
+        id: "confirm",
+        response: "yes\n",
+        priority: 5,
+        condition: "needs_reply",
+        kind: "substring",
+        pattern: "ready-for-prompt",
+      },
+    ];
+    const configured = { ...start, statusRules, autoResponseRules };
+    expect(execdServiceRequestSchema.parse(JSON.parse(JSON.stringify(configured)))).toEqual(
+      configured,
+    );
+    expect(execdServiceRequestSchema.safeParse({ ...start, statusRules: [] }).success).toBe(true);
+    for (const invalid of [
+      { ...start, statusRules: "nope" },
+      { ...start, statusRules: [{ ...statusRules[0], status: "paused" }] },
+      { ...start, statusRules: [{ ...statusRules[0], attention: "urgent" }] },
+      { ...start, statusRules: [{ ...statusRules[0], kind: "glob" }] },
+      { ...start, statusRules: [{ ...statusRules[0], condition: "ready" }] },
+      { ...start, statusRules: [{ ...statusRules[0], pattern: "" }] },
+      { ...start, statusRules: [{ ...statusRules[0], priority: 2 ** 31 }] },
+      { ...start, statusRules: [{ ...statusRules[0], hints: { planMode: null } }] },
+      { ...start, statusRules: [{ ...statusRules[0], extra: true }] },
+      { ...start, statusRules: Array(257).fill(statusRules[0]) },
+      { ...start, autoResponseRules: [{ ...autoResponseRules[0], extra: true }] },
+      { ...start, autoResponseRules: [{ ...autoResponseRules[0], response: "" }] },
+    ])
+      expect(execdServiceRequestSchema.safeParse(invalid).success).toBe(false);
+
+    const terminalStatus = {
+      ...service,
+      ...execution,
+      type: "terminal-status",
+      ruleId: "ready",
+      status: "needs_reply",
+      attention: "needs_reply",
+      line: "ready-for-prompt",
+      planMode: true,
+      corroborated: true,
+    };
+    expect(parseExecdServiceReply(encoder.encode(JSON.stringify(terminalStatus)))).toEqual(
+      terminalStatus,
+    );
+    const terminalAutoResponse = {
+      ...service,
+      ...execution,
+      type: "terminal-auto-response",
+      ruleId: "confirm",
+      response: "yes\n",
+      line: "ready-for-prompt",
+    };
+    expect(parseExecdServiceReply(encoder.encode(JSON.stringify(terminalAutoResponse)))).toEqual(
+      terminalAutoResponse,
+    );
+    for (const invalid of [
+      { ...terminalStatus, line: undefined },
+      { ...terminalStatus, status: "paused" },
+      { ...terminalStatus, attention: null },
+      { ...terminalStatus, ruleId: "" },
+      { ...terminalStatus, planMode: null },
+      { ...terminalStatus, extra: true },
+      { ...terminalAutoResponse, response: "" },
+      { ...terminalAutoResponse, line: undefined },
+    ])
+      expect(execdServiceReplySchema.safeParse(invalid).success).toBe(false);
+  });
+
+  it("carries an optional start mode without changing the default launch", () => {
+    expect(
+      execdServiceRequestSchema.parse(JSON.parse(JSON.stringify({ ...start, mode: "pipe" }))),
+    ).toEqual({ ...start, mode: "pipe" });
+    expect(execdServiceRequestSchema.parse({ ...start, mode: "pty" })).toEqual({
+      ...start,
+      mode: "pty",
+    });
+    expect(execdServiceRequestSchema.parse(JSON.parse(JSON.stringify(start)))).toEqual(start);
+    for (const invalid of [
+      { ...start, mode: "socket" },
+      { ...start, mode: "PTY" },
+      { ...start, mode: "" },
+      { ...start, mode: null },
+      { ...start, mode: 1 },
+    ])
+      expect(execdServiceRequestSchema.safeParse(invalid).success).toBe(false);
   });
 
   it("requires challenge evidence and bounded orphan inventory", () => {

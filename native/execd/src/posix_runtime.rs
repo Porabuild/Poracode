@@ -4,12 +4,14 @@
 //! named pipes) and the process custody (process group instead of a job
 //! object) differ.
 use crate::protocol::{
-    Action, Authority, Execution, Identity, MAX_FRAME_BYTES, Request, Start, v3,
+    Action, Authority, Execution, Identity, Request, Start, StartMode, StartRules, v3,
 };
 use crate::store::{Readoption, Store, StoreOpenError};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use crate::terminal_events::{ScannedOutput, TerminalOsc, TerminalRules, live_frames};
+use poracode_terminal::{TextCursor, Utf8StreamDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -219,12 +221,136 @@ impl Handshakes {
 }
 
 // ---------------------------------------------------------------------------
-// POSIX PTY spawning (shared with the `--pty` bridge).
+// POSIX spawning: PTY (shared with the `--pty` bridge) and pipe custody.
 // ---------------------------------------------------------------------------
 
 pub(crate) struct SpawnedPty {
     pub pid: u32,
     pub master: File,
+}
+
+/// A non-PTY child. stdout and stderr share one pipe so the existing
+/// single-cursor output framing stays ordered; stdin is a separate pipe.
+pub(crate) struct SpawnedPipe {
+    pub pid: u32,
+    pub reader: File,
+    pub writer: File,
+}
+
+pub(crate) enum SpawnedStdio {
+    Pty(SpawnedPty),
+    Pipe(SpawnedPipe),
+}
+
+impl SpawnedStdio {
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            Self::Pty(spawned) => spawned.pid,
+            Self::Pipe(spawned) => spawned.pid,
+        }
+    }
+
+    /// Split into the child pid, the parent-side output reader, the
+    /// parent-side input writer, and whether resize applies.
+    fn into_parts(self) -> Result<(u32, File, File, bool), ()> {
+        match self {
+            Self::Pty(spawned) => {
+                let writer = spawned.master.try_clone().map_err(|_| ())?;
+                Ok((spawned.pid, spawned.master, writer, true))
+            }
+            Self::Pipe(spawned) => Ok((spawned.pid, spawned.reader, spawned.writer, false)),
+        }
+    }
+}
+
+pub(crate) fn spawn_stdio(start: &Start) -> Result<SpawnedStdio, ()> {
+    match start.mode {
+        StartMode::Pty => spawn_posix_pty(start).map(SpawnedStdio::Pty),
+        StartMode::Pipe => spawn_posix_pipe(start).map(SpawnedStdio::Pipe),
+    }
+}
+
+/// Owned C strings and argv pointers shared by both spawn paths. The
+/// pointers reference the `CString` buffers, which do not move when this
+/// value moves, so they stay valid across the fork.
+struct ChildCommand {
+    program: CString,
+    /// Owns the argv buffers referenced by `pointers`; never read directly.
+    _argv: Vec<CString>,
+    pointers: Vec<*const libc::c_char>,
+    env: Vec<(CString, CString)>,
+    cwd: CString,
+}
+
+impl ChildCommand {
+    fn new(start: &Start) -> Result<Self, ()> {
+        let program = CString::new(start.command.as_str()).map_err(|_| ())?;
+        let mut argv: Vec<CString> = Vec::with_capacity(start.args.len() + 1);
+        argv.push(program.clone());
+        for arg in &start.args {
+            argv.push(CString::new(arg.as_str()).map_err(|_| ())?);
+        }
+        let mut pointers: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
+        pointers.push(std::ptr::null());
+        let mut env: Vec<(CString, CString)> = Vec::with_capacity(start.env.len());
+        for (name, value) in &start.env {
+            env.push((
+                CString::new(name.as_str()).map_err(|_| ())?,
+                CString::new(value.as_str()).map_err(|_| ())?,
+            ));
+        }
+        Ok(Self {
+            program,
+            _argv: argv,
+            pointers,
+            env,
+            cwd: CString::new(start.cwd.as_str()).map_err(|_| ())?,
+        })
+    }
+}
+
+/// Child-side tail shared by PTY and pipe spawns: close inherited parent
+/// fds, apply cwd and env, then exec. Callers have already bound stdio.
+fn exec_child(child: &ChildCommand) -> ! {
+    unsafe {
+        let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
+        let cap = if max_fd > 2 && max_fd < 65536 {
+            max_fd
+        } else {
+            65536
+        };
+        let mut fd: libc::c_int = 3;
+        while i64::from(fd) < cap {
+            libc::close(fd);
+            fd += 1;
+        }
+        if libc::chdir(child.cwd.as_ptr()) != 0 {
+            libc::_exit(127);
+        }
+        for (name, value) in &child.env {
+            libc::setenv(name.as_ptr(), value.as_ptr(), 1);
+        }
+        libc::execvp(child.program.as_ptr(), child.pointers.as_ptr());
+        libc::_exit(127);
+    }
+}
+
+fn pipe_pair() -> Result<(libc::c_int, libc::c_int), ()> {
+    let mut fds = [-1; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(());
+    }
+    for fd in fds {
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) < 0 {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+                return Err(());
+            }
+        }
+    }
+    Ok((fds[0], fds[1]))
 }
 
 fn make_winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -314,24 +440,7 @@ fn process_alive(pid: u32) -> bool {
 /// stdio, chdirs, applies the environment, and execs. Returns the session
 /// leader pid (== pgid) and the parent-side master fd.
 pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
-    use std::ffi::CString;
-
-    let command = CString::new(start.command.as_str()).map_err(|_| ())?;
-    let cwd = CString::new(start.cwd.as_str()).map_err(|_| ())?;
-    let mut argv: Vec<CString> = Vec::with_capacity(start.args.len() + 1);
-    argv.push(command.clone());
-    for arg in &start.args {
-        argv.push(CString::new(arg.as_str()).map_err(|_| ())?);
-    }
-    let mut pointers: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
-    pointers.push(std::ptr::null());
-    let mut env_pairs: Vec<(CString, CString)> = Vec::with_capacity(start.env.len());
-    for (name, value) in &start.env {
-        env_pairs.push((
-            CString::new(name.as_str()).map_err(|_| ())?,
-            CString::new(value.as_str()).map_err(|_| ())?,
-        ));
-    }
+    let child = ChildCommand::new(start)?;
     let ws = make_winsize(start.cols, start.rows);
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
@@ -390,26 +499,8 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
             if slave != 2 {
                 libc::dup2(slave, 2);
             }
-            let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
-            let cap = if max_fd > 2 && max_fd < 65536 {
-                max_fd
-            } else {
-                65536
-            };
-            let mut fd: libc::c_int = 3;
-            while i64::from(fd) < cap {
-                libc::close(fd);
-                fd += 1;
-            }
-            if libc::chdir(cwd.as_ptr()) != 0 {
-                libc::_exit(127);
-            }
-            for (name, value) in &env_pairs {
-                libc::setenv(name.as_ptr(), value.as_ptr(), 1);
-            }
-            libc::execvp(command.as_ptr(), pointers.as_ptr());
-            libc::_exit(127);
         }
+        exec_child(&child);
     }
     unsafe {
         libc::close(slave);
@@ -417,6 +508,56 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
     Ok(SpawnedPty {
         pid: pid as u32,
         master: unsafe { File::from_raw_fd(master) },
+    })
+}
+
+/// Spawn `start` with piped stdio in its own session. The child calls
+/// `setsid`, binds the pipe ends to stdin/stdout/stderr (stderr shares
+/// stdout so the framed output stream stays single-cursor), then execs.
+pub(crate) fn spawn_posix_pipe(start: &Start) -> Result<SpawnedPipe, ()> {
+    let child = ChildCommand::new(start)?;
+    let (stdin_read, stdin_write) = pipe_pair()?;
+    let (stdout_read, stdout_write) = match pipe_pair() {
+        Ok(pair) => pair,
+        Err(()) => {
+            unsafe {
+                libc::close(stdin_read);
+                libc::close(stdin_write);
+            }
+            return Err(());
+        }
+    };
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            for fd in [stdin_read, stdin_write, stdout_read, stdout_write] {
+                libc::close(fd);
+            }
+        }
+        return Err(());
+    }
+    if pid == 0 {
+        unsafe {
+            if libc::setsid() == -1 {
+                libc::_exit(127);
+            }
+            if libc::dup2(stdin_read, 0) < 0
+                || libc::dup2(stdout_write, 1) < 0
+                || libc::dup2(stdout_write, 2) < 0
+            {
+                libc::_exit(127);
+            }
+        }
+        exec_child(&child);
+    }
+    unsafe {
+        libc::close(stdin_read);
+        libc::close(stdout_write);
+    }
+    Ok(SpawnedPipe {
+        pid: pid as u32,
+        reader: unsafe { File::from_raw_fd(stdout_read) },
+        writer: unsafe { File::from_raw_fd(stdin_write) },
     })
 }
 
@@ -481,6 +622,10 @@ struct Retained {
     from: u64,
     to: u64,
     bytes: VecDeque<u8>,
+    // Streaming UTF-16 accounting for the appended byte stream. The decoder
+    // holds incomplete UTF-8 sequences across chunk boundaries, so its cursor
+    // maps raw byte offsets to the UTF-16 units a terminal consumer observes.
+    text: Utf8StreamDecoder,
 }
 
 impl Retained {
@@ -490,24 +635,39 @@ impl Retained {
             from: 0,
             to: 0,
             bytes: VecDeque::new(),
+            text: Utf8StreamDecoder::new(),
         }
     }
-    fn append(&mut self, from: u64, data: &[u8]) -> Result<(), ()> {
+    /// Append the newly seen suffix of `data` and return the UTF-16 units it
+    /// decoded to, so OSC extraction can scan the same decoded stream that
+    /// retention counts.
+    fn append(&mut self, from: u64, data: &[u8]) -> Result<Vec<u16>, ()> {
         if from == self.to {
             self.bytes.extend(data.iter().copied());
+            let units = self.text.push(data);
             self.to += data.len() as u64;
-            Ok(())
+            Ok(units)
         } else if from < self.to {
             let skip = (self.to - from) as usize;
             if skip < data.len() {
                 let rest = &data[skip..];
                 self.bytes.extend(rest.iter().copied());
+                let units = self.text.push(rest);
                 self.to += rest.len() as u64;
+                Ok(units)
+            } else {
+                Ok(Vec::new())
             }
-            Ok(())
         } else {
             Err(())
         }
+    }
+    /// Cursor over every byte appended to this record, in both raw bytes and
+    /// UTF-16 code units. Acknowledged leading bytes are drained from
+    /// `bytes` but stay counted by the cursor, matching terminal output
+    /// length semantics.
+    fn text_cursor(&self) -> TextCursor {
+        self.text.cursor()
     }
     fn acknowledge(&mut self, high_water: u64) {
         if high_water <= self.from {
@@ -529,6 +689,18 @@ impl Retained {
     fn len(&self) -> usize {
         self.bytes.len()
     }
+}
+
+/// Append one raw PTY chunk to retention and scan its decoded text for OSC
+/// events. `handle_output` and the live-PTY tests share this path.
+fn append_and_scan(
+    retained: &mut Retained,
+    osc: &mut TerminalOsc,
+    from: u64,
+    data: &[u8],
+) -> Result<ScannedOutput, ()> {
+    let units = retained.append(from, data)?;
+    Ok(osc.scan(&units))
 }
 
 // ---------------------------------------------------------------------------
@@ -577,12 +749,15 @@ struct Controller {
     execution: Execution,
     stream_ids: HashSet<String>,
     pid: u32,
-    master: File,
+    reader: File,
+    tty: bool,
     input_tx: Option<mpsc::Sender<Vec<u8>>>,
     reader_thread: Option<JoinHandle<()>>,
     waiter_thread: Option<JoinHandle<()>>,
     input_thread: Option<JoinHandle<()>>,
     retained: Retained,
+    osc: TerminalOsc,
+    rules: TerminalRules,
     retained_len: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     reader_stop: Arc<AtomicBool>,
@@ -725,11 +900,16 @@ impl Daemon {
     }
 
     fn send_frame(&mut self, kind: &str, fields: Value) -> Result<(), ()> {
-        let mut bytes = self.identity.frame(kind, fields).to_string().into_bytes();
-        bytes.push(b'\n');
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err(());
-        }
+        let bytes = crate::protocol::encode_control_frame(
+            &self.identity,
+            crate::protocol::framing(),
+            kind,
+            fields,
+        )?;
+        self.send_encoded(bytes)
+    }
+
+    fn send_encoded(&mut self, bytes: Vec<u8>) -> Result<(), ()> {
         let Some(connection) = &self.current else {
             return Err(());
         };
@@ -927,17 +1107,33 @@ impl Daemon {
     fn handle_output(&mut self, generation: &str, from: u64, data: Vec<u8>) {
         let base_deliverable = !self.ending && self.active.is_some() && self.current.is_some();
         let appended_from: u64;
-        let gap: bool;
+        let mut gap = false;
+        let mut osc_events = Vec::new();
+        let mut status_match = None;
+        let mut auto_response_match = None;
         {
             let Some(controller) = self.controllers.get_mut(generation) else {
                 return;
             };
             appended_from = controller.retained.to;
-            gap = controller.retained.append(from, &data).is_err();
-            if !gap {
-                controller
-                    .retained_len
-                    .store(controller.retained.len() as u64, Ordering::Release);
+            // Scan output as it arrives, whether or not a client is attached,
+            // so controller OSC and rule state never depend on delivery.
+            match append_and_scan(&mut controller.retained, &mut controller.osc, from, &data) {
+                Ok(scanned) => {
+                    osc_events = scanned.events;
+                    if !controller.rules.is_empty() {
+                        (status_match, auto_response_match) =
+                            controller.rules.evaluate(&scanned.text);
+                    }
+                    controller
+                        .retained_len
+                        .store(controller.retained.len() as u64, Ordering::Release);
+                    debug_assert!(
+                        controller.retained.text_cursor().bytes.0 as u64 <= controller.retained.to,
+                        "UTF-16 cursor exceeded the retained PTY byte stream"
+                    );
+                }
+                Err(()) => gap = true,
             }
         }
         if gap {
@@ -977,11 +1173,30 @@ impl Daemon {
         if frame_data.is_empty() {
             return;
         }
-        let fields = merge(
-            controller.execution.fields(),
-            json!({"fromByte":frame_from,"toByte":frame_from + frame_data.len() as u64,"data":STANDARD.encode(&frame_data)}),
+        let osc_frame = controller
+            .osc
+            .frame(&self.identity, &controller.execution, &osc_events);
+        let Ok(bytes) = crate::protocol::encode_output_frame(
+            &self.identity,
+            crate::protocol::framing(),
+            &controller.execution,
+            frame_from,
+            &frame_data,
+        ) else {
+            return;
+        };
+        let frames = live_frames(
+            &self.identity,
+            crate::protocol::framing(),
+            &controller.execution,
+            osc_frame,
+            bytes,
+            status_match.as_ref(),
+            auto_response_match.as_ref(),
         );
-        let _ = self.send_frame("output", fields);
+        for frame in frames.into_iter().flatten() {
+            let _ = self.send_encoded(frame);
+        }
     }
 
     fn flush_exited(&mut self, generation: &str) {
@@ -1090,7 +1305,8 @@ impl Daemon {
                 execution,
                 scope,
                 start,
-            } => self.handle_start(authority, execution, scope, start),
+                rules,
+            } => self.handle_start(authority, execution, scope, start, rules),
             Request::Readopt {
                 authority,
                 execution,
@@ -1190,6 +1406,7 @@ impl Daemon {
         execution: Execution,
         scope: String,
         start: Start,
+        rules: StartRules,
     ) {
         if self.active.as_ref() != Some(&authority) || self.current.is_none() {
             self.invalid_protocol();
@@ -1241,9 +1458,9 @@ impl Daemon {
             self.invalid_protocol();
             return;
         }
-        match spawn_posix_pty(&start) {
+        match spawn_stdio(&start) {
             Ok(spawned) => {
-                let pid = spawned.pid;
+                let pid = spawned.pid();
                 let creation = now_ms().max(1).to_string();
                 let job = format!("pgid:{pid}");
                 match self
@@ -1270,6 +1487,7 @@ impl Daemon {
                             owner,
                             start.cols,
                             start.rows,
+                            rules,
                             &events,
                         ) {
                             Ok(controller) => {
@@ -1449,6 +1667,7 @@ impl Daemon {
         controller.skip_before = Some(retained_to);
         let highest_input_seq = controller.next_input - 1;
         let (cols, rows) = (controller.cols, controller.rows);
+        let replay_execution = controller.execution.clone();
         let frame = merge(
             reply.fields(),
             json!({"retainedFromByte":retained_from,"retainedToByte":retained_to,
@@ -1462,7 +1681,7 @@ impl Daemon {
         }
         if replay_from < retained_to {
             self.replays.push_back(Replay {
-                execution: reply,
+                execution: replay_execution,
                 position: replay_from,
                 end: retained_to,
             });
@@ -1557,8 +1776,8 @@ impl Daemon {
                 }
             }
             Action::Resize { cols, rows } => {
-                if controller.exited.is_none() && !controller.closing {
-                    set_winsize(controller.master.as_raw_fd(), cols, rows);
+                if controller.tty && controller.exited.is_none() && !controller.closing {
+                    set_winsize(controller.reader.as_raw_fd(), cols, rows);
                     controller.cols = cols;
                     controller.rows = rows;
                 }
@@ -1589,13 +1808,12 @@ impl Daemon {
             if replay.position >= replay.end {
                 continue;
             }
+            let limit = (replay.end - replay.position).min(REPLAY_CHUNK as u64) as usize;
             let key = replay.execution.generation_id.to_ascii_lowercase();
             let chunk = if let Some(controller) = self.controllers.get(&key) {
-                controller
-                    .retained
-                    .copy_chunk(replay.position, REPLAY_CHUNK)
+                controller.retained.copy_chunk(replay.position, limit)
             } else if let Some(record) = self.finals.get(&key) {
-                record.output.copy_chunk(replay.position, REPLAY_CHUNK)
+                record.output.copy_chunk(replay.position, limit)
             } else {
                 (replay.position, Vec::new())
             };
@@ -1604,11 +1822,20 @@ impl Daemon {
                 continue;
             }
             replay.position = from + data.len() as u64;
-            let fields = merge(
-                replay.execution.fields(),
-                json!({"fromByte":from,"toByte":from + data.len() as u64,"data":STANDARD.encode(&data)}),
-            );
-            if self.send_frame("output", fields).is_err() {
+            let bytes = match crate::protocol::encode_output_frame(
+                &self.identity,
+                crate::protocol::framing(),
+                &replay.execution,
+                from,
+                &data,
+            ) {
+                Ok(bytes) => bytes,
+                Err(()) => {
+                    self.invalid_protocol();
+                    return;
+                }
+            };
+            if self.send_encoded(bytes).is_err() {
                 self.invalid_protocol();
                 return;
             }
@@ -1867,16 +2094,17 @@ impl Daemon {
 
 fn start_controller(
     execution: Execution,
-    spawned: SpawnedPty,
+    spawned: SpawnedStdio,
     owner_connection: u64,
     cols: u16,
     rows: u16,
+    rules: StartRules,
     events: &mpsc::Sender<MainEvent>,
 ) -> Result<Controller, ()> {
     let generation = execution.generation_id.to_ascii_lowercase();
-    let pid = spawned.pid;
-    let reader_master = spawned.master.try_clone().map_err(|_| ())?;
-    let write_master = spawned.master.try_clone().map_err(|_| ())?;
+    let (pid, reader, writer, tty) = spawned.into_parts()?;
+    let reader_master = reader.try_clone().map_err(|_| ())?;
+    let write_master = writer;
     let paused = Arc::new(AtomicBool::new(false));
     let reader_stop = Arc::new(AtomicBool::new(false));
     let retained_len = Arc::new(AtomicU64::new(0));
@@ -1956,12 +2184,15 @@ fn start_controller(
         stream_ids: HashSet::from([execution.stream_id.to_ascii_lowercase()]),
         execution,
         pid,
-        master: spawned.master,
+        reader,
+        tty,
         input_tx: Some(input_tx),
         reader_thread: Some(reader_thread),
         waiter_thread: Some(waiter_thread),
         input_thread: Some(input_thread),
         retained: Retained::new(),
+        osc: TerminalOsc::new(),
+        rules: TerminalRules::new(rules),
         retained_len,
         paused,
         reader_stop,
@@ -2314,6 +2545,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use poracode_terminal::{OscEvent, TerminalStatus};
 
     #[test]
     fn hmac_matches_an_independent_sha256_vector() {
@@ -2340,6 +2572,7 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             cols: 80,
             rows: 24,
+            mode: StartMode::Pty,
         };
         let spawned = spawn_posix_pty(&start).unwrap();
         assert!(spawned.pid > 0);
@@ -2368,5 +2601,381 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("got:hello"));
         let (code, _) = wait_for_pid(spawned.pid as i32);
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn live_pty_output_extracts_osc_title_cwd_and_program_status() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf '\\033]0;Build\\007\\033]7;file://host/work/project\\007\\033]7501;state=working:app=demo\\033\\\\visible\\n'".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pty,
+        };
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut retained = Retained::new();
+        let mut osc = TerminalOsc::new();
+        let mut events = Vec::new();
+        let mut cursor = 0u64;
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk =
+                        append_and_scan(&mut retained, &mut osc, cursor, &buffer[..n]).unwrap();
+                    cursor += n as u64;
+                    events.extend(chunk.events);
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        assert!(
+            events.contains(&OscEvent::Title {
+                code: 0,
+                text: "Build".to_string()
+            }),
+            "OSC 0 title is extracted from live PTY output: {events:?}"
+        );
+        assert!(
+            events.contains(&OscEvent::Cwd {
+                path: "/work/project".to_string()
+            }),
+            "OSC 7 cwd is extracted from live PTY output: {events:?}"
+        );
+        assert!(
+            events.contains(&OscEvent::ProgramStatus {
+                code: 7501,
+                state: poracode_terminal::OscProgramState::Working,
+                kind: None,
+                app: Some("demo".to_string())
+            }),
+            "OSC 7501 program status is extracted from live PTY output: {events:?}"
+        );
+        assert_eq!(osc.latest_title.as_deref(), Some("Build"));
+        assert_eq!(osc.latest_cwd.as_deref(), Some("/work/project"));
+        assert_eq!(retained.to, cursor, "retention and PTY cursor agree");
+    }
+
+    fn live_status_rules() -> StartRules {
+        let mut fields = json!({
+            "statusRules": [{
+                "id": "ready",
+                "status": "needs_reply",
+                "attention": "needs_reply",
+                "priority": 10,
+                "condition": "always",
+                "kind": "regex",
+                "pattern": "^ready-for-prompt",
+                "hints": {"corroborated": true}
+            }],
+            "autoResponseRules": [{
+                "id": "confirm",
+                "response": "yes\n",
+                "priority": 5,
+                "condition": "needs_reply",
+                "kind": "substring",
+                "pattern": "ready-for-prompt"
+            }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        crate::protocol::take_start_rules(&mut fields).unwrap()
+    }
+
+    #[test]
+    fn live_pty_output_triggers_status_and_auto_response_frames() {
+        let identity = Identity::new("3b241101-e2bb-4255-8caf-4136c566a962".to_owned()).unwrap();
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf '\\033[32mready-for-prompt\\033[0m\\n'".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pty,
+        };
+        let mut rules = TerminalRules::new(live_status_rules());
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut retained = Retained::new();
+        let mut osc = TerminalOsc::new();
+        let mut stripped = String::new();
+        let mut status_match = None;
+        let mut auto_response_match = None;
+        let mut cursor = 0u64;
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    // The daemon evaluates each chunk; accumulating here makes
+                    // the test independent of where the PTY read boundary lands.
+                    let scanned =
+                        append_and_scan(&mut retained, &mut osc, cursor, &buffer[..n]).unwrap();
+                    cursor += n as u64;
+                    stripped.push_str(&scanned.text);
+                    let (status, auto_response) = rules.evaluate(&stripped);
+                    if status.is_some() {
+                        status_match = status;
+                    }
+                    if auto_response.is_some() {
+                        auto_response_match = auto_response;
+                    }
+                    if status_match.is_some() && auto_response_match.is_some() {
+                        break;
+                    }
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        let matched = status_match
+            .as_ref()
+            .expect("live PTY output matches the status rule");
+        assert_eq!(matched.rule_id, "ready");
+        assert_eq!(matched.status, TerminalStatus::NeedsReply);
+        assert_eq!(
+            matched.attention,
+            poracode_terminal::StatusAttention::NeedsReply
+        );
+        assert_eq!(matched.corroborated, Some(true));
+        assert!(
+            !stripped.contains('\x1b'),
+            "status rules evaluate ANSI-stripped text: {stripped:?}"
+        );
+        let auto_matched = auto_response_match
+            .as_ref()
+            .expect("auto-response observes the new status");
+        assert_eq!(auto_matched.rule_id, "confirm");
+
+        let frames: Vec<_> = live_frames(
+            &identity,
+            crate::protocol::Framing::Ndjson,
+            &execution,
+            None,
+            b"raw output".to_vec(),
+            status_match.as_ref(),
+            auto_response_match.as_ref(),
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1], b"raw output");
+        let status_frame: Value =
+            serde_json::from_slice(&frames[0][..frames[0].len() - 1]).unwrap();
+        assert_eq!(status_frame["type"], "terminal-status");
+        assert_eq!(
+            status_frame["executionGenerationId"],
+            execution.generation_id
+        );
+        assert_eq!(status_frame["ruleId"], "ready");
+        assert_eq!(status_frame["status"], "needs_reply");
+        assert_eq!(status_frame["attention"], "needs_reply");
+        assert_eq!(status_frame["corroborated"], true);
+        let auto_frame: Value = serde_json::from_slice(&frames[2][..frames[2].len() - 1]).unwrap();
+        assert_eq!(auto_frame["type"], "terminal-auto-response");
+        assert_eq!(auto_frame["ruleId"], "confirm");
+        assert_eq!(auto_frame["response"], "yes\n");
+    }
+
+    #[test]
+    fn pty_output_binary_frames_deliver_raw_terminal_bytes() {
+        use crate::protocol::{Framing, MAX_FRAME_BYTES};
+        use poracode_framing::{Frame, FrameLimit, decode_frame};
+
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'A\\377\\033[0mB'".into()],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pty,
+        };
+        let spawned = spawn_posix_pty(&start).unwrap();
+        let mut master = spawned.master;
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match master.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => output.extend_from_slice(&buffer[..n]),
+                Err(_) => break,
+            }
+        }
+        let _ = wait_for_pid(spawned.pid as i32);
+        assert!(
+            output.windows(2).any(|bytes| bytes == b"A\xff"),
+            "the PTY must deliver the raw non-UTF-8 byte"
+        );
+
+        let identity = Identity::new("3b241101-e2bb-4255-8caf-4136c566a962".to_owned()).unwrap();
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let frame = crate::protocol::encode_output_frame(
+            &identity,
+            Framing::Binary,
+            &execution,
+            7,
+            &output,
+        )
+        .unwrap();
+        let (decoded, consumed) = decode_frame(FrameLimit::new(MAX_FRAME_BYTES), &frame)
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed, frame.len());
+        match decoded {
+            Frame::PtyOutput(output_frame) => {
+                assert_eq!(output_frame.exec_id, execution.generation_id);
+                assert_eq!(output_frame.from_byte, 7);
+                assert_eq!(output_frame.to_byte, 7 + output.len() as u64);
+                assert_eq!(output_frame.data, output);
+            }
+            Frame::Json(_) => assert_eq!(decoded.kind(), poracode_framing::FRAME_KIND_PTY_OUTPUT),
+        }
+    }
+
+    #[test]
+    fn retained_output_tracks_utf16_cursor_across_split_multibyte_chunks() {
+        let mut retained = Retained::new();
+        // "a😀café" split inside the emoji and inside the final é. The emoji is
+        // one scalar but two UTF-16 code units; é is one unit over two bytes.
+        assert!(retained.append(0, b"a\xf0\x9f").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (3, 1));
+        assert!(
+            retained
+                .append(cursor.bytes.0 as u64, b"\x98\x80caf\xc3")
+                .is_ok()
+        );
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (9, 6));
+        assert!(retained.append(cursor.bytes.0 as u64, b"\xa9").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+        assert_eq!(retained.to, 10);
+        // A duplicate overlapping chunk advances neither cursor.
+        assert!(retained.append(0, b"a\xf0\x9f").is_ok());
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+        // Acknowledging leading bytes drains retention but never rewinds the
+        // UTF-16 output cursor, which is cumulative for the stream.
+        retained.acknowledge(4);
+        let cursor = retained.text_cursor();
+        assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
+    }
+
+    #[test]
+    fn pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pipe,
+        };
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let spawned = spawn_stdio(&start).unwrap();
+        assert!(matches!(&spawned, SpawnedStdio::Pipe(_)));
+        let pid = spawned.pid();
+        let (events, event_rx) = mpsc::channel();
+        let controller = start_controller(
+            execution,
+            spawned,
+            1,
+            80,
+            24,
+            StartRules::default(),
+            &events,
+        )
+        .unwrap();
+        // The child must lead its own group so close can signal descendants.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::getpgid(pid as i32) } != pid as i32 {
+            assert!(
+                Instant::now() < deadline,
+                "pipe child never became its own group leader"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let payload = b"alpha\nbeta\n";
+        controller
+            .input_tx
+            .as_ref()
+            .unwrap()
+            .send(payload.to_vec())
+            .unwrap();
+        let mut output = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while output.len() < payload.len() && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(MainEvent::Output { data, .. }) => output.extend_from_slice(&data),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert_eq!(
+            output, payload,
+            "pipe stdio must round-trip bytes without PTY CR/LF translation or echo"
+        );
+
+        // The close path signals the leader and its whole group.
+        kill_group(pid, libc::SIGTERM);
+        let mut exited = None;
+        let mut eof = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (exited.is_none() || !eof) && Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(MainEvent::Exited { code, .. }) => exited = Some(code),
+                Ok(MainEvent::Eof { .. }) => eof = true,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert_eq!(exited, Some(128 + libc::SIGTERM as u32));
+        assert!(eof, "pipe stdout must reach EOF after close");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group_empty(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(group_empty(pid), "close must leave no live process group");
     }
 }

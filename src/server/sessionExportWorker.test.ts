@@ -8,7 +8,7 @@ import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeItemRead";
-import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import {
   dbAppendThreadTerminalOutput,
   dbGetThreadTerminalScrollbackRecord,

@@ -207,7 +207,7 @@ mod tests {
     fn base_schema_ddl_sha256_matches_pinned_digest() {
         let mut hasher = Sha256::new();
         hasher.update(BASE_SCHEMA_DDL.as_bytes());
-        let digest = format!("{:x}", hasher.finalize());
+        let digest = hex::encode(hasher.finalize());
         assert_eq!(digest, BASE_SCHEMA_DDL_SHA256);
         assert_eq!(
             digest,

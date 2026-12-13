@@ -42,7 +42,6 @@ export function ThreadMessageReplyPanel({
 }) {
   const formId = useId();
   const inFlight = useRef(false);
-  const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const replyState = useAppStore((state) => selectMessageReplyState(state, threadId, itemId));
   const available = useAppStore((state) => {
@@ -60,7 +59,7 @@ export function ThreadMessageReplyPanel({
   );
   if (!controller || submitted || replyState === "answered" || replyState === "pending")
     return null;
-  const disabled = sending || !available;
+  const disabled = !available;
   async function submit(response: unknown) {
     if (inFlight.current || disabled || !response || typeof response !== "object") return;
     const answers = (response as { answers?: Record<string, unknown> }).answers;
@@ -73,19 +72,19 @@ export function ThreadMessageReplyPanel({
       .map((question, index) => `${question.question}\n${values[index]}`)
       .join("\n\n");
     inFlight.current = true;
-    setSending(true);
+    // Hide the form before the round trip; a definite failure brings it back
+    // with the answers still in the controller.
+    setSubmitted(true);
     try {
       await submitThreadInput(threadId, prompt, undefined, {
         questionAnswer: { ...buildMessageReplyAnswer(form, values), sourceItemId: itemId },
       });
-      setSubmitted(true);
     } catch (error) {
       // An uncertain send may already be committed; never offer an immediate resend.
-      if (isRemoteCommandOutcomeUncertainError(error)) setSubmitted(true);
+      if (!isRemoteCommandOutcomeUncertainError(error)) setSubmitted(false);
       toast.danger(friendlyError(error));
     } finally {
       inFlight.current = false;
-      setSending(false);
     }
   }
 
@@ -96,7 +95,6 @@ export function ThreadMessageReplyPanel({
           formId={formId}
           controller={controller}
           isDisabled={disabled}
-          isPending={sending}
           wrapOptionLabels
           onSubmit={(response) => {
             void submit(response);

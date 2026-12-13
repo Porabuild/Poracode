@@ -67,11 +67,12 @@ export function SmoothItemMarkdown({
   const chunkedPlainText = shouldUseChunkedPlainText(text);
   // Long plain output is still readable as it arrives; limiting DOM updates
   // avoids repeatedly re-laying out an ever-growing paragraph every frame.
-  // Normal reveal follows display frames at up to 60 updates per second.
+  // Rich markdown re-lexes the whole message per emission, so cap the reveal
+  // cadence at ~18 Hz (55 ms) instead of display frames.
   const smoothedText = useSmoothStreamedText(
     text,
     isStreaming,
-    chunkedPlainText ? 1_000 : 1_000 / 60,
+    chunkedPlainText ? 1_000 : 55,
     initialReveal.text,
     {
       ...(initialRevealKey ? { progressKey: initialRevealKey } : {}),
