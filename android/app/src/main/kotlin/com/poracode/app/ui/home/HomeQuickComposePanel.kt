@@ -283,7 +283,7 @@ internal fun HomeQuickComposeInputCard(
             Spacer(Modifier.weight(1f))
             IconButton(
                 onClick = onOpenAddMenu,
-                enabled = canOperate && !busy && !uploading,
+                enabled = canOperate && !busy,
                 modifier = Modifier.size(36.dp),
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = colors.default,
@@ -375,13 +375,12 @@ internal fun HomeQuickComposeBranchRow(
 internal fun HomeQuickComposeAddSheet(
     showing: Boolean,
     canOperate: Boolean,
-    uploading: Boolean,
     onDismiss: () -> Unit,
     onAttach: () -> Unit,
     onCamera: () -> Unit,
 ) {
     if (!showing) return
-    val enabled = canOperate && !uploading
+    val enabled = canOperate
     PoracodeSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.rich_chat_add_to_composer),

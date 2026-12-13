@@ -2,48 +2,60 @@ import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Tooltip } from "@heroui/react";
 import { Info } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import { closeAllPanels } from "@/renderer/actions/panelActions";
+import { toggleThreadInfoPanel } from "@/renderer/actions/panelActions";
 import { selectFocusedThreadId, useFocusedThreadId } from "@/renderer/hooks/uiSelectors";
 import { useAppStore } from "@/renderer/state/appStore";
+import { RelativeTime } from "@/renderer/components/common/RelativeTime";
+import { resolveModelLabel } from "@/renderer/components/providers/modelDisplay";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
+import { ThreadToolPreviewCard, type ThreadToolPreviewRow } from "./ThreadToolPreviewCard";
 import { useThreadWorkspaceInfo } from "./ThreadDetailsDocks";
-import { useThreadDocksPanelAvailable } from "./useThreadDocksSummary";
+import { useThreadContextSummary, useThreadDocksPanelAvailable } from "./useThreadDocksSummary";
 
 type TooltipPlacement = ComponentProps<typeof Tooltip.Content>["placement"];
 
 /**
- * The thread/workspace facts shown by the header Info preview. The Thread info
- * dock renders the same rows from the same hook, so the preview never mounts
- * the panel or asks the host for anything new.
+ * The thread/workspace facts shown by the Thread info previews. The Thread
+ * info dock renders the workspace rows from the same hook, and the model and
+ * context come from the same generic helpers the composer and the Context
+ * window dock use, so the preview never mounts the panel or asks the host for
+ * anything new. `interactive` (the side rail's hover card) adds copy buttons;
+ * a tooltip cannot hold controls.
  */
-export function ThreadInfoPreview({ threadId }: { threadId: string }) {
+export function ThreadInfoPreview(props: { threadId: string; interactive?: boolean }) {
+  const { threadId, interactive = false } = props;
   const { t } = useLingui();
   const { rows } = useThreadWorkspaceInfo(threadId);
-  return (
-    <div className="w-64 max-w-[min(18rem,calc(100vw-2rem))] space-y-1.5 text-left">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-        <Info className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-        <span>{t`Thread info`}</span>
-      </div>
-      {rows.length > 0 ? (
-        <dl className="space-y-1">
-          {rows.map((row) => (
-            <div key={row.label} className="flex min-w-0 items-baseline justify-between gap-3">
-              <dt className="shrink-0 text-[11px] text-muted">{row.label}</dt>
-              <dd
-                className={`min-w-0 break-words text-right text-[11px] leading-4 text-foreground/90 ${
-                  row.mono ? "font-mono" : ""
-                }`}
-              >
-                {row.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-    </div>
-  );
+  const { thread, agentStatus, summary: context } = useThreadContextSummary(threadId);
+  const model = resolveModelLabel(agentStatus, thread?.config?.model);
+  const contextValue =
+    context?.percent !== undefined
+      ? `${context.percent}% · ${context.usedLabel} / ${context.maxLabel}`
+      : context?.usedTokens !== undefined
+        ? context.usedLabel
+        : undefined;
+  const previewRows: ThreadToolPreviewRow[] = rows.map((row) => ({
+    key: row.label,
+    label: row.label,
+    value: row.value,
+    mono: row.mono,
+    ...(interactive && row.copyable ? { copyValue: row.value } : {}),
+  }));
+  if (model) {
+    previewRows.push({ key: "model", label: t`Model`, value: model, truncateValue: true });
+  }
+  if (contextValue) {
+    previewRows.push({ key: "context", label: t`Context`, value: contextValue });
+  }
+  if (thread?.updatedAt) {
+    previewRows.push({
+      key: "updated",
+      label: t`Updated`,
+      value: <RelativeTime iso={thread.updatedAt} />,
+    });
+  }
+  return <ThreadToolPreviewCard icon={Info} title={t`Thread info`} rows={previewRows} />;
 }
 
 /** Shared tooltip body for every Thread info control (header, menu, rail). */
@@ -137,21 +149,9 @@ export function ThreadInfoButton(props: {
       }
       return;
     }
-    const app = useAppStore.getState();
-    const wasFocused = initialPress?.wasFocused ?? selectFocusedThreadId(app) === threadId;
-    const wasActive = initialPress?.wasActive ?? active;
-    if (!wasFocused && app.view.kind === "thread" && app.view.panes.includes(threadId)) {
-      app.setFocusedPane(threadId);
-    }
-    if (wasFocused && wasActive) {
-      closeAllPanels();
-      return;
-    }
-    usePanelStore.setState({
-      threadDocksPanelOpen: true,
-      rightPanelTab: "docks",
-      threadDocksFocus: null,
-      threadDocksReturnThreadId: null,
+    toggleThreadInfoPanel(threadId, {
+      wasActive: initialPress?.wasActive ?? active,
+      ...(initialPress ? { wasFocused: initialPress.wasFocused } : {}),
     });
   };
 

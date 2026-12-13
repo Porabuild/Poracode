@@ -68,7 +68,13 @@ export function ThreadBackgroundTasksDock({
       placement={placement}
       collapsed={collapsed}
       ariaLabel={t`Background tasks`}
-      className={placement === "composer" ? "[&>div>ul]:max-h-[min(18rem,calc(45dvh-3rem))]" : ""}
+      className={
+        placement === "composer"
+          ? "[&>div>ul]:max-h-[min(18rem,calc(45dvh-3rem))]"
+          : !collapsed
+            ? "[&>div>ul]:max-h-[min(30rem,60vh)] [&>div>ul]:overflow-y-auto"
+            : ""
+      }
     >
       <ThreadDockHeader
         icon={Activity}

@@ -117,7 +117,7 @@ export function FileRow(props: {
       <button
         type="button"
         draggable={!touch}
-        className={`group flex w-full cursor-default items-center gap-1.5 rounded text-left transition-colors ${rowPadX} ${
+        className={`group flex w-full cursor-default items-center gap-1.5 rounded-3xl text-left transition-colors ${rowPadX} ${
           touch ? "min-h-[2.75rem] py-2 text-sm" : "py-1 text-xs"
         } ${
           isSelected
@@ -167,7 +167,7 @@ export function FileRow(props: {
               <div
                 role="button"
                 tabIndex={0}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                 title={t`Open in editor`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -182,7 +182,7 @@ export function FileRow(props: {
               <div
                 role="button"
                 tabIndex={0}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                 title={file.staged ? t`Unstage` : t`Stage`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -198,7 +198,7 @@ export function FileRow(props: {
                 <div
                   role="button"
                   tabIndex={0}
-                  className="rounded p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
+                  className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
                   title={t`Revert changes`}
                   onClick={(e) => {
                     e.stopPropagation();

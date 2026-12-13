@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/react/sortable";
-import { Check, MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
+import { MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { NotesTodoItem } from "@/shared/contracts";
 import { isRemoteSession } from "@/renderer/bridge";
 import { ContextMenu } from "@/renderer/components/common/ContextMenu";
 import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { openTodoActions } from "./todoActions";
+import { TodoCheckButton } from "./TodoCheckButton";
 
 const todoActionButtonClass =
   "flex size-[18px] shrink-0 items-center justify-center rounded text-muted/55 transition group-hover/todo:opacity-100 focus-visible:opacity-100";
@@ -110,23 +111,7 @@ export function TodoRow(props: {
           isDragging ? "bg-[var(--row-hover)] opacity-40" : "hover:bg-[var(--row-hover)]"
         }`}
       >
-        <button
-          type="button"
-          className="lc-notes-todo-toggle flex size-3.5 shrink-0 items-center justify-center"
-          title={todo.done ? t`Mark as not done` : t`Mark as done`}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={onToggle}
-        >
-          <span
-            className={`lc-notes-todo-check flex size-3.5 items-center justify-center rounded border ${
-              todo.done
-                ? "border-foreground bg-foreground text-background"
-                : "border-[color:var(--border)] text-transparent hover:border-foreground"
-            }`}
-          >
-            <Check className="size-2.5" />
-          </span>
-        </button>
+        <TodoCheckButton done={todo.done} onToggle={onToggle} />
         {editing ? (
           <input
             ref={inputRef}

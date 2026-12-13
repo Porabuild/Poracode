@@ -435,6 +435,7 @@
 		A100000000000000000000A5 /* SelectedRichChatTerminalGateway.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A5 /* SelectedRichChatTerminalGateway.swift */; };
 		A100000000000000000000A6 /* GeneratedRichChatContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A6 /* GeneratedRichChatContractTests.swift */; };
 		A100000000000000000000A7 /* RichChatRemoteAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A7 /* RichChatRemoteAPITests.swift */; };
+		A1000000000000000000F002 /* ChunkedAttachmentUploadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F002 /* ChunkedAttachmentUploadTests.swift */; };
 		A100000000000000000000A8 /* RichChatRawHTTPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A8 /* RichChatRawHTTPClientTests.swift */; };
 		A100000000000000000000A9 /* SelectedRichChatSessionGatewayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000A9 /* SelectedRichChatSessionGatewayTests.swift */; };
 		A100000000000000000000AA /* RichChatControllerSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000AA /* RichChatControllerSupport.swift */; };
@@ -444,6 +445,7 @@
 		A100000000000000000000AD /* RichChatConversationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000AD /* RichChatConversationController.swift */; };
 		A100000000000000000000AE /* RichChatRequestController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000AE /* RichChatRequestController.swift */; };
 		A100000000000000000000AF /* RichChatCheckpointController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000AF /* RichChatCheckpointController.swift */; };
+		A1000000000000000000F001 /* RichChatPickedMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F001 /* RichChatPickedMedia.swift */; };
 		A100000000000000000000B0 /* RichChatMediaController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B0 /* RichChatMediaController.swift */; };
 		A100000000000000000000B1 /* RichChatTerminalController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B1 /* RichChatTerminalController.swift */; };
 		A2E000000000000000000003 /* RichChatTerminalControllerQueries.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E000000000000000000003 /* RichChatTerminalControllerQueries.swift */; };
@@ -1457,6 +1459,7 @@
 		B100000000000000000000A5 /* SelectedRichChatTerminalGateway.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectedRichChatTerminalGateway.swift; sourceTree = "<group>"; };
 		B100000000000000000000A6 /* GeneratedRichChatContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedRichChatContractTests.swift; sourceTree = "<group>"; };
 		B100000000000000000000A7 /* RichChatRemoteAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRemoteAPITests.swift; sourceTree = "<group>"; };
+		B1000000000000000000F002 /* ChunkedAttachmentUploadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChunkedAttachmentUploadTests.swift; sourceTree = "<group>"; };
 		B100000000000000000000A8 /* RichChatRawHTTPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRawHTTPClientTests.swift; sourceTree = "<group>"; };
 		B100000000000000000000A9 /* SelectedRichChatSessionGatewayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectedRichChatSessionGatewayTests.swift; sourceTree = "<group>"; };
 		B100000000000000000000AA /* RichChatControllerSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatControllerSupport.swift; sourceTree = "<group>"; };
@@ -1466,6 +1469,7 @@
 		B100000000000000000000AD /* RichChatConversationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatConversationController.swift; sourceTree = "<group>"; };
 		B100000000000000000000AE /* RichChatRequestController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRequestController.swift; sourceTree = "<group>"; };
 		B100000000000000000000AF /* RichChatCheckpointController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatCheckpointController.swift; sourceTree = "<group>"; };
+		B1000000000000000000F001 /* RichChatPickedMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatPickedMedia.swift; sourceTree = "<group>"; };
 		B100000000000000000000B0 /* RichChatMediaController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatMediaController.swift; sourceTree = "<group>"; };
 		B100000000000000000000B1 /* RichChatTerminalController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatTerminalController.swift; sourceTree = "<group>"; };
 		B2E000000000000000000003 /* RichChatTerminalControllerQueries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatTerminalControllerQueries.swift; sourceTree = "<group>"; };
@@ -2770,6 +2774,7 @@
 				B100000000000000000000AD /* RichChatConversationController.swift */,
 				B100000000000000000000AE /* RichChatRequestController.swift */,
 				B100000000000000000000AF /* RichChatCheckpointController.swift */,
+				B1000000000000000000F001 /* RichChatPickedMedia.swift */,
 				B100000000000000000000B0 /* RichChatMediaController.swift */,
 				B100000000000000000000B1 /* RichChatTerminalController.swift */,
 				B2E000000000000000000003 /* RichChatTerminalControllerQueries.swift */,
@@ -3283,6 +3288,7 @@
 				B100000000000000000000A6 /* GeneratedRichChatContractTests.swift */,
 				B100000000000000000000A7 /* RichChatRemoteAPITests.swift */,
 				B1000000000000000000011D /* RemoteMutationClassificationTests.swift */,
+				B1000000000000000000F002 /* ChunkedAttachmentUploadTests.swift */,
 				B100000000000000000000A8 /* RichChatRawHTTPClientTests.swift */,
 				B100000000000000000000A9 /* SelectedRichChatSessionGatewayTests.swift */,
 				B100000000000000000000C6 /* RichChatControllerTestSupport.swift */,
@@ -4407,6 +4413,7 @@
 				A100000000000000000000AD /* RichChatConversationController.swift in Sources */,
 				A100000000000000000000AE /* RichChatRequestController.swift in Sources */,
 				A100000000000000000000AF /* RichChatCheckpointController.swift in Sources */,
+				A1000000000000000000F001 /* RichChatPickedMedia.swift in Sources */,
 				A100000000000000000000B0 /* RichChatMediaController.swift in Sources */,
 				A100000000000000000000B1 /* RichChatTerminalController.swift in Sources */,
 				A2E000000000000000000003 /* RichChatTerminalControllerQueries.swift in Sources */,
@@ -4858,6 +4865,7 @@
 				A100000000000000000000A6 /* GeneratedRichChatContractTests.swift in Sources */,
 				A100000000000000000000A7 /* RichChatRemoteAPITests.swift in Sources */,
 				A1000000000000000000011D /* RemoteMutationClassificationTests.swift in Sources */,
+				A1000000000000000000F002 /* ChunkedAttachmentUploadTests.swift in Sources */,
 				A100000000000000000000A8 /* RichChatRawHTTPClientTests.swift in Sources */,
 				A100000000000000000000A9 /* SelectedRichChatSessionGatewayTests.swift in Sources */,
 				A100000000000000000000C6 /* RichChatControllerTestSupport.swift in Sources */,

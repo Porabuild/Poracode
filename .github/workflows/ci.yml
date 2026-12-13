@@ -642,6 +642,7 @@ jobs:
           -p poracode-git-helper
           -p poracode-hostdb-writer
           -p poracode-hostdb-shadow
+          -p poracode-hostd
           -p poracode-credstore
 
       - name: Upload debug native helpers
@@ -653,6 +654,8 @@ jobs:
             native/target/debug/poracode-git-helper
             native/target/debug/poracode-hostdb-writer
             native/target/debug/poracode-hostdb-shadow
+            native/target/debug/poracode-hostdb-writer-probe
+            native/target/debug/poracode-hostd
             native/target/debug/poracode-credstore
           if-no-files-found: error
           overwrite: true
@@ -700,6 +703,8 @@ jobs:
       - name: Prepare debug native helpers
         run: |
           chmod +x native/target/debug/poracode-*
+          test -x native/target/debug/poracode-hostdb-writer-probe
+          test -x native/target/debug/poracode-hostd
           touch native/target/debug/poracode-*
 
       - name: Test shard
@@ -710,6 +715,8 @@ jobs:
           PORACODE_TEST_LANE: core
           PORACODE_TEST_PROJECTS: ${{ needs.changes.outputs.test_projects }}
           PORACODE_CREDSTORE_BIN: ${{ github.workspace }}/native/target/debug/poracode-credstore
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
+          PORACODE_HOSTDB_WRITER_PROBE_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer-probe
         run: bun run test --shard=${{ matrix.shard }}/6
 
   test_perf:

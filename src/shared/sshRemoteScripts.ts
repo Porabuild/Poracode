@@ -76,30 +76,27 @@ if ! poracode_lock_acquire "$LOCK_DIR" "$LOCK_WAIT_MS" "$LOCK_TOKEN"; then
 fi
 cleanup() {
   rm -rf "$STAGE" "$PREVIOUS"
-  rm -f "$ARCHIVE"
+  rm -f "$ARCHIVE" "$STAGE.tar.gz"
 }
 release_lock() {
   poracode_lock_release "$LOCK_DIR" "$LOCK_TOKEN"
 }
 trap 'cleanup; release_lock' EXIT
 trap 'exit 143' HUP INT TERM
-# A previous installer that died mid-staging leaves its lock (reclaimed by the
-# guarded reaper only when its recorded holder is provably dead) and its
-# staging/archive behind; under the lock only this installer is active, so the
-# leftovers for this hash are removed before starting.
+# Only staging paths are protected by the install lock. Other clients may
+# have uploaded the same hash before attempting to acquire it.
 rm -rf "$BASE/runtime/.staging-$HASH-"* "$BASE/runtime/.previous-$HASH-"*
-for stale_upload in "$BASE/uploads/$HASH-"*.tar.gz; do
-  [ -f "$stale_upload" ] || continue
-  [ "$stale_upload" = "$ARCHIVE" ] && continue
-  rm -f "$stale_upload"
-done
 if [ -f "$FINAL/.ready" ] && [ "$(cat "$FINAL/.ready")" = "$HASH" ] && [ -f "$FINAL/server.cjs" ] && [ -f "$FINAL/supervisor.cjs" ]; then
   printf 'ready\n'
   exit 0
 fi
 rm -rf "$STAGE" "$PREVIOUS"
 mkdir -p "$STAGE"
-tar -xzf "$ARCHIVE" -C "$STAGE"
+# Claim just this attempt. If interrupted, the next lock holder will also
+# reclaim this archive through the staging glob above.
+mv "$ARCHIVE" "$STAGE.tar.gz"
+tar -xzf "$STAGE.tar.gz" -C "$STAGE"
+rm -f "$STAGE.tar.gz"
 (
   cd "$STAGE"
   npm install --omit=dev --no-audit --no-fund --loglevel=error

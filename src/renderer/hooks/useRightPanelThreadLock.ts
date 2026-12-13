@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { isHomeProjectId } from "@/shared/homeScope";
 import { showFilesPanel, showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { useAppStore } from "@/renderer/state/appStore";
-import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { isTerminalTabInScope, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { hasDirtyEditorBuffers } from "@/renderer/state/fileEditorSelectors";
 import { usePanelStore, type RightPanelTab } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -82,8 +82,8 @@ export function useRightPanelThreadLock(): void {
     if (useSharedSettings.getState().terminalPosition !== "bottom") return;
     const terminal = useDevTerminalStore.getState();
     if (!terminal.isOpen || terminal.source === "global") return;
-    const targetHasTab = terminal.tabs.some(
-      (tab) => tab.projectId === projectId && (tab.worktreePath ?? undefined) === scopedWorktree,
+    const targetHasTab = terminal.tabs.some((tab) =>
+      isTerminalTabInScope(tab, projectId, scopedWorktree),
     );
     if (!targetHasTab) return;
 

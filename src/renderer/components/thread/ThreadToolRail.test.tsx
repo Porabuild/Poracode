@@ -130,6 +130,7 @@ describe("ThreadToolRail header menu", () => {
     expect(tooltip).toHaveTextContent("feature");
     expect(info).toHaveFocus();
     expect(info).toHaveAccessibleDescription(/Repository/);
+    expect(within(tooltip).queryByRole("button")).toBeNull();
     expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
 
     fireEvent.click(info);

@@ -1,4 +1,5 @@
 import "@/renderer/testUtils/clientDraftDatabase";
+import { IDBObjectStore } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
@@ -96,6 +97,139 @@ describe("explicit draft submission", () => {
       extension: "png",
     });
     expect(submission.checkpoint.content.attachments[0]?.path).toBe(asset.path);
+  });
+
+  it("uploads distinct attachments three at a time and keeps segment order", async () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const assets = names.map((name) =>
+      stageClientDraftAsset(new Blob([name], { type: "image/png" }), `${name}.png`),
+    );
+    await Promise.all(assets.map((asset) => asset.saved));
+    const resolvers = new Map<string, (path: string) => void>();
+    let inFlight = 0;
+    let peak = 0;
+    fixture.save.mockImplementation((request) => {
+      const { extension } = request as { extension: string };
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<string>((resolve) => {
+        resolvers.set(String(fixture.save.mock.calls.length), (path) => {
+          inFlight -= 1;
+          resolve(`${path}.${extension}`);
+        });
+      });
+    });
+    const segments = [...assets, assets[0]!].map((asset) => ({
+      kind: "attachment" as const,
+      path: asset.path,
+      mimeType: "image/png",
+    }));
+
+    const result = materializeDraftSegments(project, segments, "new-thread");
+    await vi.waitFor(() => expect(fixture.save).toHaveBeenCalledTimes(3));
+    expect(peak).toBe(3);
+
+    // Finish out of order: later uploads must not reorder the output.
+    resolvers.get("3")!("/host/c");
+    await vi.waitFor(() => expect(fixture.save).toHaveBeenCalledTimes(4));
+    resolvers.get("1")!("/host/a");
+    await vi.waitFor(() => expect(fixture.save).toHaveBeenCalledTimes(5));
+    resolvers.get("2")!("/host/b");
+    resolvers.get("4")!("/host/d");
+    resolvers.get("5")!("/host/e");
+
+    const paths = (await result).map((segment) => (segment as { path: string }).path);
+    expect(paths).toEqual([
+      "/host/a.png",
+      "/host/b.png",
+      "/host/c.png",
+      "/host/d.png",
+      "/host/e.png",
+      "/host/a.png",
+    ]);
+    expect(peak).toBe(3);
+    expect(fixture.save).toHaveBeenCalledTimes(5);
+  });
+
+  it("rejects on the first failed upload and starts no further ones", async () => {
+    const assets = ["a", "b", "c", "d", "e"].map((name) =>
+      stageClientDraftAsset(new Blob([name], { type: "image/png" }), `${name}.png`),
+    );
+    await Promise.all(assets.map((asset) => asset.saved));
+    const unhandled = vi.fn<(reason: unknown) => void>();
+    process.on("unhandledRejection", unhandled);
+    const pending: Array<(error: Error) => void> = [];
+    fixture.save
+      .mockRejectedValueOnce(new Error("upload failed"))
+      .mockImplementation(
+        () => new Promise<string>((_resolve, reject) => pending.push((error) => reject(error))),
+      );
+
+    await expect(
+      materializeDraftSegments(
+        project,
+        assets.map((asset) => ({ kind: "attachment" as const, path: asset.path })),
+        "new-thread",
+      ),
+    ).rejects.toThrow("upload failed");
+    // Two workers were mid-upload when the first failed; they must settle quietly.
+    pending.forEach((fail) => fail(new Error("late failure")));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off("unhandledRejection", unhandled);
+
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(fixture.save.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it("proves a staged asset exists without reading its bytes", async () => {
+    const asset = stageClientDraftAsset(new Blob([new Uint8Array(64)]), "big.bin");
+    await asset.saved;
+    const attachment = {
+      id: "big",
+      path: asset.path,
+      name: "big.bin",
+      isImage: false,
+    };
+    const get = vi.spyOn(IDBObjectStore.prototype, "get");
+    const getKey = vi.spyOn(IDBObjectStore.prototype, "getKey");
+    try {
+      await preserveDraftSubmission({
+        kind: "project",
+        ownerId: "p",
+        target: project,
+        content: { segments: [], attachments: [attachment] },
+        segments: [{ kind: "attachment", path: asset.path }],
+        intent: "launch",
+        configuration: {},
+      });
+      expect(
+        (get.mock.contexts as IDBObjectStore[]).filter((store) => store.name === "assets"),
+      ).toEqual([]);
+      expect(
+        (getKey.mock.contexts as IDBObjectStore[]).some((store) => store.name === "assets"),
+      ).toBe(true);
+    } finally {
+      get.mockRestore();
+      getKey.mockRestore();
+    }
+  });
+
+  it("refuses to preserve a submission whose staged bytes are gone", async () => {
+    const asset = { path: "poracode-draft-asset:never-saved" };
+    await expect(
+      preserveDraftSubmission({
+        kind: "project",
+        ownerId: "p",
+        target: project,
+        content: {
+          segments: [],
+          attachments: [{ id: "gone", path: asset.path, name: "gone.bin", isImage: false }],
+        },
+        segments: [{ kind: "attachment", path: asset.path }],
+        intent: "launch",
+        configuration: {},
+      }),
+    ).rejects.toThrow("save this draft");
   });
 
   it("refuses a second send after an unknown outcome even when a generated branch changes", async () => {

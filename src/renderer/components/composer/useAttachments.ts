@@ -4,6 +4,8 @@ import {
   isClientDraftAttachmentTooLarge,
 } from "@/renderer/state/composerDrafts/persistenceError";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "@heroui/react";
+import { friendlyError } from "@/shared/messages";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import type { PromptSegment } from "@/shared/contracts";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
@@ -11,6 +13,7 @@ import { fileNameFromPath, isImagePath, mimeForPath, toLocalFileUrl } from "@/sh
 import {
   isClientDraftAsset,
   stageClientDraftAsset,
+  pendingClientDraftAssetSave,
   retainClientDraftAsset,
   queueClientDraftAssetReclamation,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
@@ -174,10 +177,30 @@ export function useAttachments(
     };
   }, []);
 
+  function clearAttachmentUploading(previous: Attachment[], id: string): Attachment[] {
+    return previous.map((item) => {
+      if (item.id !== id) return item;
+      const { uploading: _uploading, ...ready } = item;
+      return ready;
+    });
+  }
+
+  function attachPendingDraftSave(attachment: Attachment, generation: number): Attachment {
+    if (!isClientDraftAsset(attachment.path)) return attachment;
+    const saving = pendingClientDraftAssetSave(attachment.path);
+    if (!saving) return attachment;
+    trackStagedSave(attachment.id, saving, generation);
+    return { ...attachment, uploading: true };
+  }
+
   function addFiles(paths: string[]) {
     const generation = pasteGenerationRef.current;
     const newAttachments = attachmentsFromPaths(paths).map((attachment): Attachment => {
-      if (isClientDraftAsset(attachment.path)) return attachment;
+      if (isClientDraftAsset(attachment.path)) {
+        // A reserved reference whose device write is still running (a remote
+        // pick or drop): show the chip now and block Send until it is saved.
+        return attachPendingDraftSave(attachment, generation);
+      }
       const source = options.source ?? {};
       if (
         source.remoteServerId ||
@@ -204,16 +227,11 @@ export function useAttachments(
           hydrateClientPreviews(attachmentsRef.current);
         })
         .catch((error: unknown) => {
-          if (pasteGenerationRef.current === generation)
-            updateAttachments((previous) =>
-              previous.map((item) => {
-                if (item.id !== attachment.id) return item;
-                const { uploading: _uploading, ...ready } = item;
-                // Keep the reserved client reference and original native path;
-                // readDraftAsset can retry the bounded import on explicit Send.
-                return ready;
-              }),
-            );
+          if (pasteGenerationRef.current === generation) {
+            // Keep the reserved client reference and original native path;
+            // readDraftAsset can retry the bounded import on explicit Send.
+            updateAttachments((previous) => clearAttachmentUploading(previous, attachment.id));
+          }
           console.error("[poracode] failed to import selected draft file", error);
         });
       return {
@@ -228,6 +246,31 @@ export function useAttachments(
     });
     updateAttachments((prev) => [...prev, ...newAttachments]);
     hydrateClientPreviews(newAttachments);
+  }
+
+  function trackStagedSave(id: string, saving: Promise<void>, generation: number) {
+    const isStillPresent = () =>
+      pasteGenerationRef.current === generation &&
+      attachmentsRef.current.some((item) => item.id === id);
+    void saving.then(
+      () => {
+        if (!isStillPresent()) return;
+        updateAttachments((previous) => clearAttachmentUploading(previous, id));
+      },
+      (error: unknown) => {
+        if (!isStillPresent()) return;
+        const tooLarge = isClientDraftAttachmentTooLarge(error);
+        if (tooLarge) {
+          const removed = attachmentsRef.current.find((item) => item.id === id);
+          if (removed?.previewUrl) releasePreviewUrl(removed.previewUrl);
+          updateAttachments((previous) => previous.filter((item) => item.id !== id));
+        } else {
+          // Keep the chip and its reserved path; Send retries the save.
+          updateAttachments((previous) => clearAttachmentUploading(previous, id));
+        }
+        toast.danger(friendlyError(tooLarge ? error : clientDraftPersistenceError(error)));
+      },
+    );
   }
 
   function addClipboardImage(file: File) {
@@ -263,23 +306,11 @@ export function useAttachments(
     try {
       await local.saved;
       if (pasteGeneration !== pasteGenerationRef.current) return;
-      updateAttachments((previous) =>
-        previous.map((attachment) => {
-          if (attachment.id !== id) return attachment;
-          const { uploading: _uploading, ...ready } = attachment;
-          return ready;
-        }),
-      );
+      updateAttachments((previous) => clearAttachmentUploading(previous, id));
     } catch (error) {
       if (pasteGeneration === pasteGenerationRef.current) {
         // Preserve the preview and reserved path for a controlled retry.
-        updateAttachments((previous) =>
-          previous.map((attachment) => {
-            if (attachment.id !== id) return attachment;
-            const { uploading: _uploading, ...ready } = attachment;
-            return ready;
-          }),
-        );
+        updateAttachments((previous) => clearAttachmentUploading(previous, id));
       }
       if (isClientDraftAttachmentTooLarge(error)) throw error;
       throw clientDraftPersistenceError(error);
@@ -327,12 +358,16 @@ export function useAttachments(
 
   function restore(saved: Attachment[]) {
     pasteGenerationRef.current += 1;
+    const generation = pasteGenerationRef.current;
     releaseAllPreviewUrls();
     // A `previewUrl` arriving here points at an object URL owned by a previous
     // composer instance, which may already have revoked it — restored
     // attachments render from the durable `path` instead.
-    updateAttachments(storableAttachments(saved));
-    hydrateClientPreviews(storableAttachments(saved));
+    const restored = storableAttachments(saved).map((attachment) =>
+      attachPendingDraftSave(attachment, generation),
+    );
+    updateAttachments(restored);
+    hydrateClientPreviews(restored);
   }
 
   function hydrateClientPreviews(items: readonly Attachment[]) {

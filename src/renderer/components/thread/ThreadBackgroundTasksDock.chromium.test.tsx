@@ -1,0 +1,218 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "@/renderer/tailwind.css";
+import type { BackgroundTask } from "@/shared/contracts";
+import { AppProvider } from "@/renderer/components/ui/provider";
+import { useAppStore } from "@/renderer/state/appStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import { ThreadBackgroundTasksDock } from "./ThreadBackgroundTasksDock";
+
+async function browserPage() {
+  const { page } = (await import("vitest/browser")) as unknown as {
+    page: {
+      viewport: (w: number, h: number) => Promise<void>;
+      elementLocator: (element: Element) => {
+        click: () => Promise<void>;
+        hover: () => Promise<void>;
+      };
+    };
+  };
+  return page;
+}
+
+function makeTask(taskId: string, command: string, description = command): BackgroundTask {
+  return {
+    taskId,
+    kind: "command",
+    category: "command",
+    description,
+    command,
+    startedAt: Date.now() - 16_000,
+    stopAction: { id: "background-task.stop.v1", payload: { taskId, token: "run-1" } },
+  };
+}
+
+describe("ThreadBackgroundTasksDock Chromium layout", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useThreadBackgroundTasksDockStore.setState({
+      collapsed: false,
+      dismissedTasksKeyByThread: {},
+    });
+    useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("clamps long task headers to two lines in right and composer placements with viewport-safe hover-scrollable tooltips", async () => {
+    const page = await browserPage();
+    await page.viewport(720, 700);
+
+    const sixLineCommand = [
+      'node -e "let i = 1;',
+      "console.log('bg-smoke-start');",
+      "const t = setInterval(() => {",
+      "console.log('bg-smoke-tick-' + i);",
+      "i += 1; if (i > 90)",
+      'clearInterval(t); }, 1000);"',
+    ].join("\n");
+    const longScrollableCommand = Array.from(
+      { length: 40 },
+      (_, idx) => `echo "background-task-line-${idx + 1}-very-long-segment"`,
+    ).join("\n");
+
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {
+        "thread-clamp": [
+          makeTask("long-6", sixLineCommand),
+          makeTask("short-1", "pnpm dev"),
+          makeTask("long-40", longScrollableCommand),
+        ],
+      },
+    });
+
+    const previousThemeMode = useSharedSettings.getState().themeMode;
+    useSharedSettings.setState({ themeMode: "dark" });
+
+    try {
+      const panelView = render(
+        <AppProvider>
+          <div className="ml-auto w-[340px] bg-[var(--background)] p-3 text-foreground">
+            <ThreadBackgroundTasksDock threadId="thread-clamp" placement="right" />
+          </div>
+        </AppProvider>,
+      );
+
+      // Collapsed row with 6-line command is clamped to <= 2 lines.
+      const sixLineRow = screen
+        .getByText(/node -e "let i = 1;/)
+        .closest("button") as HTMLButtonElement;
+      const sixLineLabel = sixLineRow.querySelector<HTMLSpanElement>(".line-clamp-2")!;
+      expect(sixLineLabel.scrollHeight).toBeGreaterThan(sixLineLabel.clientHeight + 1);
+      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(40);
+
+      // Expanded row remains clamped to <= 2 lines as well.
+      fireEvent.click(sixLineRow);
+      expect(sixLineRow.getAttribute("aria-expanded")).toBe("true");
+      expect(sixLineLabel.scrollHeight).toBeGreaterThan(sixLineLabel.clientHeight + 1);
+      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(40);
+
+      // Short 1-line task opens no tooltip on keyboard focus.
+      const shortRow = screen.getByRole("button", { name: "pnpm dev" });
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      shortRow.focus();
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
+      shortRow.blur();
+
+      // Focusing the clamped 6-line command opens a viewport-safe tooltip containing the full command.
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      sixLineRow.focus();
+      const tooltipSix = await screen.findByRole("tooltip");
+      expect(tooltipSix.textContent).toBe(sixLineCommand);
+      const tooltipSixRect = tooltipSix.getBoundingClientRect();
+      expect(tooltipSixRect.left).toBeGreaterThanOrEqual(0);
+      expect(tooltipSixRect.right).toBeLessThanOrEqual(720);
+      sixLineRow.blur();
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
+
+      // Click the 40-line row (focusing the trigger button), hover away & back to open the
+      // scrollable tooltip, click inside the tooltip scroller (blurring the button), verify it
+      // stays open past HeroUI's 500ms close delay and scrolls, then verify Escape closes it.
+      const fortyLineRow = screen
+        .getByText(/background-task-line-1-/)
+        .closest("button") as HTMLButtonElement;
+      const outside = page.elementLocator(shortRow);
+      await page.elementLocator(fortyLineRow).click();
+      await outside.hover();
+      await page.elementLocator(fortyLineRow).hover();
+      const tooltipForty = await vi.waitFor(() => {
+        const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]');
+        if (!tooltip || tooltip.textContent !== longScrollableCommand) {
+          throw new Error("Waiting for 40-line command tooltip");
+        }
+        return tooltip;
+      });
+      const tooltipFortyRect = tooltipForty.getBoundingClientRect();
+      expect(tooltipFortyRect.height).toBeLessThanOrEqual(320);
+      expect(tooltipFortyRect.left).toBeGreaterThanOrEqual(0);
+      expect(tooltipFortyRect.right).toBeLessThanOrEqual(720);
+
+      const tooltipScroller = tooltipForty.firstElementChild as HTMLElement;
+      expect(getComputedStyle(tooltipScroller).overflowY).toBe("auto");
+      expect(tooltipScroller.scrollHeight).toBeGreaterThan(tooltipScroller.clientHeight);
+
+      await page.elementLocator(tooltipScroller).hover();
+      fireEvent.pointerDown(tooltipScroller);
+      fireEvent.mouseDown(tooltipScroller);
+      fortyLineRow.blur();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(document.querySelector<HTMLElement>('[role="tooltip"]')?.textContent).toBe(
+        longScrollableCommand,
+      );
+      tooltipScroller.scrollTop = 100;
+      expect(tooltipScroller.scrollTop).toBeGreaterThan(0);
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
+      panelView.unmount();
+
+      // Composer placement keeps collapsed headers 1-line truncated and clamps expanded to 2 lines.
+      render(
+        <AppProvider>
+          <div className="w-[420px] bg-[var(--background)] p-3 text-foreground">
+            <ThreadBackgroundTasksDock threadId="thread-clamp" placement="composer" />
+          </div>
+        </AppProvider>,
+      );
+      const composerRow = screen
+        .getByText(/node -e "let i = 1;/)
+        .closest("button") as HTMLButtonElement;
+      const collapsedLabel = composerRow.querySelector<HTMLSpanElement>(".truncate")!;
+      expect(collapsedLabel.getBoundingClientRect().height).toBeLessThanOrEqual(22);
+      fireEvent.click(composerRow);
+      const expandedLabel = composerRow.querySelector<HTMLSpanElement>(".line-clamp-2")!;
+      expect(expandedLabel.scrollHeight).toBeGreaterThan(expandedLabel.clientHeight + 1);
+      expect(expandedLabel.getBoundingClientRect().height).toBeLessThanOrEqual(40);
+    } finally {
+      useSharedSettings.setState({ themeMode: previousThemeMode });
+    }
+  });
+
+  it("caps right-panel dock list height with a vertical scrollbar when many tasks run", async () => {
+    const page = await browserPage();
+    await page.viewport(1280, 900);
+
+    const manyTasks = Array.from({ length: 12 }, (_, idx) =>
+      makeTask(`task-${idx + 1}`, `node worker-${idx + 1}.mjs --watch --verbose`),
+    );
+
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: { "thread-many": manyTasks },
+    });
+
+    render(
+      <AppProvider>
+        <div className="w-[340px] bg-[var(--background)] p-3 text-foreground">
+          <ThreadBackgroundTasksDock threadId="thread-many" placement="right" />
+        </div>
+      </AppProvider>,
+    );
+
+    const section = screen.getByRole("region", { name: "Background tasks" });
+    const list = section.querySelector<HTMLUListElement>("ul")!;
+    expect(list.getBoundingClientRect().height).toBeLessThanOrEqual(490);
+    expect(getComputedStyle(list).overflowY).toBe("auto");
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    list.scrollTop = 80;
+    expect(list.scrollTop).toBeGreaterThan(0);
+  });
+});

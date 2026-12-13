@@ -1,12 +1,9 @@
 import { useState } from "react";
 import { Gauge } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import { useHostAgentStatuses } from "@/renderer/hooks/useHostAgentStatuses";
-import { useAppStore } from "@/renderer/state/appStore";
-import { useProject, useThread } from "@/renderer/state/useThread";
 import { ThreadContextUsageDetails } from "./ThreadContextDock";
 import { ContextUsageRing, resolveContextTone } from "./ThreadContextIndicator";
-import { resolveThreadContextUsageSummary } from "./threadContextUsage";
+import { useThreadContextSummary } from "./useThreadDocksSummary";
 import { ThreadDockCollapseButton, ThreadDockHeader, ThreadDockSection } from "./ThreadDockUI";
 
 /**
@@ -18,20 +15,8 @@ import { ThreadDockCollapseButton, ThreadDockHeader, ThreadDockSection } from ".
 export function ThreadContextWindowDock({ threadId }: { threadId: string }) {
   const { t } = useLingui();
   const [collapsed, setCollapsed] = useState(true);
-  const thread = useThread(threadId);
-  const project = useProject(thread?.projectId);
-  const hostAgentStatuses = useHostAgentStatuses(
-    thread?.remoteServerId ?? project?.remoteServerId,
-    project?.location,
-  );
-  const context = useAppStore((state) => state.runtimeContextByThread[threadId]);
-  if (!thread) return null;
-  const agentStatus = hostAgentStatuses.find((status) => status.kind === thread.agentKind);
-  const summary = resolveThreadContextUsageSummary({
-    thread,
-    agentStatus,
-    reportedUsage: context,
-  });
+  const { thread, summary } = useThreadContextSummary(threadId);
+  if (!thread || !summary) return null;
   const tone = resolveContextTone(summary.percent);
   const percentClassName =
     tone === "danger"

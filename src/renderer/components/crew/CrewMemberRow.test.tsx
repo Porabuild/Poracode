@@ -224,7 +224,7 @@ describe("CrewMemberRow trailing controls", () => {
 
     for (const member of ["Lead", "Builder", "Scout"]) {
       const classes = controlsOf(member).className;
-      expect(classes).toContain("col-start-4");
+      expect(classes).toContain("col-start-3");
       expect(classes).toContain("row-start-1");
       expect(classes).toContain("justify-end");
       expect(classes).not.toContain("row-span-2");
@@ -234,13 +234,36 @@ describe("CrewMemberRow trailing controls", () => {
     expect(meta?.parentElement).toHaveClass("row-start-2", "col-span-2");
   });
 
+  it("shows the edited dot after the model name with no leading column", () => {
+    layout.compact = false;
+    renderWithI18n(
+      <CrewMemberRow
+        model={model}
+        role={builder}
+        selection={builder.selection}
+        isLead={false}
+        {...rowActions}
+        isEdited
+      />,
+    );
+
+    const row = memberRow("Builder");
+    expect(row.className).toContain("grid-cols-[14px_minmax(0,1fr)_auto]");
+    const dot = row.querySelector('[aria-label="Changed for this thread"]');
+    const nameLine = row.querySelector('[data-crew-member-line="text"]');
+    expect(nameLine?.contains(dot)).toBe(true);
+    const trigger = row.querySelector('[aria-label="Model for Builder"]');
+    if (!trigger || !dot) throw new Error("missing trigger or dot");
+    expect(trigger.compareDocumentPosition(dot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("keeps the desktop controls centered across both text lines", () => {
     layout.compact = false;
     renderWithI18n(<Roster />);
 
     for (const member of ["Lead", "Builder", "Scout"]) {
       const classes = controlsOf(member).className;
-      expect(classes).toContain("col-start-4");
+      expect(classes).toContain("col-start-3");
       expect(classes).toContain("row-span-2");
       expect(classes).not.toContain("row-start-1");
     }

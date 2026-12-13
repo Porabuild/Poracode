@@ -7,6 +7,7 @@ import {
   closeOpenCodeItems,
   createOpenCodeMapperState,
   mapOpenCodeEvent,
+  readOpenCodeEventSessionID,
   setOpenCodeContextWindowTokens,
   setOpenCodeSessionId,
   steerOpenCodeTurn,
@@ -1012,5 +1013,33 @@ describe("OpenCode tool rows for identifier-named native tools", () => {
         streams: {},
       }),
     ).toBe(true);
+  });
+
+  it("extracts session ids from experimental.job.updated payloads and rejects empty ones", () => {
+    expect(
+      readOpenCodeEventSessionID(
+        event("experimental.job.updated", {
+          info: {
+            kind: "shell",
+            id: "sh_1",
+            sessionID: "ses_job",
+            status: "running",
+            time: { started: 1 },
+            shellID: "sh_1",
+            command: "pwd",
+          },
+        }),
+      ),
+    ).toBe("ses_job");
+    expect(
+      readOpenCodeEventSessionID(
+        event("experimental.job.updated", {
+          info: { kind: "codemode", id: "cm_1", sessionID: "", status: "running" },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      readOpenCodeEventSessionID(event("form.created", { form: { id: "f1", sessionID: "" } })),
+    ).toBeUndefined();
   });
 });

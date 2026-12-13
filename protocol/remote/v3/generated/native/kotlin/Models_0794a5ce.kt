@@ -92,15 +92,17 @@ data class RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChan
 }
 
 @Serializable
-data class RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_af7cc77286(
+data class RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_690edd43e0(
     @SerialName("chunkBytes") val chunkBytes: Long,
     @SerialName("maxBytes") val maxBytes: Long,
+    @SerialName("maxParallelChunks") val maxParallelChunks: RemoteField<Long> = RemoteField.Missing,
     @SerialName("versions") val versions: List<Long>,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("chunkBytes", "Long", true, false, 1.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("maxBytes", "Long", true, false, 1.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("maxParallelChunks", "Long", false, false, 1.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("versions", "List<Long>", true, false, null, null, null, null, 1, null, null, null, listOf()),
         ), listOf())
     }
@@ -146,12 +148,12 @@ data class RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DThreadTransfer_f28
 }
 
 @Serializable
-data class RouteenvironmentU2DLegacyResponseU2DCapabilities_660dc7b3f5(
+data class RouteenvironmentU2DLegacyResponseU2DCapabilities_3e76e9d26f(
     @SerialName("boundedCatalogChanges") val boundedCatalogChanges: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
     @SerialName("browserForward") val browserForward: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
     @SerialName("bulkThreadRemoval") val bulkThreadRemoval: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
     @SerialName("catalogMutations") val catalogMutations: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
-    @SerialName("chunkedAttachmentUpload") val chunkedAttachmentUpload: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_af7cc77286> = RemoteField.Missing,
+    @SerialName("chunkedAttachmentUpload") val chunkedAttachmentUpload: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_690edd43e0> = RemoteField.Missing,
     @SerialName("conversationSearch") val conversationSearch: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
     @SerialName("conversationSnapshots") val conversationSnapshots: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
     @SerialName("crossHostReadRelay") val crossHostReadRelay: RemoteField<RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574> = RemoteField.Missing,
@@ -180,7 +182,7 @@ data class RouteenvironmentU2DLegacyResponseU2DCapabilities_660dc7b3f5(
             RemoteFieldDescriptor("browserForward", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("bulkThreadRemoval", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("catalogMutations", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("chunkedAttachmentUpload", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_af7cc77286", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("chunkedAttachmentUpload", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DChunkedAttachmentUpload_690edd43e0", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("conversationSearch", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("conversationSnapshots", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("crossHostReadRelay", "RouteenvironmentU2DLegacyResponseU2DCapabilitiesU2DBoundedCatalogChanges_a9266ff574", false, false, null, null, null, null, null, null, null, null, listOf()),

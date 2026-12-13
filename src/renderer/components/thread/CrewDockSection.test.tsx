@@ -195,14 +195,14 @@ describe("CrewDockSection", () => {
     );
     // Role-matched runs stay nested under their member row; unmatched "Other
     // agents" runs sit flush so their rows align with the member rows.
-    expect(builderRuns).toHaveClass("ml-[18px]");
+    expect(builderRuns).toHaveClass("ml-[10px]");
     const otherRuns = view.container.querySelector('[data-crew-role-runs="other"]');
     expect(otherRuns).not.toBeNull();
-    expect(otherRuns).not.toHaveClass("ml-[18px]");
+    expect(otherRuns).not.toHaveClass("ml-[10px]");
     expect(otherRuns).toHaveClass("min-w-0");
   });
 
-  it("shows the helper subprovider alongside provider and effort", () => {
+  it("shows the helper subprovider beside effort without the provider label", () => {
     useAppStore.setState({ projects: [localProject] });
     useAgentStatusesStore.setState({
       agentStatuses: [
@@ -233,12 +233,10 @@ describe("CrewDockSection", () => {
     );
     const row = view.container.querySelector('[data-crew-member-row="Builder"]');
     expect(row?.querySelector('[data-crew-member-line="text"]')).toHaveTextContent("Model");
-    expect(row?.querySelector('[data-crew-member-line="meta"]')).toHaveTextContent(
-      "Provider · Route · High",
-    );
+    expect(row?.querySelector('[data-crew-member-line="meta"]')).toHaveTextContent("Route · High");
   });
 
-  it("shows the paired host's profile and model labels instead of the client catalog", () => {
+  it("shows the paired host's model labels instead of the client catalog", () => {
     useAppStore.setState({ projects: [localProject] });
     useAgentStatusesStore.setState({
       agentStatuses: [claudeStatus("Claude", "Client GLM 5.4")],
@@ -261,7 +259,7 @@ describe("CrewDockSection", () => {
 
     expect(text()).toHaveTextContent("glm-5.4[1m]");
     expect(text()).not.toHaveTextContent("Client GLM 5.4");
-    expect(meta()).toHaveTextContent("claude:z-ai · Max");
+    expect(meta()?.textContent).toBe("Max");
 
     act(() => {
       useRemoteServersStore.setState({
@@ -281,7 +279,7 @@ describe("CrewDockSection", () => {
     expect(text()).toHaveTextContent("GLM 5.4");
     expect(text()).not.toHaveTextContent("glm-5.4[1m]");
     expect(text()).not.toHaveTextContent("Client GLM 5.4");
-    expect(meta()).toHaveTextContent("Z.AI · Max");
+    expect(meta()?.textContent).toBe("Max");
   });
 
   it("routes runs to Other agents after the role is renamed", () => {
@@ -443,7 +441,7 @@ describe("Crew follow-up rows", () => {
     // The provider icon sits in the crew row's aligned leading slot.
     const slot = icon?.closest('[role="img"]');
     expect(slot).toHaveAttribute("aria-label", "running");
-    expect(slot?.previousElementSibling).toHaveClass("w-2");
+    expect(slot?.previousElementSibling).toBeNull();
   });
 
   it("keeps settled crossagent runs under the collapsed Older disclosure", () => {
@@ -489,12 +487,12 @@ describe("Crew follow-up rows", () => {
     });
     expect(row).toBeInTheDocument();
     // The expanded row uses the same aligned provider-icon treatment as the
-    // "Other agents" rows (8px spacer, then the provider icon slot).
+    // "Other agents" rows (the provider icon slot, no spacer).
     const icon = row.querySelector(".poracode-provider-icon");
     expect(icon).toHaveClass("poracode-provider-icon--done");
     const slot = icon?.closest('[role="img"]');
     expect(slot).toHaveAttribute("aria-label", "completed");
-    expect(slot?.previousElementSibling).toHaveClass("w-2");
+    expect(slot?.previousElementSibling).toBeNull();
   });
 
   it("announces the merged-view failure count on the Older disclosure", () => {

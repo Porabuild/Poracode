@@ -111,4 +111,44 @@ describe("ThreadBackgroundTasksDock", () => {
     expect(screen.queryByLabelText("Stopping Pending task…")).not.toBeInTheDocument();
     await act(async () => stop.resolve({}));
   });
+
+  it("caps the task list height with vertical scroll when expanded in right-panel and composer placements", () => {
+    const secondTask: BackgroundTask = {
+      ...pendingTask,
+      taskId: "worker",
+      description: "Worker process",
+    };
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: { "thread-1": [pendingTask, secondTask] },
+    });
+
+    const rightView = render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-1" placement="right" />
+      </AppProvider>,
+    );
+    const rightSection = screen.getByRole("region", { name: "Background tasks" });
+    expect(rightSection).toHaveClass(
+      "[&>div>ul]:max-h-[min(30rem,60vh)]",
+      "[&>div>ul]:overflow-y-auto",
+    );
+    expect(rightSection).not.toHaveClass("[&>div>ul]:overscroll-contain");
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse background tasks" }));
+    expect(rightSection).not.toHaveClass(
+      "[&>div>ul]:max-h-[min(30rem,60vh)]",
+      "[&>div>ul]:overflow-y-auto",
+    );
+    rightView.unmount();
+
+    useThreadBackgroundTasksDockStore.setState({ collapsed: false });
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-1" placement="composer" />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveClass(
+      "[&>div>ul]:max-h-[min(18rem,calc(45dvh-3rem))]",
+    );
+  });
 });

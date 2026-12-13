@@ -227,7 +227,8 @@ describe("remote v3 native binding generator", () => {
         // shards 152->154 while the manifest hash and Swift shard count (182) stay unchanged.
         // Chunked attachment uploads, foreign-read eligibility, optional repliesFromCursor,
         // and Protocol 17 terminal generation boundaries combine in the merged contract.
-        sourceHash: "sha256:46dfbdea8040b6c750e3a85450076fbcbea3b2de2bd646e817f316a08aefe07f",
+        // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
+        sourceHash: "sha256:d9d96295f9802fee4f7b9ddc3f86d0ea8fb6676f4568e344f6f11d41d10c43bf",
         manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
         counts: {
           routes: 136,

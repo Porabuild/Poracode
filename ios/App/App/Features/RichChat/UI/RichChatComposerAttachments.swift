@@ -213,14 +213,17 @@ struct RichChatComposerAttachmentButton: View {
     errorMessage = nil
     defer { importing = false }
     do {
-      guard let data = try await item.loadTransferable(type: Data.self) else {
+      // File representation: the system copies the asset to disk off the main actor, so a
+      // large video never sits in memory and the UI stays responsive.
+      guard let picked = try await item.loadTransferable(type: RichChatPickedMediaFile.self) else {
         errorMessage = RichChatStrings.uploadFailed
         return
       }
+      defer { picked.discard() }
       let type = item.supportedContentTypes.first ?? .jpeg
       let suffix = type.preferredFilenameExtension ?? "jpg"
-      await upload(
-        data: data,
+      await uploadFile(
+        at: picked.url,
         name: "\(kind.filenamePrefix)-\(UUID().uuidString.lowercased()).\(suffix)",
         mimeType: type.preferredMIMEType ?? "image/jpeg"
       )
@@ -235,21 +238,33 @@ struct RichChatComposerAttachmentButton: View {
     defer { importing = false }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let described = await RichChatAttachmentFileIO.describe(url)
+    await uploadFile(
+      at: url, name: described.name, mimeType: described.mimeType, byteCount: described.byteCount)
+  }
+
+  /// Uploads a file on disk: small files as one request, larger ones in chunks streamed
+  /// from the file. Never loads a large file into memory.
+  private func uploadFile(
+    at url: URL, name: String, mimeType mime: String, byteCount knownByteCount: Int64? = nil
+  ) async {
     do {
-      let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-      let name = values.name ?? url.lastPathComponent
-      let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
-      guard let size = values.fileSize else {
+      let resolvedByteCount: Int64?
+      if let knownByteCount {
+        resolvedByteCount = knownByteCount
+      } else {
+        resolvedByteCount = await RichChatAttachmentFileIO.describe(url).byteCount
+      }
+      guard let byteCount = resolvedByteCount else {
         errorMessage = RichChatStrings.invalidAttachment
         return
       }
-      let byteCount = Int64(size)
       if byteCount <= RichAttachmentPolicy.maximumBytes {
         guard RichAttachmentPolicy.evaluate(name: name, byteCount: byteCount).accepted else {
           errorMessage = RichChatStrings.invalidAttachment
           return
         }
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        let data = try await RichChatAttachmentFileIO.readData(at: url)
         await upload(data: data, name: name, mimeType: mime)
         return
       }

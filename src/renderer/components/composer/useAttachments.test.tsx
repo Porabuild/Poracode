@@ -5,8 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readClientDraftAsset,
   isClientDraftAsset,
+  stageClientDraftAsset,
+  settleClientDraftAssetSaves,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import { importClientDraftFiles } from "@/renderer/utils/browserFilePicker";
 import { storableAttachment, storableAttachments, useAttachments } from "./useAttachments";
+
+const toastDanger = vi.hoisted(() => vi.fn<(message: string) => void>());
+vi.mock("@heroui/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@heroui/react")>()),
+  toast: { danger: toastDanger },
+}));
 
 const bridge = vi.hoisted(() => ({
   saveClipboardImage: vi.fn<() => Promise<string>>(),
@@ -14,9 +23,9 @@ const bridge = vi.hoisted(() => ({
 }));
 vi.mock("@/renderer/bridge", () => ({ isRemoteSession: () => false, readBridge: () => bridge }));
 
-function pendingFile() {
+function pendingFile(name = "clipboard.png", type = "image/png") {
   const bytes = new Uint8Array([1, 2, 3]);
-  const file = new File([bytes], "clipboard.png", { type: "image/png" });
+  const file = new File([bytes], name, { type });
   let finish!: (data: ArrayBuffer) => void;
   const read = vi.spyOn(file, "arrayBuffer").mockImplementationOnce(
     () =>
@@ -312,5 +321,132 @@ describe("client-owned composer attachments", () => {
     expect(result.current.getDraftAttachments()).toHaveLength(1);
     unmount();
     bridge.readClientDraftFile = undefined;
+  });
+
+  describe("remote pick and drop import", () => {
+    beforeEach(() => toastDanger.mockClear());
+
+    it("shows the chip as uploading until the device write finishes", async () => {
+      const pending = pendingFile("clip.mp4", "video/mp4");
+      const video = pending.file;
+      const { result } = renderHook(() => useAttachments());
+
+      // The import resolves with reserved paths before the bytes are saved.
+      const paths = await importClientDraftFiles([video]);
+      act(() => result.current.addFiles(paths));
+
+      expect(result.current.attachments).toHaveLength(1);
+      expect(result.current.attachments[0]).toMatchObject({ name: "clip.mp4", uploading: true });
+      expect(result.current.isUploading).toBe(true);
+      expect(result.current.hasPendingUploads()).toBe(true);
+      expect(result.current.toSegments()).toEqual([]);
+      expect(result.current.getAttachments()).toEqual([]);
+
+      await waitFor(() => expect(pending.read).toHaveBeenCalledOnce());
+      await act(async () => {
+        pending.finish();
+        await settleClientDraftAssetSaves(paths);
+      });
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+      expect(result.current.attachments[0]).not.toHaveProperty("uploading");
+      expect(result.current.toSegments()[0]).toMatchObject({ kind: "attachment", path: paths[0] });
+    });
+
+    it("keeps the chip with its reserved path when the device write fails", async () => {
+      const video = new File([new Uint8Array([1])], "clip.mp4", { type: "video/mp4" });
+      vi.spyOn(video, "arrayBuffer").mockRejectedValueOnce(new Error("quota exceeded"));
+      const { result } = renderHook(() => useAttachments());
+      const paths = await importClientDraftFiles([video]);
+      act(() => result.current.addFiles(paths));
+      expect(result.current.isUploading).toBe(true);
+
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+      expect(result.current.attachments).toHaveLength(1);
+      expect(result.current.attachments[0]?.path).toBe(paths[0]);
+      expect(toastDanger).toHaveBeenCalledOnce();
+      expect(toastDanger.mock.calls[0]![0]).toContain("Couldn't save this draft");
+    });
+
+    it("removes the chip when the file is over the attachment limit", async () => {
+      const huge = new File([new Uint8Array([1])], "huge.mp4", { type: "video/mp4" });
+      Object.defineProperty(huge, "size", { value: 3 * 1024 ** 3 });
+      const { path } = stageClientDraftAsset(huge, huge.name);
+      const { result } = renderHook(() => useAttachments());
+      act(() => result.current.addFiles([path]));
+      expect(result.current.isUploading).toBe(true);
+
+      await waitFor(() => expect(result.current.attachments).toHaveLength(0));
+      expect(result.current.isUploading).toBe(false);
+      expect(toastDanger).toHaveBeenCalledOnce();
+      expect(toastDanger.mock.calls[0]![0]).toContain("larger than 2 GB");
+    });
+
+    it("ignores a late save after the composer was cleared", async () => {
+      const pending = pendingFile("clip.mp4", "video/mp4");
+      const video = pending.file;
+      const { result } = renderHook(() => useAttachments());
+      const paths = await importClientDraftFiles([video]);
+      act(() => result.current.addFiles(paths));
+      act(() => result.current.clearAll());
+      await waitFor(() => expect(pending.read).toHaveBeenCalledOnce());
+      await act(async () => {
+        pending.finish();
+        await settleClientDraftAssetSaves(paths);
+      });
+      expect(result.current.attachments).toEqual([]);
+    });
+
+    it("does not mark an already saved reference as uploading", async () => {
+      const file = new File([new Uint8Array([1])], "note.txt", { type: "text/plain" });
+      const [path] = await importClientDraftFiles([file]);
+      await settleClientDraftAssetSaves([path!]);
+      const { result } = renderHook(() => useAttachments());
+      act(() => result.current.addFiles([path!]));
+      expect(result.current.isUploading).toBe(false);
+    });
+
+    it("re-attaches uploading state when restoring a draft whose save is still in flight", async () => {
+      const pending = pendingFile("clip.mp4", "video/mp4");
+      const { result } = renderHook(() => useAttachments());
+      const paths = await importClientDraftFiles([pending.file]);
+      act(() => result.current.addFiles(paths));
+      const stored = storableAttachments(result.current.attachments);
+      expect(stored[0]).not.toHaveProperty("uploading");
+
+      act(() => result.current.restore(stored));
+      expect(result.current.isUploading).toBe(true);
+      expect(result.current.hasPendingUploads()).toBe(true);
+
+      await waitFor(() => expect(pending.read).toHaveBeenCalledOnce());
+      await act(async () => {
+        pending.finish();
+        await settleClientDraftAssetSaves(paths);
+      });
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+      expect(result.current.hasPendingUploads()).toBe(false);
+    });
+
+    it("suppresses error toasts and late draft callbacks after a pending chip is removed", async () => {
+      let rejectRead!: (error: Error) => void;
+      const failing = new File([new Uint8Array([1])], "bad.mp4", { type: "video/mp4" });
+      const readSpy = vi
+        .spyOn(failing, "arrayBuffer")
+        .mockImplementationOnce(() => new Promise((_, reject) => (rejectRead = reject)));
+      const onDraftChange = vi.fn<() => void>();
+      const { result } = renderHook(() => useAttachments({ onDraftChange }));
+      const paths = await importClientDraftFiles([failing]);
+      act(() => result.current.addFiles(paths));
+      const id = result.current.attachments[0]!.id;
+      act(() => result.current.removeAttachment(id));
+      onDraftChange.mockClear();
+
+      await waitFor(() => expect(readSpy).toHaveBeenCalledOnce());
+      await act(async () => {
+        rejectRead(new Error("quota exceeded"));
+        await settleClientDraftAssetSaves(paths);
+      });
+      expect(toastDanger).not.toHaveBeenCalled();
+      expect(onDraftChange).not.toHaveBeenCalled();
+    });
   });
 });

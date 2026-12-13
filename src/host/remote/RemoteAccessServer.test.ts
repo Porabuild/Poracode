@@ -16,6 +16,8 @@ import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSes
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+  MAX_PARALLEL_ATTACHMENT_CHUNKS,
+  PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION,
   MAX_CHUNKED_ATTACHMENT_BYTES,
 } from "@/shared/attachmentUpload";
 import {
@@ -3023,15 +3025,20 @@ describe("RemoteAccessServer", () => {
         capabilities?: { chunkedAttachmentUpload?: unknown };
       };
       expect(descriptor.capabilities?.chunkedAttachmentUpload).toEqual({
-        versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+        versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION, PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION],
         maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
         chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+        maxParallelChunks: MAX_PARALLEL_ATTACHMENT_CHUNKS,
       });
 
       const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ threadId: "thread-1", name: "clip.mp4", size: 3 }),
+        body: JSON.stringify({
+          threadId: "thread-1",
+          name: "clip.mp4",
+          size: ATTACHMENT_UPLOAD_CHUNK_BYTES + 1,
+        }),
       });
       expect(created.status).toBe(200);
       const { uploadId, chunkBytes } = (await created.json()) as {
@@ -3045,16 +3052,16 @@ describe("RemoteAccessServer", () => {
       const first = await fetch(firstUrl, {
         method: "POST",
         headers: { ...headers, "content-type": "application/octet-stream" },
-        body: new Uint8Array([1, 2]),
+        body: new Uint8Array(ATTACHMENT_UPLOAD_CHUNK_BYTES).fill(1),
       });
       expect(first.status).toBe(200);
-      await expect(first.json()).resolves.toEqual({ received: 2 });
+      await expect(first.json()).resolves.toEqual({ received: ATTACHMENT_UPLOAD_CHUNK_BYTES });
 
       const secondUrl = new URL(
         `/api/files/attachment-uploads/${uploadId}/chunk`,
         info.httpBaseUrl,
       );
-      secondUrl.searchParams.set("offset", "2");
+      secondUrl.searchParams.set("offset", String(ATTACHMENT_UPLOAD_CHUNK_BYTES));
       const second = await fetch(secondUrl, {
         method: "POST",
         headers: { ...headers, "content-type": "application/octet-stream" },
@@ -3062,14 +3069,79 @@ describe("RemoteAccessServer", () => {
       });
       expect(second.status).toBe(200);
       const finished = (await second.json()) as { received: number; path: string };
-      expect(finished.received).toBe(3);
-      expect(readFileSync(finished.path)).toEqual(Buffer.from([1, 2, 3]));
+      expect(finished.received).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
+      const stored = readFileSync(finished.path);
+      expect(stored.length).toBe(ATTACHMENT_UPLOAD_CHUNK_BYTES + 1);
+      expect(stored[0]).toBe(1);
+      expect(stored[ATTACHMENT_UPLOAD_CHUNK_BYTES]).toBe(3);
 
       const bareInfo = await bare.start();
       const bareDescriptor = (await (
         await fetch(new URL("/.well-known/poracode/environment", bareInfo.httpBaseUrl))
       ).json()) as { capabilities?: { chunkedAttachmentUpload?: unknown } };
       expect(bareDescriptor.capabilities?.chunkedAttachmentUpload).toBeUndefined();
+    } finally {
+      await uploads.dispose();
+    }
+  });
+
+  it("accepts parallel chunk requests in any order and returns the path once", async () => {
+    const dir = createTempDir();
+    const uploads = new AttachmentUploadSessions({ attachmentsDir: dir });
+    const server = createTestServer({
+      truncateThreadRuntime: () => {},
+      appVersion: "1.0.0",
+      identity: { desktopId: "desktop-test", label: "Test Desktop" },
+      host: "127.0.0.1",
+      port: 0,
+      attachments: { save: async () => "/unused", uploads },
+      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+    });
+    servers.push(server);
+    try {
+      const info = await server.start();
+      const token = await issueAccessToken(info, ["session:operate"]);
+      const headers = {
+        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+        authorization: `Bearer ${token}`,
+      };
+      const chunk = ATTACHMENT_UPLOAD_CHUNK_BYTES;
+      const created = await fetch(new URL("/api/files/attachment-uploads", info.httpBaseUrl), {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ threadId: "thread-1", name: "par.bin", size: chunk * 2 + 1 }),
+      });
+      const { uploadId } = (await created.json()) as { uploadId: string };
+      const send = async (index: number, bytes: Uint8Array<ArrayBuffer>) => {
+        const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
+        url.searchParams.set("offset", String(index * chunk));
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/octet-stream" },
+          body: bytes,
+        });
+        expect(response.status).toBe(200);
+        return (await response.json()) as { received: number; path?: string };
+      };
+      const results = await Promise.all([
+        send(2, new Uint8Array([9])),
+        send(1, new Uint8Array(chunk).fill(2)),
+        send(0, new Uint8Array(chunk).fill(1)),
+      ]);
+      const finished = results.filter((result) => result.path !== undefined);
+      expect(finished).toHaveLength(1);
+      expect(finished[0]!.received).toBe(chunk * 2 + 1);
+      const stored = readFileSync(finished[0]!.path!);
+      expect([stored[0], stored[chunk], stored[chunk * 2]]).toEqual([1, 2, 9]);
+      // A duplicate after finalize is a missing upload, as for a v1 client.
+      const url = new URL(`/api/files/attachment-uploads/${uploadId}/chunk`, info.httpBaseUrl);
+      url.searchParams.set("offset", "0");
+      const after = await fetch(url, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/octet-stream" },
+        body: new Uint8Array(chunk),
+      });
+      expect(after.status).toBe(404);
     } finally {
       await uploads.dispose();
     }

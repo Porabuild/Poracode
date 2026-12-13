@@ -186,7 +186,8 @@ protocol RichChatConversationGateway: Sendable {
     target: RichChatThreadTarget, attachment: RichChatAttachment
   ) async throws -> String
   func uploadRichAttachmentFile(
-    target: RichChatThreadTarget, fileURL: URL, name: String, byteCount: Int64
+    target: RichChatThreadTarget, fileURL: URL, name: String, byteCount: Int64,
+    parallelChunks: Int
   ) async throws -> String
   func stageRichInput(
     target: RichChatThreadTarget, prompt: String, segments: [RichPromptSegment]?
@@ -223,7 +224,8 @@ extension RichChatConversationGateway {
   }
 
   func uploadRichAttachmentFile(
-    target _: RichChatThreadTarget, fileURL _: URL, name _: String, byteCount _: Int64
+    target _: RichChatThreadTarget, fileURL _: URL, name _: String, byteCount _: Int64,
+    parallelChunks _: Int
   ) async throws -> String {
     throw RichChatGatewayError.unavailable
   }

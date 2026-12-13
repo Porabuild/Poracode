@@ -221,6 +221,32 @@ final class RichChatMediaController {
     await uploadTask.wait()
   }
 
+  /// Uploads one in-memory attachment without touching the single-slot upload state, so
+  /// several distinct attachments can be in flight at once. Throws the mapped controller
+  /// failure; the caller owns ordering and the activation revision (do not re-`activate`
+  /// while these run, or they are treated as stale).
+  func uploadConcurrently(_ plan: RichChatAttachmentPlan) async throws -> String {
+    guard let attachment = plan.attachment, plan.decision.accepted else {
+      throw RichChatControllerFailure.invalidRequest
+    }
+    guard let context = context(capability: .sessionOperate) else {
+      throw state.failure ?? RichChatControllerFailure.unavailable
+    }
+    let path: String
+    do {
+      path = try await conversationGateway.uploadRichAttachment(
+        target: context.target, attachment: attachment)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw RichChatControllerFailure.map(error)
+    }
+    try Task.checkCancellation()
+    guard owns(context) else { throw CancellationError() }
+    guard !path.isEmpty else { throw RichChatControllerFailure.invalidResponse }
+    return path
+  }
+
   /// Files at or under 20 MiB stay on `upload(_:)`. Larger files use chunked
   /// upload only when the host advertises it and the size is within `maxBytes`.
   func uploadFile(
@@ -232,7 +258,7 @@ final class RichChatMediaController {
   ) async {
     if byteCount <= RichAttachmentPolicy.maximumBytes {
       let data: Data
-      do { data = try Data(contentsOf: url, options: [.mappedIfSafe]) } catch {
+      do { data = try await RichChatAttachmentFileIO.readData(at: url) } catch {
         state.failure = .invalidRequest
         return
       }
@@ -262,7 +288,8 @@ final class RichChatMediaController {
       guard let self else { return }
       do {
         let path = try await self.conversationGateway.uploadRichAttachmentFile(
-          target: context.target, fileURL: fileURL, name: name, byteCount: byteCount)
+          target: context.target, fileURL: fileURL, name: name, byteCount: byteCount,
+          parallelChunks: capability?.uploadParallelism ?? 1)
         try Task.checkCancellation()
         guard self.owns(context), !path.isEmpty else {
           if self.owns(context) { self.fail(.invalidResponse) }

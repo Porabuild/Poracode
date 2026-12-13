@@ -14,6 +14,7 @@ import com.poracode.app.chat.RichPromptSegment
 import com.poracode.app.chat.toJsonObject
 import com.poracode.app.model.RemoteJson
 import com.poracode.app.model.ThreadConfig
+import com.poracode.app.session.richchat.RichChatOperationFailure
 import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.transport.richchat.AttachmentUploadBody
@@ -21,7 +22,7 @@ import com.poracode.app.transport.richchat.ChunkedAttachmentChunkResult
 import com.poracode.app.transport.richchat.ChunkedAttachmentUploadCreated
 import com.poracode.app.transport.richchat.MAX_ATTACHMENT_BYTES
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
+import java.io.FileInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -210,29 +211,70 @@ private suspend fun uploadLargeAttachment(
         onFailure(AttachmentUiError.Invalid)
         return
     }
-    val input = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)
-    }
-    if (input == null) {
-        onFailure(AttachmentUiError.Invalid)
-        return
-    }
+    val transport = mediaChunkTransport(runtime, threadId)
     try {
-        val path = uploadStreamedAttachment(
+        val path = uploadLargeFile(
+            context = context,
+            uri = uri,
             threadId = threadId.orEmpty(),
             name = cursor.name,
             size = size,
-            input = input,
-            transport = mediaChunkTransport(runtime, threadId),
-        )
+            parallelism = capability?.uploadParallelism() ?: 1,
+            transport = transport,
+        ) ?: return onFailure(AttachmentUiError.Invalid)
         onSuccess(UploadedAttachment(cursor.name, cursor.mimeType, path))
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
     } catch (_: Exception) {
         onFailure(AttachmentUiError.UploadFailed)
+    }
+}
+
+/**
+ * Uploads in parallel from a seekable descriptor when the host is version 2
+ * with more than one slot; otherwise streams sequentially. Null when the
+ * content cannot be opened. Every open, read, and close runs on IO.
+ */
+private suspend fun uploadLargeFile(
+    context: Context,
+    uri: Uri,
+    threadId: String,
+    name: String,
+    size: Long,
+    parallelism: Int,
+    transport: ChunkedAttachmentTransport,
+): String? {
+    if (parallelism > 1) {
+        val source = withContext(Dispatchers.IO) { openChunkSource(context, uri) }
+        if (source != null) {
+            try {
+                return uploadChunkedAttachmentParallel(
+                    threadId, name, size, source, transport, parallelism,
+                )
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { source.close() }
+            }
+        }
+    }
+    val input = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri) }
+        ?: return null
+    try {
+        return uploadStreamedAttachment(threadId, name, size, input, transport)
     } finally {
         withContext(NonCancellable + Dispatchers.IO) { input.close() }
     }
+}
+
+private fun openChunkSource(context: Context, uri: Uri): ChunkSource? {
+    val descriptor = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }
+        .getOrNull() ?: return null
+    val channel = runCatching { FileInputStream(descriptor.fileDescriptor).channel }.getOrNull()
+    val source = channel?.let { FileChannelChunkSource.openOrNull(it) { descriptor.close() } }
+    if (source == null) {
+        runCatching { channel?.close() }
+        runCatching { descriptor.close() }
+    }
+    return source
 }
 
 private fun mediaChunkTransport(
@@ -257,7 +299,7 @@ private fun mediaChunkTransport(
         val body = AttachmentUploadBody.streaming(length.toLong()) { sink ->
             sink.write(payload, 0, length)
         }
-        return runtime.media.uploadAttachmentChunk(uploadId, offset, body).unwrapChunked()
+        return runtime.media.uploadAttachmentChunk(uploadId, offset, body).unwrapChunk()
     }
 
     override suspend fun cancel(uploadId: String) {
@@ -265,84 +307,17 @@ private fun mediaChunkTransport(
     }
 }
 
-internal interface ChunkedAttachmentTransport {
-    suspend fun create(threadId: String, name: String, size: Long): ChunkedAttachmentUploadCreated
-    suspend fun sendChunk(
-        uploadId: String,
-        offset: Long,
-        payload: ByteArray,
-        length: Int,
-    ): ChunkedAttachmentChunkResult
-    suspend fun cancel(uploadId: String)
-}
-
-internal class ChunkedAttachmentTransferException : Exception("Chunked attachment upload failed.")
-
 private fun <T> RichChatOperationResult<T>.unwrapChunked(): T = when (this) {
     is RichChatOperationResult.Success -> value
     else -> throw ChunkedAttachmentTransferException()
 }
 
-/**
- * Streams [input] in server-declared chunk buffers. The caller owns the stream.
- * A failure after the upload is created cancels it once, best-effort.
- */
-internal suspend fun uploadStreamedAttachment(
-    threadId: String,
-    name: String,
-    size: Long,
-    input: InputStream,
-    transport: ChunkedAttachmentTransport,
-): String {
-    var uploadId: String? = null
-    try {
-        val created = transport.create(threadId, name, size)
-        val id = created.uploadId
-        uploadId = id
-        if (created.chunkBytes <= 0 || created.chunkBytes.toLong() > MAX_ATTACHMENT_BYTES) {
-            throw ChunkedAttachmentTransferException()
-        }
-        val buffer = ByteArray(created.chunkBytes)
-        var sent = 0L
-        while (sent < size) {
-            val want = minOf(created.chunkBytes.toLong(), size - sent).toInt()
-            val count = withContext(Dispatchers.IO) { readChunk(input, buffer, want) }
-            if (count != want) throw ChunkedAttachmentTransferException()
-            val result = transport.sendChunk(id, sent, buffer, count)
-            if (result.received != sent + count) throw ChunkedAttachmentTransferException()
-            val path = result.path
-            if (path != null) {
-                if (result.received != size) throw ChunkedAttachmentTransferException()
-                return path
-            }
-            sent += count
-        }
-        throw ChunkedAttachmentTransferException()
-    } catch (error: Throwable) {
-        val id = uploadId
-        if (id != null) {
-            // A cancelled upload still has to tell the host; the parent job
-            // would otherwise drop this request at the first suspend point.
-            withContext(NonCancellable) {
-                try {
-                    transport.cancel(id)
-                } catch (_: Exception) {
-                    // The original failure is the one the composer reports.
-                }
-            }
-        }
-        throw error
-    }
-}
-
-private fun readChunk(input: InputStream, buffer: ByteArray, max: Int): Int {
-    var filled = 0
-    while (filled < max) {
-        val count = input.read(buffer, filled, max - filled)
-        if (count < 0) break
-        filled += count
-    }
-    return filled
+/** A chunk answered HTTP 429 (`attachment_upload_busy`) was not stored and may be re-sent. */
+internal fun <T> RichChatOperationResult<T>.unwrapChunk(): T = when {
+    this is RichChatOperationResult.Failed &&
+        (failure as? RichChatOperationFailure.Remote)?.statusCode == 429 ->
+        throw ChunkedAttachmentBusyException()
+    else -> unwrapChunked()
 }
 
 internal suspend fun prepareAttachment(context: Context, uri: Uri): PickedAttachmentUpload? =
@@ -364,21 +339,12 @@ internal suspend fun prepareAttachment(context: Context, uri: Uri): PickedAttach
             }
         val resolvedName = name?.takeIf(String::isNotBlank) ?: uri.lastPathSegment
             ?: return@withContext null
-        if (size != null && size!! > MAX_ATTACHMENT_BYTES) {
+        if (size != null && size > MAX_ATTACHMENT_BYTES) {
             return@withContext null
         }
+        val declared = size?.takeIf { it in 1..MAX_ATTACHMENT_BYTES }?.toInt()
         val bytes = resolver.openInputStream(uri)?.use { input ->
-            val output = ByteArrayOutputStream()
-            val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
-            var total = 0L
-            while (true) {
-                val count = input.read(chunk)
-                if (count < 0) break
-                total += count
-                if (total > MAX_ATTACHMENT_BYTES) return@use null
-                output.write(chunk, 0, count)
-            }
-            output.toByteArray()
+            if (declared != null) readExactly(input, declared) else readBounded(input)
         } ?: return@withContext null
         if (!RichAttachmentPolicy.evaluate(resolvedName, bytes.size.toLong()).accepted) {
             return@withContext null
@@ -390,6 +356,57 @@ internal suspend fun prepareAttachment(context: Context, uri: Uri): PickedAttach
             body = AttachmentUploadBody.bytes(bytes),
         )
     }
+
+/**
+ * Reads a stream whose provider declared [declared] bytes into one right-sized
+ * array (no growth copies). If the provider under-reported `OpenableColumns.SIZE`
+ * (e.g. transcoded or cloud media), spills into a bounded buffer up to [maxBytes].
+ * Returns null only when the stream exceeds [maxBytes].
+ */
+internal fun readExactly(
+    input: java.io.InputStream,
+    declared: Int,
+    maxBytes: Long = MAX_ATTACHMENT_BYTES,
+): ByteArray? {
+    val bytes = ByteArray(declared)
+    var filled = 0
+    while (filled < declared) {
+        val count = input.read(bytes, filled, declared - filled)
+        if (count < 0) break
+        filled += count
+    }
+    if (filled < declared) return bytes.copyOf(filled)
+    val extra = input.read()
+    if (extra < 0) return bytes
+    var total = filled.toLong() + 1L
+    if (total > maxBytes) return null
+    val output = ByteArrayOutputStream(declared + DEFAULT_BUFFER_SIZE)
+    output.write(bytes)
+    output.write(extra)
+    val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        val count = input.read(chunk)
+        if (count < 0) break
+        total += count
+        if (total > maxBytes) return null
+        output.write(chunk, 0, count)
+    }
+    return output.toByteArray()
+}
+
+private fun readBounded(input: java.io.InputStream): ByteArray? {
+    val output = ByteArrayOutputStream()
+    val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0L
+    while (true) {
+        val count = input.read(chunk)
+        if (count < 0) break
+        total += count
+        if (total > MAX_ATTACHMENT_BYTES) return null
+        output.write(chunk, 0, count)
+    }
+    return output.toByteArray()
+}
 
 internal val attachmentSaver = listSaver<List<UploadedAttachment>, String>(
     save = { values -> values.flatMap { listOf(it.name, it.mimeType, it.remotePath) } },

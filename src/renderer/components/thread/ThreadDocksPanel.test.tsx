@@ -955,7 +955,7 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Older, 1 run" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand Crossagents" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove Settled crossagent from panel" }));
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).toBeNull();

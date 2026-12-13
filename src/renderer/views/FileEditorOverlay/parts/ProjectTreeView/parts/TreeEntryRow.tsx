@@ -102,7 +102,7 @@ export function TreeEntryRow(props: {
           draggable
           data-selected={isSelected ? "true" : undefined}
           data-open={isOpenInTab ? "true" : undefined}
-          className={`poracode-project-tree-row group flex items-center gap-1.5 rounded-md px-2 py-0.5 text-sm text-muted transition-colors ${
+          className={`poracode-project-tree-row group flex items-center gap-1.5 rounded-3xl px-2 py-0.5 text-sm text-muted transition-colors ${
             isSelected
               ? "bg-[var(--row-active)] text-foreground"
               : isOpenInTab

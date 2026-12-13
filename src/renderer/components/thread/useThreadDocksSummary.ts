@@ -1,5 +1,11 @@
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { useProject, useThread } from "@/renderer/state/useThread";
+import { useHostAgentStatuses } from "@/renderer/hooks/useHostAgentStatuses";
+import {
+  resolveThreadContextUsageSummary,
+  type ThreadContextUsageSummary,
+} from "./threadContextUsage";
 import {
   selectActiveSubAgentParentItemIds,
   selectTerminalSubAgentParentItemIds,
@@ -18,7 +24,7 @@ import {
   useThreadBackgroundTasksDockStore,
 } from "@/renderer/state/threadBackgroundTasksDockStore";
 import type { AppStoreState } from "@/renderer/state/slices/shared";
-import type { BackgroundTask } from "@/shared/contracts";
+import type { AgentStatus, BackgroundTask, Thread } from "@/shared/contracts";
 import { useFocusedThreadId } from "@/renderer/hooks/uiSelectors";
 import {
   selectThreadGoalDockItem,
@@ -145,6 +151,29 @@ export function useThreadDocksSummary(
 export function useVisibleThreadTodoDockState(threadId: string): ThreadTodoDockState | null {
   const retired = useThreadTodoDockStore((s) => s.byThreadId[threadId]?.retiredSourceItemId);
   return useAppStore((s) => selectVisibleThreadTodoDockState(s, threadId, retired));
+}
+
+/** Thread, host agent status, and resolved context usage summary without git subscriptions. */
+export function useThreadContextSummary(threadId: string): {
+  thread: Thread | undefined;
+  agentStatus: AgentStatus | undefined;
+  summary: ThreadContextUsageSummary | undefined;
+} {
+  const thread = useThread(threadId);
+  const project = useProject(thread?.projectId);
+  const hostAgentStatuses = useHostAgentStatuses(
+    thread?.remoteServerId ?? project?.remoteServerId,
+    project?.location,
+  );
+  const reportedUsage = useAppStore((state) => state.runtimeContextByThread[threadId]);
+  if (!thread) return { thread: undefined, agentStatus: undefined, summary: undefined };
+  const agentStatus = hostAgentStatuses.find((status) => status.kind === thread.agentKind);
+  const summary = resolveThreadContextUsageSummary({
+    thread,
+    agentStatus,
+    reportedUsage,
+  });
+  return { thread, agentStatus, summary };
 }
 
 /**
