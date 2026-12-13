@@ -10,6 +10,7 @@ enum SettingsSearchField: Hashable, Sendable {
   case gitDefaultAction, gitMergeMethod, worktreeStorage
   case titleGeneration, commitGeneration, conflictResolution
   case memoryEnabled, memorySync
+  case usageDisplayMode
 }
 
 enum SettingsSearchDestination: Hashable {
@@ -62,6 +63,7 @@ enum SettingsSearchDestination: Hashable {
       (.commitGeneration, SettingsUIStrings.commitGeneration), (.conflictResolution, SettingsUIStrings.conflictResolution)]
     case .host(.memory): [(.memoryEnabled, SettingsUIStrings.memoryUseMemory),
       (.memorySync, SettingsUIStrings.memorySyncAcrossEnvironments)]
+    case .device(.usage), .host(.usage): [(.usageDisplayMode, SettingsUIStrings.usageDisplayMode)]
     default: []
     }
   }

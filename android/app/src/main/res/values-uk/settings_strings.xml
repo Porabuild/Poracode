@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Квоту вичерпано</string>
     <string name="settings_usage_unsupported">Не підтримується</string>
     <string name="settings_usage_meter_description">Використання %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Відображення квоти</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Показувати використання як витрачений обсяг (від 0% до 100%) або залишок (від 100% до 0%).</string>
+    <string name="settings_usage_display_mode_used">Використано</string>
+    <string name="settings_usage_display_mode_remaining">Залишилось</string>
     <string name="settings_usage_pace_projected">≈%1$d%% до скидання</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% залишиться до скидання</string>
     <string name="settings_usage_pace_over">Темп перевищено — закінчиться раніше</string>
     <string name="settings_usage_pace_ran_out">Вичерпано</string>
     <string name="settings_usage_pace_ran_out_resets">Вичерпано · скидання через %1$s</string>

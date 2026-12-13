@@ -21,9 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
@@ -40,7 +37,9 @@ import com.poracode.app.ui.richchat.RichChatUsageRings
 import com.poracode.app.ui.settings.SettingsProviderUsageRow
 import com.poracode.app.ui.settings.SettingsUiAccess
 import com.poracode.app.ui.settings.SettingsUiComposition
+import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.ui.settings.SettingsUsagePresentation
+import com.poracode.app.ui.settings.drawUsageRing
 import com.poracode.app.ui.settings.projectAgents
 import com.poracode.app.ui.settings.usageToneColor
 import com.poracode.app.ui.theme.PoracodeTextStyles
@@ -54,6 +53,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 internal fun HomeSidebarUsageRail(
     composition: SettingsUiComposition,
     expectedConnectionId: String?,
+    usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
     onOpenUsage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -109,6 +109,7 @@ internal fun HomeSidebarUsageRail(
             rows.forEach { row ->
                 SidebarUsageRingItem(
                     row = row,
+                    displayMode = usageDisplayMode,
                     onClick = onOpenUsage,
                 )
             }
@@ -119,6 +120,7 @@ internal fun HomeSidebarUsageRail(
 @Composable
 private fun SidebarUsageRingItem(
     row: SettingsProviderUsageRow,
+    displayMode: UsageDisplayMode,
     onClick: () -> Unit,
 ) {
     val rings = RichChatProviderUsagePresentation.rings(row)
@@ -126,7 +128,7 @@ private fun SidebarUsageRingItem(
     val effectiveRings = RichChatUsageRings(outerPercent, rings.innerPercent)
     val label = SettingsUsagePresentation.providerLabel(row.providerId)
     val summary = row.meters.joinToString(", ") {
-        "${it.label} ${SettingsUsagePresentation.windowValue(it)}"
+        "${it.label} ${SettingsUsagePresentation.windowValue(it, displayMode)}"
     }
     val colors = PoracodeTheme.colors
     Box(
@@ -137,7 +139,7 @@ private fun SidebarUsageRingItem(
             .semantics { contentDescription = "$label: $summary" },
         contentAlignment = Alignment.Center,
     ) {
-        SidebarUsageCanvas(effectiveRings)
+        SidebarUsageCanvas(effectiveRings, displayMode)
         Text(
             providerInitial(label),
             style = PoracodeTextStyles.rowMeta.copy(
@@ -151,24 +153,19 @@ private fun SidebarUsageRingItem(
 }
 
 @Composable
-private fun SidebarUsageCanvas(rings: RichChatUsageRings) {
+private fun SidebarUsageCanvas(
+    rings: RichChatUsageRings,
+    displayMode: UsageDisplayMode,
+) {
     val track = PoracodeTheme.colors.muted.copy(alpha = 0.22f)
+    val dangerTrack = PoracodeTheme.colors.danger.copy(alpha = 0.38f)
     val outerColor = usageToneColor(SettingsUsagePresentation.tone(rings.outerPercent))
     val innerColor = usageToneColor(SettingsUsagePresentation.tone(rings.innerPercent))
     Canvas(Modifier.fillMaxSize().padding(3.dp)) {
         val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        fun drawRing(percent: Double?, inset: Float, color: Color) {
-            val origin = Offset(inset, inset)
-            val diameter = Size(size.width - inset * 2f, size.height - inset * 2f)
-            drawArc(track, 0f, 360f, false, origin, diameter, style = stroke)
-            if (percent != null && percent.isFinite()) {
-                val clamped = percent.coerceIn(0.0, 100.0).toFloat()
-                drawArc(color, -90f, clamped * 3.6f, false, origin, diameter, style = stroke)
-            }
-        }
-        drawRing(rings.outerPercent, stroke.width / 2f, outerColor)
+        drawUsageRing(rings.outerPercent, displayMode, stroke.width / 2f, stroke, outerColor, track, dangerTrack)
         if (rings.innerPercent != null) {
-            drawRing(rings.innerPercent, stroke.width * 2.1f, innerColor)
+            drawUsageRing(rings.innerPercent, displayMode, stroke.width * 2.1f, stroke, innerColor, track, dangerTrack)
         }
     }
 }

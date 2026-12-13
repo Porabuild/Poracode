@@ -239,6 +239,15 @@ enum SettingsUIStrings {
   static var account: String { text("settings.usage.account", "Account") }
   static var credits: String { text("settings.usage.credits", "Credits") }
   static var cost: String { text("settings.usage.cost", "Cost") }
+  static var usageDisplayMode: String {
+    text("settings.usage.displayMode", "Quota display")
+  }
+  static var usageDisplayUsed: String {
+    text("settings.usage.displayMode.used", "Used")
+  }
+  static var usageDisplayRemaining: String {
+    text("settings.usage.displayMode.remaining", "Remaining")
+  }
   static var totalTokens: String { text("settings.usage.totalTokens", "Total tokens") }
   static func tokenCount(_ value: String) -> String {
     String(format: text("settings.usage.tokenCount", "%@ tokens"), value)
@@ -257,6 +266,9 @@ enum SettingsUIStrings {
   }
   static func projectedByReset(_ percent: Int) -> String {
     text2("settings.usage.pace.projected", "≈%@%% by reset", percent.formatted())
+  }
+  static func projectedLeftByReset(_ percent: Int) -> String {
+    text2("settings.usage.pace.projectedLeft", "≈%@%% left by reset", percent.formatted())
   }
   static func ranOutResetsIn(_ value: String) -> String {
     text2("settings.usage.pace.ranOutResets", "Ran out · resets in %@", value)

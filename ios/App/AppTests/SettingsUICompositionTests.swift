@@ -31,6 +31,12 @@ final class SettingsUICompositionTests: XCTestCase {
     let local = NativeSettingsSearch.results("chat text size", desktopOnly: false,
       hasDesktop: false, offersEnvironments: false)
     XCTAssertEqual(local.first?.id, .init(destination: .device(.appearance), field: .chatTextSize))
+    let quotaDevice = NativeSettingsSearch.results("Quota display", desktopOnly: false,
+      hasDesktop: true, offersEnvironments: false)
+    XCTAssertEqual(quotaDevice.first?.id, .init(destination: .device(.usage), field: .usageDisplayMode))
+    let quotaHost = NativeSettingsSearch.results("Quota display", desktopOnly: true,
+      hasDesktop: true, offersEnvironments: false)
+    XCTAssertEqual(quotaHost.first?.id, .init(destination: .host(.usage), field: .usageDisplayMode))
   }
 
   func testSettingsSearchHonorsEnvironmentAvailabilityAndIgnoresBlankQueries() {
@@ -184,6 +190,98 @@ final class SettingsUICompositionTests: XCTestCase {
     XCTAssertFalse(projection.lastsToReset)
     XCTAssertEqual(SettingsUsagePresentation.resetCountdown(window.resetsAt, now: now), "2h 30m")
     XCTAssertEqual(SettingsUsagePresentation.windowValue(window), "60%")
+    XCTAssertEqual(SettingsUsagePresentation.displayPercent(for: 60, mode: .remaining), 40, accuracy: 0.001)
+    XCTAssertEqual(SettingsUsagePresentation.displayPercent(for: 120, mode: .remaining), 0, accuracy: 0.001)
+    XCTAssertEqual(SettingsUsagePresentation.windowValue(window, displayMode: .remaining), "40%")
+    XCTAssertEqual(
+      SettingsUsagePresentation.pace(for: window, now: now, displayMode: .remaining),
+      SettingsUsagePresentation.pace(for: window, now: now, displayMode: .used)
+    )
+
+    let lastingWindow = SettingsUsageWindow(
+      id: window.id,
+      label: window.label,
+      usedPercent: 30,
+      used: nil,
+      limit: nil,
+      unit: nil,
+      currency: nil,
+      resetsAt: window.resetsAt
+    )
+    let remainingPace = try XCTUnwrap(
+      SettingsUsagePresentation.pace(for: lastingWindow, now: now, displayMode: .remaining)
+    )
+    XCTAssertEqual(remainingPace.tone, .normal)
+    XCTAssertEqual(remainingPace.text, SettingsUIStrings.projectedLeftByReset(40))
+
+    let requestsWindow = SettingsUsageWindow(
+      id: "req",
+      label: "Requests",
+      usedPercent: 75,
+      used: 3,
+      limit: 5,
+      unit: .requests,
+      currency: nil,
+      resetsAt: nil
+    )
+    XCTAssertEqual(SettingsUsagePresentation.windowValue(requestsWindow, displayMode: .remaining), "25% · 2 / 5")
+
+    let usdRemainingWindow = SettingsUsageWindow(
+      id: "usd",
+      label: "Spend",
+      usedPercent: 25,
+      used: 50,
+      limit: 200,
+      unit: .usd,
+      currency: "USD",
+      resetsAt: nil
+    )
+    let usdMirrorWindow = SettingsUsageWindow(
+      id: "usd",
+      label: "Spend",
+      usedPercent: 75,
+      used: 150,
+      limit: 200,
+      unit: .usd,
+      currency: "USD",
+      resetsAt: nil
+    )
+    XCTAssertEqual(
+      SettingsUsagePresentation.windowSecondaryValue(usdRemainingWindow, displayMode: .remaining),
+      SettingsUsagePresentation.windowSecondaryValue(usdMirrorWindow, displayMode: .used)
+    )
+
+    let uncappedUsdWindow = SettingsUsageWindow(
+      id: "usd-uncapped",
+      label: "Spend",
+      usedPercent: 25,
+      used: 42,
+      limit: nil,
+      unit: .usd,
+      currency: "USD",
+      resetsAt: nil
+    )
+    XCTAssertEqual(
+      SettingsUsagePresentation.windowSecondaryValue(uncappedUsdWindow, displayMode: .remaining),
+      SettingsUsagePresentation.windowSecondaryValue(uncappedUsdWindow, displayMode: .used)
+    )
+
+    for nonFinite in [Double.nan, .infinity, -.infinity] {
+      XCTAssertEqual(SettingsUsagePresentation.displayPercent(for: nonFinite, mode: .used), 0, accuracy: 0.001)
+      XCTAssertEqual(SettingsUsagePresentation.displayPercent(for: nonFinite, mode: .remaining), 0, accuracy: 0.001)
+      let nonFiniteWindow = SettingsUsageWindow(
+        id: "non-finite",
+        label: "Session",
+        usedPercent: nonFinite,
+        used: nil,
+        limit: nil,
+        unit: nil,
+        currency: nil,
+        resetsAt: nil
+      )
+      XCTAssertEqual(SettingsUsagePresentation.windowValue(nonFiniteWindow, displayMode: .used), "0%")
+      XCTAssertEqual(SettingsUsagePresentation.windowValue(nonFiniteWindow, displayMode: .remaining), "0%")
+    }
   }
 
   func testDailyUsageProjectionUsesOneDayWindow() throws {
@@ -276,6 +374,20 @@ final class SettingsUICompositionTests: XCTestCase {
     let object = try XCTUnwrap(JSONSerialization.jsonObject(with: migrated) as? [String: Any])
     XCTAssertEqual(Set(object.keys), ["estimatedCost", "providerOrder", "collapsedOverrides", "seededFromHost"])
 
+    XCTAssertEqual(projected.usageDisplayMode, .used)
+    var remainingUsage = projected
+    remainingUsage.usageDisplayMode = .remaining
+    let remainingData = try JSONEncoder().encode(remainingUsage)
+    let decodedRemaining = try JSONDecoder().decode(SettingsUsageDisplayPreferences.self, from: remainingData)
+    XCTAssertEqual(decodedRemaining.usageDisplayMode, .remaining)
+    let preUpgradeData = Data(#"{"estimatedCost":false,"providerOrder":["claude"],"collapsedOverrides":{},"seededFromHost":true}"#.utf8)
+    let decodedPreUpgrade = try JSONDecoder().decode(SettingsUsageDisplayPreferences.self, from: preUpgradeData)
+    XCTAssertEqual(decodedPreUpgrade.usageDisplayMode, .used)
+    let fallbackData = Data(#"{"displayMode":"unknown","estimatedCost":false}"#.utf8)
+    let decodedFallback = try JSONDecoder().decode(SettingsUsageDisplayPreferences.self, from: fallbackData)
+    XCTAssertEqual(decodedFallback.usageDisplayMode, .used)
+    XCTAssertFalse(decodedFallback.showEstimatedCost)
+
     var otherHost = usage
     otherHost.showEstimatedCost = false
     otherHost.collapsedProviders = []
@@ -286,6 +398,7 @@ final class SettingsUICompositionTests: XCTestCase {
     // Device edits can arrive before the first host document. The seed fills
     // untouched fields and preserves even an explicit expansion.
     var earlyEdit = SettingsUsageDisplayPreferences()
+    earlyEdit.usageDisplayMode = .remaining
     earlyEdit.showEstimatedCost = false
     earlyEdit.setCollapsed(false, providerID: "claude")
     earlyEdit.order = ["gemini"]
@@ -295,6 +408,7 @@ final class SettingsUICompositionTests: XCTestCase {
     XCTAssertNil(SettingsUsageDisplayPreferences.migrated(pending, from: nil))
     let seeded = try XCTUnwrap(SettingsUsageDisplayPreferences.migrated(pending, from: legacy))
     let updated = SettingsUsageDisplayPreferences.resolved(seeded, legacy: otherHost)
+    XCTAssertEqual(updated.usageDisplayMode, .remaining)
     XCTAssertFalse(updated.showEstimatedCost)
     XCTAssertEqual(updated.order, ["gemini", "codex", "claude"])
     XCTAssertFalse(updated.isCollapsed("claude"))

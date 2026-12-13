@@ -543,6 +543,11 @@ msgstr "Wybrano {0}/{1}"
 msgid "{0}% fast"
 msgstr "{0}% szybki"
 
+#. placeholder {0}: Math.round(remaining)
+#: src/renderer/components/providers/UsageWindowBars.tsx
+msgid "{0}% left"
+msgstr "Pozostało {0}%"
+
 #. placeholder {0}: Math.floor(days / 30)
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0}mo ago"
@@ -784,6 +789,10 @@ msgstr "Zaliczono {passed} z {0}"
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{percent}% full"
 msgstr "{percent}% zapełnienia"
+
+#: src/renderer/components/newsLine/useNewsLineItems.tsx
+msgid "{percent}% left"
+msgstr "Pozostało {percent}%"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{percent}% of your threads this week used {modeLabel} mode"
@@ -1075,6 +1084,10 @@ msgstr "~/.config/devin/config.json"
 #: src/renderer/components/providers/usageFormat.ts
 msgid "≈{0}% by reset"
 msgstr "≈{0}% do resetu"
+
+#: src/renderer/components/providers/usageFormat.ts
+msgid "≈{leftByReset}% left by reset"
+msgstr "≈{leftByReset}% pozostanie do resetu"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "0 9 * * 1-5"
@@ -15301,6 +15314,11 @@ msgstr "Oczekiwanie na aktualizację do v{0}"
 msgid "Quit"
 msgstr "Zakończ"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Quota display"
+msgstr "Wyświetlanie limitu"
+
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
@@ -15679,6 +15697,10 @@ msgstr "Załaduj ponownie stronę przeglądarki"
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.tsx
 msgid "Reload preview"
 msgstr "Odśwież podgląd"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Remaining"
+msgstr "Pozostało"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -18250,6 +18272,11 @@ msgstr "Pokaż narzędzia wątku"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "Pokazuj nowości, porady i linki społeczności pod polem tworzenia nowego wątku."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
+msgstr "Wyświetlaj zużycie jako ilość wykorzystaną (od 0% do 100%) lub pozostałą (od 100% do 0%)."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -22604,6 +22631,7 @@ msgid "Use your Claude browser extension in Chrome, Brave, or other supported br
 msgstr "Używaj rozszerzenia Claude w Chrome, Brave lub innych obsługiwanych przeglądarkach. Dotyczy nowych lub ponownie uruchomionych czatów; niedostępne w WSL."
 
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Used"
 msgstr "Używany"
 

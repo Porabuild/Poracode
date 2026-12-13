@@ -6,7 +6,13 @@ import SwiftUI
 struct SettingsUsageWindowMeter: View {
   let window: SettingsUsageWindow
 
+  @AppStorage(SettingsUsageDisplayPreferences.storageKey, store: .standard)
+  private var storedDisplay = Data()
   @Environment(\.colorScheme) private var colorScheme
+
+  private var displayMode: SettingsUsageDisplayMode {
+    SettingsUsageDisplayPreferences.usageDisplayMode(in: storedDisplay)
+  }
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -15,10 +21,11 @@ struct SettingsUsageWindowMeter: View {
   }
 
   private func meter(now: Date) -> some View {
+    let mode = displayMode
     let projection = SettingsUsagePresentation.projection(for: window, now: now)
-    let pace = SettingsUsagePresentation.pace(for: window, now: now)
+    let pace = SettingsUsagePresentation.pace(for: window, now: now, displayMode: mode)
     let reset = SettingsUsagePresentation.resetCountdown(window.resetsAt, now: now)
-    let secondary = SettingsUsagePresentation.windowSecondaryValue(window)
+    let secondary = SettingsUsagePresentation.windowSecondaryValue(window, displayMode: mode)
     let details = [reset, secondary].compactMap { $0 }.joined(separator: " · ")
 
     return VStack(alignment: .leading, spacing: 4) {
@@ -32,7 +39,7 @@ struct SettingsUsageWindowMeter: View {
             Text("\(details) · ")
               .foregroundStyle(.secondary)
           }
-          Text(SettingsUsagePresentation.windowValue(window))
+          Text(SettingsUsagePresentation.windowValue(window, displayMode: mode))
             .foregroundStyle(.primary)
         }
         .lineLimit(1)
@@ -43,7 +50,8 @@ struct SettingsUsageWindowMeter: View {
 
       SettingsUsageBarTrack(
         usedPercent: window.usedPercent,
-        projection: projection
+        projection: projection,
+        displayMode: mode
       )
 
       if let pace {
@@ -65,33 +73,57 @@ struct SettingsUsageWindowMeter: View {
 private struct SettingsUsageBarTrack: View {
   let usedPercent: Double
   let projection: SettingsUsageProjection?
+  let displayMode: SettingsUsageDisplayMode
 
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     GeometryReader { geometry in
-      let used = min(max(usedPercent, 0), 100) / 100
-      let projected = min(max(projection?.projectedPercent ?? usedPercent, 0), 100) / 100
-      let hasTrajectory = projected - used > 0.005
-      let showMarker = hasTrajectory && projection?.lastsToReset == true && projected < 0.995
+      let finite = usedPercent.isFinite
+      let remainingMode = displayMode == .remaining
+      let used = SettingsUsagePresentation.displayPercent(for: usedPercent, mode: .used) / 100
+      let remaining = SettingsUsagePresentation.displayPercent(for: usedPercent, mode: .remaining) / 100
+      let exhausted = finite && remainingMode && remaining <= 0
+      let projected =
+        finite ? min(max(projection?.projectedPercent ?? usedPercent, 0), 100) / 100 : used
+      let projectedRemaining = max(0, 1 - projected)
+      let lastsToReset = projection?.lastsToReset == true
+      let hasTrajectory = finite && projected - used > 0.005
+      let splitRemaining = hasTrajectory && lastsToReset && projectedRemaining > 0.005
+      let usedColor = SettingsUsagePresentation.tone(for: finite ? usedPercent : nil).color(in: colorScheme)
       let projectedTone = SettingsUsagePresentation.tone(for: projection?.projectedPercent)
+      let projectedColor = projectedTone.color(in: colorScheme)
+      let solidFraction = remainingMode ? (splitRemaining ? projectedRemaining : remaining) : used
+      let showMarker = remainingMode ? splitRemaining : (hasTrajectory && lastsToReset && projected < 0.995)
+      let markerFraction = remainingMode ? projectedRemaining : projected
 
       ZStack(alignment: .leading) {
         Capsule().fill(Color(uiColor: .separator).opacity(0.58))
-        if hasTrajectory {
+        if exhausted {
+          Capsule().fill(Color.red.opacity(0.22))
+        } else if finite {
           Rectangle()
-            .fill(projectedTone.color(in: colorScheme).opacity(0.12))
-            .frame(width: geometry.size.width * (projected - used))
-            .offset(x: geometry.size.width * used)
-        }
-        Rectangle()
-          .fill(SettingsUsagePresentation.tone(for: usedPercent).color(in: colorScheme))
-          .frame(width: geometry.size.width * used)
-        if showMarker {
-          Rectangle()
-            .fill(projectedTone.color(in: colorScheme).opacity(0.55))
-            .frame(width: 1)
-            .offset(x: geometry.size.width * projected - 0.5)
+            .fill(usedColor)
+            .frame(width: geometry.size.width * solidFraction)
+          if hasTrajectory {
+            Rectangle()
+              .fill(projectedColor.opacity(remainingMode ? 0.35 : 0.12))
+              .frame(
+                width: geometry.size.width
+                  * (remainingMode
+                    ? (splitRemaining ? max(0, remaining - projectedRemaining) : remaining)
+                    : (projected - used))
+              )
+              .offset(
+                x: geometry.size.width * (remainingMode ? (splitRemaining ? projectedRemaining : 0) : used)
+              )
+          }
+          if showMarker {
+            Rectangle()
+              .fill(projectedColor.opacity(remainingMode ? 0.65 : 0.55))
+              .frame(width: 1)
+              .offset(x: geometry.size.width * markerFraction - 0.5)
+          }
         }
       }
       .clipShape(Capsule())

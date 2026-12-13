@@ -97,6 +97,20 @@ describe("settings document migration", () => {
     }
   });
 
+  it("defaults usageDisplayMode in legacy documents, round-trips remaining, and rejects invalid values", () => {
+    for (const version of [{}, { $poracodeSettingsVersion: 1 }]) {
+      expect(
+        decodeSettingsDocument({ ...version, themeMode: "dark" }).settings.usageDisplayMode,
+      ).toBe("used");
+    }
+    expect(
+      decodeSettingsDocument({ usageDisplayMode: "remaining" }).settings.usageDisplayMode,
+    ).toBe("remaining");
+    for (const usageDisplayMode of [null, 123, "invalid"]) {
+      expect(() => decodeSettingsDocument({ usageDisplayMode })).toThrow(SettingsDocumentError);
+    }
+  });
+
   it("keeps defaultless utility selections absent in legacy documents and preserves present tuples", () => {
     const fields = [
       "commitGenSelection",

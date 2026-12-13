@@ -10,6 +10,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
 enum class DeviceAppearanceMode { System, Light, Dark }
+enum class UsageDisplayMode(val wireId: String) {
+    Used("used"),
+    Remaining("remaining"),
+    ;
+
+    companion object {
+        fun fromWireId(id: String?): UsageDisplayMode =
+            entries.firstOrNull { it.wireId == id } ?: Used
+    }
+}
 enum class TerminalFontChoice(val wireId: String) {
     SystemMonospace("system"),
     GeistMono("geist-mono"),
@@ -121,6 +131,7 @@ data class DeviceSettingsState(
     val notifyError: Boolean = true,
     val showDictationButton: Boolean = true,
     val voiceBackend: String = "hex",
+    val usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
 ) {
     companion object {
         const val DEFAULT_THEME_ID = "default"
@@ -154,6 +165,7 @@ private data class DeviceSettingsDocument(
     val notifyError: Boolean = true,
     val showDictationButton: Boolean = true,
     val voiceBackend: String = "hex",
+    val usageDisplayMode: String = UsageDisplayMode.Used.wireId,
 )
 
 interface DeviceSettingsDocumentStore {
@@ -270,6 +282,7 @@ class DeviceSettingsPreferences(
     fun setNotifyError(enabled: Boolean) = update { it.copy(notifyError = enabled) }
     fun setShowDictationButton(enabled: Boolean) = update { it.copy(showDictationButton = enabled) }
     fun setVoiceBackend(backend: String) = update { it.copy(voiceBackend = backend) }
+    fun setUsageDisplayMode(mode: UsageDisplayMode) = update { it.copy(usageDisplayMode = mode) }
 
     private fun update(transform: (DeviceSettingsState) -> DeviceSettingsState) {
         if (preservesFutureDocument) return
@@ -314,6 +327,7 @@ class DeviceSettingsPreferences(
                 notifyError = document.notifyError,
                 showDictationButton = document.showDictationButton,
                 voiceBackend = document.voiceBackend,
+                usageDisplayMode = UsageDisplayMode.fromWireId(document.usageDisplayMode),
             )
             document.version > DOCUMENT_VERSION -> preservesFutureDocument = true
             else -> Unit
@@ -343,6 +357,7 @@ class DeviceSettingsPreferences(
             notifyError = state.notifyError,
             showDictationButton = state.showDictationButton,
             voiceBackend = state.voiceBackend,
+            usageDisplayMode = state.usageDisplayMode.wireId,
         )
         store.write(RemoteJson.encodeToString(document))
     }

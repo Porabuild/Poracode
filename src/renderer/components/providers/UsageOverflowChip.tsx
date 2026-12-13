@@ -14,6 +14,7 @@ function OverflowRow(props: { id: string; label: string; connectionId: string | 
   const { id, label, connectionId } = props;
   const snapshot = useProviderUsage(id, connectionId);
   const selectedRingGroups = useSharedSettings((s) => s.usage.selectedRingGroups);
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   const ringGroups = usageRingGroups(id, snapshot?.windows);
   const persistedRingGroup = selectedRingGroups[id];
   const ringGroup =
@@ -36,7 +37,7 @@ function OverflowRow(props: { id: string; label: string; connectionId: string | 
       </span>
       {shownWindows.length > 0 ? (
         <span className="font-medium text-foreground">
-          {shownWindows.map(formatWindowValue).join(" · ")}
+          {shownWindows.map((w) => formatWindowValue(w, displayMode)).join(" · ")}
         </span>
       ) : (
         <span className="text-muted">{usageStatusText(snapshot, label, id)}</span>

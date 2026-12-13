@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Kota doldu</string>
     <string name="settings_usage_unsupported">Desteklenmiyor</string>
     <string name="settings_usage_meter_description">%1$s kullanımı: %2$s</string>
+    <string name="settings_usage_display_mode">Kota görünümü</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Kullanımı kullanılan miktar (%0 ila %100) veya kalan miktar (%100 ila %0) olarak göster.</string>
+    <string name="settings_usage_display_mode_used">Kullanılan</string>
+    <string name="settings_usage_display_mode_remaining">Kalan</string>
     <string name="settings_usage_pace_projected">sıfırlamaya kadar ≈%1$d%%</string>
+    <string name="settings_usage_pace_projected_left">sıfırlamaya kadar ≈%%%1$d kalan</string>
     <string name="settings_usage_pace_over">Aşırı tempo — erken biter</string>
     <string name="settings_usage_pace_ran_out">Bitti</string>
     <string name="settings_usage_pace_ran_out_resets">Bitti · %1$s içinde sıfırlanıyor</string>

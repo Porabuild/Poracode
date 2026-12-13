@@ -105,7 +105,7 @@ internal object SettingsSearchIndex {
             target = SettingsSearchTarget.Route(SettingsRoute.Usage),
             titleRes = R.string.settings_usage_title,
             icon = PoracodeIcons.BarChart,
-            keywords = listOf("usage", "quota", "limits", "tokens", "rate"),
+            keywords = listOf("usage", "quota", "display", "remaining", "used", "left", "limits", "tokens", "rate"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Schedules,
