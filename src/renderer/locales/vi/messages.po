@@ -14474,6 +14474,10 @@ msgstr "Các chủ đề biên tập phổ biến được điều chỉnh cho p
 msgid "Poracode"
 msgstr "Poracode"
 
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode và tiện ích này có phiên bản khác nhau. Hãy cập nhật cả hai để dùng trò chuyện trong trình duyệt."
+
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
 msgstr "Poracode và các tác tử chạy trên máy từ xa. SSH chỉ được dùng để khởi động môi trường từ xa và bảo vệ đường hầm cục bộ của môi trường đó."
