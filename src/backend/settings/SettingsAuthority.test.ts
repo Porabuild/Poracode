@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultSharedSettings } from "@/shared/settings";
+import { defaultSharedSettings, stripSplitAgentThreadDocks } from "@/shared/settings";
 import { AGENT_PROFILE_DRIVERS } from "@/shared/contracts/agentProfiles";
 import { sensitiveAgentSettingKeys } from "@/shared/agentSecrets";
 import { REDACTED_SECRET_VALUE } from "@/shared/secretFormat";
@@ -233,7 +233,7 @@ describe("SettingsAuthority", () => {
     },
   );
 
-  it.each(['{"themeMode":"dark"}', '{"themeMode":', '{"$poracodeSettingsVersion":5}'])(
+  it.each(['{"themeMode":"dark"}', '{"themeMode":', '{"$poracodeSettingsVersion":6}'])(
     "still refuses an externally replaced document after deletion: %s",
     async (contents) => {
       const authority = await open();
@@ -714,7 +714,7 @@ describe("SettingsAuthority", () => {
   it.each([
     ["malformed JSON", '{"themeMode":'],
     ["invalid existing field", '{"themeMode":17}'],
-    ["future format", '{"$poracodeSettingsVersion":5,"themeMode":"dark"}'],
+    ["future format", '{"$poracodeSettingsVersion":6,"themeMode":"dark"}'],
     ["malformed format", '{"$poracodeSettingsVersion":"1"}'],
     ["nonobject", "[]"],
   ])("refuses %s without changing exact bytes", async (_name, contents) => {
@@ -835,7 +835,7 @@ describe("SettingsAuthority", () => {
     ).rejects.toThrow("lease is inactive");
   });
 
-  describe("document version for saved crews", () => {
+  describe("document versions", () => {
     const selection = { agentKind: "codex", model: "gpt-5.5" };
     const role = (index: number, parallel = 1) => ({
       id: `role-${index}`,
@@ -919,11 +919,98 @@ describe("SettingsAuthority", () => {
       expect((await disk()).crews).toHaveLength(24);
     });
 
-    it("refuses and preserves a v5 document written by a newer app", async () => {
-      const contents = JSON.stringify({ [SETTINGS_DOCUMENT_VERSION_KEY]: 5, crews: [crew(0, 7)] });
+    it("refuses and preserves a v6 document written by a newer app", async () => {
+      const contents = JSON.stringify({ [SETTINGS_DOCUMENT_VERSION_KEY]: 6, crews: [crew(0, 7)] });
       await writeFile(settingsPath, contents);
       await expect(open()).rejects.toThrow(/unsupported document version/);
       expect(await readFile(settingsPath, "utf8")).toBe(contents);
+    });
+
+    it("keeps legacy 11-kind threadDocksOrder at v3 across unrelated writes and admits subsequent writes", async () => {
+      const legacy11Order = [
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "usage",
+      ];
+      await writeFile(
+        settingsPath,
+        JSON.stringify({
+          [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+          threadDocksOrder: legacy11Order,
+          themeMode: "dark",
+        }),
+      );
+      const authority = await open();
+      await write(authority, theme, "light");
+      expect(await version()).toBe(3);
+      expect((await disk()).threadDocksOrder).toEqual(legacy11Order);
+      // Subsequent write must pass assertSettingsDocumentWriteAdmission cleanly.
+      await write(authority, theme, "dark");
+      expect(await version()).toBe(3);
+      expect((await disk()).threadDocksOrder).toEqual(legacy11Order);
+    });
+
+    it("writes v5 only when crossagents or workflows move away from agents and drops back to v3/v4 when returned", async () => {
+      const threadDocksOrder: SettingsSubject = { kind: "field", field: "threadDocksOrder" };
+      const customOrder = [
+        "crossagents",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "workflows",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "usage",
+      ];
+      const adjacentOrder = [
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "crossagents",
+        "workflows",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "usage",
+      ] as const;
+      const authority = await open();
+      await write(authority, threadDocksOrder, customOrder);
+      expect(await version()).toBe(5);
+      expect((await disk()).threadDocksOrder).toEqual(customOrder);
+      await authority.close();
+
+      const reopened = await open();
+      expect(reopened.readSettings().threadDocksOrder).toEqual(customOrder);
+      await write(reopened, threadDocksOrder, adjacentOrder);
+      expect(await version()).toBe(3);
+      expect((await disk()).threadDocksOrder).toEqual(stripSplitAgentThreadDocks(adjacentOrder));
+
+      // Over-limit crews with adjacent order stay at v4 instead of v5.
+      await write(reopened, crews, [crew(0, 7)]);
+      expect(await version()).toBe(4);
+      // Moving crossagents away while over-limit crews exist upgrades to v5.
+      await write(reopened, threadDocksOrder, customOrder);
+      expect(await version()).toBe(5);
+      // Returning adjacent order drops back to v4 while over-limit crews exist.
+      await write(reopened, threadDocksOrder, adjacentOrder);
+      expect(await version()).toBe(4);
     });
   });
 });
