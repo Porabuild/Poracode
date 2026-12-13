@@ -48,6 +48,7 @@ import com.poracode.app.storage.HomeWorkspaceState
 import com.poracode.app.storage.PinnedSettingsShortcut
 import com.poracode.app.transport.RemoteWebSocketClient
 import com.poracode.app.ui.components.PanelResizeSide
+import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodePaneContainer
 import com.poracode.app.ui.components.PoracodePanelResizeHandle
@@ -102,6 +103,7 @@ internal fun HomeSplitShell(
     pinnedSettingsShortcuts: List<PinnedSettingsShortcut>,
     showQuickCompose: Boolean,
     quickComposeProjectId: String?,
+    usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
     onOpenQuickCompose: (String?) -> Unit,
     onDismissQuickCompose: () -> Unit,
     detailContent: @Composable (leadingToolbarControls: @Composable RowScope.() -> Unit) -> Unit,
@@ -214,6 +216,7 @@ internal fun HomeSplitShell(
             },
             settingsComposition = settingsComposition,
             agentLabels = agentLabels,
+            usageDisplayMode = usageDisplayMode,
             draftKeys = draftKeys,
             expandedWorktrees = expandedWorktrees,
             onToggleWorktree = { id ->

@@ -48,7 +48,12 @@ struct HomeSidebarUsageRail: View {
           usage, preferences: document.usage, providerOrder: display.order
         )
         if !snapshots.isEmpty {
-          rail(snapshots, ringLayouts: usage.ringLayouts ?? [:], lease: selection.lease)
+          rail(
+            snapshots,
+            ringLayouts: usage.ringLayouts ?? [:],
+            lease: selection.lease,
+            displayMode: display.usageDisplayMode
+          )
         }
       }
     }
@@ -63,7 +68,8 @@ struct HomeSidebarUsageRail: View {
   private func rail(
     _ snapshots: [SettingsUsageSnapshot],
     ringLayouts: [String: SettingsUsageRingLayout],
-    lease: SettingsHostLease
+    lease: SettingsHostLease,
+    displayMode: SettingsUsageDisplayMode
   ) -> some View {
     HStack(spacing: 6) {
       Button {
@@ -88,13 +94,13 @@ struct HomeSidebarUsageRail: View {
             Button {
               openUsage(lease, snapshot.providerId)
             } label: {
-              HomeSidebarUsageIndicator(presentation: presentation)
+              HomeSidebarUsageIndicator(presentation: presentation, displayMode: displayMode)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
-            .accessibilityValue(usageValue(snapshot))
+            .accessibilityValue(usageValue(snapshot, displayMode: displayMode))
             .accessibilityIdentifier("native-e2e.sidebar.usage.\(snapshot.providerId)")
           }
         }
@@ -107,9 +113,12 @@ struct HomeSidebarUsageRail: View {
     .padding(.vertical, 2)
   }
 
-  private func usageValue(_ snapshot: SettingsUsageSnapshot) -> String {
+  private func usageValue(
+    _ snapshot: SettingsUsageSnapshot,
+    displayMode: SettingsUsageDisplayMode
+  ) -> String {
     var values = snapshot.windows.map {
-      "\($0.label) \(SettingsUsagePresentation.windowValue($0))"
+      "\($0.label) \(SettingsUsagePresentation.windowValue($0, displayMode: displayMode))"
     }
     if snapshot.status != .ok || values.isEmpty {
       values.append(SettingsUsagePresentation.statusLabel(snapshot.status))
@@ -120,27 +129,36 @@ struct HomeSidebarUsageRail: View {
 
 private struct HomeSidebarUsageIndicator: View {
   let presentation: RichChatProviderUsagePresentation
+  let displayMode: SettingsUsageDisplayMode
 
   var body: some View {
     let rings = presentation.rings
     let windows = presentation.snapshot?.windows ?? []
     let outerPercent = rings.outerPercent ?? (windows.count == 1 ? windows.first?.usedPercent : nil)
     ZStack {
-      ring(percent: outerPercent, size: 34)
-      if let inner = rings.innerPercent { ring(percent: inner, size: 27) }
+      ring(usedPercent: outerPercent, size: 34)
+      if let inner = rings.innerPercent { ring(usedPercent: inner, size: 27) }
       HomeProviderIcon(kind: presentation.providerID, agentLabel: presentation.label)
         .frame(width: 13, height: 13)
     }
     .accessibilityHidden(true)
   }
 
-  private func ring(percent: Double?, size: CGFloat) -> some View {
-    ZStack {
-      Circle().strokeBorder(Color.secondary.opacity(0.22), lineWidth: 2)
-      if let percent, percent.isFinite {
+  private func ring(usedPercent: Double?, size: CGFloat) -> some View {
+    let finite = usedPercent?.isFinite == true
+    let displayPercent =
+      finite ? usedPercent.map { SettingsUsagePresentation.displayPercent(for: $0, mode: displayMode) } : nil
+    let exhaustedRemaining =
+      finite && displayMode == .remaining && (displayPercent.map { $0 <= 0 } ?? false)
+    return ZStack {
+      Circle().strokeBorder(
+        exhaustedRemaining ? Color.red.opacity(0.38) : Color.secondary.opacity(0.22),
+        lineWidth: 2
+      )
+      if let usedPercent, finite, let displayPercent, !exhaustedRemaining {
         Circle()
-          .trim(from: 0, to: min(max(percent, 0), 100) / 100)
-          .stroke(ringColor(percent), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+          .trim(from: 0, to: displayPercent / 100)
+          .stroke(ringColor(usedPercent), style: StrokeStyle(lineWidth: 2, lineCap: .round))
           .rotationEffect(.degrees(-90))
       }
     }

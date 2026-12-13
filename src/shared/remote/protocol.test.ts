@@ -165,6 +165,12 @@ describe("device-local terminal settings", () => {
       pickRemoteSettings({ ...defaultSharedSettings, terminalFontFamily: "Menlo" }),
     ).not.toHaveProperty("terminalFontFamily");
   });
+  it("excludes usageDisplayMode from native/browser remote settings", () => {
+    expect(REMOTE_SETTINGS_KEYS).not.toContain("usageDisplayMode");
+    expect(
+      pickRemoteSettings({ ...defaultSharedSettings, usageDisplayMode: "remaining" }),
+    ).not.toHaveProperty("usageDisplayMode");
+  });
 });
 
 describe("pairing presence compatibility", () => {

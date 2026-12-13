@@ -543,6 +543,11 @@ msgstr "{0}/{1}개 선택됨"
 msgid "{0}% fast"
 msgstr "{0}% 고속"
 
+#. placeholder {0}: Math.round(remaining)
+#: src/renderer/components/providers/UsageWindowBars.tsx
+msgid "{0}% left"
+msgstr "{0}% 남음"
+
 #. placeholder {0}: Math.floor(days / 30)
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0}mo ago"
@@ -784,6 +789,10 @@ msgstr "{0}개 중 {passed}개 통과"
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{percent}% full"
 msgstr "{percent}% 가득 참"
+
+#: src/renderer/components/newsLine/useNewsLineItems.tsx
+msgid "{percent}% left"
+msgstr "{percent}% 남음"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{percent}% of your threads this week used {modeLabel} mode"
@@ -1075,6 +1084,10 @@ msgstr "~/.config/devin/config.json"
 #: src/renderer/components/providers/usageFormat.ts
 msgid "≈{0}% by reset"
 msgstr "재설정 시 ≈{0}%"
+
+#: src/renderer/components/providers/usageFormat.ts
+msgid "≈{leftByReset}% left by reset"
+msgstr "재설정 시점 약 {leftByReset}% 남음"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "0 9 * * 1-5"
@@ -15297,6 +15310,11 @@ msgstr "v{0} 업데이트 대기 중"
 msgid "Quit"
 msgstr "종료"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Quota display"
+msgstr "할당량 표시"
+
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
@@ -15675,6 +15693,10 @@ msgstr "브라우저 페이지 새로고침"
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.tsx
 msgid "Reload preview"
 msgstr "미리보기 새로고침"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Remaining"
+msgstr "남음"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -18245,6 +18267,11 @@ msgstr "스레드 도구 표시"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "새 스레드 작성기 아래에 업데이트, 팁, 커뮤니티 링크를 표시합니다."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
+msgstr "사용량을 사용된 양(0%~100%) 또는 남은 양(100%~0%)으로 표시합니다."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -22599,6 +22626,7 @@ msgid "Use your Claude browser extension in Chrome, Brave, or other supported br
 msgstr "Chrome, Brave 등 지원되는 브라우저에서 Claude 확장 프로그램을 사용합니다. 새로 시작하거나 다시 시작한 채팅에 적용되며, WSL에서는 사용할 수 없습니다."
 
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Used"
 msgstr "사용됨"
 

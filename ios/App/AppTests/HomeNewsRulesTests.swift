@@ -92,6 +92,35 @@ final class HomeNewsRulesTests: XCTestCase {
     XCTAssertFalse(filtered.items.isEmpty, "Turning off personal facts must retain public news")
   }
 
+  @MainActor func testRemainingModeBuildsUsageCardWithLeftCopyAndConsumedTone() throws {
+    let catalog = HomeNewsCatalog.bundled
+    let labels = Dictionary(uniqueKeysWithValues: catalog.usageProviders.map { ($0.id, $0.label) })
+    let visit = HomeNewsVisit(seed: 1, startedAt: 1_000_000_000, memory: HomeNewsMemory())
+    let releases = try fixture().highlights.releases
+
+    let warnUsage = try JSONDecoder().decode(SettingsProviderUsage.self, from: Data(#"{"fromCache":false,"snapshots":[{"providerId":"claude","status":"ok","fetchedAt":1000000000,"windows":[{"id":"weekly","label":"Weekly","usedPercent":93,"resetsAt":1003600000}]}]}"#.utf8))
+    let warnModel = HomeNewsCards.build(.init(context: HomeNewsFeatureContext(), usage: warnUsage.snapshots,
+      disabledUsageProviders: [], usageLabels: labels, releases: releases, feed: nil, memory: HomeNewsMemory(),
+      hiddenIDs: [], supportedFeatures: [], tips: [], version: "99.0.0", locale: Locale(identifier: "en"),
+      activity: true, usageDisplayMode: .remaining), visit: visit)
+    let warnCard = try XCTUnwrap(warnModel.items.first { $0.id == "usage:claude:weekly" })
+    XCTAssertTrue(warnCard.text.contains("7%"))
+    XCTAssertTrue(warnCard.text.contains("left"))
+    XCTAssertEqual(warnCard.usagePercent, 7)
+    XCTAssertEqual(warnCard.usageConsumedPercent, 93)
+    XCTAssertEqual(warnCard.usageDisplayMode, .remaining)
+
+    let exhaustedUsage = try JSONDecoder().decode(SettingsProviderUsage.self, from: Data(#"{"fromCache":false,"snapshots":[{"providerId":"claude","status":"ok","fetchedAt":1000000000,"windows":[{"id":"session-5h","label":"Session","usedPercent":100,"resetsAt":1003600000}]}]}"#.utf8))
+    let exhaustedModel = HomeNewsCards.build(.init(context: HomeNewsFeatureContext(), usage: exhaustedUsage.snapshots,
+      disabledUsageProviders: [], usageLabels: labels, releases: releases, feed: nil, memory: HomeNewsMemory(),
+      hiddenIDs: [], supportedFeatures: [], tips: [], version: "99.0.0", locale: Locale(identifier: "en"),
+      activity: true, usageDisplayMode: .remaining), visit: visit)
+    let exhaustedCard = try XCTUnwrap(exhaustedModel.items.first { $0.id == "usage:claude:session-5h" })
+    XCTAssertEqual(exhaustedCard.usagePercent, 0)
+    XCTAssertEqual(exhaustedCard.usageConsumedPercent, 100)
+    XCTAssertEqual(exhaustedCard.usageDisplayMode, .remaining)
+  }
+
   private func fixture() throws -> Fixture {
     try ProjectFixtureLoader.decode(Fixture.self, named: "client-news-rules.json")
   }

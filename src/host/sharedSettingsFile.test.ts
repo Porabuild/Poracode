@@ -262,6 +262,7 @@ describe("sharedSettingsFile", () => {
         collapsedProviders: [],
         selectedRingGroups: {},
       },
+      usageDisplayMode: "used",
       privacy: {
         productAnalytics: false,
         crashReports: false,
@@ -444,6 +445,7 @@ describe("sharedSettingsFile", () => {
         collapsedProviders: [],
         selectedRingGroups: {},
       },
+      usageDisplayMode: "used",
       privacy: {
         productAnalytics: false,
         crashReports: false,

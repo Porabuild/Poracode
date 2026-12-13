@@ -142,6 +142,7 @@ describe("NewsLine", () => {
     useSharedSettings.setState({
       newsLineEnabled: true,
       newsLineActivity: true,
+      usageDisplayMode: "used",
       dismissedPromotions: [],
       dismissPromotion,
     } as never);
@@ -591,5 +592,25 @@ describe("NewsLine", () => {
     expect(seenSlots.size).toBe(14);
     expect(seenKinds.filter((k) => k === "promotion").length).toBeGreaterThanOrEqual(3);
     expect(seenKinds).toContain("insight");
+  });
+
+  it("shows remaining usage percent in the news line when usageDisplayMode is remaining", () => {
+    useSharedSettings.setState({
+      usageDisplayMode: "remaining",
+      usage: { ...useSharedSettings.getState().usage, disabledProviders: [] },
+    });
+    useProviderUsageStore.setState({
+      snapshots: {
+        claude: {
+          providerId: "claude",
+          status: "ok",
+          fetchedAt: Date.now(),
+          windows: [{ id: "weekly", label: "Weekly", usedPercent: 80 }],
+        },
+      },
+    });
+    render(<NewsLine />);
+    advanceTo("usage");
+    expect(screen.getByRole("region", { name: "News" })).toHaveTextContent("20% left");
   });
 });

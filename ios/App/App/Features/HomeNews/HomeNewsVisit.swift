@@ -17,6 +17,8 @@ struct HomeNewsCard: Equatable, Sendable, Identifiable {
   var urgent = false
   var longDwell = false
   var usagePercent: Double? = nil
+  var usageDisplayMode: SettingsUsageDisplayMode = .used
+  var usageConsumedPercent: Double? = nil
   var sparkline: [Double] = []
 }
 

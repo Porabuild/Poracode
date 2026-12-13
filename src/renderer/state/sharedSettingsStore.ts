@@ -24,6 +24,7 @@ import {
   type ProviderModelPreference,
   type SidebarShortcutId,
   type SharedSettings,
+  type UsageDisplayMode,
 } from "@/shared/settings";
 import { memorySettingsSchema, type MemorySettings } from "@/shared/memory";
 import {
@@ -211,6 +212,7 @@ interface SharedSettingsState extends SharedSettings {
     key: K,
     value: SharedSettings["usage"][K],
   ) => void;
+  setUsageDisplayMode: (mode: UsageDisplayMode) => void;
   setPrivacySetting: <K extends keyof SharedSettings["privacy"]>(
     key: K,
     value: SharedSettings["privacy"][K],
@@ -941,6 +943,11 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
     const current = get().usage;
     if (current[key] === value) return;
     set({ usage: { ...current, [key]: value } });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setUsageDisplayMode: (usageDisplayMode) => {
+    if (get().usageDisplayMode === usageDisplayMode) return;
+    set({ usageDisplayMode });
     persistSettings(selectSharedSettings(get()));
   },
   setPrivacySetting: (key, value) => {

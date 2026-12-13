@@ -1,14 +1,50 @@
 import Foundation
 
+enum SettingsUsageDisplayMode: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+  case used
+  case remaining
+
+  var id: String { rawValue }
+}
+
 struct SettingsUsageDisplayPreferences: Codable, Equatable {
   // v1 is local to the app. Seed only display fields from a legacy host
   // document and leave the host document available to older clients.
   static let storageKey = "ios.settings.usageDisplay.v1"
 
+  private var displayMode: String?
   private var estimatedCost: Bool?
   private var providerOrder: [String]?
   private var collapsedOverrides: [String: Bool] = [:]
   private var seededFromHost = false
+
+  init() {}
+
+  private enum CodingKeys: String, CodingKey {
+    case displayMode
+    case estimatedCost
+    case providerOrder
+    case collapsedOverrides
+    case seededFromHost
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    displayMode = try container.decodeIfPresent(String.self, forKey: .displayMode)
+    estimatedCost = try container.decodeIfPresent(Bool.self, forKey: .estimatedCost)
+    providerOrder = try container.decodeIfPresent([String].self, forKey: .providerOrder)
+    collapsedOverrides = try container.decodeIfPresent([String: Bool].self, forKey: .collapsedOverrides) ?? [:]
+    seededFromHost = try container.decodeIfPresent(Bool.self, forKey: .seededFromHost) ?? false
+  }
+
+  var usageDisplayMode: SettingsUsageDisplayMode {
+    get { displayMode.flatMap(SettingsUsageDisplayMode.init(rawValue:)) ?? .used }
+    set { displayMode = newValue.rawValue }
+  }
+
+  static func usageDisplayMode(in stored: Data) -> SettingsUsageDisplayMode {
+    decoded(stored)?.usageDisplayMode ?? .used
+  }
 
   var showEstimatedCost: Bool {
     get { estimatedCost ?? true }
@@ -233,6 +269,24 @@ enum SettingsUsagePresentation {
     [value.formatted(), suffix].compactMap { $0 }.joined(separator: " ")
   }
 
+  static func displayPercent(
+    for usedPercent: Double,
+    mode: SettingsUsageDisplayMode = .used
+  ) -> Double {
+    guard usedPercent.isFinite else { return 0 }
+    let clamped = min(max(usedPercent, 0), 100)
+    return mode == .remaining ? 100 - clamped : clamped
+  }
+
+  private static func displayAmount(
+    used: Double,
+    limit: Double?,
+    mode: SettingsUsageDisplayMode
+  ) -> Double {
+    guard mode == .remaining, let limit else { return used }
+    return max(0, limit - used)
+  }
+
   static func tone(for usedPercent: Double?) -> SettingsUsageTone {
     guard let usedPercent, usedPercent.isFinite else { return .unknown }
     if usedPercent >= 90 { return .danger }
@@ -240,21 +294,26 @@ enum SettingsUsagePresentation {
     return .normal
   }
 
-  static func windowValue(_ window: SettingsUsageWindow) -> String {
-    let percent = "\(Int(window.usedPercent.rounded()))%"
+  static func windowValue(
+    _ window: SettingsUsageWindow,
+    displayMode: SettingsUsageDisplayMode = .used
+  ) -> String {
+    let percentValue = displayPercent(for: window.usedPercent, mode: displayMode)
+    let percent = "\(Int(percentValue.rounded()))%"
     guard window.unit == .requests, let used = window.used else { return percent }
-    let requests: String
-    if let limit = window.limit {
-      requests = "\(wholeNumber(used)) / \(wholeNumber(limit))"
-    } else {
-      requests = wholeNumber(used)
-    }
+    let amount = displayAmount(used: used, limit: window.limit, mode: displayMode)
+    let requests =
+      window.limit.map { "\(wholeNumber(amount)) / \(wholeNumber($0))" } ?? wholeNumber(amount)
     return "\(percent) · \(requests)"
   }
 
-  static func windowSecondaryValue(_ window: SettingsUsageWindow) -> String? {
+  static func windowSecondaryValue(
+    _ window: SettingsUsageWindow,
+    displayMode: SettingsUsageDisplayMode = .used
+  ) -> String? {
     guard let used = window.used, window.unit == .usd || window.currency != nil else { return nil }
-    let value = money(used, currency: window.currency)
+    let amount = displayAmount(used: used, limit: window.limit, mode: displayMode)
+    let value = money(amount, currency: window.currency)
     guard let limit = window.limit else { return value }
     return "\(value) / \(money(limit, currency: window.currency))"
   }
@@ -298,12 +357,25 @@ enum SettingsUsagePresentation {
     )
   }
 
-  static func pace(for window: SettingsUsageWindow, now: Date) -> SettingsUsagePace? {
+  static func pace(
+    for window: SettingsUsageWindow,
+    now: Date,
+    displayMode: SettingsUsageDisplayMode = .used
+  ) -> SettingsUsagePace? {
     guard let projection = projection(for: window, now: now), let resetsAt = window.resetsAt else {
       return nil
     }
     let tone = tone(for: projection.projectedPercent)
     if projection.lastsToReset {
+      if displayMode == .remaining {
+        let leftByReset = Int(
+          displayPercent(for: projection.projectedPercent, mode: .remaining).rounded()
+        )
+        return SettingsUsagePace(
+          text: SettingsUIStrings.projectedLeftByReset(leftByReset),
+          tone: tone
+        )
+      }
       return SettingsUsagePace(
         text: SettingsUIStrings.projectedByReset(Int(projection.projectedPercent.rounded())),
         tone: tone

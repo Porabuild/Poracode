@@ -2,11 +2,13 @@ import { useLocalUsageAccountInventory } from "@/renderer/components/providers/u
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { startTransition } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ToggleSwitch } from "@/renderer/components/common";
+import type { UsageDisplayMode } from "@/shared/settings";
+import { Select, ToggleSwitch } from "@/renderer/components/common";
 import { usageProvidersForAgentInstances } from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { SettingRow } from "./SettingsForm";
 import { SidebarUsageVisibilityPopover } from "./SidebarUsageVisibilityPopover";
+import { usageDisplayModeOptions, useLocalizedOptions } from "./settingsOptions";
 
 /**
  * Client-owned display preferences ("This device") for provider usage.
@@ -18,10 +20,13 @@ export function UsageDisplaySettings(props: { showHostNote?: boolean }) {
   const agentInstances = useSharedSettings((s) => s.agentInstances);
   const usageInventory = useLocalUsageAccountInventory();
   const providers = usageProvidersForAgentInstances(agentInstances, usageInventory);
+  const usageDisplayMode = useSharedSettings((s) => s.usageDisplayMode);
+  const setUsageDisplayMode = useSharedSettings((s) => s.setUsageDisplayMode);
   const showInSidebar = useSharedSettings((s) => s.usage.showInSidebar);
   const sidebarHiddenProviders = useSharedSettings((s) => s.usage.sidebarHiddenProviders);
   const showEstimatedCost = useSharedSettings((s) => s.usage.showEstimatedCost);
   const setUsageSetting = useSharedSettings((s) => s.setUsageSetting);
+  const displayModeOptions = useLocalizedOptions(usageDisplayModeOptions);
 
   return (
     <section className="space-y-2">
@@ -40,6 +45,27 @@ export function UsageDisplaySettings(props: { showHostNote?: boolean }) {
       </div>
 
       <ContentSurface variant="group">
+        <SettingRow
+          anchorId="usage.displayMode"
+          className="px-4 py-3"
+          title={t`Quota display`}
+          description={
+            <Trans>Show usage as amount used (0% to 100%) or remaining (100% to 0%).</Trans>
+          }
+        >
+          <Select
+            aria-label={t`Quota display`}
+            className="w-[160px] shrink-0"
+            options={displayModeOptions}
+            value={usageDisplayMode}
+            onChange={(value) => {
+              startTransition(() => {
+                setUsageDisplayMode(value as UsageDisplayMode);
+              });
+            }}
+          />
+        </SettingRow>
+
         <SettingRow
           anchorId="usage.showInSidebar"
           className="px-4 py-3"

@@ -500,7 +500,15 @@ function controlWrites(): { control: WriteControl; restore: () => void } {
       };
       return handle;
     })) as typeof fsPromises.open);
-  return { control, restore: () => openSpy.mockRestore() };
+  return {
+    control,
+    restore: () => {
+      control.hold.clear();
+      for (const resolve of gates.values()) resolve();
+      gates.clear();
+      openSpy.mockRestore();
+    },
+  };
 }
 
 describe("AttachmentUploadSessions parallel chunks", () => {
@@ -547,12 +555,17 @@ describe("AttachmentUploadSessions parallel chunks", () => {
       );
       await Promise.all([0, 4, 8, 12].map((position) => control.started(position)));
       // Complete out of order; the last write to land is chunk 0.
-      for (const position of [12, 8, 4]) {
+      const early: Array<Awaited<(typeof issued)[number]>> = [];
+      for (const [position, promise] of [
+        [12, issued[0]!],
+        [8, issued[3]!],
+        [4, issued[1]!],
+      ] as const) {
         control.release(position);
+        early.push(await promise);
       }
-      const early = await Promise.all([issued[0]!, issued[3]!, issued[1]!]);
       expect(early.every((result) => result.path === undefined)).toBe(true);
-      expect(early.map((result) => result.received).sort((a, b) => a - b)).toEqual([2, 6, 10]);
+      expect(early.map((result) => result.received)).toEqual([2, 6, 10]);
       control.release(0);
       const finished = await issued[2]!;
       expect(finished.received).toBe(14);
