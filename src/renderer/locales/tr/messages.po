@@ -74,14 +74,20 @@ msgstr "{0, plural, one {# yorum} other {# yorum}}"
 msgid "{0, plural, one {# draft comment} other {# draft comments}}"
 msgstr "{0, plural, one {# taslak yorum} other {# taslak yorum}}"
 
+#. placeholder {0}: counts.failed
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# failed} other {# failed}}"
+msgstr "{0, plural, one {# başarısız} other {# başarısız}}"
+
 #. placeholder {0}: entry.omittedFiles
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0, plural, one {# file listed without contents} other {# files listed without contents}}"
 msgstr "{0, plural, one {İçeriği olmadan listelenen # dosya} other {İçeriği olmadan listelenen # dosya}}"
 
+#. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
-#. placeholder {0}: stats.files
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrMetaLine.tsx
@@ -104,12 +110,22 @@ msgstr "{0, plural, one {# MCP sunucusu} other {# MCP sunucusu}}"
 msgid "{0, plural, one {# paired connection} other {# paired connections}}"
 msgstr "{0, plural, one {# eşleştirilmiş bağlantı} other {# eşleştirilmiş bağlantı}}"
 
+#. placeholder {0}: counts.passed
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# passed} other {# passed}}"
+msgstr "{0, plural, one {# başarılı} other {# başarılı}}"
+
 #. placeholder {0}: projectCounts.get(workspace.id) ?? 0
 #. placeholder {0}: selectedRows.length
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "{0, plural, one {# project} other {# projects}}"
 msgstr "{0, plural, one {# proje} other {# proje}}"
+
+#. placeholder {0}: counts.active
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# running} other {# running}}"
+msgstr "{0, plural, one {# çalışıyor} other {# çalışıyor}}"
 
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
@@ -490,6 +506,7 @@ msgid "{0}, old line {1}"
 msgstr "{0}, eski satır {1}"
 
 #. placeholder {0}: tab.title
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -545,6 +562,14 @@ msgstr "{agentLabel}: {statusLabel}. Durum ayrıntıları için fareyle üzerine
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
 msgid "{agentLead} needs your input to continue."
 msgstr "{agentLead} devam etmek için girişinizi bekliyor."
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{ahead} ahead"
+msgstr "{ahead} önde"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{behind} behind"
+msgstr "{behind} geride"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
 msgid "{commentCount, plural, one {# comment} other {# comments}}"
@@ -608,6 +633,10 @@ msgstr "{days} gün"
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{days}d ago"
 msgstr "{days} gün önce"
+
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "{doneCount, plural, one {# done} other {# done}}"
+msgstr "{doneCount, plural, one {# tamamlandı} other {# tamamlandı}}"
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "{filterCount} filters"
@@ -727,6 +756,10 @@ msgstr "{movedCount, plural, one {# proje {target} alanına taşındı.} other {
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "{name}: {0}"
 msgstr "{name}: {0}"
+
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "{openCount, plural, one {# open} other {# open}}"
+msgstr "{openCount, plural, one {# açık} other {# açık}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{original}\n"
@@ -913,6 +946,12 @@ msgstr "+{0}"
 #: src/renderer/components/providers/UsageWindowBars.tsx
 msgid "+{0} more"
 msgstr "+{0} daha"
+
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
+msgid "+{hidden} more"
+msgstr "+{hidden} daha"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> changed the base branch"
@@ -1481,6 +1520,7 @@ msgstr ".agents/skills veya .poracode/skills konumuna bir beceri ekleyin ya da b
 msgid "Add a source"
 msgstr "Kaynak ekle"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "Add a to-do…"
 msgstr "Yapılacak iş ekleyin…"
@@ -1657,6 +1697,7 @@ msgstr "İncelemeye ekle"
 msgid "Add to side chat"
 msgstr "Yan sohbete ekle"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "Add to-do"
 msgstr "Yapılacak ekle"
@@ -2712,6 +2753,10 @@ msgstr "Arka plan görevleri"
 msgid "Backspace"
 msgstr "Geri sil"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Base"
+msgstr "Temel"
+
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Base branch is ahead — branch must be updated first."
 msgstr "Ana şube önde; önce şubenin güncellenmesi gerekiyor."
@@ -2839,6 +2884,7 @@ msgstr "Bu ana makinede aynı anda çalışabilecek terminal kabuğu sayısını
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Branch"
@@ -2956,8 +3002,8 @@ msgstr "Poracode'un yalıtılmış uygulama içi tarayıcısında siteleri gezin
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -3397,6 +3443,7 @@ msgstr "Bu iş parçacığı için değiştirildi"
 msgid "Changelog"
 msgstr "Değişiklik günlüğü"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -3861,6 +3908,10 @@ msgstr "Claude profili yapılandırma dizini"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Claude profile name"
 msgstr "Claude profil adı"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Clean"
+msgstr "Temiz"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
@@ -4374,6 +4425,7 @@ msgstr "Tüm klasörleri daralt"
 msgid "Collapse background tasks"
 msgstr "Arka plan görevlerini daralt"
 
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 msgid "Collapse composer"
@@ -4747,6 +4799,7 @@ msgstr "Birleştirmeyi onayla"
 msgid "Conflict Resolver"
 msgstr "Çatışma Çözücü"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictGroup.tsx
 msgid "Conflicts"
 msgstr "Çatışmalar"
@@ -4817,7 +4870,7 @@ msgid "Connecting"
 msgstr "Bağlanıyor"
 
 #: src/renderer/bootstrap.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connecting to host…"
 msgstr "Ana makineye bağlanılıyor…"
 
@@ -4856,7 +4909,7 @@ msgid "Connection details"
 msgstr "Bağlantı ayrıntıları"
 
 #: src/renderer/components/common/RemoteServerStatusDot.tsx
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connection error"
 msgstr "Bağlantı hatası"
 
@@ -4913,6 +4966,7 @@ msgstr "İçerik arka planı"
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 msgid "Context"
 msgstr "Bağlam"
 
@@ -5052,7 +5106,7 @@ msgstr "Çerezler"
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
-#: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -5069,7 +5123,7 @@ msgstr "Panoya kopyalandı"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/terminal/XTermSurface.tsx
-#: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Copy"
 msgstr "Kopyala"
@@ -5349,7 +5403,9 @@ msgstr "Taahhüt edilmemiş değişiklikleriniz yeni çalışma ağacına kopyal
 msgid "Couldn't create the project."
 msgstr "Proje oluşturulamadı."
 
+#. placeholder {0}: fetchProblem.remote
 #. placeholder {0}: props.remote
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
 msgid "Couldn't fetch from {0}"
 msgstr "{0} uzak deposundan getirilemedi"
@@ -5560,6 +5616,7 @@ msgstr "Profil oluştur"
 msgid "Create project"
 msgstr "Proje oluştur"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Create Pull Request"
 msgstr "Çekme İsteği Oluştur"
@@ -6349,7 +6406,7 @@ msgstr "Bu makinedeki ajanları algıla"
 msgid "Detected"
 msgstr "Algılanan"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "Detecting agents…"
 msgstr "Aracılar algılanıyor…"
@@ -6436,6 +6493,7 @@ msgstr "Cihaz çalışma alanı"
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Devices"
 msgstr "Cihazlar"
@@ -8064,6 +8122,7 @@ msgstr "Dosya desteklenmeyen bir kodlama kullanıyor."
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
@@ -8664,6 +8723,7 @@ msgstr "Uzantıyı edinin"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
@@ -9747,8 +9807,8 @@ msgstr "Yükle"
 msgid "Install · {engineSize} MB"
 msgstr "Kur · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#. placeholder {0}: formatAgentList( agentStatuses.filter((status) => !isRetiredPickerKind(status.kind)).map((s) => s.label), )
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Install {0} to create a thread."
 msgstr "Bir konu oluşturmak için {0} yükleyin."
 
@@ -10500,6 +10560,7 @@ msgstr "Yüklü yazı tiplerini yükle"
 msgid "Load older results"
 msgstr "Eski sonuçları yükle"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesPanel.tsx
 msgid "Load saved notes"
 msgstr "Kaydedilen notları yükle"
@@ -10999,11 +11060,11 @@ msgstr "{0} öğesini tamamlandı olarak işaretle"
 msgid "Mark All Done"
 msgstr "Tümünü Tamamlandı Olarak İşaretle"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoCheckButton.tsx
 msgid "Mark as done"
 msgstr "Tamamlandı olarak işaretle"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoCheckButton.tsx
 msgid "Mark as not done"
 msgstr "Tamamlanmadı olarak işaretle"
 
@@ -11360,6 +11421,10 @@ msgid "Merge has conflicts:\n"
 msgstr "Birleştirmede çakışmalar var:\n"
 "{files}"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Merge in progress"
+msgstr "Birleştirme sürüyor"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Merge Locally & Remove Worktree"
 msgstr "Yerel Olarak Birleştir ve Worktree'yi Kaldır"
@@ -11581,6 +11646,7 @@ msgstr "Mod"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "Model"
@@ -11678,7 +11744,7 @@ msgstr "İzleme"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarOverflowMenu.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivityHeatmap.tsx
 msgid "More"
 msgstr "Çok"
@@ -12133,6 +12199,7 @@ msgstr "Yeni sekme"
 msgid "New tab in group"
 msgstr "Grupta yeni sekme"
 
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New terminal"
@@ -12144,9 +12211,9 @@ msgstr "Yeni terminal"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesEditor.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "New thread"
 msgstr "Yeni konu"
@@ -12601,6 +12668,10 @@ msgstr "{agent} için kullanılabilir model yok. Ayarlar'da ajanı kontrol edin.
 msgid "No models found"
 msgstr "Hiçbir model bulunamadı"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "No notes yet"
+msgstr "Henüz not yok"
+
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "No online paired hosts to sync with."
 msgstr "Senkronize edilecek çevrimiçi eşleştirilmiş ana bilgisayar yok."
@@ -12808,7 +12879,7 @@ msgstr "Bu makine henüz durum bildirmedi."
 msgid "No summary was provided."
 msgstr "Özet sağlanmadı."
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "No supported agents detected"
 msgstr "Desteklenen aracı algılanmadı"
@@ -12820,6 +12891,10 @@ msgstr "Bu cihazda desteklenen bir tarayıcı profili bulunamadı."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "No tags — the entry stops influencing tag affinity."
 msgstr "Etiket yok — girdi artık etiket yakınlığını etkilemiyor."
+
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
+msgid "No terminals open"
+msgstr "Açık terminal yok"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
@@ -12871,6 +12946,7 @@ msgstr "Bu ajanların hiçbiri yapay zeka karşılaştırmasını çalıştıram
 msgid "Not a git repository"
 msgstr "Git deposu değil"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "Not a Git repository"
 msgstr "Git deposu değil"
@@ -12938,7 +13014,12 @@ msgstr "Desteklenmiyor"
 msgid "Not synced"
 msgstr "Senkronize değil"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "Note"
+msgstr "Not"
+
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -13350,6 +13431,10 @@ msgstr "Dosyaları Aç"
 msgid "Open folder"
 msgstr "Klasörü Aç"
 
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
+msgid "Open for this thread"
+msgstr "Bu konu için açık"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorToolbar.tsx
 msgid "Open fullscreen"
 msgstr "Tam ekranı aç"
@@ -13473,7 +13558,9 @@ msgstr "Resim içinde resim aç"
 msgid "Open plan"
 msgstr "Planı aç"
 
+#. placeholder {0}: pr.number
 #. placeholder {0}: vis.prNumber
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Open PR #{0}"
 msgstr "PR #{0}'ı açın"
@@ -14848,6 +14935,7 @@ msgstr "Proje bulunamadı."
 msgid "Project notes"
 msgstr "Proje notları"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesPanel.tsx
 msgid "Project Notes changed elsewhere. Your draft is still here."
 msgstr "Proje notları başka bir yerde değiştirildi. Taslağınız hâlâ burada."
@@ -15031,12 +15119,8 @@ msgstr "Geçerli çalışma ağacını uygun bir PR açıklaması ve arayüzün 
 msgid "Pull"
 msgstr "Çek"
 
-#. placeholder {0}: vis.behind
-#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
-msgid "Pull ({0})"
-msgstr "Çek ({0})"
-
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "Çek ({behind})"
 
@@ -15069,6 +15153,10 @@ msgstr "Kaynaktan Çek ({0})"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "Rebase ile Çek ({behind})"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Pull request"
+msgstr "Çekme isteği"
 
 #. placeholder {0}: pr.state
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
@@ -15118,12 +15206,8 @@ msgstr "Çekiliyor…"
 msgid "Push"
 msgstr "Push"
 
-#. placeholder {0}: vis.ahead
-#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
-msgid "Push ({0})"
-msgstr "Push ({0})"
-
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
@@ -15582,9 +15666,9 @@ msgstr "Uzak"
 msgid "Remote access"
 msgstr "Uzaktan erişim"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/RemoteAccessSidebarIcon.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Access"
@@ -16435,6 +16519,7 @@ msgstr "Konuşmaya dön"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "Desteklenen tüm ajanlara iletilen yeniden kullanılabilir yönergeler."
 
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 msgid "Reveal in File Explorer"
@@ -16684,6 +16769,10 @@ msgstr "Rol ayrıntıları"
 msgid "Role name"
 msgstr "Rol adı"
 
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
+msgid "Root"
+msgstr "Kök"
+
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Rotate to…"
 msgstr "Döndür…"
@@ -16720,9 +16809,11 @@ msgstr "Bu oturumdaki kurallar"
 msgid "Run"
 msgstr "Çalıştır"
 
+#. placeholder {0}: action.name
 #. placeholder {0}: props.workflow.name
 #. placeholder {0}: workflow.runId
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Run {0}"
 msgstr "{0} komutunu çalıştırın"
@@ -16848,6 +16939,7 @@ msgid "running"
 msgstr "çalışıyor"
 
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/SchedulesView/parts/scheduleRunStatus.ts
@@ -17238,8 +17330,8 @@ msgstr "SDK yüklü değil"
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
@@ -17810,9 +17902,9 @@ msgstr "Bu oturum başlatıldığında sabitlendi — eklentileri değiştirmek 
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Settings"
 msgstr "Ayarlar"
@@ -17973,7 +18065,7 @@ msgstr "Kenar çubuğunda daireleri göster"
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "Kenar çubuğunda sağlayıcı başına kompakt kullanım halkaları gösterin."
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 msgid "Show composer"
 msgstr "Composer'ı göster"
 
@@ -18103,7 +18195,7 @@ msgstr "Çalışma zamanı hata ayıklama panelini göster"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -18335,6 +18427,10 @@ msgstr "Çıkış yapılıyor. Algılanan aracılar tamamlandığında yenilenec
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Simulators and emulators on this thread’s host"
 msgstr "Bu konunun ana makinesindeki simülatörler ve emülatörler"
+
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
+msgid "Simulators, emulators, and devices"
+msgstr "Simülatörler, emülatörler ve cihazlar"
 
 #: src/renderer/views/SchedulesView/parts/ScheduleExecutionSection.tsx
 msgid "Single pass"
@@ -18920,6 +19016,7 @@ msgid "Stop"
 msgstr "Durdur"
 
 #. placeholder {0}: action.name
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -19268,6 +19365,7 @@ msgstr "Konu değiştirmek bu paneli mevcut proje ve çalışma ağacında tutar
 msgid "Switching threads updates this panel to the focused thread's project and worktree."
 msgstr "Konu değiştirmek bu paneli odaktaki konunun projesine ve çalışma ağacına günceller."
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -19447,11 +19545,12 @@ msgstr "Hedef sağlayıcıya bundan sonra ne yapacağını söyleyin..."
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -20670,7 +20769,7 @@ msgstr "Bu projenin desteklenen bir kaynak uzak deposu yok."
 
 #: src/renderer/actions/providerSwitchActions.ts
 #: src/renderer/actions/threadLaunchActions.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "This project's remote server is offline. Reconnect it to start a thread."
 msgstr "Bu projenin uzak sunucusu çevrimdışı. Bir iş parçacığı başlatmak için yeniden bağlanın."
@@ -21086,6 +21185,7 @@ msgstr "eklemek için"
 msgid "to save"
 msgstr "kaydetmek için"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "To-dos"
 msgstr "Yapılacaklar"
@@ -22123,6 +22223,7 @@ msgstr "Birleştirme taahhüdüyle güncelleme"
 msgid "Update with rebase"
 msgstr "Rebase ile güncelleme"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Updated"
 msgstr "Güncellendi"
@@ -22918,6 +23019,7 @@ msgstr "Ne görmek istersiniz?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 #: src/renderer/views/WhatsNewOverlay.tsx
 msgid "What's New"

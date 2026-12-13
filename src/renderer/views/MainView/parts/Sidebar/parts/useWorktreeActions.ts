@@ -41,7 +41,7 @@ export function useWorktreeActionVisibility(
   projectId: string,
   worktreePath: string,
 ): WorktreeActionVisibility {
-  return useGitStore(useShallow((s) => derive(s, projectId, worktreePath)));
+  return useGitStore(useShallow((s) => deriveWorktreeActionVisibility(s, projectId, worktreePath)));
 }
 
 /**
@@ -64,7 +64,7 @@ export function getWorktreeActionVisibility(
   projectId: string,
   worktreePath: string,
 ): WorktreeActionVisibility {
-  return derive(useGitStore.getState(), projectId, worktreePath);
+  return deriveWorktreeActionVisibility(useGitStore.getState(), projectId, worktreePath);
 }
 
 /** A plain menu item descriptor (id + label + icon). */
@@ -72,6 +72,18 @@ export interface GitMenuItem {
   id: string;
   label: string;
   icon: React.ReactNode;
+}
+
+/** Translated label for a Git sync/push/pull command with optional commit count. */
+export function formatSyncActionLabel(action: SyncAction, ahead: number, behind: number): string {
+  switch (action) {
+    case "push":
+      return ahead > 0 ? i18n._(msg`Push (${ahead})`) : i18n._(msg`Push`);
+    case "pull":
+      return behind > 0 ? i18n._(msg`Pull (${behind})`) : i18n._(msg`Pull`);
+    case "sync":
+      return i18n._(msg`Sync`);
+  }
 }
 
 /**
@@ -82,18 +94,10 @@ export function buildWorktreeGitItems(
   vis: WorktreeActionVisibility,
   icons: GitMenuIcons,
 ): GitMenuItem[] {
-  const syncMap: Record<SyncAction, GitMenuItem> = {
-    sync: { id: "git-sync", label: i18n._(msg`Sync`), icon: icons.sync },
-    push: {
-      id: "git-push",
-      label: vis.ahead > 0 ? i18n._(msg`Push (${vis.ahead})`) : i18n._(msg`Push`),
-      icon: icons.push,
-    },
-    pull: {
-      id: "git-pull",
-      label: vis.behind > 0 ? i18n._(msg`Pull (${vis.behind})`) : i18n._(msg`Pull`),
-      icon: icons.pull,
-    },
+  const syncIconMap: Record<SyncAction, React.ReactNode> = {
+    sync: icons.sync,
+    push: icons.push,
+    pull: icons.pull,
   };
 
   return [
@@ -103,7 +107,11 @@ export function buildWorktreeGitItems(
       label: i18n._(msg`GitHub Actions`),
       icon: icons.githubActions,
     },
-    syncMap[vis.syncAction],
+    {
+      id: `git-${vis.syncAction}`,
+      label: formatSyncActionLabel(vis.syncAction, vis.ahead, vis.behind),
+      icon: syncIconMap[vis.syncAction],
+    },
     ...(vis.showPullFromSource
       ? [
           {
@@ -127,9 +135,10 @@ export function buildWorktreeGitItems(
   ];
 }
 
-// ── Internal ─────────────────────────────────────────────
+// ── Derivation ───────────────────────────────────────────
 
-function derive(
+/** Pure derivation behind the hooks above; also used by the side rail Git card. */
+export function deriveWorktreeActionVisibility(
   s: ReturnType<typeof useGitStore.getState>,
   projectId: string,
   worktreePath: string,
