@@ -7,7 +7,8 @@ import { detectServerNativeBinding } from "./paths.ts";
 import { ProcessCleanup } from "./processCleanup.ts";
 import { createLineRedactor, redactLogLine } from "./secrets.ts";
 import type { HarnessBlocker, PairingControlResponse } from "./types.ts";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
+import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./realHostRoot";
 
 export interface HeadlessLaunch {
@@ -101,11 +102,12 @@ export async function launchHeadlessServer(input: {
 
   const httpBaseUrl = `http://${input.host}:${input.port}/`;
   const wsBaseUrl = `ws://${input.host}:${input.port}/`;
-  await waitForEnvironment(httpBaseUrl, input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, child);
+  const paths = resolveHostRootPaths(input.profileNamespace);
+  await waitForEnvironment(httpBaseUrl, input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, child, paths);
   return {
     child,
     profileNamespace: input.profileNamespace,
-    dataRoot: resolveHostRootPaths(input.profileNamespace).dataRoot,
+    dataRoot: paths.dataRoot,
     httpBaseUrl,
     wsBaseUrl,
     hostPort: input.port,
@@ -215,6 +217,7 @@ export async function waitForEnvironment(
   httpBaseUrl: string,
   timeoutMs: number,
   child: ChildProcess,
+  paths: HostRootPaths,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError = "environment endpoint never became ready";
@@ -227,7 +230,11 @@ export async function waitForEnvironment(
       if (response.ok) {
         const body = (await response.json()) as { protocolVersion?: unknown };
         const expected = loadProtocolManifest().protocolVersion;
-        if (body.protocolVersion === expected) return;
+        if (body.protocolVersion === expected) {
+          // HTTP can listen before the host publishes the control endpoint used by pair --json.
+          readHostControlDiscovery(paths);
+          return;
+        }
         lastError = `environment protocolVersion ${String(body.protocolVersion)} != ${String(expected)}`;
       } else {
         lastError = `environment HTTP ${String(response.status)}`;
