@@ -20,6 +20,7 @@ struct HomeNewsCardInputs {
   let version: String
   let locale: Locale
   let activity: Bool
+  var usageDisplayMode: SettingsUsageDisplayMode = .used
 }
 
 @MainActor enum HomeNewsCards {
@@ -84,14 +85,22 @@ struct HomeNewsCardInputs {
     }
 
     if input.activity, let fact = HomeNewsFacts.usage(input.usage, disabledProviders: input.disabledUsageProviders, labelFor: { input.usageLabels[$0] }), !input.hiddenIDs.contains(fact.id) {
-      let percent = fact.window.usedPercent.rounded().formatted(.number.precision(.fractionLength(0)).locale(input.locale))
-      let used = HomeNewsFormatting.text("news.used", locale: input.locale, arguments: [percent])
+      let displayValue = SettingsUsagePresentation.displayPercent(
+        for: fact.window.usedPercent, mode: input.usageDisplayMode
+      )
+      let percent = displayValue.rounded().formatted(.number.precision(.fractionLength(0)).locale(input.locale))
+      let summary = HomeNewsFormatting.text(
+        input.usageDisplayMode == .remaining ? "news.left" : "news.used",
+        locale: input.locale,
+        arguments: [percent]
+      )
       let reset = SettingsUsagePresentation.resetCountdown(fact.window.resetsAt,
         now: Date(timeIntervalSince1970: visit.startedAt / 1_000))
       let caption = reset.flatMap { $0 == "now" ? nil : HomeNewsFormatting.text("news.reset", locale: input.locale, arguments: [$0]) }
       sources[.usage] = [HomeNewsCard(id: fact.id, kind: .usage, icon: "gauge.with.dots.needle.50percent",
-        text: "\(fact.providerLabel) · \(fact.window.label) · \(used)", caption: caption, actionLabel: copy("Usage"), action: .usage,
-        urgent: fact.urgent, usagePercent: fact.window.usedPercent)]
+        text: "\(fact.providerLabel) · \(fact.window.label) · \(summary)", caption: caption, actionLabel: copy("Usage"), action: .usage,
+        urgent: fact.urgent, usagePercent: displayValue, usageDisplayMode: input.usageDisplayMode,
+        usageConsumedPercent: fact.window.usedPercent)]
     }
 
     var tipRandom = HomeNewsRandom(seed: visit.seed ^ 0x85ebca6b)

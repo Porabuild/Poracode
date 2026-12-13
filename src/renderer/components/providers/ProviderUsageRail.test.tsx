@@ -82,6 +82,7 @@ beforeEach(() => {
   });
   useSharedSettings.setState((state) => ({
     agentInstances: {},
+    usageDisplayMode: "used",
     usage: {
       ...state.usage,
       showInSidebar: true,
@@ -230,5 +231,39 @@ describe("sidebar host usage", () => {
     act(() => useUsageScopeStore.getState().setDesktopId(null));
     expect(screen.getByRole("button", { name: "Connections" })).toHaveAttribute("title", "Local");
     expect(useProviderUsageHydration).toHaveBeenLastCalledWith(true);
+  });
+
+  it("drains rings and shows danger-tinted track when exhausted in remaining mode", () => {
+    session.remote = false;
+    useUsageScopeStore.setState({ desktopId: null });
+    useSharedSettings.setState({ usageDisplayMode: "remaining" });
+    useProviderUsageStore.setState({
+      snapshots: {
+        codex: {
+          providerId: "codex",
+          status: "ok",
+          fetchedAt: 1,
+          windows: [{ id: "weekly", label: "Weekly", usedPercent: 30 }],
+        },
+        claude: {
+          providerId: "claude",
+          status: "ok",
+          fetchedAt: 1,
+          windows: [{ id: "session-5h", label: "Session (5h)", usedPercent: 100 }],
+        },
+      },
+    });
+    render(<ProviderUsageRail orientation="column" />);
+
+    const codexRing = screen
+      .getByRole("button", { name: "Codex usage — open usage panel" })
+      .querySelector("circle[stroke-dasharray]")!;
+    expect(Number(codexRing.getAttribute("stroke-dasharray")!.split(" ")[0])).toBeCloseTo(
+      2 * Math.PI * 11 * 0.7,
+    );
+
+    const claudeBtn = screen.getByRole("button", { name: "Claude usage — open usage panel" });
+    expect(claudeBtn.querySelector("circle[stroke-dasharray]")).toBeNull();
+    expect(claudeBtn.querySelector("circle")?.getAttribute("stroke")).toContain("--danger");
   });
 });

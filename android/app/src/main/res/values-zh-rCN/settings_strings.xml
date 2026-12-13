@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">已达到配额</string>
     <string name="settings_usage_unsupported">不支持</string>
     <string name="settings_usage_meter_description">%1$s 用量，%2$s</string>
+    <string name="settings_usage_display_mode">额度显示</string>
+    <string name="settings_usage_display_mode_description" formatted="false">将用量显示为已用数量（0% 至 100%）或剩余数量（100% 至 0%）。</string>
+    <string name="settings_usage_display_mode_used">已用</string>
+    <string name="settings_usage_display_mode_remaining">剩余</string>
     <string name="settings_usage_pace_projected">≈%1$d%% 重置时</string>
+    <string name="settings_usage_pace_projected_left">重置时约剩 %1$d%%</string>
     <string name="settings_usage_pace_over">节奏过快 — 提前用完</string>
     <string name="settings_usage_pace_ran_out">已用尽</string>
     <string name="settings_usage_pace_ran_out_resets">耗尽 · 在%1$s后重置</string>

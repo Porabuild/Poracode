@@ -186,6 +186,82 @@ class SettingsUiLogicTest {
         assertFalse(SettingsIdentityDraft("Name", "handle", "x".repeat(65)).isValid)
     }
 
+    @Test
+    fun usagePresentationRemainingModeInvertsValuesAndRetainsSeverityTone() {
+        val mode = com.poracode.app.storage.UsageDisplayMode.Remaining
+        assertEquals(60.0, SettingsUsagePresentation.displayPercent(60.0, com.poracode.app.storage.UsageDisplayMode.Used), 0.001)
+        assertEquals(40.0, SettingsUsagePresentation.displayPercent(60.0, mode), 0.001)
+        assertEquals(0.0, SettingsUsagePresentation.displayPercent(110.0, mode), 0.001)
+
+        // Severity tone stays tied to consumed percentage even in remaining display mode.
+        assertEquals(SettingsUsageTone.Warning, SettingsUsagePresentation.tone(75.0))
+        assertEquals(SettingsUsageTone.Danger, SettingsUsagePresentation.tone(95.0))
+
+        val reqWindow = SettingsUsageMeter(
+            id = "session-5h",
+            label = "Requests",
+            usedPercent = 75.0,
+            resetsAt = null,
+            used = 3.0,
+            limit = 5.0,
+            unit = "requests",
+            currency = null,
+        )
+        assertEquals("25% · 2 / 5", SettingsUsagePresentation.windowValue(reqWindow, mode))
+
+        val usdWindow = SettingsUsageMeter(
+            id = "monthly",
+            label = "Spend",
+            usedPercent = 25.0,
+            resetsAt = null,
+            used = 50.0,
+            limit = 200.0,
+            unit = "usd",
+            currency = "USD",
+        )
+        val mirrorUsdWindow = usdWindow.copy(usedPercent = 75.0, used = 150.0)
+        assertEquals(
+            SettingsUsagePresentation.windowSecondaryValue(mirrorUsdWindow, com.poracode.app.storage.UsageDisplayMode.Used),
+            SettingsUsagePresentation.windowSecondaryValue(usdWindow, mode),
+        )
+
+        val uncappedUsd = usdWindow.copy(used = 42.0, limit = null)
+        assertEquals(
+            SettingsUsagePresentation.windowSecondaryValue(uncappedUsd, com.poracode.app.storage.UsageDisplayMode.Used),
+            SettingsUsagePresentation.windowSecondaryValue(uncappedUsd, mode),
+        )
+
+        val now = 1_700_000_000_000L
+        val fiveHours = 5L * 3_600_000L
+        val resetsAt = now + fiveHours / 2
+        val lastingWindow = SettingsUsageMeter(
+            id = "session-5h",
+            label = "Session",
+            usedPercent = 30.0,
+            resetsAt = resetsAt,
+            used = null,
+            limit = null,
+            unit = "percent",
+            currency = null,
+        )
+        val pace = SettingsUsagePresentation.pace(lastingWindow, now, mode)
+        assertEquals(SettingsUsagePace(tone = SettingsUsageTone.Normal, kind = SettingsUsagePace.Kind.ProjectedLeftByReset, percent = 40), pace)
+
+        val runningOutWindow = lastingWindow.copy(usedPercent = 60.0)
+        assertEquals(
+            SettingsUsagePresentation.pace(runningOutWindow, now, com.poracode.app.storage.UsageDisplayMode.Used),
+            SettingsUsagePresentation.pace(runningOutWindow, now, mode),
+        )
+
+        for (nonFinite in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            assertEquals(0.0, SettingsUsagePresentation.displayPercent(nonFinite, com.poracode.app.storage.UsageDisplayMode.Used), 0.001)
+            assertEquals(0.0, SettingsUsagePresentation.displayPercent(nonFinite, mode), 0.001)
+            val nonFiniteWindow = reqWindow.copy(usedPercent = nonFinite, unit = "percent", used = null, limit = null)
+            assertEquals("0%", SettingsUsagePresentation.windowValue(nonFiniteWindow, com.poracode.app.storage.UsageDisplayMode.Used))
+            assertEquals("0%", SettingsUsagePresentation.windowValue(nonFiniteWindow, mode))
+        }
+    }
+
     private fun host(id: ClientConnectionId, label: String, version: String) = HostRecord(
         connectionId = id,
         desktopId = label.lowercase(),

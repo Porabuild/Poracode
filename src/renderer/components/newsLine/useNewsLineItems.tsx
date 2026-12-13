@@ -11,7 +11,10 @@ import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { formatCommandShortcut, type PlatformName } from "@/renderer/commands/keybindingMatcher";
 import { openUsagePanelForProvider } from "@/renderer/actions/panelActions";
 import { USAGE_PROVIDERS } from "@/renderer/components/providers/usageProviders";
-import { usageWindowDisplayLabel } from "@/renderer/components/providers/usageFormat";
+import {
+  usageDisplayPercent,
+  usageWindowDisplayLabel,
+} from "@/renderer/components/providers/usageFormat";
 import { KIND_ICON } from "@/renderer/components/changelog/ChangelogView";
 import { GitHubMark, XMark } from "@/renderer/components/common/BrandIcons";
 import {
@@ -76,6 +79,7 @@ export function useNewsLineSources(visit: NewsVisit): NewsLineSourcesModel {
   const activity = useSharedSettings((state) => state.newsLineActivity);
   const dismissedPromotions = useSharedSettings((state) => state.dismissedPromotions);
   const disabledUsageProviders = useSharedSettings((state) => state.usage.disabledProviders);
+  const usageDisplayMode = useSharedSettings((state) => state.usageDisplayMode);
   const dismissPromotion = useSharedSettings((state) => state.dismissPromotion);
   const releases = useChangelogStore((state) => state.releases);
   const snapshots = useProviderUsageStore((state) => state.snapshots);
@@ -176,7 +180,7 @@ export function useNewsLineSources(visit: NewsVisit): NewsLineSourcesModel {
     : null;
   const usage: NewsItem[] = [];
   if (usageFact && !hidden.has(usageFact.id)) {
-    const percent = Math.round(usageFact.window.usedPercent);
+    const percent = Math.round(usageDisplayPercent(usageFact.window.usedPercent, usageDisplayMode));
     const windowLabel = usageWindowDisplayLabel(usageFact.window);
     const countdown = formatResetCountdown(usageFact.window.resetsAt, visitStartedAt);
     usage.push({
@@ -190,8 +194,15 @@ export function useNewsLineSources(visit: NewsVisit): NewsLineSourcesModel {
         <>
           <span className="mr-1 text-foreground">{usageFact.providerLabel}</span>
           <span>{windowLabel}</span>
-          <NewsUsageMeter usedPercent={usageFact.window.usedPercent} />
-          <Trans>{percent}% used</Trans>
+          <NewsUsageMeter
+            usedPercent={usageFact.window.usedPercent}
+            displayMode={usageDisplayMode}
+          />
+          {usageDisplayMode === "remaining" ? (
+            <Trans>{percent}% left</Trans>
+          ) : (
+            <Trans>{percent}% used</Trans>
+          )}
           {countdown && countdown !== "now" ? (
             <span className="text-muted/80">
               {" · "}

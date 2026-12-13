@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Đã đạt hạn mức</string>
     <string name="settings_usage_unsupported">Không được hỗ trợ</string>
     <string name="settings_usage_meter_description">Mức sử dụng %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Hiển thị hạn mức</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Hiển thị mức sử dụng theo lượng đã dùng (0% đến 100%) hoặc lượng còn lại (100% đến 0%).</string>
+    <string name="settings_usage_display_mode_used">Đã dùng</string>
+    <string name="settings_usage_display_mode_remaining">Còn lại</string>
     <string name="settings_usage_pace_projected">≈%1$d%% khi đặt lại</string>
+    <string name="settings_usage_pace_projected_left">Còn ≈%1$d%% khi đặt lại</string>
     <string name="settings_usage_pace_over">Vượt nhịp độ — hết sớm</string>
     <string name="settings_usage_pace_ran_out">Đã hết</string>
     <string name="settings_usage_pace_ran_out_resets">Đã hết · đặt lại sau %1$s</string>

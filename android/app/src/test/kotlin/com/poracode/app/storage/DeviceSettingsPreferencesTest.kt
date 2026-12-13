@@ -168,6 +168,35 @@ class DeviceSettingsPreferencesTest {
         }
     }
 
+    @Test
+    fun usageDisplayModeDefaultsToUsedPersistsAndFallsBackOnUnknownWireValue() {
+        val store = MemoryStore()
+        val preferences = DeviceSettingsPreferences(store)
+        assertEquals(UsageDisplayMode.Used, preferences.state.value.usageDisplayMode)
+
+        preferences.setUsageDisplayMode(UsageDisplayMode.Remaining)
+        assertEquals(UsageDisplayMode.Remaining, preferences.state.value.usageDisplayMode)
+
+        val reloaded = DeviceSettingsPreferences(store)
+        assertEquals(UsageDisplayMode.Remaining, reloaded.state.value.usageDisplayMode)
+
+        val preUpgradeStore = MemoryStore(
+            """{"version":2,"appearanceMode":"Dark","terminalFont":"geist-mono"}""",
+        )
+        assertEquals(
+            UsageDisplayMode.Used,
+            DeviceSettingsPreferences(preUpgradeStore).state.value.usageDisplayMode,
+        )
+
+        val unknownStore = MemoryStore(
+            """{"version":2,"usageDisplayMode":"unexpected-mode"}""",
+        )
+        assertEquals(
+            UsageDisplayMode.Used,
+            DeviceSettingsPreferences(unknownStore).state.value.usageDisplayMode,
+        )
+    }
+
     private class MemoryStore(initial: String? = null) : DeviceSettingsDocumentStore {
         var value = initial
         override fun read(): String? = value

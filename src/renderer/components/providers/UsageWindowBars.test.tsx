@@ -2,9 +2,13 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { UsageWindow } from "@poracode/agents-usage/types";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { UsageWindowBars } from "./UsageWindowBars";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useSharedSettings.setState({ usageDisplayMode: "used" });
+});
 
 function focusViaKeyboard(element: Element) {
   // React Aria tooltips open on focus only when the active interaction modality is keyboard.
@@ -183,5 +187,81 @@ describe("UsageWindowBars", () => {
     ];
     render(<UsageWindowBars windows={windows} showReset={false} showPace={false} />);
     expect(screen.getByText("Session (5h)").closest("[tabindex='0']")).toBeNull();
+  });
+
+  it("renders remaining percentages, amounts, pace projection, and breakdown tooltip accurately", async () => {
+    const now = Date.now();
+    const resetsAt = now + 3.5 * 86_400_000;
+    const windows: UsageWindow[] = [
+      {
+        id: "weekly",
+        label: "Weekly",
+        usedPercent: 20,
+        unit: "percent",
+        currency: "USD",
+        used: 20,
+        limit: 100,
+        resetsAt,
+        breakdown: [{ label: "model-a", used: 20, currency: "USD" }],
+      },
+      {
+        id: "session-5h",
+        label: "Session (5h)",
+        usedPercent: 100,
+        unit: "percent",
+      },
+    ];
+    useSharedSettings.setState({ usageDisplayMode: "remaining" });
+
+    render(<UsageWindowBars windows={windows} showReset={false} showPace />);
+
+    expect(screen.getByText("80%")).toBeInTheDocument();
+    expect(screen.getByText(/\$80\.00 \/ \$100\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/≈\d+% left by reset/)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Weekly" })).toHaveAttribute(
+      "aria-valuenow",
+      "80",
+    );
+
+    const exhaustedBar = screen.getByRole("progressbar", { name: "Session (5h)" });
+    expect(exhaustedBar).toHaveAttribute("aria-valuenow", "0");
+    expect(exhaustedBar.style.backgroundColor).toContain("--danger");
+    expect(exhaustedBar.children).toHaveLength(0);
+
+    // Breakdown tooltip still reports actual spent amounts matching per-model rows.
+    const trigger = screen.getByText("Weekly").closest("[tabindex='0']")!;
+    fireEvent.click(trigger);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("$20.00 / $100.00");
+    expect(tooltip).toHaveTextContent("model-a");
+  });
+
+  it("renders a neutral empty track for non-finite usedPercent and keeps solid remaining fill at projectedPercent = 100", () => {
+    const now = Date.now();
+    const boundaryReset = now + 2.5 * 3_600_000;
+    const windows: UsageWindow[] = [
+      { id: "nan-win", label: "NaN", usedPercent: Number.NaN },
+      { id: "inf-win", label: "Inf", usedPercent: Number.POSITIVE_INFINITY },
+      { id: "neg-inf-win", label: "NegInf", usedPercent: Number.NEGATIVE_INFINITY },
+      { id: "session-5h", label: "Boundary", usedPercent: 50, resetsAt: boundaryReset },
+    ];
+    useSharedSettings.setState({ usageDisplayMode: "remaining" });
+
+    render(<UsageWindowBars windows={windows} showReset={false} showPace />);
+
+    for (const name of ["NaN", "Inf", "NegInf"]) {
+      const bar = screen.getByRole("progressbar", { name });
+      expect(bar).toHaveAttribute("aria-valuenow", "0");
+      expect(bar).not.toHaveAttribute("aria-valuetext");
+      expect(bar.style.backgroundColor).toBe("");
+      expect(bar.children).toHaveLength(0);
+    }
+    expect(screen.queryByText(/NaN%/)).toBeNull();
+
+    // At projectedPercent = 100 (50% used halfway through a 5h window), remaining stays solid + overlay instead of dropping to 0% solid.
+    const boundaryBar = screen.getByRole("progressbar", { name: "Session (5h)" });
+    expect(boundaryBar).toHaveAttribute("aria-valuenow", "50");
+    expect(boundaryBar.children.length).toBeGreaterThanOrEqual(2);
+    expect((boundaryBar.children[0] as HTMLElement).style.width).toBe("50%");
   });
 });
