@@ -1097,4 +1097,38 @@ describe("OpenCode native child sessions", () => {
     );
     expect(children.owns("child")).toBe(false);
   });
+
+  it("looks up recorded tool calls by child session, message, and tool id", () => {
+    const { children } = fixture();
+    children.map(
+      event("session.tool.progress", {
+        sessionID: "parent",
+        assistantMessageID: "message",
+        id: "tool",
+        metadata: { sessionID: "child" },
+      }),
+    );
+    children.map(
+      event("session.tool.input.started", {
+        sessionID: "child",
+        assistantMessageID: "child-msg",
+        id: "call_exec",
+        name: "execute",
+      }),
+    );
+    children.map(
+      event("session.tool.called", {
+        sessionID: "child",
+        assistantMessageID: "child-msg",
+        id: "call_exec",
+        input: { code: "// Watch worker\nconsole.log(1)" },
+      }),
+    );
+
+    const lookedUp = children.lookupTool("child", "child-msg", "call_exec");
+    expect(lookedUp?.name).toBe("execute");
+    expect(lookedUp?.input).toEqual({ code: "// Watch worker\nconsole.log(1)" });
+    expect(children.lookupTool("missing-child", "child-msg", "call_exec")).toBeUndefined();
+    expect(children.lookupTool("child", "child-msg", "missing-tool")).toBeUndefined();
+  });
 });

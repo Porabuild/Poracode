@@ -2,6 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTask } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
+import { resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -112,7 +113,7 @@ describe("background task row", () => {
     expect(screen.queryByText("No progress reported")).not.toBeInTheDocument();
   });
 
-  it("shows a command equal to the purpose once and keeps it fully readable when expanded", () => {
+  it("shows a command equal to the purpose once and clamps it to two lines when expanded", () => {
     const commandTask: BackgroundTask = {
       ...displayTask,
       description: "pnpm dev",
@@ -122,30 +123,175 @@ describe("background task row", () => {
     fireEvent.click(screen.getByRole("button", { name: "pnpm dev" }));
     expect(screen.getAllByText("pnpm dev")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "pnpm dev" })).toHaveClass("min-w-0");
-    expect(screen.getByText("pnpm dev")).toHaveClass("whitespace-pre-wrap");
+    expect(screen.getByText("pnpm dev")).toHaveClass("line-clamp-2", "whitespace-pre-wrap");
     expect(screen.queryByRole("region", { name: "Command" })).not.toBeInTheDocument();
   });
 
-  it("bounds a multiline command-equals-title in both placements", () => {
+  it("clamps a multiline command-equals-title to two lines without scrolling the header button", () => {
     const command = "echo first\necho second\necho third";
     const multiline: BackgroundTask = {
       ...displayTask,
       description: command,
       command,
     };
-    for (const placement of ["composer", "right"] as const) {
-      const { unmount } = render(row(multiline, placement));
-      const disclosure = screen.getByRole("button", { name: /^echo first/ });
-      expect(disclosure).toHaveClass(placement === "composer" ? "h-5" : "h-auto");
-      fireEvent.click(disclosure);
-      expect(disclosure).toHaveClass(
-        "h-auto",
-        placement === "composer" ? "max-h-20" : "max-h-40",
-        "overflow-y-auto",
+
+    const composer = render(row(multiline, "composer"));
+    const composerDisclosure = screen.getByRole("button", { name: /^echo first/ });
+    expect(composerDisclosure).toHaveClass("h-5");
+    expect(within(composerDisclosure).getByText(/echo first/)).toHaveClass("truncate");
+    fireEvent.click(composerDisclosure);
+    expect(composerDisclosure).toHaveClass("h-auto");
+    expect(composerDisclosure).not.toHaveClass("h-5", "max-h-20", "overflow-y-auto");
+    expect(within(composerDisclosure).getByText(/echo first/)).toHaveClass(
+      "line-clamp-2",
+      "whitespace-pre-wrap",
+      "break-words",
+    );
+    composer.unmount();
+
+    const rightPanel = render(row(multiline, "right"));
+    const panelDisclosure = screen.getByRole("button", { name: /^echo first/ });
+    expect(panelDisclosure).toHaveClass("h-auto");
+    expect(panelDisclosure).not.toHaveClass("max-h-40", "overflow-y-auto");
+    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass(
+      "line-clamp-2",
+      "whitespace-pre-wrap",
+      "break-words",
+    );
+    fireEvent.click(panelDisclosure);
+    expect(panelDisclosure).toHaveClass("h-auto");
+    expect(panelDisclosure).not.toHaveClass("max-h-40", "overflow-y-auto");
+    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass(
+      "line-clamp-2",
+      "whitespace-pre-wrap",
+      "break-words",
+    );
+    rightPanel.unmount();
+  });
+
+  it("opens a height-limited scrollable full-text tooltip on focus only when the header overflows", () => {
+    const command = "echo first\necho second\necho third\necho fourth";
+    const multiline: BackgroundTask = {
+      ...displayTask,
+      description: command,
+      command,
+    };
+    const panel = render(row(multiline, "right"));
+    const panelButton = screen.getByRole("button", { name: /^echo first/ });
+    const panelLabel = within(panelButton).getByText(/echo first/);
+
+    // Short / non-overflowing header: no tooltip opens on focus.
+    Object.defineProperty(panelLabel, "scrollHeight", { configurable: true, value: 30 });
+    Object.defineProperty(panelLabel, "clientHeight", { configurable: true, value: 30 });
+    Object.defineProperty(panelLabel, "scrollWidth", { configurable: true, value: 180 });
+    Object.defineProperty(panelLabel, "clientWidth", { configurable: true, value: 180 });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => {
+      panelButton.focus();
+    });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => {
+      panelButton.blur();
+    });
+
+    // Vertically clamped 2-line header: focus opens the scrollable full-command tooltip.
+    Object.defineProperty(panelLabel, "scrollHeight", { configurable: true, value: 84 });
+    Object.defineProperty(panelLabel, "clientHeight", { configurable: true, value: 30 });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => {
+      panelButton.focus();
+    });
+    const panelTooltip = screen.getByRole("tooltip");
+    expect(panelTooltip).toHaveTextContent(/echo first[\s\S]*echo fourth/);
+    expect(panelTooltip).not.toHaveClass("pointer-events-none");
+    const panelTooltipScroller = panelTooltip.firstElementChild;
+    expect(panelTooltipScroller).toHaveClass(
+      "max-h-[min(18rem,45vh)]",
+      "overflow-y-auto",
+      "overscroll-contain",
+    );
+    act(() => {
+      panelButton.blur();
+    });
+    panel.unmount();
+
+    // Collapsed composer 1-line horizontal truncation also opens the tooltip.
+    const composer = render(row(multiline, "composer"));
+    const composerButton = screen.getByRole("button", { name: /^echo first/ });
+    const composerLabel = within(composerButton).getByText(/echo first/);
+    Object.defineProperty(composerLabel, "scrollHeight", { configurable: true, value: 20 });
+    Object.defineProperty(composerLabel, "clientHeight", { configurable: true, value: 20 });
+    Object.defineProperty(composerLabel, "scrollWidth", { configurable: true, value: 320 });
+    Object.defineProperty(composerLabel, "clientWidth", { configurable: true, value: 160 });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => {
+      composerButton.focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/echo first[\s\S]*echo fourth/);
+    composer.unmount();
+  });
+
+  it("resets tooltip open state across label transitions and preserves metadata accessible description", () => {
+    const view = render(
+      row({ ...displayTask, description: "Alpha task", command: "Alpha task" }, "right"),
+    );
+    const btnA = screen.getByRole("button", { name: "Alpha task" });
+    const labelA = within(btnA).getByText("Alpha task");
+    Object.defineProperty(labelA, "scrollHeight", { configurable: true, value: 60 });
+    Object.defineProperty(labelA, "clientHeight", { configurable: true, value: 30 });
+
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => {
+      btnA.focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Alpha task");
+    expect(btnA).toHaveAccessibleDescription(/Command.*Server ready/);
+
+    view.rerender(row({ ...displayTask, description: "Beta task", command: "Beta task" }, "right"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    // Reverting to the previous label while blurred does not auto-reopen a stale tooltip.
+    act(() => {
+      screen.getByRole("button", { name: "Beta task" }).blur();
+    });
+    view.rerender(
+      row({ ...displayTask, description: "Alpha task", command: "Alpha task" }, "right"),
+    );
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    view.unmount();
+  });
+
+  it("renders full details when expanded on non-hover touch/compact devices without duplicating on desktop", () => {
+    const originalMatchMedia = window.matchMedia;
+    const commandTask: BackgroundTask = {
+      ...displayTask,
+      description: "line 1\nline 2\nline 3",
+      command: "line 1\nline 2\nline 3",
+    };
+    try {
+      window.matchMedia = vi.fn<(query: string) => MediaQueryList>(
+        (query: string) =>
+          ({
+            matches:
+              query.includes("767px") || query.includes("coarse") || query.includes("hover: none"),
+            media: query,
+            onchange: null,
+            addListener: () => {},
+            removeListener: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => false,
+          }) as MediaQueryList,
       );
-      expect(disclosure).not.toHaveClass("h-5");
-      expect(within(disclosure).getByText(/echo first/)).toHaveClass("whitespace-pre-wrap");
-      unmount();
+      resetAdaptiveLayoutForTest();
+
+      const view = render(row(commandTask, "composer"));
+      fireEvent.click(screen.getByRole("button", { name: /^line 1/ }));
+      expect(screen.getByRole("region", { name: "Command" })).toHaveTextContent("line 3");
+      view.unmount();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      resetAdaptiveLayoutForTest();
     }
   });
 

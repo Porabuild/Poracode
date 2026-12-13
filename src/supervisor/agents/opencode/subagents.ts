@@ -52,6 +52,14 @@ export class OpenCodeSubagents {
     return this.children.has(sessionID);
   }
 
+  lookupTool(
+    sessionID: string,
+    assistantMessageID: string,
+    toolId: string,
+  ): OpenCodeToolItemState | undefined {
+    return this.children.get(sessionID)?.state.messages.get(assistantMessageID)?.tools.get(toolId);
+  }
+
   accepts(event: V2Event): boolean {
     const sessionID = readOpenCodeEventSessionID(event);
     return (
