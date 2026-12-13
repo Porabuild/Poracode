@@ -51,6 +51,7 @@ export class UsageProfileCacheIdentities {
     id: string,
     collector: UsageProfileCollector | undefined,
     expected: string | undefined,
+    rotated?: string,
   ): Promise<boolean> {
     if (!collector?.cacheIdentity) {
       if (expected !== undefined) {
@@ -60,10 +61,14 @@ export class UsageProfileCacheIdentities {
       return expected === undefined;
     }
     const current = await this.readIdentity(() => collector.cacheIdentity!(this.host));
+    const retained = this.identities.get(id);
+    // A concurrent cache read can already have observed this collection's persisted rotation.
     const accepted =
       current !== undefined &&
-      current === expected &&
-      this.identities.get(collector.providerId) === expected;
+      expected !== undefined &&
+      current === (rotated ?? expected) &&
+      (retained === expected || retained === current);
+    if (accepted && rotated) this.identities.set(id, current);
     // Rejecting an older refresh must not delete a newer snapshot whose
     // retained fingerprint already matches the current account source.
     if (

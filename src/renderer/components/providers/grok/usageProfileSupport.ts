@@ -8,25 +8,18 @@ import {
 import { agentProfileKind, cursorProfileKind } from "@/shared/contracts";
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
-import { cursorUsageProfileSupport } from "../cursor/usageProfileSupport";
 import type { UsageAccountTarget, UsageProfileSupport } from "../usageProfileTypes";
 
 export const grokUsageProfileSupport: UsageProfileSupport = {
-  ...cursorUsageProfileSupport,
   driver: GROK_AGENT_KIND,
+  labelPrefix: "Grok Build",
   supportsBrowserLogin: true,
-  providerId(instance) {
-    return cursorProfileKind(instance.id);
-  },
-  primaryLabel(instance) {
+  accepts: () => true,
+  label(instance) {
     const profile = instance.displayName ?? instance.id;
     return i18n._(msg`Grok Build ${profile}`);
   },
-  label(instance) {
-    const profile = instance.displayName ?? instance.id;
-    return i18n._(msg`Grok Build ${profile} SDK`);
-  },
-  resolveThreadAccount({ instanceId, runtimeVariant, providerSessionId, environment }) {
+  resolveLegacyThreadAccount({ instanceId, runtimeVariant, providerSessionId, environment }) {
     if (
       runtimeVariant === GROK_SDK_RUNTIME_VARIANT ||
       providerSessionId?.startsWith(GROK_SDK_SESSION_PREFIX)
@@ -40,30 +33,44 @@ export const grokUsageProfileSupport: UsageProfileSupport = {
   describeAccount(providerId) {
     const sdkTarget = legacyGrokSdkTarget(providerId);
     if (sdkTarget) {
+      const instanceId =
+        sdkTarget === GROK_AGENT_KIND ? undefined : sdkTarget.slice(GROK_AGENT_KIND.length + 1);
+      const fallback = instanceId ? i18n._(msg`Grok Build ${instanceId}`) : i18n._(msg`Grok Build`);
       return {
         groupId: sdkTarget,
         secondary: true,
-        runtimeLabel: i18n._(msg`SDK`),
-        accountLabel: (ownerLabel) => (ownerLabel ? `${ownerLabel} SDK` : undefined),
-        groupLabel: (accountLabel) => accountLabel.replace(/ SDK(?= |$)/u, ""),
+        ...(instanceId
+          ? {
+              profileScope: {
+                instanceId,
+                scoped: false,
+                fallbackLabel: fallback,
+              },
+            }
+          : {}),
+        accountLabel: (ownerLabel) => ownerLabel ?? fallback,
       };
     }
     const profile = grokUsageProfileScope(providerId);
     if (!profile && providerId !== GROK_AGENT_KIND) return undefined;
-    const runtimeLabel = i18n._(msg`CLI / ACP`);
-    if (!profile) return { groupId: providerId, runtimeLabel };
+    if (!profile) {
+      return {
+        groupId: providerId,
+        accountLabel: (ownerLabel) => ownerLabel ?? i18n._(msg`Grok Build`),
+      };
+    }
     const { profileId, scope } = profile;
     const instanceId = profileId.slice(GROK_AGENT_KIND.length + 1);
     const suffix = scope ? ` (${scope})` : "";
+    const fallbackLabel = i18n._(msg`Grok Build ${instanceId}`);
     return {
       groupId: profileId,
-      runtimeLabel: runtimeLabel + suffix,
       profileScope: {
         instanceId,
         scoped: Boolean(scope),
-        fallbackLabel: i18n._(msg`Grok Build ${instanceId}`),
+        fallbackLabel,
       },
-      accountLabel: (ownerLabel) => (ownerLabel ?? profileId) + suffix,
+      accountLabel: (ownerLabel) => (ownerLabel ?? fallbackLabel) + suffix,
       groupLabel: (accountLabel) =>
         suffix && accountLabel.endsWith(suffix)
           ? accountLabel.slice(0, -suffix.length)

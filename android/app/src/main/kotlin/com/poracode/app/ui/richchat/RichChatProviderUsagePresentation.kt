@@ -18,26 +18,45 @@ internal object RichChatProviderUsagePresentation {
         runtimeVariant: String? = null,
         providerSessionId: String? = null,
         wslDistro: String? = null,
+        executionEnvironmentKind: String? = null,
         location: ProjectLocation? = null,
     ): SettingsProviderUsageRow? {
         val base = agentKind.substringBefore(':')
-        val profile = instanceId?.takeIf(String::isNotEmpty)?.let { "$base:$it" } ?: agentKind
-        val distro = wslDistro ?: (location as? WslProjectLocation)?.distro
-        val providerId = when {
-            base != "grok" -> profile
-            providerSessionId?.startsWith("sdk:") == true || runtimeVariant == "sdk" ->
-                "cursor" + profile.removePrefix("grok")
-            !profile.startsWith("grok:") -> profile
+        val profileSuffix = when {
+            !instanceId.isNullOrEmpty() -> ":$instanceId"
+            ':' in agentKind -> agentKind.substring(base.length)
+            else -> ""
+        }
+        val isGrokFamily = base == "grok" || base == "cursor"
+        val canonicalId = if (isGrokFamily) "grok$profileSuffix" else "$base$profileSuffix"
+        val distro = if (executionEnvironmentKind != null) {
+            if (executionEnvironmentKind == "wsl") wslDistro else null
+        } else {
+            wslDistro ?: (location as? WslProjectLocation)?.distro
+        }
+        val isWindows = executionEnvironmentKind == "windows" ||
+            (executionEnvironmentKind == null && wslDistro == null && location is WindowsProjectLocation)
+        val legacyId = when {
+            !isGrokFamily -> canonicalId
+            base == "cursor" || providerSessionId?.startsWith("sdk:") == true || runtimeVariant == "sdk" ->
+                "cursor$profileSuffix"
+            profileSuffix.isEmpty() -> canonicalId
             !distro.isNullOrEmpty() -> {
                 val encoded = URLEncoder.encode(distro, Charsets.UTF_8.name())
                     .replace("+", "%20").replace("%7E", "~").replace("%21", "!")
                     .replace("%27", "'").replace("%28", "(").replace("%29", ")")
-                "$profile@wsl:$encoded"
+                "$canonicalId@wsl:$encoded"
             }
-            location is WindowsProjectLocation -> "$profile@native"
-            else -> profile
+            isWindows -> "$canonicalId@native"
+            else -> canonicalId
         }
-        return rows.firstOrNull { it.providerId == providerId && it.status != "unsupported" }
+        val canonical = rows.firstOrNull { it.providerId == canonicalId && it.status != "unsupported" }
+        val legacy = if (legacyId != canonicalId) {
+            rows.firstOrNull { it.providerId == legacyId && it.status != "unsupported" }
+        } else {
+            null
+        }
+        return if (legacy != null && (canonical == null || canonical.status == "auth-missing")) legacy else canonical
     }
 
     fun rings(row: SettingsProviderUsageRow?): RichChatUsageRings {

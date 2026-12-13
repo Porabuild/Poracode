@@ -13,13 +13,15 @@ describe("owning-host quota-ring presentation", () => {
   it("retains exact registered fast/slow windows and complete profile keys", () => {
     const response = providerUsageResponse(
       [
-        snapshot("cursor:work", [window("cursor-auto", 20), window("cursor-api", 90)]),
+        snapshot("grok:work", [window("cursor-auto", 20), window("cursor-api", 90)]),
+        snapshot("cursor:work", [window("cursor-auto", 10), window("cursor-api", 50)]),
         snapshot("claude", [window("session-5h", 20), window("weekly-fable", 95)]),
       ],
       true,
       {},
     );
     expect(response.ringLayouts).toEqual({
+      "grok:work": { outerWindowId: "cursor-auto", innerWindowId: "cursor-api" },
       "cursor:work": { outerWindowId: "cursor-auto", innerWindowId: "cursor-api" },
       claude: { outerWindowId: "session-5h", innerWindowId: "weekly-fable" },
     });
@@ -27,14 +29,14 @@ describe("owning-host quota-ring presentation", () => {
 
   it("does not invent another row or discard zero/retained reported windows", () => {
     const response = providerUsageResponse(
-      [snapshot("cursor", [window("weekly", 0), window("cursor-api", 80)], "error")],
+      [snapshot("grok", [window("weekly", 0), window("cursor-api", 80)], "error")],
       false,
       {},
     );
     expect(response.ringLayouts).toEqual({
-      cursor: { outerWindowId: "weekly", innerWindowId: "cursor-api" },
+      grok: { outerWindowId: "weekly", innerWindowId: "cursor-api" },
     });
-    expect(Object.keys(response.ringLayouts ?? {})).toEqual(["cursor"]);
+    expect(Object.keys(response.ringLayouts ?? {})).toEqual(["grok"]);
   });
 
   it("promotes an available inner-only window using the shared selector", () => {

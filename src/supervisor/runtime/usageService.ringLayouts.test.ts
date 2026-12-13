@@ -42,7 +42,7 @@ function setup() {
 describe("response-only ring layouts across cache and settings generations", () => {
   it("recomputes selected IDs from a current usage cache without migrating it", async () => {
     const { cachePath, settingsPath, select } = setup();
-    writeFileSync(cachePath, JSON.stringify({ version: 20, snapshots: [snapshot] }));
+    writeFileSync(cachePath, JSON.stringify({ version: 21, snapshots: [snapshot] }));
     select("gemini");
     const collect = vi.fn<() => Promise<UsageSnapshot>>(async () => snapshot);
     const service = new UsageService({
@@ -65,7 +65,7 @@ describe("response-only ring layouts across cache and settings generations", () 
       });
       expect(collect).not.toHaveBeenCalled();
       expect(JSON.parse(readFileSync(cachePath, "utf8"))).toEqual({
-        version: 20,
+        version: 21,
         snapshots: [snapshot],
       });
     } finally {

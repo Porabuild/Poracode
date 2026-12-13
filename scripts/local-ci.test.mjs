@@ -7,7 +7,7 @@ import { jobKey, verifySnapshot } from "./local-ci-runner.mjs";
 
 void test("PR plan carries workflow commands, all six shards, and platform conditions", () => {
   const hosted = [];
-  const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted);
+  const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted, "darwin");
   assert.deepEqual(hosted, ["server_install_qualification"]);
   const android = jobs.filter((job) => job.id.startsWith("android"));
   assert.deepEqual(
@@ -36,7 +36,7 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
   assert.equal(jobs.filter((job) => job.id === "browser_layout").length, 1);
   assert.ok(!jobs.some((job) => job.id.startsWith("ios")));
   for (const paths of [["ios/App/App.swift"], ["protocol/remote/v3/schema.json"], []]) {
-    const ios = plan(paths).filter((job) => job.id.startsWith("ios"));
+    const ios = plan(paths, [], "darwin").filter((job) => job.id.startsWith("ios"));
     assert.deepEqual(
       ios.map((job) => job.id),
       ["ios_swift_contracts"],
@@ -78,11 +78,26 @@ void test("test shards receive their prebuilt native helpers on a clean runner",
 
 void test("local helper matrices match the PR runner selection", () => {
   const systems = (path) =>
-    plan([path])
+    plan([path], [], "darwin")
       .filter((job) => job.id === "rust_helper")
       .map((job) => job.os);
   assert.deepEqual(systems("scripts/prepare-execd.mjs"), ["Linux"]);
   assert.deepEqual(systems("native/execd/src/main.rs"), ["Linux", "Windows", "macOS"]);
+});
+
+void test("Windows defers only macOS jobs to hosted CI", () => {
+  const paths = ["ios/App/App.swift", "native/execd/src/main.rs"];
+  const hosted = [];
+  const windows = plan(paths, hosted, "win32");
+  const linux = plan(paths, [], "linux");
+  assert.deepEqual(
+    windows,
+    linux.filter((job) => job.os !== "macOS"),
+  );
+  assert.ok(windows.some((job) => job.os === "Windows"));
+  assert.ok(windows.some((job) => job.os === "Linux"));
+  assert.ok(hosted.includes("macOS/ios_swift_contracts"));
+  assert.ok(hosted.includes("macOS/rust_helper"));
 });
 
 void test("only matching successful reports on every required OS qualify", () => {

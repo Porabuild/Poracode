@@ -30,8 +30,9 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    OS and shard when the diff crosses shared runtime, IPC, build or test configuration, or native/Rust code, when
    `bun run test` reports that it fell back to the full suite (`Running the full unit suite`), or when the user asks.
    CI still runs the full suite for every non-docs PR, so it backs up a focused gate; do not use it as the test loop,
-   and handle what it reports as step 6 describes. For the full gate, missing or skipped required jobs and unavailable
-   runners block publication. Run the gate once, then rerun only failed checks or checks invalidated by subsequent
+   and handle what it reports as step 6 describes. On Windows, skip local macOS jobs, report them in the PR
+   and verify them in hosted CI before merge. For the full gate, missing required local results block publication.
+   Run the gate once, then rerun only failed checks or checks invalidated by subsequent
    changes. A docs-only edit requires its applicable format/skill validation, not another
    app build, UI capture, or product test suite. Diagnose failures before retrying. For test failures, rerun the
    complete failing files after resolving the cause; for host contention, stop owned competing work and use supported
