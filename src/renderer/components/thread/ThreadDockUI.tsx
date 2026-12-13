@@ -421,31 +421,27 @@ export function ThreadDockCollapseButton({
 }
 
 /**
- * Collapsed-by-default "Older" disclosure for settled agent rows kept in the
- * right-panel docks. The group shares the card's fill, set off by a hairline
- * only; the collapsed header matches the muted group-heading metrics used by
- * the crew card's "Other agents" label and carries a right-aligned failure
- * whisper (icon + count, announced in full by the button's accessible name).
- * Expanded children are the same row elements the active list renders.
+ * Collapsed-by-default "Older" disclosure for settled agent rows kept inline
+ * inside a right-panel dock list. Shares the card's own surface with no
+ * background shift or header divider; the trigger matches the card's rounded
+ * ghost rows and carries a right-aligned failure whisper (icon + count,
+ * announced in full by the button's accessible name).
  */
 export function ThreadDockOlderRows({
   count,
   failedCount = 0,
   children,
-  contentClassName,
 }: {
   count: number;
   /** Settled rows whose outcome resolved to failed; drives the whisper. */
   failedCount?: number;
   children: ReactNode;
-  /** Classes for the expanded row list; callers inset it to match their rows. */
-  contentClassName?: string;
 }) {
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const contentId = useId();
   return (
-    <div className="border-t border-[var(--hairline-soft)]">
+    <div>
       <button
         type="button"
         aria-expanded={open}
@@ -458,9 +454,7 @@ export function ThreadDockOlderRows({
             : t`Older, ${plural(count, { one: "# run", other: "# runs" })}`
         }
         onClick={() => setOpen((value) => !value)}
-        className={`flex w-full cursor-pointer items-center gap-1 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted transition-colors outline-none hover:text-foreground focus-visible:focus-ring ${
-          open ? "border-b border-foreground/[0.035]" : ""
-        }`}
+        className="flex w-full cursor-pointer items-center gap-1 rounded-3xl px-2 py-1 text-left text-[11px] font-medium text-muted transition-colors outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:focus-ring"
       >
         <ChevronRight
           aria-hidden
@@ -477,7 +471,7 @@ export function ThreadDockOlderRows({
         ) : null}
       </button>
       {open ? (
-        <ul id={contentId} className={contentClassName ?? "space-y-0.5 px-1.5 pb-[7px] pt-[5px]"}>
+        <ul id={contentId} className="space-y-0.5 pt-0.5">
           {children}
         </ul>
       ) : null}

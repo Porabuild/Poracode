@@ -1517,10 +1517,9 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --overlay-muted: color-mix(in srgb, var(--muted) 75%, var(--foreground));
     --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
     --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
-    /* Settled ("Older") agent dock rows: stepped neutral text at full opacity
-       plus the recessed well behind the disclosure. The dark theme pins the
-       approved mockup values below; these mixes keep the same stepped contrast
-       on light surfaces. */
+    /* Settled ("Older") agent dock rows: stepped neutral text at full opacity.
+       The dark theme pins the approved values below; these mixes keep the same
+       stepped contrast on light surfaces. */
     --dock-settled-title: color-mix(in oklab, var(--muted) 70%, var(--foreground));
     --dock-settled-meta: color-mix(in oklab, var(--muted) 55%, var(--foreground));
     --dock-settled-glyph: color-mix(in oklab, var(--muted) 62%, var(--foreground));
@@ -1647,7 +1646,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --sidebar-glass-tint: color-mix(in oklab, var(--content-background) 65%, transparent);
     --window-header-background: var(--sidebar-background);
     --composer-surface: var(--content-surface-fill);
-    /* Approved "Hairline Well" mockup values (tmp/design-neon/mockups-v2.html). */
+    /* Settled ("Older") agent dock row stepped neutral tones. */
     --dock-settled-title: #b6b9c4;
     --dock-settled-meta: #7e8290;
     --dock-settled-glyph: #8a8e9c;

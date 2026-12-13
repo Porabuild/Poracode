@@ -260,6 +260,10 @@ function AttachmentChip(props: {
     </>
   );
 
+  // A file still being written to device storage reads as not yet attached.
+  const chipClassName = att.uploading
+    ? "poracode-attachment-chip opacity-60"
+    : "poracode-attachment-chip";
   const onPreview = att.isImage
     ? onPreviewImage
     : isPdfPath(att.path, att.mimeType)
@@ -268,7 +272,8 @@ function AttachmentChip(props: {
   if (onPreview) {
     return (
       <div
-        className="poracode-attachment-chip"
+        className={chipClassName}
+        aria-busy={att.uploading || undefined}
         role="button"
         tabIndex={0}
         aria-label={t`Preview ${att.name}`}
@@ -285,7 +290,11 @@ function AttachmentChip(props: {
     );
   }
 
-  return <div className="poracode-attachment-chip">{content}</div>;
+  return (
+    <div className={chipClassName} aria-busy={att.uploading || undefined}>
+      {content}
+    </div>
+  );
 }
 
 function ImagePreview(props: {

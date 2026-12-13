@@ -367,7 +367,7 @@ class LiveConnectionController(
                                         liveThreadForkVersions = capabilities?.threadForks?.versions.orEmpty().toSet(),
                                         liveTerminalCursorSyncVersions = capabilities?.terminalCursorSync?.versions.orEmpty().toSet(),
                                         liveChunkedAttachmentUpload = capabilities?.chunkedAttachmentUpload?.takeIf {
-                                            it.supportsV1()
+                                            it.isSupported()
                                         },
                                         liveProjectCommandResultVersions = projectCommandResultVersions,
                                     )

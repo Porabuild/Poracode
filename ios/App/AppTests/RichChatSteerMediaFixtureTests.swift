@@ -111,9 +111,9 @@ final class RichChatSteerMediaFixtureTests: XCTestCase {
       ).queryValid)
   }
 
-  func testFileLimitStaysAtTheLegacyCapUnlessChunkedUploadV1IsAdvertised() {
+  func testFileLimitStaysAtTheLegacyCapUnlessChunkedUploadIsAdvertised() {
     XCTAssertEqual(RichAttachmentPolicy.maximumFileBytes(nil), RichAttachmentPolicy.maximumBytes)
-    let ignored = ChunkedAttachmentUploadCapability(versions: [2], maxBytes: 2_147_483_648, chunkBytes: 4)
+    let ignored = ChunkedAttachmentUploadCapability(versions: [3], maxBytes: 2_147_483_648, chunkBytes: 4)
     XCTAssertEqual(RichAttachmentPolicy.maximumFileBytes(ignored), RichAttachmentPolicy.maximumBytes)
     XCTAssertEqual(
       RichAttachmentPolicy.evaluate(name: "a.bin", byteCount: 21 * 1_024 * 1_024).error,

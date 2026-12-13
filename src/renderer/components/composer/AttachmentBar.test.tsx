@@ -19,6 +19,22 @@ afterEach(() => {
 });
 
 describe("AttachmentBar", () => {
+  it("marks a file chip busy only while its bytes are still being saved", () => {
+    const video: Attachment = {
+      id: "video",
+      path: "/tmp/clip.mp4",
+      name: "clip.mp4",
+      isImage: false,
+    };
+    const { container, rerender } = render(
+      <AttachmentBar attachments={[{ ...video, uploading: true }]} />,
+    );
+    const chip = () => container.querySelector(".poracode-attachment-chip");
+    expect(chip()).toHaveAttribute("aria-busy", "true");
+    rerender(<AttachmentBar attachments={[video]} />);
+    expect(chip()).not.toHaveAttribute("aria-busy");
+  });
+
   it("loads an own-host image as a host-resized thumbnail without page downsampling", () => {
     render(
       <AttachmentBar

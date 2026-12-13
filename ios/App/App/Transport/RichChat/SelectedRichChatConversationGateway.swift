@@ -145,11 +145,13 @@ extension SelectedRichChatSessionGateway: RichChatConversationGateway {
     target: RichChatThreadTarget,
     fileURL: URL,
     name: String,
-    byteCount: Int64
+    byteCount: Int64,
+    parallelChunks: Int
   ) async throws -> String {
     try await executeMutation(target: target, capability: .sessionOperate) { api in
       try await api.richUploadAttachmentFile(
-        threadID: target.threadID, fileURL: fileURL, name: name, byteCount: byteCount)
+        threadID: target.threadID, fileURL: fileURL, name: name, byteCount: byteCount,
+        parallelChunks: parallelChunks)
     }
   }
 

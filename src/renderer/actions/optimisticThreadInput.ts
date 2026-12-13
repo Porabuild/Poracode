@@ -100,6 +100,23 @@ export function allocateInitialUserMessageItemId(
   return `user-${crypto.randomUUID()}`;
 }
 
+/** Replace an optimistic `user_message` row's content once staged draft attachments finish uploading. */
+export function updateOptimisticUserMessageContent(
+  threadId: string,
+  itemId: string,
+  prompt: string,
+  segments?: PromptSegment[],
+): void {
+  const store = useAppStore.getState();
+  if (typeof store.applyRuntimeEvent !== "function") return;
+  store.applyRuntimeEvent(threadId, {
+    type: "item.updated",
+    threadId,
+    itemId,
+    payload: { content: buildPromptContentBlocks(prompt, segments) },
+  });
+}
+
 /** Ids of the optimistic rows painted for a launch's first prompt. */
 export interface OptimisticInitialInput {
   readonly userMessageItemId: string;

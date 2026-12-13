@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
     managedStart:
       vi.fn<(input: unknown, options?: { commandId?: string }) => Promise<{ threadId: string }>>(),
     materializeSnapshot: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
+    materializeDraft: null as null | ((...args: unknown[]) => Promise<unknown[]>),
     pushRecentModel: vi.fn<(...args: unknown[]) => void>(),
     appState,
     remoteState,
@@ -124,7 +125,9 @@ vi.mock("./clientDraftSubmission", async (importOriginal) => {
     materializeDraftSegments: (...args: Parameters<typeof actual.materializeDraftSegments>) =>
       args[4]?.forceSnapshot
         ? mocks.materializeSnapshot(...args)
-        : actual.materializeDraftSegments(...args),
+        : mocks.materializeDraft
+          ? mocks.materializeDraft(...args)
+          : actual.materializeDraftSegments(...args),
   };
 });
 
@@ -208,6 +211,7 @@ vi.mock("./threadCommandOutcomeActions", async (importOriginal) => {
 });
 
 import { performInitialThreadLaunch, startThreadFromDraft } from "./threadLaunchActions";
+import { isRemoteCommandOutcomeUncertainError } from "./threadCommandOutcomeActions";
 import {
   notePendingThreadLaunch,
   peekPendingThreadLaunch,
@@ -250,6 +254,7 @@ describe("startThreadFromDraft host transport", () => {
     vi.clearAllMocks();
     mocks.managedHost = null;
     mocks.bridgeClient = null;
+    mocks.materializeDraft = null;
     __resetThreadLaunchIntentsForTest();
     mocks.activeWorkspaceId = "ws-work";
     mocks.appState.view = { kind: "home" };
@@ -1044,6 +1049,105 @@ describe("startThreadFromDraft host transport", () => {
         initialSize: expect.objectContaining({ cols: expect.any(Number) }),
       }),
     );
+  });
+
+  describe("draft attachment upload", () => {
+    const staged = [
+      { kind: "attachment" as const, path: "poracode-draft-asset:a", mimeType: "image/png" },
+    ];
+    const draftInput = {
+      threadId: "sub-1",
+      clientSubmissionId: "sub-1",
+      agentKind: "codex",
+      config: { model: "gpt-5.6" },
+      prompt: "look at this",
+      presentationMode: "gui" as const,
+      segments: staged,
+    };
+
+    it("opens the new thread before the attachment upload settles, then launches with the uploaded paths", async () => {
+      const upload = deferred<unknown[]>();
+      mocks.materializeDraft = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(
+        () => upload.promise,
+      );
+
+      const launch = startThreadFromDraft(localProject, draftInput);
+      await vi.waitFor(() => expect(mocks.materializeDraft).toHaveBeenCalled());
+
+      // The pane already switched and painted the prompt; nothing launched yet.
+      expect(mocks.appState.createThread).toHaveBeenCalledOnce();
+      expect(mocks.appState.view).toEqual({ kind: "thread", panes: ["sub-1"] });
+      expect(mocks.appState.applyRuntimeEvent).toHaveBeenCalledWith(
+        "sub-1",
+        expect.objectContaining({ type: "item.started", itemType: "user_message" }),
+      );
+      expect(mocks.bridge.startThread).not.toHaveBeenCalled();
+      // Same upload scope and guards the composer used before the switch.
+      expect(mocks.materializeDraft).toHaveBeenCalledExactlyOnceWith(
+        localProject,
+        staged,
+        "draft-sub-1",
+        expect.any(Function),
+        { deferReadThreadAvailability: true, targetThreadId: "sub-1" },
+      );
+
+      upload.resolve([{ kind: "attachment", path: "/host/a.png", mimeType: "image/png" }]);
+      await expect(launch).resolves.toBe("accepted");
+
+      expect(mocks.materializeDraft).toHaveBeenCalledTimes(1);
+      const startedUserEvent = mocks.appState.applyRuntimeEvent.mock.calls.find(
+        (call) =>
+          call[0] === "sub-1" &&
+          (call[1] as { type?: string; itemType?: string }).type === "item.started" &&
+          (call[1] as { itemType?: string }).itemType === "user_message",
+      )?.[1] as { itemId?: string } | undefined;
+      expect(mocks.appState.applyRuntimeEvent).toHaveBeenCalledWith(
+        "sub-1",
+        expect.objectContaining({
+          type: "item.updated",
+          threadId: "sub-1",
+          itemId: startedUserEvent?.itemId,
+          payload: expect.objectContaining({
+            content: expect.arrayContaining([
+              expect.objectContaining({ kind: "image", path: "/host/a.png" }),
+            ]),
+          }),
+        }),
+      );
+      expect(mocks.bridge.startThread).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "sub-1",
+          segments: [{ kind: "attachment", path: "/host/a.png", mimeType: "image/png" }],
+        }),
+      );
+    });
+
+    it("keeps an upload failure a definite, retryable failure even when the transport was ambiguous", async () => {
+      mocks.materializeDraft = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => {
+        throw new RemoteClientError("upload timed out", 409, "command_outcome_uncertain");
+      });
+
+      const error = await startThreadFromDraft(localProject, draftInput).catch(
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect(isRemoteCommandOutcomeUncertainError(error)).toBe(false);
+      expect(mocks.bridge.startThread).not.toHaveBeenCalled();
+      expect(mocks.appState.updateThreadRuntime).toHaveBeenCalledWith(
+        "sub-1",
+        expect.objectContaining({ status: "error" }),
+      );
+    });
+
+    it("does not defer an upload for a submission without staged attachments", async () => {
+      mocks.materializeDraft = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []);
+      await startThreadFromDraft(localProject, {
+        ...draftInput,
+        segments: [{ kind: "text", content: "plain" }],
+      });
+      expect(mocks.materializeDraft).not.toHaveBeenCalled();
+    });
   });
 
   it("starts a non-worktree title before its agent launch is confirmed", async () => {

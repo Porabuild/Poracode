@@ -58,11 +58,30 @@ data class RemoteEnvironmentDescriptor(
         val versions: List<Int> = emptyList(),
         val maxBytes: Long = 0L,
         val chunkBytes: Int = 0,
+        /** Version 2 in-flight chunk ceiling; absent means 1. */
+        val maxParallelChunks: Int? = null,
     ) {
         fun supportsV1(): Boolean =
             versions.contains(CHUNKED_ATTACHMENT_UPLOAD_VERSION) &&
                 maxBytes > 0L &&
                 chunkBytes > 0
+
+        /** Version 2 accepts out-of-order, concurrent chunks. */
+        fun supportsV2(): Boolean =
+            versions.contains(CHUNKED_ATTACHMENT_UPLOAD_VERSION_2) &&
+                maxBytes > 0L &&
+                chunkBytes > 0
+
+        /** True when the host advertises any chunked upload version this client supports. */
+        fun isSupported(): Boolean = supportsV1() || supportsV2()
+
+        /** Concurrent chunk requests this client runs: 1 unless the host is version 2. */
+        fun uploadParallelism(): Int =
+            if (supportsV2()) {
+                (maxParallelChunks ?: 1).coerceIn(1, MAX_CLIENT_PARALLEL_CHUNKS)
+            } else {
+                1
+            }
     }
 
     @Serializable
@@ -76,6 +95,8 @@ data class RemoteEnvironmentDescriptor(
         const val PROJECT_COMMAND_RESULTS_VERSION = 1
         const val TERMINAL_CURSOR_SYNC_V2 = 2
         const val CHUNKED_ATTACHMENT_UPLOAD_VERSION = 1
+        const val CHUNKED_ATTACHMENT_UPLOAD_VERSION_2 = 2
+        const val MAX_CLIENT_PARALLEL_CHUNKS = 4
     }
 }
 
