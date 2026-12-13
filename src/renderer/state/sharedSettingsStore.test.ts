@@ -383,6 +383,8 @@ describe("sharedSettingsStore", () => {
       "vision",
       "goal",
       "agents",
+      "crossagents",
+      "workflows",
       "images",
       "files",
       "artifacts",

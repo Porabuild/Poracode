@@ -9,6 +9,8 @@ import {
   normalizeThreadDocksOrder,
   reorderVisibleThreadDocks,
   sharedSettingsSchema,
+  stripSplitAgentThreadDocks,
+  threadDocksOrderRequiresV5,
 } from "./settings";
 import { QWEN_RETIRED_PREVIEW_MODEL_ID } from "./agents/qwenModels";
 import { MAX_CREW_ROLE_PARALLEL, MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
@@ -446,6 +448,8 @@ describe("shared settings defaults", () => {
       "vision",
       "goal",
       "agents",
+      "crossagents",
+      "workflows",
       "backgroundTasks",
       "images",
       "files",
@@ -462,6 +466,14 @@ describe("shared settings defaults", () => {
         0,
       ),
     ).toEqual(["goal", "images", "agents", "plan", "backgroundTasks"]);
+    expect(
+      reorderVisibleThreadDocks(
+        ["vision", "agents", "crossagents", "workflows", "info", "context"],
+        ["agents", "crossagents", "info"],
+        1,
+        0,
+      ),
+    ).toEqual(["vision", "crossagents", "agents", "workflows", "info", "context"]);
   });
 
   it("preserves existing saved dock order and inserts artifacts beside images on upgrade", () => {
@@ -473,6 +485,8 @@ describe("shared settings defaults", () => {
       "artifacts",
       "plan",
       "agents",
+      "crossagents",
+      "workflows",
       "goal",
       "backgroundTasks",
       "vision",
@@ -493,6 +507,8 @@ describe("shared settings defaults", () => {
       "artifacts",
       "images",
       "agents",
+      "crossagents",
+      "workflows",
       "goal",
       "backgroundTasks",
       "vision",
@@ -521,6 +537,8 @@ describe("shared settings defaults", () => {
         "goal",
         "plan",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
         "images",
         "files",
@@ -543,6 +561,8 @@ describe("shared settings defaults", () => {
         "vision",
         "goal",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
         "info",
         "context",
@@ -561,6 +581,8 @@ describe("shared settings defaults", () => {
         "goal",
         "plan",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
         "usage",
       ]);
@@ -580,7 +602,156 @@ describe("shared settings defaults", () => {
         "goal",
         "plan",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
+        "usage",
+      ]);
+    });
+
+    it("upgrades a legacy 11-kind order and keeps explicit crossagents/workflows positions", () => {
+      expect(
+        normalizeThreadDocksOrder([
+          "vision",
+          "goal",
+          "plan",
+          "agents",
+          "backgroundTasks",
+          "images",
+          "files",
+          "artifacts",
+          "info",
+          "context",
+          "usage",
+        ]),
+      ).toEqual([
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "crossagents",
+        "workflows",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "usage",
+      ]);
+
+      const custom = [
+        "crossagents",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "workflows",
+        "context",
+        "usage",
+      ] as const;
+      expect(normalizeThreadDocksOrder(custom)).toEqual([...custom]);
+    });
+  });
+
+  describe("threadDocksOrderRequiresV5", () => {
+    it("returns false only when crossagents and workflows immediately follow agents", () => {
+      expect(threadDocksOrderRequiresV5(defaultSharedSettings.threadDocksOrder)).toBe(false);
+      expect(
+        threadDocksOrderRequiresV5([
+          "plan",
+          "agents",
+          "crossagents",
+          "workflows",
+          "vision",
+          "goal",
+          "backgroundTasks",
+          "images",
+          "files",
+          "artifacts",
+          "info",
+          "context",
+          "usage",
+        ]),
+      ).toBe(false);
+      expect(
+        threadDocksOrderRequiresV5([
+          "crossagents",
+          "vision",
+          "goal",
+          "plan",
+          "agents",
+          "workflows",
+          "backgroundTasks",
+          "images",
+          "files",
+          "artifacts",
+          "info",
+          "context",
+          "usage",
+        ]),
+      ).toBe(true);
+      expect(
+        threadDocksOrderRequiresV5([
+          "vision",
+          "goal",
+          "plan",
+          "agents",
+          "crossagents",
+          "backgroundTasks",
+          "workflows",
+          "images",
+          "files",
+          "artifacts",
+          "info",
+          "context",
+          "usage",
+        ]),
+      ).toBe(true);
+    });
+
+    it("normalizes legacy, partial, and duplicate-leading inputs consistently", () => {
+      expect(
+        threadDocksOrderRequiresV5([
+          "vision",
+          "goal",
+          "plan",
+          "agents",
+          "backgroundTasks",
+          "images",
+          "files",
+          "artifacts",
+          "info",
+          "context",
+          "usage",
+        ]),
+      ).toBe(false);
+      expect(threadDocksOrderRequiresV5(["agents", "crossagents"])).toBe(false);
+      expect(threadDocksOrderRequiresV5(["plan"])).toBe(false);
+      expect(
+        threadDocksOrderRequiresV5(["crossagents", "agents", "crossagents", "workflows"]),
+      ).toBe(true);
+    });
+  });
+
+  describe("stripSplitAgentThreadDocks", () => {
+    it("normalizes and strips crossagents and workflows for V3/V4 disk serialization", () => {
+      expect(stripSplitAgentThreadDocks(["plan", "agents"])).toEqual([
+        "plan",
+        "agents",
+        "vision",
+        "goal",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
         "usage",
       ]);
     });
