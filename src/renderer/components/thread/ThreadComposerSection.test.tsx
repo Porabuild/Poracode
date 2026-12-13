@@ -144,6 +144,51 @@ vi.mock("@/renderer/actions/agentLoginActions", () => ({
   runAgentLoginCommand: loginActions.runAgentLoginCommand,
 }));
 
+// Stands in for the lazy voice button: exposes the imperative handle and lets a
+// test start dictation and choose when its transcript lands.
+const fakeDictation = vi.hoisted(() => ({
+  active: false,
+  finish: null as null | ((outcome: "committed" | "empty" | "failed") => void),
+}));
+vi.mock("../composer/ComposerVoiceInput", () => ({
+  ComposerVoiceInput: (props: {
+    show: boolean;
+    mentionRef: { current: { commitVoiceTranscript(text: string): void } | null };
+    voiceInputRef?: { current: unknown };
+    onDictatingChange?: (dictating: boolean) => void;
+  }) => {
+    if (!props.show) return null;
+    if (props.voiceInputRef) {
+      props.voiceInputRef.current = {
+        toggle: () => true,
+        isDictating: () => fakeDictation.active,
+        finishDictation: () =>
+          new Promise((resolve) => {
+            fakeDictation.finish = (outcome) => {
+              if (outcome === "committed") {
+                props.mentionRef.current?.commitVoiceTranscript("dictated words");
+              }
+              fakeDictation.active = false;
+              props.onDictatingChange?.(false);
+              resolve(outcome);
+            };
+          }),
+      };
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          fakeDictation.active = true;
+          props.onDictatingChange?.(true);
+        }}
+      >
+        start-dictation
+      </button>
+    );
+  },
+}));
+
 vi.mock("../composer/ComposerAddMenu", () => ({
   ComposerAddMenu: (props: unknown) => {
     composerAddMenuSpy(props);
@@ -2056,6 +2101,39 @@ describe("ThreadComposerSection", () => {
       expect(onSubmitInput).toHaveBeenCalledWith("Ship it", [{ kind: "text", content: "Ship it" }]);
       expect(dock).not.toHaveAttribute("data-expanded");
     });
+  });
+
+  it("keeps send enabled while dictating and sends once the transcript lands", async () => {
+    fakeDictation.active = false;
+    const { onSubmitInput } = renderComposer();
+    const send = screen.getByRole("button", { name: "send" });
+    expect(send).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "start-dictation" }));
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    fireEvent.click(send);
+    expect(onSubmitInput).not.toHaveBeenCalled();
+
+    await act(async () => fakeDictation.finish?.("committed"));
+    await waitFor(() =>
+      expect(onSubmitInput).toHaveBeenCalledExactlyOnceWith("dictated words", [
+        { kind: "text", content: "dictated words" },
+      ]),
+    );
+  });
+
+  it("drops a pending send when the dictated transcript fails", async () => {
+    fakeDictation.active = false;
+    const { onSubmitInput } = renderComposer();
+    const input = screen.getByRole("textbox");
+    typeComposerText(input, "typed before");
+    fireEvent.click(screen.getByRole("button", { name: "start-dictation" }));
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+
+    await act(async () => fakeDictation.finish?.("failed"));
+    expect(onSubmitInput).not.toHaveBeenCalled();
+    expect(input).toHaveTextContent("typed before");
   });
 
   it("submits on unmodified Enter on the desktop PWA composer", async () => {

@@ -248,10 +248,13 @@ describe("VoiceInputButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
     const stopButton = await screen.findByRole("button", { name: "Stop voice input" });
 
-    // Recording state: single button, animated recording icon, no inline timer label, auto-open tooltip.
+    // Recording state: single button showing the live level meter, with the stop
+    // square only revealed on hover/focus; no inline timer label, auto-open tooltip.
     expect(root.querySelectorAll("button")).toHaveLength(1);
-    expect(stopButton.querySelector(".poracode-voice-recording__ring")).toBeInTheDocument();
-    expect(stopButton.querySelector(".poracode-voice-recording__icon")).toBeInTheDocument();
+    expect(stopButton.querySelector("[data-voice-level]")).toBeInTheDocument();
+    expect(stopButton.querySelectorAll(".poracode-voice-level__bar")).toHaveLength(4);
+    expect(stopButton.querySelector("svg")).toHaveClass("opacity-0", "group-hover:opacity-100");
+    expect(stopButton).not.toHaveClass("text-danger");
     expect(root.textContent).toBe("");
     const recordingTooltip = await screen.findByRole("tooltip");
     expect(recordingTooltip).toHaveTextContent("Recording");
@@ -352,5 +355,72 @@ describe("VoiceInputButton", () => {
     await screen.findByRole("button", { name: "Start voice input" });
     expect(ref.current?.isActive?.()).toBe(false);
     expect(ref.current?.canToggle?.()).toBe(true);
+  });
+
+  it("finishes an in-progress recording and resolves once the transcript is committed", async () => {
+    const ref = createRef<VoiceInputHandle>();
+    const onTranscript = vi.fn<(transcript: string) => void>();
+    const onDictatingChange = vi.fn<(dictating: boolean) => void>();
+    render(
+      <VoiceInputButton
+        ref={ref}
+        onTranscript={onTranscript}
+        onDictatingChange={onDictatingChange}
+      />,
+    );
+    expect(ref.current?.isDictating?.()).toBe(false);
+    await expect(ref.current?.finishDictation?.()).resolves.toBe("empty");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await screen.findByRole("button", { name: "Stop voice input" });
+    expect(ref.current?.isDictating?.()).toBe(true);
+    expect(onDictatingChange).toHaveBeenLastCalledWith(true);
+
+    let outcome: Promise<string> | undefined;
+    act(() => {
+      outcome = ref.current?.finishDictation?.();
+    });
+    // A second caller waits on the same transcription instead of starting another.
+    const again = ref.current?.finishDictation?.();
+    await expect(outcome).resolves.toBe("committed");
+    await expect(again).resolves.toBe("committed");
+    expect(onTranscript).toHaveBeenCalledExactlyOnceWith("native transcript");
+    expect(mocks.transcribe).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onDictatingChange).toHaveBeenLastCalledWith(false));
+    expect(ref.current?.isDictating?.()).toBe(false);
+  });
+
+  it("reports a failed finish so a pending send is dropped", async () => {
+    mocks.transcribe.mockRejectedValueOnce(new Error("Connection lost"));
+    const ref = createRef<VoiceInputHandle>();
+    const onTranscript = vi.fn<(transcript: string) => void>();
+    render(<VoiceInputButton ref={ref} onTranscript={onTranscript} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await screen.findByRole("button", { name: "Stop voice input" });
+
+    let outcome: Promise<string> | undefined;
+    act(() => {
+      outcome = ref.current?.finishDictation?.();
+    });
+    await expect(outcome).resolves.toBe("failed");
+    expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it("settles a waiting finish as failed when the button unmounts mid-transcription", async () => {
+    mocks.settings.audio.transcriptionBackend = "transformers";
+    mocks.transcribe.mockReturnValueOnce(new Promise<string>(() => {}));
+    const ref = createRef<VoiceInputHandle>();
+    const onTranscript = vi.fn<(transcript: string) => void>();
+    const view = render(<VoiceInputButton ref={ref} onTranscript={onTranscript} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await screen.findByRole("button", { name: "Stop voice input" });
+
+    let outcome: Promise<string> | undefined;
+    act(() => {
+      outcome = ref.current?.finishDictation?.();
+    });
+    view.unmount();
+    await expect(outcome).resolves.toBe("failed");
+    expect(onTranscript).not.toHaveBeenCalled();
   });
 });

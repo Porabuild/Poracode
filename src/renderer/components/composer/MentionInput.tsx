@@ -992,7 +992,8 @@ export const MentionInput = forwardRef<
       e.preventDefault();
       if (!editorRef.current) return;
       const segments = serializeToSegments(editorRef.current);
-      if (flattenSegments(segments).length > 0) {
+      // An empty editor can still send while dictation is about to fill it.
+      if (flattenSegments(segments).length > 0 || voiceInputRef?.current?.isDictating?.()) {
         onSubmit(segments);
       }
       return;

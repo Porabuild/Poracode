@@ -52,6 +52,7 @@ export interface ThreadComposerControlSlotsInput {
   liveVoiceActive: boolean;
   mentionRef: RefObject<MentionInputHandle | null>;
   voiceInputRef: RefObject<VoiceInputHandle | null>;
+  onDictatingChange: (dictating: boolean) => void;
   showServerComposer: boolean;
   showTerminalComposer: boolean;
 }
@@ -84,6 +85,7 @@ export function buildThreadComposerControlSlots(input: ThreadComposerControlSlot
     liveVoiceActive,
     mentionRef,
     voiceInputRef,
+    onDictatingChange,
     showServerComposer,
     showTerminalComposer,
   } = input;
@@ -157,6 +159,7 @@ export function buildThreadComposerControlSlots(input: ThreadComposerControlSlot
         isDisabled={authRequired || isSubmitting || !(showServerComposer || showTerminalComposer)}
         mentionRef={mentionRef}
         voiceInputRef={voiceInputRef}
+        onDictatingChange={onDictatingChange}
       />
     );
   return isCliThread || compactLayout
