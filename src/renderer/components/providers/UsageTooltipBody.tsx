@@ -11,9 +11,8 @@ import {
   formatWindowPace,
   formatWindowSecondaryValue,
   formatWindowValue,
-  sharedWindowResetLabel,
 } from "./usageFormat";
-import { isClaudeUsageProvider, usesSharedWindowReset } from "./usageProviders";
+import { isClaudeUsageProvider } from "./usageProviders";
 
 function statusText(
   providerId: string,
@@ -52,24 +51,17 @@ export function UsageTooltipBody(props: {
   // remounts on every open, so the clock stays fresh per hover.
   const [now] = useState(() => Date.now());
   const message = statusText(id, snapshot);
-  const sharedReset = usesSharedWindowReset(id) ? sharedWindowResetLabel(snapshot, now) : undefined;
   return (
     <div className="min-w-[140px] space-y-1">
       <div className="flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{label}</span>
-        {snapshot?.plan || sharedReset ? (
-          <span className="text-[10px] text-muted">
-            {[snapshot?.plan, sharedReset].filter(Boolean).join(" · ")}
-          </span>
-        ) : null}
+        {snapshot?.plan ? <span className="text-[10px] text-muted">{snapshot.plan}</span> : null}
       </div>
       {snapshot?.status === "ok" && snapshot.windows.length > 0 ? (
         <div className="space-y-0.5">
           {snapshot.windows.map((w) => {
             const reset =
-              !usesSharedWindowReset(id) && w.resetsAt !== undefined
-                ? formatResetCountdown(w.resetsAt, now)
-                : undefined;
+              w.resetsAt !== undefined ? formatResetCountdown(w.resetsAt, now) : undefined;
             const secondary = formatWindowSecondaryValue(w);
             const pace = formatWindowPace(w, now);
             return (

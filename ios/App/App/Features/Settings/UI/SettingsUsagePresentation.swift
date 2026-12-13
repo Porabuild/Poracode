@@ -21,25 +21,67 @@ struct SettingsUsageDisplayPreferences: Codable, Equatable {
   }
 
   func isCollapsed(_ providerID: String) -> Bool {
-    collapsedOverrides[providerID] == true
+    if let explicit = collapsedOverrides[providerID] { return explicit }
+    let canonical = SettingsUsagePresentation.providerGroupID(providerID)
+    return canonical != providerID ? (collapsedOverrides[canonical] == true) : false
   }
 
   mutating func setCollapsed(_ collapsed: Bool, providerID: String) {
-    collapsedOverrides[providerID] = collapsed
+    let canonical = SettingsUsagePresentation.providerGroupID(providerID)
+    collapsedOverrides[canonical] = collapsed
+    if canonical != providerID {
+      collapsedOverrides.removeValue(forKey: providerID)
+    }
+  }
+
+  private static func canonicalOrder(_ values: [String]) -> [String] {
+    let explicitCanonical = Set(values.filter { SettingsUsagePresentation.providerGroupID($0) == $0 })
+    var seen = Set<String>()
+    var ordered: [String] = []
+    for raw in values {
+      let target = SettingsUsagePresentation.providerGroupID(raw)
+      if raw != target && explicitCanonical.contains(target) { continue }
+      if seen.insert(target).inserted {
+        ordered.append(target)
+      }
+    }
+    return ordered
+  }
+
+  private func normalized() -> Self {
+    var next = self
+    if let providerOrder {
+      next.providerOrder = Self.canonicalOrder(providerOrder)
+    }
+    if !collapsedOverrides.isEmpty {
+      var merged: [String: Bool] = [:]
+      // Canonical overrides win over legacy aliases regardless of dictionary iteration order.
+      for (key, value) in collapsedOverrides {
+        let target = SettingsUsagePresentation.providerGroupID(key)
+        if key == target || merged[target] == nil {
+          merged[target] = value
+        }
+      }
+      next.collapsedOverrides = merged
+    }
+    return next
   }
 
   static func decoded(_ stored: Data) -> Self? {
-    stored.isEmpty ? Self() : try? JSONDecoder().decode(Self.self, from: stored)
+    if stored.isEmpty { return Self() }
+    return (try? JSONDecoder().decode(Self.self, from: stored))?.normalized()
   }
 
   func seeding(from legacy: SettingsUsagePreferences?) -> Self {
     guard !seededFromHost else { return self }
-    var seeded = self
-    seeded.showEstimatedCost = estimatedCost ?? legacy?.showEstimatedCost ?? true
-    let ranked = Set(order)
-    seeded.order = order + (legacy?.providerOrder ?? []).filter { !ranked.contains($0) }
-    for providerID in legacy?.collapsedProviders ?? [] where collapsedOverrides[providerID] == nil {
-      seeded.setCollapsed(true, providerID: providerID)
+    var seeded = normalized()
+    seeded.showEstimatedCost = seeded.estimatedCost ?? legacy?.showEstimatedCost ?? true
+    seeded.order = Self.canonicalOrder(seeded.order + (legacy?.providerOrder ?? []))
+    for providerID in legacy?.collapsedProviders ?? [] {
+      let target = SettingsUsagePresentation.providerGroupID(providerID)
+      if seeded.collapsedOverrides[target] == nil {
+        seeded.setCollapsed(true, providerID: target)
+      }
     }
     seeded.seededFromHost = true
     return seeded
@@ -120,10 +162,10 @@ enum SettingsUsagePresentation {
     case "copilot": "GitHub Copilot"
     case "factory": "Droid"
     case "gemini": "Gemini"
-    case "grok": "Grok Build CLI"
+    case "grok": "Grok Build"
     case "qwen": "Qwen"
     case "opencode": "OpenCode"
-    case "cursor": "Grok Build SDK"
+    case "cursor": "Grok Build"
     case "kimi": "Kimi"
     case "zai": "z.ai"
     default: ProfilePresentation.providerLabel(providerID)
@@ -134,22 +176,26 @@ enum SettingsUsagePresentation {
     _ snapshots: [SettingsUsageSnapshot],
     providerOrder: [String]
   ) -> [SettingsUsageSnapshot] {
-    let ranks = Dictionary(providerOrder.enumerated().map { (providerGroupID($1), $0) }, uniquingKeysWith: min)
-    let original = Dictionary(snapshots.enumerated().map { (providerGroupID($1.providerId), $0) }, uniquingKeysWith: min)
+    let ranks = Dictionary(providerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+    let original = Dictionary(snapshots.enumerated().map { ($1.providerId, $0) }, uniquingKeysWith: min)
     return snapshots.filter { snapshot in
       !snapshot.providerId.hasPrefix("grok:") || snapshot.status != .unsupported
     }.sorted { left, right in
       let leftGroup = providerGroupID(left.providerId)
       let rightGroup = providerGroupID(right.providerId)
-      if leftGroup == rightGroup { return left.providerId == leftGroup && right.providerId != rightGroup }
-      let leftRank = ranks[leftGroup]
-      let rightRank = ranks[rightGroup]
+      let leftRank = ranks[left.providerId] ?? ranks[leftGroup]
+      let rightRank = ranks[right.providerId] ?? ranks[rightGroup]
       switch (leftRank, rightRank) {
-      case (.some(let left), .some(let right)): return left < right
+      case (.some(let leftRank), .some(let rightRank)):
+        if leftRank != rightRank { return leftRank < rightRank }
+        let leftCanonical = left.providerId == leftGroup
+        let rightCanonical = right.providerId == rightGroup
+        if leftCanonical != rightCanonical { return leftCanonical }
+        return original[left.providerId, default: 0] < original[right.providerId, default: 0]
       case (.some, .none): return true
       case (.none, .some): return false
       case (.none, .none):
-        return original[leftGroup, default: 0] < original[rightGroup, default: 0]
+        return original[left.providerId, default: 0] < original[right.providerId, default: 0]
       }
     }
   }

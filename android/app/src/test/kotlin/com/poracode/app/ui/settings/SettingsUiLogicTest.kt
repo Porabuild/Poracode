@@ -23,9 +23,11 @@ import org.junit.Test
 class SettingsUiLogicTest {
     @Test
     fun usageLabelsDistinguishTheGrokBuildProviders() {
-        assertEquals("Grok Build SDK", SettingsUsagePresentation.providerLabel("cursor"))
-        assertEquals("Grok Build SDK - work", SettingsUsagePresentation.providerLabel("cursor:work"))
-        assertEquals("Grok Build CLI", SettingsUsagePresentation.providerLabel("grok"))
+        assertEquals("Grok Build", SettingsUsagePresentation.providerLabel("cursor"))
+        assertEquals("Grok Build - work", SettingsUsagePresentation.providerLabel("cursor:work"))
+        assertEquals("Grok Build", SettingsUsagePresentation.providerLabel("grok"))
+        assertEquals("Grok Build - work", SettingsUsagePresentation.providerLabel("grok:work"))
+        assertEquals("Grok Build - work (Windows)", SettingsUsagePresentation.providerLabel("grok:work@native"))
     }
 
     @Test

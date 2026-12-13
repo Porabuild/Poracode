@@ -1,8 +1,11 @@
+import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { baseAgentKind, type ProjectLocation, type Thread } from "@/shared/contracts";
 import { useProviderUsage } from "@/renderer/state/providerUsageStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useHostUsageView } from "./HostUsageView";
+import { describeUsageAccount } from "./usageProfileRegistry";
 import {
+  legacyUsageProviderIdForAgent,
   resolveDisplayedProviders,
   resolveHostUsageProviders,
   usageProviderIdForAgent,
@@ -51,7 +54,7 @@ export function useHostProviderUsage(
 ) {
   const configuredInstances = useSharedSettings((state) => state.agentInstances);
   const agentInstances = connectionKey === undefined ? configuredInstances : undefined;
-  const providerId = agent
+  const canonicalProviderId = agent
     ? usageProviderIdForAgent(
         agent.kind,
         agent.instanceId,
@@ -61,22 +64,55 @@ export function useHostProviderUsage(
         agent.providerSessionId,
       )
     : "";
-  const managedSnapshot = useProviderUsage(connectionKey === undefined ? providerId : "");
+  const legacyCandidateId = agent
+    ? legacyUsageProviderIdForAgent(
+        agent.kind,
+        agent.instanceId,
+        agent.runtimeVariant,
+        agent.environment,
+        agent.providerSessionId,
+      )
+    : undefined;
+  const legacyFallbackId =
+    legacyCandidateId && legacyCandidateId !== canonicalProviderId ? legacyCandidateId : "";
+  const managedSnapshot = useProviderUsage(connectionKey === undefined ? canonicalProviderId : "");
+  const managedLegacySnapshot = useProviderUsage(
+    connectionKey === undefined ? legacyFallbackId : "",
+  );
   const view = useHostUsageView(connectionKey ?? "");
-  const snapshot =
-    connectionKey === undefined
-      ? managedSnapshot
-      : view.canRead
-        ? view.usage.snapshots.find((entry) => entry.providerId === providerId)
-        : undefined;
+  const resolveSnapshot = (id: string, managed: UsageSnapshot | undefined) =>
+    id === ""
+      ? undefined
+      : connectionKey === undefined
+        ? managed
+        : view.canRead
+          ? view.usage.snapshots.find((entry) => entry.providerId === id)
+          : undefined;
+  const canonicalSnapshot = resolveSnapshot(canonicalProviderId, managedSnapshot);
+  const legacySnapshot = resolveSnapshot(legacyFallbackId, managedLegacySnapshot);
+  const useLegacySnapshot =
+    legacyFallbackId !== "" &&
+    legacySnapshot !== undefined &&
+    legacySnapshot.status !== "unsupported" &&
+    (canonicalSnapshot === undefined ||
+      canonicalSnapshot.status === "unsupported" ||
+      canonicalSnapshot.status === "auth-missing");
+  const providerId = useLegacySnapshot ? legacyFallbackId : canonicalProviderId;
+  const snapshot = useLegacySnapshot ? legacySnapshot : canonicalSnapshot;
   const inventory = useLocalUsageAccountInventory();
   const providers =
     connectionKey === undefined
       ? resolveDisplayedProviders([], [], agentInstances, inventory)
       : resolveHostUsageProviders(view.canRead ? view.usage.snapshots : [], [], view.agents);
   const driver = baseAgentKind(providerId);
+  const account = describeUsageAccount(providerId);
+  const accountOwnerLabel = account
+    ? (account.profileScope?.fallbackLabel ??
+      USAGE_PROVIDERS.find((provider) => provider.id === baseAgentKind(account.groupId))?.label)
+    : undefined;
   const label =
     providers.find((provider) => provider.id === providerId)?.label ??
+    account?.accountLabel?.(accountOwnerLabel) ??
     USAGE_PROVIDERS.find((provider) => provider.id === driver)?.label ??
     driver;
   return {

@@ -192,6 +192,8 @@ export interface UsageProviderDescriptor {
   browserSessionForDetails?: boolean;
   /** A cookie-backed provider also accepts a pasted API key. */
   apiKeyFallback?: boolean;
+  /** Retired provider IDs whose historical snapshots share this ring layout. */
+  legacyIds?: readonly string[];
   windowIds: UsageWindowId[];
   /** First reported window per slot wins; without a split, show the most constrained window. */
   rings?: UsageRingSpec;

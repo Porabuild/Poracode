@@ -7,8 +7,6 @@ import { HostUsageStatus, useHostUsageView } from "@/renderer/components/provide
 import { HostUsageInfo } from "@/renderer/components/providers/HostUsageInfo";
 import { fetchHostUsage } from "@/renderer/components/providers/hostUsage";
 import {
-  groupUsageProviders,
-  usageRuntimeLabel,
   resolveHostUsageProviders,
   type UsageProvider,
 } from "@/renderer/components/providers/usageProviders";
@@ -155,24 +153,7 @@ export function HostUsageSettings(props: {
 
           {view.canRead && orderedProviders.length > 0 ? (
             <div className="space-y-2.5">
-              {groupUsageProviders(orderedProviders).map((group, index) =>
-                group.runtimes.length === 1 && group.runtimes[0]?.id === group.id ? (
-                  renderProvider(group.runtimes[0], index)
-                ) : (
-                  <section key={group.id} aria-label={group.label} className="space-y-1.5">
-                    <h4 className="px-1 text-xs font-medium text-foreground">{group.label}</h4>
-                    {group.runtimes.map((runtime) =>
-                      renderProvider(
-                        {
-                          ...runtime,
-                          label: usageRuntimeLabel(runtime.id),
-                        },
-                        index,
-                      ),
-                    )}
-                  </section>
-                ),
-              )}
+              {orderedProviders.map((provider, index) => renderProvider(provider, index))}
             </div>
           ) : null}
         </section>

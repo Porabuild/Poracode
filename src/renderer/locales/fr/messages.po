@@ -3941,7 +3941,6 @@ msgid "CLI"
 msgstr "CLI"
 
 #: src/renderer/components/providers/grok/index.tsx
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "CLI / ACP"
 msgstr "CLI / ACP"
 
@@ -8838,6 +8837,7 @@ msgid "Green"
 msgstr "Vert"
 
 #: src/renderer/components/providers/grok/manifest.ts
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build"
 msgstr "Grok Build"
 
@@ -8848,10 +8848,6 @@ msgstr "Grok Build {instanceId}"
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build {profile}"
 msgstr "Grok Build {profile}"
-
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
-msgid "Grok Build {profile} SDK"
-msgstr "Grok Build {profile} SDK"
 
 #: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Grok Build SDK"
@@ -17225,7 +17221,6 @@ msgstr "Faire défiler jusqu'à l'invite : {preview}"
 msgid "Scrollable code block"
 msgstr "Bloc de code défilable"
 
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
 msgstr "SDK"

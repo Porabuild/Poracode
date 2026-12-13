@@ -60,7 +60,8 @@ import { providerUsageResponse } from "./usageRingPresentation";
 // fingerprint gained a v1 CLI namespace, so only Muse rows retire (see usageProfiles.ts).
 // Grok Build SDK uses a versioned key fingerprint to invalidate old Cursor rows
 // without expiring unrelated providers. Owners are validated before cache publication.
-const USAGE_CACHE_VERSION = 20;
+// v21 unifies Grok Build SDK and CLI/ACP usage under canonical grok / grok:<profile> ids, discarding retired cursor / cursor:<profile> and scoped grok:<profile>@* rows.
+const USAGE_CACHE_VERSION = 21;
 // Ring layouts are response-only and recomputed from current descriptors and
 // settings; they do not require cache invalidation.
 /** The full default provider set, from the package catalog (single source of truth). */

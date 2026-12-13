@@ -61,10 +61,10 @@ internal object SettingsUsagePresentation {
             "copilot" -> "GitHub Copilot"
             "factory" -> "Droid"
             "gemini" -> "Gemini"
-            "grok" -> "Grok Build CLI"
+            "grok" -> "Grok Build"
             "qwen" -> "Qwen"
             "opencode" -> "OpenCode"
-            "cursor" -> "Grok Build SDK"
+            "cursor" -> "Grok Build"
             "kimi" -> "Kimi"
             "zai" -> "z.ai"
             else -> providerId.split('-', '_', ':')

@@ -65,7 +65,7 @@ describe("usage display preferences", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Show estimated cost" }));
 
     const visibilityButton = screen.getByRole("button", { name: "Visible in sidebar" });
-    expect(visibilityButton.textContent).toBe("18 / 18");
+    expect(visibilityButton.textContent).toBe("17 / 17");
     fireEvent.click(visibilityButton);
     fireEvent.click(screen.getByRole("option", { name: "Claude Owner" }));
 
@@ -88,12 +88,12 @@ describe("usage display preferences", () => {
     fireEvent.click(visibilityButton);
 
     fireEvent.click(screen.getByRole("button", { name: "Hide all" }));
-    expect(useSharedSettings.getState().usage.sidebarHiddenProviders.length).toBe(18);
-    expect(visibilityButton.textContent).toBe("0 / 18");
+    expect(useSharedSettings.getState().usage.sidebarHiddenProviders.length).toBe(17);
+    expect(visibilityButton.textContent).toBe("0 / 17");
 
     fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(useSharedSettings.getState().usage.sidebarHiddenProviders).toEqual([]);
-    expect(visibilityButton.textContent).toBe("18 / 18");
+    expect(visibilityButton.textContent).toBe("17 / 17");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Search providers" }), {
       target: { value: "Owner" },

@@ -108,3 +108,31 @@ it("keeps a legacy unsuffixed visibility key with its exact profile when an id e
   expect(settings.machineSettings.local?.hiddenModels).toEqual(expected);
   expect(normalizeSharedSettings(settings)).toEqual(settings);
 });
+
+it("unifies legacy cursor and scoped grok usage preferences without disabling enabled grok accounts", () => {
+  const settings = normalizeSharedSettings({
+    usage: {
+      providerOrder: ["claude", "cursor", "cursor:work", "grok:work@native", "codex"],
+      collapsedProviders: ["cursor:work", "grok:personal@wsl:Ubuntu"],
+      disabledProviders: ["cursor", "grok", "grok:work@native"],
+      sidebarHiddenProviders: ["cursor", "grok:work@wsl:Ubuntu"],
+      providerRefreshIntervals: { cursor: 10, "cursor:work": 15, grok: 20 },
+      selectedRingGroups: { "cursor:work": "default" },
+    },
+  });
+  expect(settings.usage).toMatchObject({
+    providerOrder: ["claude", "grok", "grok:work", "codex"],
+    collapsedProviders: ["grok:work", "grok:personal"],
+    disabledProviders: ["grok"],
+    sidebarHiddenProviders: [],
+    providerRefreshIntervals: { grok: 20, "grok:work": 15 },
+    selectedRingGroups: { "grok:work": "default" },
+  });
+  expect(normalizeSharedSettings(settings)).toEqual(settings);
+
+  const cursorOnlyDisabled = normalizeSharedSettings({
+    usage: { disabledProviders: ["cursor", "grok:work@native"] },
+  });
+  expect(cursorOnlyDisabled.usage.disabledProviders).toEqual([]);
+  expect(normalizeSharedSettings(cursorOnlyDisabled)).toEqual(cursorOnlyDisabled);
+});

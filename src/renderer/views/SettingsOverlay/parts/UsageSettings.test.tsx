@@ -5,6 +5,7 @@ import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { UsageSettings } from "./UsageSettings";
 
@@ -35,7 +36,9 @@ vi.mock("./UsageDisplaySettings", () => ({
   UsageDisplaySettings: () => <div>Usage display settings</div>,
 }));
 vi.mock("@/renderer/components/providers/settings/UsageProviderRow", () => ({
-  UsageProviderRow: () => <span />,
+  UsageProviderRow: (props: { id: string; label: string }) => (
+    <div data-testid={`usage-row-${props.id}`}>{props.label}</div>
+  ),
 }));
 vi.mock("./SettingsForm", () => ({
   SettingsPage: (props: { children: ReactNode }) => <div>{props.children}</div>,
@@ -176,5 +179,51 @@ describe("usage host selection", () => {
     expect(screen.queryByTestId("host-view")).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByText("Tracked providers")).toBeInTheDocument();
+  });
+
+  it("renders exactly one flat row per Grok Build profile without SDK or Windows duplicates", () => {
+    session.remote = false;
+    session.compact = false;
+    useSharedSettings.setState((state) => ({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          displayName: "work",
+          environment: { CURSOR_API_KEY: { value: "lc-redacted", sensitive: true } },
+        },
+      },
+      usage: { ...state.usage, disabledProviders: [] },
+    }));
+    useProviderUsageStore.setState({
+      snapshots: {
+        grok: {
+          providerId: "grok",
+          status: "ok",
+          plan: "Grok Build Team",
+          windows: [],
+          fetchedAt: 1,
+        },
+        "grok:work": {
+          providerId: "grok:work",
+          status: "ok",
+          plan: "Grok Build Team",
+          windows: [],
+          fetchedAt: 1,
+        },
+      },
+    });
+
+    const { container } = render(<UsageSettings />);
+
+    expect(container.querySelectorAll("h4")).toHaveLength(0);
+    const rows = [...container.querySelectorAll('[data-testid^="usage-row-"]')].filter((el) =>
+      el.getAttribute("data-testid")?.match(/^usage-row-(?:grok|cursor)/),
+    );
+    expect(rows.map((row) => [row.getAttribute("data-testid"), row.textContent])).toEqual([
+      ["usage-row-grok", "Grok Build"],
+      ["usage-row-grok:work", "Grok Build work"],
+    ]);
+    expect(screen.queryByText(/\b(SDK|CLI \/ ACP|Windows)\b/)).toBeNull();
   });
 });
