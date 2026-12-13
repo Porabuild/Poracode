@@ -29,7 +29,12 @@ import { readOpenCodeMcpSessionId } from "./mcp";
 import { runOpenCodeOneShot } from "./oneShot";
 import { listNativeOpenCodePlugins, manageOpenCodePlugins } from "./plugins";
 import { OpenCodeSession } from "./session";
-import { detectOpenCodeTerminalStatus, opencodeOscHint, opencodeOscTitleHint } from "./terminal";
+import {
+  OPENCODE_TERMINAL_STATUS_RULES,
+  detectOpenCodeTerminalStatus,
+  opencodeOscHint,
+  opencodeOscTitleHint,
+} from "./terminal";
 import { buildOpenCodeTerminalLaunch } from "./terminalLaunch";
 
 export interface OpenCodeAdapterOptions {
@@ -239,6 +244,7 @@ export function createOpenCodeAdapter(options: OpenCodeAdapterOptions = {}): Age
 
     // ── L2 (terminal heuristics + OSC) ───────────────────────────────────
     detectTerminalStatus: detectOpenCodeTerminalStatus,
+    terminalStatusRules: OPENCODE_TERMINAL_STATUS_RULES,
     handleOscNotification: opencodeOscHint,
     handleOscTitle: opencodeOscTitleHint,
     workingSilenceTimeoutMs: null,

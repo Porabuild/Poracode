@@ -10,6 +10,8 @@
 // Usage: node scripts/dispatch-npm-publish.mjs --version <version> --source-ref <sha> --dist-tag <latest|nightly>
 // Needs GH_TOKEN with `actions: write`, plus GITHUB_REPOSITORY and GITHUB_RUN_ID.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -21,6 +23,61 @@ const MAX_START_POLLS = 30;
 /** Consecutive failed GitHub API reads tolerated before giving up. */
 const MAX_API_ERRORS = 4;
 
+// npm can accept a publish several minutes before the public tag moves.
+// Retry only reads here. Rerunning the parent after a timeout also reuses
+// the successful publisher, so it never attempts a second write.
+export async function verifyNpmPublication({
+  version,
+  distTag,
+  manifest,
+  fetchImpl = fetch,
+  sleep = delay,
+  log = console.log,
+}) {
+  const registry = "https://registry.npmjs.org/poracode";
+  const tarball = `${registry}/-/poracode-${version}.tgz`;
+  for (let attempt = 1; ; attempt++) {
+    let metadata, bytes;
+    try {
+      const response = await fetchImpl(`${registry}?release=${version}&t=${Date.now()}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`registry metadata HTTP ${response.status}`);
+      const index = await response.json();
+      const current = index["dist-tags"]?.[distTag];
+      metadata = index.versions?.[version];
+      if (current !== version || metadata?.version !== version)
+        throw new Error(`${distTag} resolves to ${current ?? "no version"}`);
+      const archive = await fetchImpl(tarball, { signal: AbortSignal.timeout(15_000) });
+      if (!archive.ok) throw new Error(`launcher HTTP ${archive.status}`);
+      bytes = Buffer.from(await archive.arrayBuffer());
+    } catch (error) {
+      if (attempt >= 30)
+        throw new Error(
+          `poracode@${version} is not available under ${distTag}: ${error.message}. Retry the parent npm job.`,
+          { cause: error },
+        );
+      log(`Waiting for poracode@${version} on npm (${attempt}/30): ${error.message}`);
+      await sleep(POLL_MS);
+      continue;
+    }
+    const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+    if (metadata.dist?.tarball !== tarball || metadata.dist?.integrity !== integrity)
+      throw new Error(`Unexpected npm tarball URL or integrity for poracode@${version}`);
+    const embedded = JSON.parse(
+      execFileSync("tar", ["-xOzf", "-", "package/runtime-manifest.json"], {
+        input: bytes,
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+    );
+    if (manifest?.version !== version || !isDeepStrictEqual(embedded, manifest))
+      throw new Error("The npm launcher manifest differs from the GitHub release.");
+    log(`Verified poracode@${distTag} resolves to ${version} with the released runtime manifest.`);
+    return;
+  }
+}
+
 export async function dispatchNpmPublish({
   version,
   sourceRef,
@@ -29,6 +86,7 @@ export async function dispatchNpmPublish({
   sourceRunId = process.env.GITHUB_RUN_ID,
   gh = (args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
   sleep = delay,
+  fetchImpl = fetch,
   log = (message) => console.log(message),
 }) {
   if (!repository || !sourceRunId)
@@ -46,6 +104,21 @@ export async function dispatchNpmPublish({
       }
     }
   };
+  const confirm = async () => {
+    const manifest = await read([
+      "release",
+      "download",
+      `v${version}`,
+      "--repo",
+      repository,
+      "--pattern",
+      "poracode-runtime-manifest.json",
+      "--output",
+      "-",
+    ]);
+    await verifyNpmPublication({ version, distTag, manifest, fetchImpl, sleep, log });
+  };
+  const title = `Publish poracode ${version} (${distTag}) for run ${sourceRunId}`;
   const listRuns = async () =>
     (
       await read([
@@ -62,13 +135,13 @@ export async function dispatchNpmPublish({
         "--json",
         "databaseId,displayTitle,status,conclusion",
       ])
-    ).filter((run) => run.displayTitle.endsWith(` for run ${sourceRunId}`));
+    ).filter((run) => run.displayTitle === title);
 
   const earlier = await listRuns();
   const published = earlier.find((run) => run.conclusion === "success");
   if (published) {
-    log(`Run ${published.databaseId} already published ${version}; nothing to dispatch.`);
-    return;
+    log(`Run ${published.databaseId} already published ${version}; verifying the registry.`);
+    return confirm();
   }
 
   let run = earlier.find((candidate) => candidate.status !== "completed");
@@ -123,8 +196,7 @@ export async function dispatchNpmPublish({
         throw new Error(
           `${WORKFLOW} run ${run.databaseId} finished with ${state.conclusion}: ${state.url}`,
         );
-      log(`${WORKFLOW} run ${run.databaseId} published ${version}.`);
-      return;
+      return confirm();
     }
     if (state.status !== status) {
       status = state.status;

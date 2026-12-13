@@ -149,6 +149,41 @@ export async function runWelcomeDismissalScenario({
     return state;
   };
 
+  // Discovery may appear before the welcome CTA or while welcome is exiting.
+  // Its portal marks the entire app inert until Hide or Done is pressed.
+  async function dismissDiscovery(attempt) {
+    const discovery = await waitForValue(
+      () => read("discovery-action", attempt),
+      (state) => !state.discoveryPrimary || state.discoveryPrimary.actionable,
+      "agent discovery primary action readiness",
+    );
+    if (discovery.discoveryPrimary) {
+      try {
+        await clickCdpElements({
+          client,
+          evaluate,
+          elementsExpression: DISCOVERY_PRIMARY_ELEMENTS,
+          label: DISCOVERY_PRIMARY_LABEL,
+        });
+        evidence.discoveryDismissals += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const after = await read("discovery-action-error", attempt);
+        if (
+          message !== `cannot click ${DISCOVERY_PRIMARY_LABEL}: missing` ||
+          after.discoveryPrimary
+        ) {
+          throw error;
+        }
+      }
+    }
+    return waitForValue(
+      () => read("discovery-dismissal", attempt),
+      (state) => !state.discoveryPrimary,
+      "agent discovery dismissal",
+    );
+  }
+
   try {
     const initial = await waitForValue(
       () => read("initial"),
@@ -157,6 +192,7 @@ export async function runWelcomeDismissalScenario({
     );
     evidence.initial = initial;
     if (!initial.welcomeVisible) {
+      if (initial.discoveryPrimary) await dismissDiscovery(null);
       return {
         dismissed: false,
         detail: "welcome screen was already dismissed",
@@ -179,35 +215,7 @@ export async function runWelcomeDismissalScenario({
       // its own production primary action, then let the next pass re-read
       // welcome state. Inert welcome with no discovery still fails below.
       if (before.primaryAction?.inert && before.discoveryPrimary) {
-        const discovery = await waitForValue(
-          () => read("discovery-action", attempt),
-          (state) =>
-            !state.welcomeVisible ||
-            state.exiting ||
-            !state.discoveryPrimary ||
-            state.discoveryPrimary.actionable,
-          "agent discovery primary action readiness",
-        );
-        if (discovery.welcomeVisible && !discovery.exiting && discovery.discoveryPrimary) {
-          try {
-            await clickCdpElements({
-              client,
-              evaluate,
-              elementsExpression: DISCOVERY_PRIMARY_ELEMENTS,
-              label: DISCOVERY_PRIMARY_LABEL,
-            });
-            evidence.discoveryDismissals += 1;
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            const after = await read("discovery-action-error", attempt);
-            if (
-              message !== `cannot click ${DISCOVERY_PRIMARY_LABEL}: missing` ||
-              after.discoveryPrimary
-            ) {
-              throw error;
-            }
-          }
-        }
+        await dismissDiscovery(attempt);
         await waitForValue(
           () => read("welcome-uncover", attempt),
           (state) =>
@@ -261,7 +269,8 @@ export async function runWelcomeDismissalScenario({
     );
     evidence.final = final;
     await sleep(1_000);
-    const stable = await read("stable");
+    const settled = await read("stable");
+    const stable = settled.discoveryPrimary ? await dismissDiscovery(null) : settled;
     if (stable.welcomeVisible) {
       throw new Error("welcome screen returned after dismissal verification");
     }

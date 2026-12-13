@@ -7,6 +7,14 @@ const mocks = vi.hoisted(() => ({
   ensureLanguage: vi.fn<(lang: string) => Promise<boolean>>(),
   highlightLoadedCode:
     vi.fn<(text: string, lang: string, theme: ShikiTheme) => LoadedHighlightResult | null>(),
+  MAX_HIGHLIGHT_CHARS: 65_536,
+  codeFingerprint: (text: string) => {
+    let hash = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0;
+    }
+    return `${text.length}.${hash}`;
+  },
 }));
 vi.mock("@/renderer/components/ui/provider", () => ({
   useResolvedAppearance: () => "dark",

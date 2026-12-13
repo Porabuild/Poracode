@@ -17,7 +17,7 @@ import {
   runtimePersistenceController,
 } from "@/host/db/runtimePersistenceRuntime";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
-import { resolveHostDbWriterBinary } from "@/host/db/shadow/rustWriter";
+import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
 import { WriterQuiesceController, WriteAdmissionGate } from "./writerQuiesce";
 
 let profileDir: string;

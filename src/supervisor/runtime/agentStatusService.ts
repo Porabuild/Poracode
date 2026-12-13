@@ -4,7 +4,7 @@ import {
   STATUS_CACHE_VERSION,
 } from "@/shared/agentStatusCache";
 import { execFile } from "node:child_process";
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, stat, unlink } from "node:fs/promises";
 import { writeFileAtomicAsync } from "@/shared/atomicFileAsync";
 import { promisify } from "node:util";
 import {
@@ -33,6 +33,7 @@ import {
   type AgentEnvContext,
 } from "../agents/base";
 import { clearFastModeCache } from "../agents/claude/fastModeCache";
+import { resolveExecutablePathAsync } from "../agents/base/processRuntime";
 import {
   AgentStatusPublication,
   type AgentStatusPublicationTicket,
@@ -333,6 +334,13 @@ export class AgentStatusService {
   private pendingDetection: Promise<DetectionResults> | undefined;
   private startupDetectionLaunched = false;
   private startupDetectionWslDistros = new Set<string>();
+  /** P4: detected binary path + mtime that produced a cached version. */
+  private readonly startupBinaryVersions = new Map<
+    string,
+    { readonly path: string; readonly mtimeMs: number; readonly version: string }
+  >();
+  private startupBinaryVersionsLoaded = false;
+  private startupBinaryVersionsLoading: Promise<void> | null = null;
   private pendingWslDistroList: Promise<string[]> | undefined;
   private wslDistroCache: { value: string[]; expiresAt: number } | undefined;
 
@@ -460,6 +468,10 @@ export class AgentStatusService {
     this.clearDiskCache();
     this.startupDetectionLaunched = false;
     this.startupDetectionWslDistros.clear();
+    this.startupBinaryVersions.clear();
+    this.startupBinaryVersionsLoaded = false;
+    this.startupBinaryVersionsLoading = null;
+    void unlink(this.startupBinaryVersionsPath()).catch(() => {});
   }
 
   reconcileAgentRegistry(changedKinds: readonly string[]): void {
@@ -678,6 +690,93 @@ export class AgentStatusService {
     ];
   }
 
+  private startupBinaryVersionsPath(): string {
+    return `${this.options.statusCachePath}.binaries.json`;
+  }
+
+  private loadStartupBinaryVersions(): Promise<void> {
+    if (this.startupBinaryVersionsLoaded) return Promise.resolve();
+    this.startupBinaryVersionsLoading ??= readFile(this.startupBinaryVersionsPath(), "utf8")
+      .then((raw) => {
+        const parsed = JSON.parse(raw) as {
+          version?: unknown;
+          entries?: Record<
+            string,
+            { path?: unknown; mtimeMs?: unknown; version?: unknown } | undefined
+          >;
+        };
+        if (parsed.version !== 1 || !parsed.entries) return;
+        for (const [kind, entry] of Object.entries(parsed.entries)) {
+          if (
+            entry &&
+            typeof entry.path === "string" &&
+            typeof entry.mtimeMs === "number" &&
+            typeof entry.version === "string"
+          ) {
+            this.startupBinaryVersions.set(kind, {
+              path: entry.path,
+              mtimeMs: entry.mtimeMs,
+              version: entry.version,
+            });
+          }
+        }
+      })
+      .catch(() => {})
+      .then(() => {
+        this.startupBinaryVersionsLoaded = true;
+      });
+    return this.startupBinaryVersionsLoading;
+  }
+
+  private persistStartupBinaryVersions(): void {
+    const entries: Record<string, { path: string; mtimeMs: number; version: string }> = {};
+    for (const [kind, entry] of this.startupBinaryVersions) entries[kind] = entry;
+    void writeFileAtomicAsync(
+      this.startupBinaryVersionsPath(),
+      JSON.stringify({ version: 1, entries }),
+      { encoding: "utf8" },
+    ).catch(() => {});
+  }
+
+  private async resolveStartupBinary(
+    adapter: AgentAdapter,
+  ): Promise<{ path: string; mtimeMs: number } | null> {
+    if (typeof adapter.binary !== "string" || adapter.binary.length === 0) return null;
+    try {
+      const path = await resolveExecutablePathAsync(adapter.binary);
+      if (!path) return null;
+      return { path, mtimeMs: (await stat(path)).mtimeMs };
+    } catch {
+      return null;
+    }
+  }
+
+  private async startupBinaryMatchesVersion(
+    adapter: AgentAdapter,
+    version: string,
+  ): Promise<boolean> {
+    await this.loadStartupBinaryVersions();
+    const resolved = await this.resolveStartupBinary(adapter);
+    if (!resolved) return false;
+    const cached = this.startupBinaryVersions.get(adapter.kind);
+    return (
+      cached?.path === resolved.path &&
+      cached.mtimeMs === resolved.mtimeMs &&
+      cached.version === version
+    );
+  }
+
+  private async rememberStartupBinaryVersion(
+    adapter: AgentAdapter,
+    version: string,
+  ): Promise<void> {
+    const resolved = await this.resolveStartupBinary(adapter);
+    if (!resolved) return;
+    await this.loadStartupBinaryVersions();
+    this.startupBinaryVersions.set(adapter.kind, { ...resolved, version });
+    this.persistStartupBinaryVersions();
+  }
+
   private async probeScopedStatus(
     adapter: AgentAdapter,
     env: RefreshAgentScopeEnv,
@@ -685,6 +784,7 @@ export class AgentStatusService {
     agentSettings: Record<string, boolean | string> | undefined,
     signal?: AbortSignal,
     startupDiscovery?: AgentEnvContext["startupDiscovery"],
+    serviceCachedStatus?: AgentStatus,
   ): Promise<AgentStatus> {
     signal?.throwIfAborted();
     if (env.kind === "wsl") {
@@ -720,11 +820,36 @@ export class AgentStatusService {
       ...(agentSettings ? { agentSettings } : {}),
       ...(startupDiscovery ? { startupDiscovery } : {}),
     };
+    // P4: always run `adapter.detectInstall` on a startup sweep so authState,
+    // settings, and the model catalog are re-evaluated; a matching binary must
+    // never turn a boot into a replay of the previously accepted status. The
+    // binary/version cache only backfills the version string when this probe
+    // could not read one from the same binary file.
+    const previousStatus = startupDiscovery?.previousStatus ?? serviceCachedStatus;
     try {
       const detected = await runAbortableDetection(
         () => adapter.detectInstall({ ...ctx, ...(signal ? { signal } : {}) }),
         signal,
       );
+      if (detected.installed && detected.version) {
+        await this.rememberStartupBinaryVersion(adapter, detected.version);
+        return {
+          ...detected,
+          envKind: nativeEnvKind,
+        };
+      }
+      if (
+        detected.installed &&
+        previousStatus?.installed &&
+        previousStatus.version &&
+        (await this.startupBinaryMatchesVersion(adapter, previousStatus.version))
+      ) {
+        return {
+          ...detected,
+          version: previousStatus.version,
+          envKind: nativeEnvKind,
+        };
+      }
       return {
         ...detected,
         envKind: nativeEnvKind,
@@ -871,10 +996,9 @@ export class AgentStatusService {
       this.startupDetectionWslDistros.add(distro);
     }
     const detectionWslDistros = [...this.startupDetectionWslDistros];
-    const previousStatuses = startupDiscoveryHintsEnabled()
-      ? new Map(acceptedWindows.map((status) => [status.kind, status] as const))
-      : undefined;
-    void this.queueFullDetection(detectionWslDistros, previousStatuses)
+    const cachedStatuses = new Map(acceptedWindows.map((status) => [status.kind, status] as const));
+    const previousStatuses = startupDiscoveryHintsEnabled() ? cachedStatuses : undefined;
+    void this.queueFullDetection(detectionWslDistros, previousStatuses, cachedStatuses)
       .then((statuses) => this.options.onStartupDetectionComplete?.(statuses))
       .catch((error) => {
         if (error instanceof AgentDiscoveryCancelledError) return;
@@ -893,6 +1017,7 @@ export class AgentStatusService {
   private queueFullDetection(
     wslDistros: readonly string[],
     previousStatuses?: ReadonlyMap<string, AgentStatus>,
+    serviceCachedStatuses?: ReadonlyMap<string, AgentStatus>,
   ): Promise<DetectionResults> {
     const adapters = [...this.options.adapters.values()];
     const envs = this.resolveScopedEnvs(undefined, wslDistros);
@@ -921,7 +1046,15 @@ export class AgentStatusService {
     this.fullDetectionJobs.set(ticket, controller);
     return this.runDetectionTask(() =>
       runAbortableDetection(
-        () => this.runDetection(wslDistros, adapters, job, controller.signal, previousStatuses),
+        () =>
+          this.runDetection(
+            wslDistros,
+            adapters,
+            job,
+            controller.signal,
+            previousStatuses,
+            serviceCachedStatuses,
+          ),
         controller.signal,
       ),
     ).finally(() => {
@@ -1003,6 +1136,7 @@ export class AgentStatusService {
     job: { ticket: AgentStatusPublicationTicket },
     signal: AbortSignal,
     previousStatuses?: ReadonlyMap<string, AgentStatus>,
+    serviceCachedStatuses?: ReadonlyMap<string, AgentStatus>,
   ): Promise<DetectionResults> {
     signal.throwIfAborted();
     if (!this.publication.isActive(job.ticket)) {
@@ -1044,6 +1178,7 @@ export class AgentStatusService {
           machineAgentSettingsFor(settings, env, adapter.kind),
           signal,
           previousStatuses ? (previousStatus ? { previousStatus } : {}) : undefined,
+          serviceCachedStatuses?.get(adapter.kind),
         );
         // Stream per adapter so the first-launch discovery screen can reveal
         // tiles in real time. The terminal `windows-agent-statuses` event

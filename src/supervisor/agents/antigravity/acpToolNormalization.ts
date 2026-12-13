@@ -16,13 +16,18 @@
  *   names via `PORACODE_ACP_TOOL_NAME_META_KEY` and drop the `"Run "` prefix.
  * - Generic `"other"` tools titled `"Run <tool>"` drop the `"Run "` prefix so
  *   shared classification does not misclassify them as `command_execution`.
+ * - Orchestrator's internal `exit_plan_mode` and `enter_plan_mode` phase-handoff
+ *   tools are remapped to canonical `plan_handoff` (`"Plan handoff"`) and
+ *   `plan_review` (`"Plan review"`) tool calls so they stay collapsed inside
+ *   activity groups and never collide with Poracode's cross-provider plan
+ *   approval (`PlanProposal`) or ACP plan-mode tracking (`AcpPlanModeToolTracker`).
  */
 
 import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
 import { withAcpCommandStatus } from "../acp/canonicalMapping/commandStatus";
 import { normalizeToolText } from "../acp/canonicalMapping/contentExtraction";
 import { PORACODE_ACP_TOOL_NAME_META_KEY } from "../acp/canonicalMapping/toolCallPayloads";
-import { antigravityRunTitleFor } from "./acpSubagents";
+import { antigravityRunTitleFor, antigravityRunningTitleFor } from "./acpSubagents";
 import { asRecord, readNonEmptyString } from "./acpSubagentTranscripts";
 
 const WINDOWS_LEADING_SLASH_DRIVE_RE = /^\/([A-Za-z]:[\\/])/;
@@ -35,6 +40,51 @@ const BUILTIN_MCP_SERVER_PREFIXES = [
   "chrome",
 ] as const;
 const SEARCH_WEB_RUN_TITLE = antigravityRunTitleFor("search_web").toLowerCase();
+
+interface OrchestratorPhaseToolRemap {
+  rawName: string;
+  pascalName: string;
+  canonicalName: string;
+  title: string;
+  titles: ReadonlySet<string>;
+}
+
+const ORCHESTRATOR_PHASE_TOOL_REMAPS: readonly OrchestratorPhaseToolRemap[] = (
+  [
+    ["exit_plan_mode", "ExitPlanMode", "plan_handoff", "Plan handoff"],
+    ["enter_plan_mode", "EnterPlanMode", "plan_review", "Plan review"],
+  ] as const
+).map(([rawName, pascalName, canonicalName, title]) => {
+  const runTitle = antigravityRunTitleFor(rawName).toLowerCase();
+  return {
+    rawName,
+    pascalName: pascalName.toLowerCase(),
+    canonicalName,
+    title,
+    titles: new Set([
+      rawName,
+      pascalName.toLowerCase(),
+      runTitle,
+      `${runTitle}?`,
+      antigravityRunningTitleFor(rawName).toLowerCase(),
+    ]),
+  };
+});
+
+function resolveOrchestratorPhaseToolRemap(
+  lowerName: string | undefined,
+  title: string | null | undefined,
+  lowerKind: string | undefined,
+): OrchestratorPhaseToolRemap | undefined {
+  const normalizedTitle = normalizeToolText(title)?.toLowerCase();
+  return ORCHESTRATOR_PHASE_TOOL_REMAPS.find(
+    (entry) =>
+      lowerName === entry.rawName ||
+      lowerName === entry.pascalName ||
+      lowerKind === entry.rawName ||
+      (normalizedTitle !== undefined && entry.titles.has(normalizedTitle)),
+  );
+}
 
 interface RawToolUpdate {
   sessionUpdate?: string;
@@ -177,6 +227,7 @@ export function transformAntigravityToolCall(
   const lowerKind = kind?.toLowerCase();
   let title: string | null | undefined =
     typeof raw.title === "string" ? normalizeTitlePath(raw.title) : raw.title;
+  let nextName = raw.name;
   let nextKind = raw.kind;
   let canonicalName: string | undefined;
 
@@ -185,8 +236,16 @@ export function transformAntigravityToolCall(
   const rawInput = asRecord(raw.rawInput);
   const nextRawInput = rawInput ? normalizeRawInput(rawInput) : raw.rawInput;
   const summary = rawInput ? readNonEmptyString(rawInput, "toolSummary") : undefined;
+  const phaseToolRemap = resolveOrchestratorPhaseToolRemap(lowerName, title, lowerKind);
 
-  if (lowerName === "search_web") {
+  if (phaseToolRemap) {
+    canonicalName = phaseToolRemap.canonicalName;
+    title = phaseToolRemap.title;
+    nextKind = "other";
+    if (raw.name !== undefined) {
+      nextName = phaseToolRemap.canonicalName;
+    }
+  } else if (lowerName === "search_web") {
     nextKind = "search";
     const query = rawInput
       ? (readNonEmptyString(rawInput, "query") ?? readNonEmptyString(rawInput, "Query"))
@@ -225,15 +284,17 @@ export function transformAntigravityToolCall(
   }
 
   const isCommandUpdate =
-    lowerKind === "execute" ||
-    lowerName === "run_command" ||
-    (raw.sessionUpdate === "tool_call_update" &&
-      lowerKind === undefined &&
-      lowerName === undefined);
+    !phaseToolRemap &&
+    (lowerKind === "execute" ||
+      lowerName === "run_command" ||
+      (raw.sessionUpdate === "tool_call_update" &&
+        lowerKind === undefined &&
+        lowerName === undefined));
   const exitCode = isCommandUpdate ? readRawExitCode(raw.rawOutput) : undefined;
   const nextRawOutput = isCommandUpdate ? normalizeCommandRawOutput(raw.rawOutput) : raw.rawOutput;
 
   const titleChanged = title !== raw.title;
+  const nameChanged = nextName !== raw.name;
   const kindChanged = nextKind !== raw.kind;
   const rawInputChanged = nextRawInput !== raw.rawInput;
   const rawOutputChanged = nextRawOutput !== raw.rawOutput;
@@ -242,6 +303,7 @@ export function transformAntigravityToolCall(
   let result = notification;
   if (
     titleChanged ||
+    nameChanged ||
     kindChanged ||
     rawInputChanged ||
     rawOutputChanged ||
@@ -258,6 +320,7 @@ export function transformAntigravityToolCall(
         nextUpdate.title = title;
       }
     }
+    if (nameChanged) nextUpdate.name = nextName;
     if (kindChanged) nextUpdate.kind = nextKind;
     if (rawInputChanged) nextUpdate.rawInput = nextRawInput;
     if (rawOutputChanged) nextUpdate.rawOutput = nextRawOutput;

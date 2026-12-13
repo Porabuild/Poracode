@@ -213,7 +213,7 @@ pub fn registry_text() -> String {
 pub fn registry_digest() -> String {
     let mut hasher = Sha256::new();
     hasher.update(registry_text().as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 pub fn column_names(conn: &Connection, table: &str) -> HashSet<String> {

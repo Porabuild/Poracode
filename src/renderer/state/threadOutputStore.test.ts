@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { useThreadOutputStore } from "./threadOutputStore";
+import { retainsThreadOutput, useThreadOutputStore } from "./threadOutputStore";
 
 describe("threadOutputStore", () => {
   beforeEach(() => {
@@ -61,6 +61,22 @@ describe("threadOutputStore", () => {
     store.retainOutputs(new Set(["t2"]));
     expect(store.readTail("t1", 100_000)).toBe("");
     expect(store.readTail("t2", 100_000)).toBe("b");
+  });
+
+  it("releases done and archived thread transcripts while keeping live ones", () => {
+    expect(retainsThreadOutput({ archived: false, done: false })).toBe(true);
+    expect(retainsThreadOutput({ archived: false, done: true })).toBe(false);
+    expect(retainsThreadOutput({ archived: true, done: false })).toBe(false);
+
+    const store = useThreadOutputStore.getState();
+    store.appendOutput("live", "tail");
+    store.appendOutput("done", "x".repeat(500_000));
+    store.appendOutput("archived", "y".repeat(500_000));
+    // Mirrors installThreadOutputPruning's filter in app.tsx.
+    store.retainOutputs(new Set(["live"]));
+    expect(store.readTail("live", 100_000)).toBe("tail");
+    expect(store.readTail("done", 100_000)).toBe("");
+    expect(store.readTail("archived", 100_000)).toBe("");
   });
 
   it("readTail honors a limit smaller than the buffer", () => {

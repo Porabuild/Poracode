@@ -17,6 +17,8 @@
  *   aggregate-standalone   env METADATA_FILE, OUT_DIR [, RELEASE_VERSION]
  *     Verifies one standalone leg and copies its archive, checksum and
  *     sidecar into OUT_DIR; prints the copied sidecar path.
+ *   verify-release   env ASSETS, RELEASE_VERSION
+ *     Checks all server and standalone downloads and the launcher manifest.
  *   verify-standalone-release   env ASSETS [, RELEASE_VERSION]
  *     Verifies every `standalone-*.json` in ASSETS against its archive and
  *     prints each sidecar path for `generate-runtime-manifest.mjs --verify`.
@@ -31,6 +33,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readServerArtifactMetadata } from "./server-artifact-metadata.mjs";
+import { verifyStandaloneRuntimeManifest } from "./generate-runtime-manifest.mjs";
 import {
   readStandaloneArchiveMetadata,
   sha256File,
@@ -161,6 +165,40 @@ export function verifyStandaloneRelease(env = process.env) {
   return sidecars;
 }
 
+// Server tarballs can cover multiple architectures on the same platform.
+// Check the union before publishing, even if a whole build leg went missing.
+export function verifyRelease(env = process.env) {
+  const assets = requireEnv(env, "ASSETS");
+  const version = requireEnv(env, "RELEASE_VERSION");
+  const missing = new Set(STANDALONE_TARGETS);
+  for (const file of readdirSync(assets).filter((name) =>
+    /^server-artifact-.*\.json$/u.test(name),
+  )) {
+    const metadata = readServerArtifactMetadata(join(assets, file));
+    assertReleaseVersion(metadata, env);
+    const host = `${metadata.platform}-${metadata.arch}`;
+    const { name, sha256 } = metadata.tarball;
+    if (
+      file !== `server-artifact-${host}.json` ||
+      name !== `poracode-server-${version}-${host}.tar.gz` ||
+      !metadata.targets.includes(host)
+    ) {
+      throw new Error(`Invalid server artifact identity for ${file}`);
+    }
+    for (const target of metadata.targets) {
+      if (!target.startsWith(metadata.platform + "-") || !missing.delete(target))
+        throw new Error(`Unexpected or duplicate server target ${target} in ${file}`);
+    }
+    if (sha256File(join(assets, name)) !== sha256) throw new Error(`${name} hash mismatch`);
+  }
+  if (missing.size) throw new Error(`Missing server targets: ${[...missing].join(", ")}`);
+  const sidecars = verifyStandaloneRelease(env);
+  verifyStandaloneRuntimeManifest(
+    sidecars.map((path) => readStandaloneArchiveMetadata(path)),
+    readMetadata(join(assets, "poracode-runtime-manifest.json")),
+  );
+}
+
 const invokedDirectly =
   process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
@@ -180,12 +218,14 @@ if (invokedDirectly) {
       process.stdout.write(`${archive}\n${metadataFile}\n`);
     } else if (command === "aggregate-standalone") {
       process.stdout.write(`${copyStandaloneLeg().destination}\n`);
+    } else if (command === "verify-release") {
+      verifyRelease();
     } else if (command === "verify-standalone-release") {
       process.stdout.write(`${verifyStandaloneRelease().join("\n")}\n`);
     } else {
       throw new Error(
         "Usage: ci-server-artifact-meta.mjs native-target|aggregate-leg|standalone-archive|" +
-          "aggregate-standalone|verify-standalone-release",
+          "aggregate-standalone|verify-release|verify-standalone-release",
       );
     }
   } catch (error) {

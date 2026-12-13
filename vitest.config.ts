@@ -20,7 +20,6 @@ const coreShardExcludes =
         "src/host/remote/server/projectWatchLeases.http.test.ts",
         "src/host/db/shadow/slice5cParity.test.ts",
         "src/host/db/asyncWrites.test.ts",
-        "src/host/db/writerHandoffExecutor.test.ts",
         "src/backend/quiesce/writerQuiesce.test.ts",
       ]
     : [];

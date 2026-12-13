@@ -64,7 +64,7 @@ export function setGitExecWorkerPathForTests(path: string | undefined): void {
  * `nativeGitHelperBinaryPath`, then cargo `target/{debug,release}` fallbacks
  * for bare `vitest` / CLI runs. Returns `undefined` when no binary exists.
  * Candidates must also pass the cached `--hello` compatibility probe
- * (`helperVersion >= 0.6.0`, exact protocol) so watcher/status paths reject
+ * (`helperVersion >= 0.7.0`, exact protocol) so watcher/status paths reject
  * stale helpers instead of spawning them. The test override keeps its
  * existence-only check so unit tests stay fast, and there is no VITEST
  * safeguard here: project watchers run their real-helper integration tests
@@ -179,7 +179,9 @@ interface PendingGitExec {
 }
 
 function createAbortedError(): Error {
-  const error = new Error("The operation was aborted") as Error & { code?: string };
+  const error = new Error("The operation was aborted") as Error & {
+    code?: string;
+  };
   error.name = "AbortError";
   error.code = "ABORT_ERR";
   return error;
@@ -204,7 +206,7 @@ const JSON_ESCAPE_EXPANSION = 6;
  * `--exec-v1` failures carry stdout, stderr, and (for a non-zero exit) a
  * message that echoes stderr again, so one request can produce three full
  * `maxBuffer` payloads. Current helpers truncate the echoed stderr to a
- * bounded preview, but budget for three copies so any 0.6.0 helper that
+ * bounded preview, but budget for three copies so any 0.7.0 helper that
  * echoes the full stderr stays compatible.
  */
 const RESPONSE_PAYLOAD_COPIES = 3;
@@ -226,8 +228,9 @@ export function gitExecResponseLineCap(maxBuffer: number, requestLineBytes = 0):
 class GitExecWorkerClient {
   private child: HelperChild | null = null;
   private childBinaryPath: string | undefined;
+  /** Incomplete line fragments, newest last. Never joins until a line is whole. */
   private stdoutChunks: string[] = [];
-  private stdoutBufferLength = 0;
+  private stdoutChunkChars = 0;
   private nextId = 1;
   private readonly pending = new Map<number, PendingGitExec>();
   private disabled = false;
@@ -315,16 +318,11 @@ class GitExecWorkerClient {
     });
   }
 
-  private clearStdoutBuffer(): void {
-    this.stdoutChunks = [];
-    this.stdoutBufferLength = 0;
-  }
-
   async dispose(): Promise<void> {
     const child = this.child;
     this.child = null;
     this.childBinaryPath = undefined;
-    this.clearStdoutBuffer();
+    this.resetStdoutBuffer();
     this.rejectAll(new Error("Git execution worker disposed."));
     if (!child) return;
     await new Promise<void>((resolvePromise) => {
@@ -367,7 +365,7 @@ class GitExecWorkerClient {
       const stale = this.child;
       this.child = null;
       this.childBinaryPath = undefined;
-      this.clearStdoutBuffer();
+      this.resetStdoutBuffer();
       // This child can no longer answer its requests. Settle them here because
       // its own close/error handlers stand down once `this.child` changes.
       this.rejectAll(new Error("Git execution helper was replaced."));
@@ -388,7 +386,7 @@ class GitExecWorkerClient {
         windowsHide: true,
       }) as HelperChild;
       child.unref();
-      this.clearStdoutBuffer();
+      this.resetStdoutBuffer();
       this.child = child;
       this.childBinaryPath = binaryPath;
 
@@ -406,7 +404,7 @@ class GitExecWorkerClient {
         if (this.child === child) {
           this.child = null;
           this.childBinaryPath = undefined;
-          this.clearStdoutBuffer();
+          this.resetStdoutBuffer();
           this.rejectAll(error instanceof Error ? error : new Error(String(error)));
         }
       });
@@ -414,7 +412,7 @@ class GitExecWorkerClient {
         if (this.child === child) {
           this.child = null;
           this.childBinaryPath = undefined;
-          this.clearStdoutBuffer();
+          this.resetStdoutBuffer();
           this.rejectAll(new Error(`Git execution worker exited (${code}).`));
         }
       });
@@ -426,73 +424,87 @@ class GitExecWorkerClient {
   }
 
   private handleStdoutChunk(chunk: string): void {
-    const chunkNewline = chunk.indexOf("\n");
-    if (chunkNewline === -1) {
-      this.stdoutChunks.push(chunk);
-      this.stdoutBufferLength += chunk.length;
+    // S3: scan only the newly arrived chunk. A complete line joins the pending
+    // fragments once; an unterminated line keeps its chunks unjoined, so a
+    // 20 MiB response is linear instead of quadratic.
+    if (chunk.indexOf("\n") === -1) {
       const cap = this.stdoutLineCap();
-      if (this.stdoutBufferLength > cap) {
+      if (this.stdoutChunkChars + chunk.length > cap) {
         const error = new Error(
           `Git execution helper stdout line exceeded ${cap} bytes; restarting helper.`,
         );
         const child = this.child;
         this.child = null;
         this.childBinaryPath = undefined;
-        this.clearStdoutBuffer();
+        this.resetStdoutBuffer();
         this.rejectAll(error);
         try {
           child?.kill();
         } catch {
           // Already exited.
         }
+        return;
       }
+      this.stdoutChunks.push(chunk);
+      this.stdoutChunkChars += chunk.length;
       return;
     }
-    const prefixLength = this.stdoutBufferLength;
-    this.stdoutChunks.push(chunk);
-    let buffer =
-      this.stdoutChunks.length === 1 ? this.stdoutChunks[0]! : this.stdoutChunks.join("");
-    let newlineIdx = prefixLength + chunkNewline;
-    this.clearStdoutBuffer();
-    for (; newlineIdx !== -1; newlineIdx = buffer.indexOf("\n")) {
-      const rawLine = buffer.slice(0, newlineIdx).trim();
-      buffer = buffer.slice(newlineIdx + 1);
-      if (!rawLine) continue;
 
-      let response: GitExecWorkerResponse;
-      try {
-        response = JSON.parse(rawLine) as GitExecWorkerResponse;
-      } catch {
-        continue;
-      }
-      const entry = this.pending.get(response.id);
-      if (!entry) continue;
-      this.pending.delete(response.id);
-      entry.cleanupAbort?.();
-      this.updateChildRef();
-      if (response.ok) {
-        entry.resolve({ stdout: response.stdout, stderr: response.stderr });
-        continue;
-      }
-      const error = new Error(response.message) as Error & {
-        code?: string | number | null;
-        signal?: NodeJS.Signals | null;
-        killed?: boolean;
-        stdout?: string;
-        stderr?: string;
-      };
-      if (response.name) error.name = response.name;
-      if (response.code !== undefined) error.code = response.code;
-      if (response.signal !== undefined) error.signal = response.signal;
-      if (response.killed !== undefined) error.killed = response.killed;
-      error.stdout = response.stdout;
-      error.stderr = response.stderr;
-      entry.reject(error);
+    let start = 0;
+    for (;;) {
+      const newlineIdx = chunk.indexOf("\n", start);
+      if (newlineIdx === -1) break;
+      const fragment = chunk.slice(start, newlineIdx);
+      const rawLine = (
+        this.stdoutChunks.length ? this.stdoutChunks.join("") + fragment : fragment
+      ).trim();
+      this.resetStdoutBuffer();
+      start = newlineIdx + 1;
+      if (!rawLine) continue;
+      this.handleResponseLine(rawLine);
     }
-    if (buffer.length > 0) {
-      this.stdoutChunks.push(buffer);
-      this.stdoutBufferLength = buffer.length;
+    const remainder = chunk.slice(start);
+    if (remainder.length > 0) {
+      this.stdoutChunks.push(remainder);
+      this.stdoutChunkChars += remainder.length;
     }
+  }
+
+  private handleResponseLine(rawLine: string): void {
+    let response: GitExecWorkerResponse;
+    try {
+      response = JSON.parse(rawLine) as GitExecWorkerResponse;
+    } catch {
+      return;
+    }
+    const entry = this.pending.get(response.id);
+    if (!entry) return;
+    this.pending.delete(response.id);
+    entry.cleanupAbort?.();
+    this.updateChildRef();
+    if (response.ok) {
+      entry.resolve({ stdout: response.stdout, stderr: response.stderr });
+      return;
+    }
+    const error = new Error(response.message) as Error & {
+      code?: string | number | null;
+      signal?: NodeJS.Signals | null;
+      killed?: boolean;
+      stdout?: string;
+      stderr?: string;
+    };
+    if (response.name) error.name = response.name;
+    if (response.code !== undefined) error.code = response.code;
+    if (response.signal !== undefined) error.signal = response.signal;
+    if (response.killed !== undefined) error.killed = response.killed;
+    error.stdout = response.stdout;
+    error.stderr = response.stderr;
+    entry.reject(error);
+  }
+
+  private resetStdoutBuffer(): void {
+    this.stdoutChunks.length = 0;
+    this.stdoutChunkChars = 0;
   }
 
   private stdoutLineCap(): number {

@@ -1,32 +1,20 @@
 import { composerDraftStorage } from "../composerDraftStorage";
 import {
-  type AgentInstanceId,
   type AppView,
-  type SessionRef,
   type Thread,
-  type ThreadAttention,
   type ThreadConfig,
-  type ThreadPresentationMode,
-  type ThreadRuntimeSnapshot,
   type ThreadServerRequestId,
-  type ThreadStatus,
   type ThreadStatusSource,
-  areAgentSlashCommandsEqual,
   isThreadConfigEqual,
 } from "@/shared/contracts";
 import {
   reorderThreadBlockInProject,
   reorderThreadsAcrossProjects,
   reorderThreadsInProject,
-  type ReorderPlacement,
 } from "../reorder";
 import { useThreadFollowUpQueueStore } from "../threadFollowUpQueueStore";
 import { makeThreadTitle, removePaneFromView, replacePaneInView, stripPlanMode } from "./helpers";
-import {
-  appendCompletedTurnIfClosed,
-  deriveTurnTiming,
-  type TurnCloseUpdate,
-} from "./threadTurnHelpers";
+import { appendCompletedTurnIfClosed, type TurnCloseUpdate } from "./threadTurnHelpers";
 import { hasOwnWindow } from "../auxiliaryThreadWindows";
 import { keepAlivePatch, removeKeepAliveId } from "./paneCacheSlice";
 import type { SliceCreator } from "./shared";
@@ -35,7 +23,6 @@ import { forgetRecentRuntimeWireInterest } from "../rendererEventInterests";
 import { forgetTimelineMeasurements } from "../timelineMeasurementCache";
 import { forgetThreadGalleryCache } from "../threadGalleryCache";
 import {
-  carryPendingThreadInput,
   confirmPendingThreadInput,
   noteThreadInterruptedTurnStated,
   retirePendingProviderSwitch,
@@ -51,206 +38,38 @@ import {
   finishThreadConfigSubmission,
   preservePendingThreadConfig,
   retainPendingThreadConfigs,
-  type PendingThreadConfig,
   type ThreadConfigSubmission,
 } from "../pendingThreadConfig";
 
-type RemoteHomeThreadIdentity = Pick<Thread, "id" | "projectId" | "remoteServerId">;
+import {
+  archiveDoneThreadRow,
+  archiveThreadRow,
+  markThreadDoneRow,
+  markThreadInactiveOnLaunch,
+  omitRecordKey,
+  pinRemoteHomeThreadWorkspace,
+  reconcileRuntimeSnapshotMaps,
+  renameThreadRow,
+  resolveReconciledSnapshotThread,
+  resolveThreadExitedRow,
+  resolveThreadWithoutSnapshot,
+  resolveUpdatedRuntimeThread,
+  setThreadStarredRow,
+  shouldArchiveDoneThread,
+  shouldKeepThreadAfterArchiveSweep,
+  touchThreadRow,
+  unarchiveThreadRow,
+  unmarkThreadDoneRow,
+  updateThreadWorkspaceRow,
+  updateThreadWorktreeRow,
+  type ThreadSlice,
+} from "./threadSliceHelpers";
 
-/**
- * Late-bound writer for paired remote Home thread pins. The remote-servers
- * store owns the persisted map and registers its `workspaceFilings` writer once
- * its store exists; importing that module here would pull the whole
- * remote-server/workspace store graph into this app-store slice module.
- */
-let pinRemoteHomeThreadWorkspaceImpl:
-  | ((thread: RemoteHomeThreadIdentity, workspaceId: string | undefined) => void)
-  | undefined;
-
-export function registerRemoteHomeThreadWorkspacePin(
-  pin: (thread: RemoteHomeThreadIdentity, workspaceId: string | undefined) => void,
-): void {
-  pinRemoteHomeThreadWorkspaceImpl = pin;
-}
-
-function pinRemoteHomeThreadWorkspace(
-  thread: RemoteHomeThreadIdentity,
-  workspaceId: string | undefined,
-): void {
-  pinRemoteHomeThreadWorkspaceImpl?.(thread, workspaceId);
-}
-
-export interface ThreadSlice {
-  /** Volatile GUI intent, retaining field revisions while dispatches are in flight. */
-  pendingThreadConfigByThreadId: Record<string, PendingThreadConfig>;
-  markThreadConfigSubmitted: (
-    threadId: string,
-    config: ThreadConfig,
-  ) => ThreadConfigSubmission | undefined;
-  finishThreadConfigSubmission: (
-    threadId: string,
-    submission: ThreadConfigSubmission | undefined,
-    restore: boolean,
-  ) => void;
-  threads: Thread[];
-  /** Optimistic local and projected-remote rows whose host launches are not authoritative yet. */
-  provisioningWorktreeThreadIds: Record<string, true>;
-  /**
-   * Last confirmed runtime config, separate from unsubmitted GUI intent.
-   * Terminal drafts retain the existing repeated-echo guard; GUI drafts use
-   * pendingThreadConfigByThreadId so genuine acknowledgements remain authoritative.
-   */
-  lastRuntimeConfigByThreadId: Record<string, ThreadConfig>;
-  /** Supervisor-owned effective launch config for active runtime-only MCP state. */
-  runtimeLaunchConfigByThreadId: Record<string, ThreadConfig>;
-  /** Launch-time availability for structured @thread references in each live session. */
-  threadMentionToolsAvailableByThreadId: Record<string, boolean>;
-  crossHostThreadReadsAvailableByThreadId: Record<string, boolean>;
-  /**
-   * Ephemeral timestamp (ms) of the last time each thread was visible in a
-   * pane. Used by `sweepStaleThreads` so that opening an old thread resets its
-   * unload clock without bumping `updatedAt` (which would reshuffle sidebar
-   * sort). Not persisted — recreated as the user navigates after launch.
-   */
-  lastViewedAtByThreadId: Record<string, number>;
-  /**
-   * Names of the custom (user/project) MCP servers that were enabled when the
-   * thread's current session launched. Written by the launch effect right
-   * before `startThread`; shown read-only in the active composer's MCP menu.
-   * Not persisted — sessions do not survive an app restart, and a resume goes
-   * back through the launch effect which repopulates it.
-   */
-  mcpLaunchCustomServerNamesByThreadId: Record<string, readonly string[]>;
-  setThreadMcpLaunchCustomServerNames: (threadId: string, names: readonly string[]) => void;
-  /**
-   * Ephemeral session-map reset at renderer start. `preserveHostOwnedRootRows`
-   * excludes every host-owned root row (no projection marker) from the status
-   * sweep: on the managed desktop those rows are the co-located server's, and
-   * a renderer start must not rewrite their status (F12).
-   */
-  markThreadsInactiveOnLaunch: (options?: { readonly preserveHostOwnedRootRows?: boolean }) => void;
-  createThread: (input: {
-    threadId?: string;
-    projectId: string;
-    /** Workspace tag for Home threads; see {@link Thread}'s `workspaceId`. */
-    workspaceId?: string;
-    remoteServerId?: string;
-    remoteId?: string;
-    agentKind: Thread["agentKind"];
-    agentInstanceId?: AgentInstanceId;
-    config: ThreadConfig;
-    prompt: string;
-    /** Explicit title; defaults to a prompt-derived one when omitted. */
-    title?: string;
-    worktreePath?: string;
-    worktreeBranch?: string;
-    worktreeProvisioning?: boolean;
-    /**
-     * Internal: this producer persists the row through its own host intent and
-     * must not be marked as a pending managed-root create+launch (experiment
-     * candidates; see `rootCreateIntent.ts`).
-     */
-    suppressHostCreateIntent?: boolean;
-    groupId?: string;
-    groupName?: string;
-    replacePaneId?: string;
-    presentationMode?: ThreadPresentationMode;
-    /** `false` adds the row without switching the active view to it (orchestrator-created children). */
-    focus?: boolean;
-    /** Orchestrator thread that created this one (metadata only). */
-    parentThreadId?: string;
-  }) => Thread;
-  deleteThread: (threadId: string) => void;
-  renameThread: (threadId: string, title: string) => void;
-  /** Re-file a Home thread into a workspace; `undefined` = visible in every workspace. */
-  setThreadWorkspace: (threadId: string, workspaceId: string | undefined) => void;
-  setThreadWorktree: (
-    threadId: string,
-    worktreePath: string,
-    worktreeBranch?: string,
-    options?: { preserveProvisioning?: boolean },
-  ) => void;
-  finishWorktreeProvisioning: (threadId: string) => void;
-  updateThreadConfig: (threadId: string, config: ThreadConfig) => void;
-  updateThreadRuntime: (
-    threadId: string,
-    input: {
-      status: ThreadStatus;
-      attention: ThreadAttention;
-      /**
-       * Provider that owns the emitting session. When it disagrees with the
-       * thread's current provider the update is a straggler from a session the
-       * thread has already been switched away from, so its `sessionRef` is
-       * dropped rather than merged. Absent on updates with no session behind
-       * them (and from hosts predating the field), which stay unfiltered.
-       */
-      agentKind?: string;
-      config?: ThreadConfig;
-      /** Undefined preserves the current snapshot; null clears an authoritative snapshot. */
-      launchConfig?: ThreadConfig | null;
-      threadMentionToolsAvailable?: boolean;
-      crossHostThreadReadsAvailable?: boolean;
-      sessionRef?: SessionRef;
-      slashCommands?: Thread["slashCommands"];
-      sessionConfigOptions?: Thread["sessionConfigOptions"];
-      canResumeWithConfig: boolean;
-      threadStatusSource?: ThreadStatusSource;
-      forceCloseActiveTurn?: boolean;
-      errorMessage?: string;
-      /** Null clears a cut-off turn; undefined keeps it until a turn starts. */
-      interruptedTurn?: Thread["interruptedTurn"] | null;
-      /** Host-authoritative last-activity timestamp when emitted/persisted. */
-      updatedAt?: string;
-    },
-  ) => void;
-  /**
-   * Reassign a live thread to a different provider in place, keeping its id,
-   * title, and transcript. Unlike `updateThreadRuntime` this deliberately
-   * clears `sessionRef`: the monotonic merge there can only ever adopt a newer
-   * ref, and shipping the old provider's session id to the new adapter would
-   * make it try to resume a session that is not its own.
-   */
-  applyProviderSwitch: (
-    threadId: string,
-    input: {
-      agentKind: string;
-      agentInstanceId?: string;
-      config: ThreadConfig;
-      presentationMode: ThreadPresentationMode;
-    },
-  ) => void;
-  archiveThread: (threadId: string) => void;
-  unarchiveThread: (threadId: string) => void;
-  markThreadDone: (threadId: string) => void;
-  unmarkThreadDone: (threadId: string) => void;
-  starThread: (threadId: string) => void;
-  unstarThread: (threadId: string) => void;
-  purgeStaleArchivedThreads: (maxAgeDays: number) => void;
-  archiveOldDoneThreads: (maxAgeDays: number) => void;
-  markThreadExited: (threadId: string) => void;
-  touchThread: (threadId: string, updatedAt?: string) => void;
-  markThreadViewed: (threadId: string) => void;
-  markThreadsViewed: (threadIds: readonly string[]) => void;
-  reconcileRuntimeSnapshots: (
-    snapshots: ThreadRuntimeSnapshot[],
-    requestedThreadIds?: ReadonlySet<string>,
-    options?: { readonly preserveHostOwnedRootRows?: boolean },
-  ) => void;
-  reorderThreads: (sourceId: string, targetId: string, placement: ReorderPlacement) => void;
-  /** Like `reorderThreads`, but the target may belong to another project (flat sidebar list). */
-  reorderThreadsAcrossProjects: (
-    sourceId: string,
-    targetId: string,
-    placement: ReorderPlacement,
-  ) => void;
-  reorderThreadBlock: (blockIds: string[], targetId: string, placement: ReorderPlacement) => void;
-}
-
-export function normalizeRuntimeSnapshotLaunchConfig<T extends ThreadRuntimeSnapshot>(
-  snapshot: T,
-): Omit<T, "launchConfig"> & { launchConfig: ThreadConfig | null } {
-  return { ...snapshot, launchConfig: snapshot.launchConfig ?? null };
-}
+export type { ThreadSlice } from "./threadSliceHelpers";
+export {
+  normalizeRuntimeSnapshotLaunchConfig,
+  registerRemoteHomeThreadWorkspacePin,
+} from "./threadSliceHelpers";
 
 export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
   threads: [],
@@ -273,31 +92,11 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
     set((state) => {
       let changed = false;
 
-      // Server-owned rows keep the host's status: the host normalizes live
-      // rows at boot and owns every later transition. A renderer startup must
-      // never rewrite a projected remote row, a server-sourced row, or (on the
-      // managed desktop) an unprojected root row — terminal root rows carry no
-      // `threadStatusSource` marker, and their live state belongs to the host.
       const preserveHostOwnedRootRows = options?.preserveHostOwnedRootRows === true;
       const threads = state.threads.map((thread) => {
-        const isHostOwnedRootRow = preserveHostOwnedRootRows && thread.remoteServerId === undefined;
-        if (
-          thread.remoteServerId !== undefined ||
-          thread.threadStatusSource === "server" ||
-          isHostOwnedRootRow
-        ) {
-          return thread;
-        }
-        if (thread.status === "inactive" || thread.status === "error") {
-          return thread;
-        }
-
-        changed = true;
-        return {
-          ...thread,
-          status: "inactive" as ThreadStatus,
-          attention: "none" as ThreadAttention,
-        };
+        const next = markThreadInactiveOnLaunch(thread, preserveHostOwnedRootRows);
+        if (next !== thread) changed = true;
+        return next;
       });
 
       const hasLaunchState =
@@ -452,8 +251,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           ...(input.presentationMode !== "terminal"
             ? { threadStatusSource: "server" as ThreadStatusSource }
             : {}),
-          status: "launching" as ThreadStatus,
-          attention: "none" as ThreadAttention,
+          status: "launching",
+          attention: "none",
           canResumeWithConfig: false,
           done: false,
           updatedAt: now,
@@ -564,9 +363,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       confirmPendingThreadInput(threadId);
       retirePendingProviderSwitch(threadId);
       const nextThreads = state.threads.filter((thread) => thread.id !== threadId);
-      const chatPromptAnchorIds = Object.fromEntries(
-        Object.entries(state.chatPromptAnchorIds).filter(([id]) => id !== threadId),
-      );
+      const chatPromptAnchorIds = omitRecordKey(state.chatPromptAnchorIds, threadId);
 
       if (nextThreads.length === state.threads.length) {
         return { chatPromptAnchorIds };
@@ -579,37 +376,52 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         nextView = removePaneFromView(state.view, threadId);
       }
 
-      const { [threadId]: _droppedItemIds, ...runtimeItemIdsByThread } =
-        state.runtimeItemIdsByThread;
-      const { [threadId]: _droppedItems, ...runtimeItemsByIdByThread } =
-        state.runtimeItemsByIdByThread;
-      const { [threadId]: _droppedReqs, ...runtimeRequestsByThread } =
-        state.runtimeRequestsByThread;
-      const { [threadId]: _droppedContext, ...runtimeContextByThread } =
-        state.runtimeContextByThread;
-      const { [threadId]: _droppedBackgroundTasks, ...runtimeBackgroundTasksByThread } =
-        state.runtimeBackgroundTasksByThread;
-      const { [threadId]: _droppedVersion, ...runtimeStructuralVersionByThread } =
-        state.runtimeStructuralVersionByThread;
-      const { [threadId]: _droppedTurns, ...runtimeCompletedTurnsByThread } =
-        state.runtimeCompletedTurnsByThread;
-      const { [threadId]: _droppedRuntimeConfig, ...lastRuntimeConfigByThreadId } =
-        state.lastRuntimeConfigByThreadId;
-      const { [threadId]: _droppedPendingConfig, ...pendingThreadConfigByThreadId } =
-        state.pendingThreadConfigByThreadId;
-      const { [threadId]: _droppedLaunchConfig, ...runtimeLaunchConfigByThreadId } =
-        state.runtimeLaunchConfigByThreadId;
-      const { [threadId]: _droppedMentionTools, ...threadMentionToolsAvailableByThreadId } =
-        state.threadMentionToolsAvailableByThreadId;
-      const { [threadId]: _droppedCrossHostReads, ...crossHostThreadReadsAvailableByThreadId } =
-        state.crossHostThreadReadsAvailableByThreadId;
-      const { [threadId]: _droppedLastViewed, ...lastViewedAtByThreadId } =
-        state.lastViewedAtByThreadId;
-      const { [threadId]: _droppedMcpLaunch, ...mcpLaunchCustomServerNamesByThreadId } =
-        state.mcpLaunchCustomServerNamesByThreadId;
-      const { [threadId]: _droppedProvisioning, ...provisioningWorktreeThreadIds } =
-        state.provisioningWorktreeThreadIds;
-      const { [threadId]: _droppedThreadDraft, ...threadDraftContents } = state.threadDraftContents;
+      const runtimeItemIdsByThread = omitRecordKey(state.runtimeItemIdsByThread, threadId);
+      const runtimeItemsByIdByThread = omitRecordKey(state.runtimeItemsByIdByThread, threadId);
+      const runtimeRequestsByThread = omitRecordKey(state.runtimeRequestsByThread, threadId);
+      const runtimeContextByThread = omitRecordKey(state.runtimeContextByThread, threadId);
+      const runtimeBackgroundTasksByThread = omitRecordKey(
+        state.runtimeBackgroundTasksByThread,
+        threadId,
+      );
+      const runtimeStructuralVersionByThread = omitRecordKey(
+        state.runtimeStructuralVersionByThread,
+        threadId,
+      );
+      const runtimeCompletedTurnsByThread = omitRecordKey(
+        state.runtimeCompletedTurnsByThread,
+        threadId,
+      );
+      const lastRuntimeConfigByThreadId = omitRecordKey(
+        state.lastRuntimeConfigByThreadId,
+        threadId,
+      );
+      const pendingThreadConfigByThreadId = omitRecordKey(
+        state.pendingThreadConfigByThreadId,
+        threadId,
+      );
+      const runtimeLaunchConfigByThreadId = omitRecordKey(
+        state.runtimeLaunchConfigByThreadId,
+        threadId,
+      );
+      const threadMentionToolsAvailableByThreadId = omitRecordKey(
+        state.threadMentionToolsAvailableByThreadId,
+        threadId,
+      );
+      const crossHostThreadReadsAvailableByThreadId = omitRecordKey(
+        state.crossHostThreadReadsAvailableByThreadId,
+        threadId,
+      );
+      const lastViewedAtByThreadId = omitRecordKey(state.lastViewedAtByThreadId, threadId);
+      const mcpLaunchCustomServerNamesByThreadId = omitRecordKey(
+        state.mcpLaunchCustomServerNamesByThreadId,
+        threadId,
+      );
+      const provisioningWorktreeThreadIds = omitRecordKey(
+        state.provisioningWorktreeThreadIds,
+        threadId,
+      );
+      const threadDraftContents = omitRecordKey(state.threadDraftContents, threadId);
       // The thread is gone — drop it from the keep-alive cache so its terminal
       // disposes and doesn't leak.
       const keepAlivePaneIds = removeKeepAliveId(state.keepAlivePaneIds, threadId);
@@ -618,14 +430,11 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         threadDraftContents,
         mcpLaunchCustomServerNamesByThreadId,
         provisioningWorktreeThreadIds,
-        pendingThreadLaunches: Object.fromEntries(
-          Object.entries(state.pendingThreadLaunches).filter(([id]) => id !== threadId),
-        ),
-        pendingLaunchSegments: Object.fromEntries(
-          Object.entries(state.pendingLaunchSegments).filter(([id]) => id !== threadId),
-        ),
-        pendingLaunchUserMessageItemIds: Object.fromEntries(
-          Object.entries(state.pendingLaunchUserMessageItemIds).filter(([id]) => id !== threadId),
+        pendingThreadLaunches: omitRecordKey(state.pendingThreadLaunches, threadId),
+        pendingLaunchSegments: omitRecordKey(state.pendingLaunchSegments, threadId),
+        pendingLaunchUserMessageItemIds: omitRecordKey(
+          state.pendingLaunchUserMessageItemIds,
+          threadId,
         ),
         runtimeItemIdsByThread,
         chatPromptAnchorIds,
@@ -648,47 +457,32 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
   renameThread: (threadId, title) =>
     set((state) => ({
       threads: state.threads.map((thread) =>
-        thread.id === threadId ? { ...thread, title } : thread,
+        thread.id === threadId ? renameThreadRow(thread, title) : thread,
       ),
     })),
   setThreadWorkspace: (threadId, workspaceId) => {
     const thread = get().threads.find((t) => t.id === threadId);
     if (!thread || thread.workspaceId === workspaceId) return;
     set((state) => ({
-      threads: state.threads.map((t) => {
-        if (t.id !== threadId) return t;
-        const { workspaceId: _dropped, ...rest } = t;
-        return {
-          ...rest,
-          ...(workspaceId ? { workspaceId } : {}),
-          updatedAt: new Date().toISOString(),
-        };
-      }),
+      threads: state.threads.map((t) =>
+        t.id === threadId ? updateThreadWorkspaceRow(t, workspaceId, new Date().toISOString()) : t,
+      ),
     }));
     // A genuine move or explicit unfile is client-owned for paired Home
     // threads; persist it outside the set callback, after the row changed.
     pinRemoteHomeThreadWorkspace(thread, workspaceId);
   },
   setThreadWorktree: (threadId, worktreePath, worktreeBranch, options) =>
-    set((state) => {
-      const { [threadId]: _droppedProvisioning, ...provisioningWorktreeThreadIds } =
-        state.provisioningWorktreeThreadIds;
-      return {
-        threads: state.threads.map((thread) =>
-          thread.id === threadId
-            ? {
-                ...thread,
-                worktreePath,
-                ...(worktreeBranch ? { worktreeBranch } : {}),
-                updatedAt: new Date().toISOString(),
-              }
-            : thread,
-        ),
-        provisioningWorktreeThreadIds: options?.preserveProvisioning
-          ? state.provisioningWorktreeThreadIds
-          : provisioningWorktreeThreadIds,
-      };
-    }),
+    set((state) => ({
+      threads: state.threads.map((thread) =>
+        thread.id === threadId
+          ? updateThreadWorktreeRow(thread, worktreePath, worktreeBranch, new Date().toISOString())
+          : thread,
+      ),
+      provisioningWorktreeThreadIds: options?.preserveProvisioning
+        ? state.provisioningWorktreeThreadIds
+        : omitRecordKey(state.provisioningWorktreeThreadIds, threadId),
+    })),
   finishWorktreeProvisioning: (threadId) =>
     set((state) => {
       if (!state.provisioningWorktreeThreadIds[threadId]) return {};
@@ -699,7 +493,9 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
   updateThreadConfig: (threadId, config) =>
     set((state) => {
       let changed = false;
-      const pendingThreadConfigByThreadId = { ...state.pendingThreadConfigByThreadId };
+      const pendingThreadConfigByThreadId = {
+        ...state.pendingThreadConfigByThreadId,
+      };
       const threads = state.threads.map((thread) => {
         if (thread.id !== threadId) return thread;
         const nextConfig = thread.presentationMode === "gui" ? config : stripPlanMode(config);
@@ -754,7 +550,9 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       return {
         pendingThreadConfigByThreadId: next,
         ...(restored !== thread
-          ? { threads: state.threads.map((row) => (row.id === threadId ? restored : row)) }
+          ? {
+              threads: state.threads.map((row) => (row.id === threadId ? restored : row)),
+            }
           : {}),
       };
     });
@@ -802,137 +600,22 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           return thread;
         }
 
-        let effectiveStatus = input.status;
-        let effectiveAttention = input.attention;
-        if (input.status === "idle" && !input.forceCloseActiveTurn) {
-          const pending = carryPendingThreadInput(thread, {
-            ...thread,
-            status: input.status,
-            attention: input.attention,
-          });
-          effectiveStatus = pending.status;
-          effectiveAttention = pending.attention;
-        }
-        if (
-          effectiveStatus === "idle" &&
-          (thread.status === "working" || thread.status === "finished") &&
-          !isVisible
-        ) {
-          effectiveStatus = "finished";
-        }
-
-        const sessionRefChanged =
-          input.sessionRef !== undefined &&
-          (thread.sessionRef?.providerSessionId !== input.sessionRef.providerSessionId ||
-            thread.sessionRef?.executionIdentity !== input.sessionRef.executionIdentity);
-        const nextSessionRef =
-          input.sessionRef && sessionRefChanged ? input.sessionRef : thread.sessionRef;
-
-        const statusSourceMatch =
-          input.threadStatusSource === undefined ||
-          thread.threadStatusSource === input.threadStatusSource;
-
-        const configFromRuntime =
-          thread.presentationMode === "gui" || runtimeConfigChanged ? input.config : undefined;
-        const reportedConfig = configFromRuntime ?? thread.config;
-        const nextConfig =
-          thread.presentationMode === "gui"
-            ? preservePendingThreadConfig(
-                {
-                  ...thread,
-                  config: reportedConfig,
-                  ...(input.sessionConfigOptions !== undefined
-                    ? { sessionConfigOptions: input.sessionConfigOptions }
-                    : {}),
-                },
-                state.pendingThreadConfigByThreadId[threadId],
-              ).config
-            : stripPlanMode(reportedConfig);
-        const nextTurnTiming = deriveTurnTiming(thread, effectiveStatus, {
-          enteredLiveAt: nowIso,
+        const row = resolveUpdatedRuntimeThread(thread, input, {
+          isVisible,
           nowIso,
+          pendingConfig: state.pendingThreadConfigByThreadId[threadId],
+          runtimeConfigChanged,
         });
-        const slashCommandsChanged =
-          input.slashCommands !== undefined &&
-          !areAgentSlashCommandsEqual(thread.slashCommands, input.slashCommands);
-        const sessionConfigOptionsChanged =
-          input.sessionConfigOptions !== undefined &&
-          JSON.stringify(thread.sessionConfigOptions) !==
-            JSON.stringify(input.sessionConfigOptions);
-        // Implicit unmark only on a real turn start (same predicate as updatedAt),
-        // not on working rebroadcasts after the user marks done mid-turn.
-        const turnStarted = input.status === "working" && thread.status !== "working";
-        const activityClearsDone = turnStarted && thread.done;
-        const nextUpdatedAt =
-          input.updatedAt !== undefined && (turnStarted || input.status === "working")
-            ? input.updatedAt
-            : turnStarted && nowIso > thread.updatedAt
-              ? nowIso
-              : thread.updatedAt;
-        const updatedAtChanged = nextUpdatedAt !== thread.updatedAt;
-        const nextInterruptedTurn =
-          input.interruptedTurn !== undefined
-            ? (input.interruptedTurn ?? undefined)
-            : turnStarted
-              ? undefined
-              : thread.interruptedTurn;
-        const nextErrorMessage = input.errorMessage ?? thread.errorMessage;
-
-        if (
-          thread.status === effectiveStatus &&
-          thread.attention === effectiveAttention &&
-          isThreadConfigEqual(thread.config, nextConfig) &&
-          thread.canResumeWithConfig === input.canResumeWithConfig &&
-          statusSourceMatch &&
-          !slashCommandsChanged &&
-          !sessionConfigOptionsChanged &&
-          !sessionRefChanged &&
-          !updatedAtChanged &&
-          thread.activeTurnStartedAt === nextTurnTiming.activeTurnStartedAt &&
-          thread.lastTurnStartedAt === nextTurnTiming.lastTurnStartedAt &&
-          thread.lastTurnEndedAt === nextTurnTiming.lastTurnEndedAt &&
-          thread.interruptedTurn === nextInterruptedTurn &&
-          (effectiveStatus === "error"
-            ? input.errorMessage === undefined || thread.errorMessage === input.errorMessage
-            : thread.errorMessage === undefined)
-        ) {
-          return thread;
-        }
+        if (!row.changed) return thread;
 
         turnUpdate = appendCompletedTurnIfClosed(
           { ...state, ...turnUpdate },
           thread.id,
           thread,
-          nextTurnTiming,
+          row.turnTiming,
         );
-
         changed = true;
-        const threadWithoutErrorMessage = { ...thread };
-        delete threadWithoutErrorMessage.errorMessage;
-        return {
-          ...threadWithoutErrorMessage,
-          status: effectiveStatus,
-          attention: effectiveAttention,
-          config: nextConfig,
-          canResumeWithConfig: input.canResumeWithConfig,
-          ...(input.threadStatusSource !== undefined
-            ? { threadStatusSource: input.threadStatusSource }
-            : {}),
-          ...(nextSessionRef ? { sessionRef: nextSessionRef } : {}),
-          ...(input.slashCommands !== undefined ? { slashCommands: input.slashCommands } : {}),
-          ...(input.sessionConfigOptions !== undefined
-            ? { sessionConfigOptions: input.sessionConfigOptions }
-            : {}),
-          ...(nextInterruptedTurn !== thread.interruptedTurn
-            ? { interruptedTurn: nextInterruptedTurn }
-            : {}),
-          ...(effectiveStatus === "error" && nextErrorMessage !== undefined
-            ? { errorMessage: nextErrorMessage }
-            : {}),
-          ...(updatedAtChanged ? { updatedAt: nextUpdatedAt } : {}),
-          ...(activityClearsDone ? { done: false, doneAt: undefined } : {}),
-          ...nextTurnTiming,
-        };
+        return row.thread;
       });
 
       const retainedPending = retainPendingThreadConfigs(
@@ -1029,9 +712,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       if (!thread || thread.archived) return {};
 
       const now = new Date().toISOString();
-      const threads = state.threads.map((t) =>
-        t.id === threadId ? { ...t, archived: true, archivedAt: now, updatedAt: now } : t,
-      );
+      const threads = state.threads.map((t) => (t.id === threadId ? archiveThreadRow(t, now) : t));
 
       let nextView = state.view;
       if (state.view.kind === "thread") {
@@ -1050,9 +731,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
 
       return {
         threads: state.threads.map((t) =>
-          t.id === threadId
-            ? { ...t, archived: false, archivedAt: undefined, updatedAt: new Date().toISOString() }
-            : t,
+          t.id === threadId ? unarchiveThreadRow(t, new Date().toISOString()) : t,
         ),
       };
     }),
@@ -1062,9 +741,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       if (!thread || thread.done) return {};
 
       const now = new Date().toISOString();
-      const threads = state.threads.map((t) =>
-        t.id === threadId ? { ...t, done: true, doneAt: now, starred: false } : t,
-      );
+      const threads = state.threads.map((t) => (t.id === threadId ? markThreadDoneRow(t, now) : t));
 
       let nextView = state.view;
       if (state.view.kind === "thread") {
@@ -1081,9 +758,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const thread = state.threads.find((t) => t.id === threadId);
       if (!thread || !thread.done) return {};
       return {
-        threads: state.threads.map((t) =>
-          t.id === threadId ? { ...t, done: false, doneAt: undefined } : t,
-        ),
+        threads: state.threads.map((t) => (t.id === threadId ? unmarkThreadDoneRow(t) : t)),
       };
     }),
   starThread: (threadId) =>
@@ -1091,7 +766,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const thread = state.threads.find((t) => t.id === threadId);
       if (!thread || thread.starred) return {};
       return {
-        threads: state.threads.map((t) => (t.id === threadId ? { ...t, starred: true } : t)),
+        threads: state.threads.map((t) => (t.id === threadId ? setThreadStarredRow(t, true) : t)),
       };
     }),
   unstarThread: (threadId) =>
@@ -1099,15 +774,14 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const thread = state.threads.find((t) => t.id === threadId);
       if (!thread || !thread.starred) return {};
       return {
-        threads: state.threads.map((t) => (t.id === threadId ? { ...t, starred: false } : t)),
+        threads: state.threads.map((t) => (t.id === threadId ? setThreadStarredRow(t, false) : t)),
       };
     }),
   purgeStaleArchivedThreads: (maxAgeDays) =>
     set((state) => {
       const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
       const nextThreads = state.threads.filter((thread) => {
-        const keep =
-          !thread.archived || new Date(thread.archivedAt ?? thread.updatedAt).getTime() > cutoff;
+        const keep = shouldKeepThreadAfterArchiveSweep(thread, cutoff);
         if (!keep) {
           forgetTimelineMeasurements(thread.id);
           forgetThreadGalleryCache(thread.id);
@@ -1134,10 +808,9 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const archivedAt = new Date().toISOString();
 
       const threads = state.threads.map((t) => {
-        if (!t.done || t.archived || t.starred) return t;
-        if (new Date(t.doneAt ?? t.updatedAt).getTime() > cutoff) return t;
+        if (!shouldArchiveDoneThread(t, cutoff)) return t;
         changed = true;
-        return { ...t, archived: true, archivedAt };
+        return archiveDoneThreadRow(t, archivedAt);
       });
 
       if (!changed) return {};
@@ -1166,38 +839,18 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           return thread;
         }
 
-        const nextTurnTiming = deriveTurnTiming(thread, "inactive", {
-          enteredLiveAt: nowIso,
-          nowIso,
-        });
-
-        if (
-          thread.status === "inactive" &&
-          thread.attention === "none" &&
-          thread.sessionConfigOptions == null &&
-          thread.activeTurnStartedAt === nextTurnTiming.activeTurnStartedAt &&
-          thread.lastTurnStartedAt === nextTurnTiming.lastTurnStartedAt &&
-          thread.lastTurnEndedAt === nextTurnTiming.lastTurnEndedAt
-        ) {
-          return thread;
-        }
+        const row = resolveThreadExitedRow(thread, nowIso);
+        if (!row.changed) return thread;
 
         turnUpdate = appendCompletedTurnIfClosed(
           { ...state, ...turnUpdate },
           thread.id,
           thread,
-          nextTurnTiming,
+          row.turnTiming,
         );
 
         changed = true;
-        return {
-          ...thread,
-          status: "inactive",
-          attention: "none",
-          threadStatusSource: undefined,
-          sessionConfigOptions: null,
-          ...nextTurnTiming,
-        };
+        return row.thread;
       });
 
       const turnsChanged =
@@ -1248,10 +901,9 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       let changed = false;
       const threads = state.threads.map((thread) => {
         if (thread.id !== threadId) return thread;
-        const nextUpdatedAt = candidate > thread.updatedAt ? candidate : thread.updatedAt;
-        if (nextUpdatedAt === thread.updatedAt) return thread;
-        changed = true;
-        return { ...thread, updatedAt: nextUpdatedAt };
+        const next = touchThreadRow(thread, candidate);
+        if (next !== thread) changed = true;
+        return next;
       });
       return changed ? { threads } : {};
     }),
@@ -1284,61 +936,22 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
     }),
   reconcileRuntimeSnapshots: (snapshots, requestedThreadIds, options) =>
     set((state) => {
-      const snapshotsById = new Map(snapshots.map((snapshot) => [snapshot.threadId, snapshot]));
-      const retiredOwnerIds = new Set(
-        snapshots
-          .filter((snapshot) => {
-            const thread = state.threads.find((candidate) => candidate.id === snapshot.threadId);
-            return (
-              thread && snapshot.agentKind !== undefined && snapshot.agentKind !== thread.agentKind
-            );
-          })
-          .map((snapshot) => snapshot.threadId),
-      );
-      const acceptedSnapshots = snapshots.filter(
-        (snapshot) => !retiredOwnerIds.has(snapshot.threadId),
-      );
-      const preserveEligibility = (id: string) => {
-        if (retiredOwnerIds.has(id)) return true;
-        if (snapshotsById.has(id)) return false;
-        if (requestedThreadIds && !requestedThreadIds.has(id)) return true;
-        const thread = state.threads.find((candidate) => candidate.id === id);
-        return (
-          thread !== undefined &&
-          (thread.remoteServerId !== undefined ||
-            thread.threadStatusSource === "server" ||
-            options?.preserveHostOwnedRootRows === true)
-        );
-      };
-
-      const runtimeLaunchConfigByThreadId = Object.fromEntries([
-        ...Object.entries(state.runtimeLaunchConfigByThreadId).filter(([id]) =>
-          retiredOwnerIds.has(id),
-        ),
-        ...acceptedSnapshots.flatMap((snapshot) =>
-          snapshot.launchConfig ? [[snapshot.threadId, snapshot.launchConfig]] : [],
-        ),
-      ]);
-      const threadMentionToolsAvailableByThreadId = Object.fromEntries([
-        ...Object.entries(state.threadMentionToolsAvailableByThreadId).filter(([id]) =>
-          preserveEligibility(id),
-        ),
-        ...acceptedSnapshots.flatMap((snapshot) =>
-          snapshot.threadMentionToolsAvailable === undefined
-            ? []
-            : [[snapshot.threadId, snapshot.threadMentionToolsAvailable]],
-        ),
-      ]);
-      const crossHostThreadReadsAvailableByThreadId = Object.fromEntries([
-        ...Object.entries(state.crossHostThreadReadsAvailableByThreadId).filter(([id]) =>
-          preserveEligibility(id),
-        ),
-        ...acceptedSnapshots.flatMap((snapshot) =>
-          snapshot.crossHostThreadReadsAvailable === undefined
-            ? []
-            : [[snapshot.threadId, snapshot.crossHostThreadReadsAvailable]],
-        ),
-      ]);
+      const {
+        snapshotsById,
+        runtimeLaunchConfigByThreadId,
+        threadMentionToolsAvailableByThreadId,
+        crossHostThreadReadsAvailableByThreadId,
+      } = reconcileRuntimeSnapshotMaps({
+        threads: state.threads,
+        snapshots,
+        runtimeLaunchConfigByThreadId: state.runtimeLaunchConfigByThreadId,
+        threadMentionToolsAvailableByThreadId: state.threadMentionToolsAvailableByThreadId,
+        crossHostThreadReadsAvailableByThreadId: state.crossHostThreadReadsAvailableByThreadId,
+        ...(requestedThreadIds !== undefined ? { requestedThreadIds } : {}),
+        ...(options?.preserveHostOwnedRootRows !== undefined
+          ? { preserveHostOwnedRootRows: options.preserveHostOwnedRootRows }
+          : {}),
+      });
       let changed = false;
       let turnUpdate: TurnCloseUpdate = {
         runtimeCompletedTurnsByThread: state.runtimeCompletedTurnsByThread,
@@ -1364,132 +977,34 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         if (snapshot) {
           if (snapshot.agentKind !== undefined && snapshot.agentKind !== thread.agentKind)
             return thread;
-          const runtime = carryPendingThreadInput(thread, {
-            ...thread,
-            status: snapshot.status,
-            attention: snapshot.attention,
-            canResumeWithConfig: snapshot.canResumeWithConfig,
-            ...(snapshot.sessionRef ? { sessionRef: snapshot.sessionRef } : {}),
+          const row = resolveReconciledSnapshotThread(thread, snapshot, {
+            nowIso,
+            pendingConfig: state.pendingThreadConfigByThreadId[thread.id],
+            lastRuntimeConfig: lastRuntimeConfigByThreadId[thread.id],
           });
-          const lastRuntimeConfig = lastRuntimeConfigByThreadId[thread.id] ?? thread.config;
-          const runtimeConfigChanged =
-            snapshot.config !== undefined &&
-            !isThreadConfigEqual(lastRuntimeConfig, snapshot.config);
           if (snapshot.config !== undefined) {
             recordRuntimeConfig(thread.id, snapshot.config);
           }
-          const sessionRefChanged =
-            (thread.sessionRef?.providerSessionId ?? "") !==
-              (snapshot.sessionRef?.providerSessionId ?? "") ||
-            (thread.sessionRef?.discoveredAt ?? "") !== (snapshot.sessionRef?.discoveredAt ?? "") ||
-            thread.sessionRef?.executionIdentity !== snapshot.sessionRef?.executionIdentity;
-
-          const configFromRuntime =
-            thread.presentationMode === "gui" || runtimeConfigChanged ? snapshot.config : undefined;
-          const reportedConfig = configFromRuntime ?? thread.config;
-          const nextConfig =
-            thread.presentationMode === "gui"
-              ? preservePendingThreadConfig(
-                  {
-                    ...thread,
-                    config: reportedConfig,
-                    ...(snapshot.sessionConfigOptions !== undefined
-                      ? { sessionConfigOptions: snapshot.sessionConfigOptions }
-                      : {}),
-                  },
-                  state.pendingThreadConfigByThreadId[thread.id],
-                ).config
-              : stripPlanMode(reportedConfig);
-          const nextTurnTiming = deriveTurnTiming(thread, runtime.status, {
-            enteredLiveAt: thread.activeTurnStartedAt ?? thread.updatedAt ?? nowIso,
-            nowIso,
-          });
-          const slashCommandsChanged = !areAgentSlashCommandsEqual(
-            thread.slashCommands,
-            snapshot.slashCommands,
-          );
-
-          const sessionConfigOptionsChanged =
-            snapshot.sessionConfigOptions !== undefined &&
-            JSON.stringify(thread.sessionConfigOptions) !==
-              JSON.stringify(snapshot.sessionConfigOptions);
-          const nextErrorMessage =
-            runtime.status === "error" ? (snapshot.errorMessage ?? thread.errorMessage) : undefined;
-
-          if (
-            thread.status === runtime.status &&
-            thread.attention === runtime.attention &&
-            isThreadConfigEqual(thread.config, nextConfig) &&
-            thread.canResumeWithConfig === snapshot.canResumeWithConfig &&
-            thread.threadStatusSource === snapshot.threadStatusSource &&
-            (runtime.status === "error"
-              ? snapshot.errorMessage === undefined || thread.errorMessage === snapshot.errorMessage
-              : thread.errorMessage === undefined) &&
-            thread.activeTurnStartedAt === nextTurnTiming.activeTurnStartedAt &&
-            thread.lastTurnStartedAt === nextTurnTiming.lastTurnStartedAt &&
-            thread.lastTurnEndedAt === nextTurnTiming.lastTurnEndedAt &&
-            !slashCommandsChanged &&
-            !sessionConfigOptionsChanged &&
-            !sessionRefChanged
-          ) {
-            return thread;
-          }
+          if (!row.changed) return thread;
 
           turnUpdate = appendCompletedTurnIfClosed(
             { ...state, ...turnUpdate },
             thread.id,
             thread,
-            nextTurnTiming,
+            row.turnTiming,
           );
 
           changed = true;
-          const threadWithoutErrorMessage = { ...thread };
-          delete threadWithoutErrorMessage.errorMessage;
-          return {
-            ...threadWithoutErrorMessage,
-            status: runtime.status,
-            attention: runtime.attention,
-            config: nextConfig,
-            canResumeWithConfig: snapshot.canResumeWithConfig,
-            ...(snapshot.threadStatusSource !== undefined
-              ? { threadStatusSource: snapshot.threadStatusSource }
-              : {}),
-            ...(runtime.status === "error" && nextErrorMessage !== undefined
-              ? { errorMessage: nextErrorMessage }
-              : {}),
-            ...(snapshot.sessionRef ? { sessionRef: snapshot.sessionRef } : {}),
-            ...(snapshot.slashCommands !== undefined
-              ? { slashCommands: snapshot.slashCommands }
-              : {}),
-            ...(snapshot.sessionConfigOptions !== undefined
-              ? { sessionConfigOptions: snapshot.sessionConfigOptions }
-              : {}),
-            ...nextTurnTiming,
-          };
+          return row.thread;
         }
 
-        if (
-          thread.remoteServerId !== undefined ||
-          thread.threadStatusSource === "server" ||
-          (options?.preserveHostOwnedRootRows === true && thread.remoteServerId === undefined) ||
-          (requestedThreadIds !== undefined && !requestedThreadIds.has(thread.id)) ||
-          thread.status === "launching" ||
-          ((thread.status === "inactive" || thread.status === "error") &&
-            thread.sessionConfigOptions == null)
-        ) {
-          return thread;
-        }
-
-        changed = true;
-        if (thread.status === "inactive" || thread.status === "error") {
-          return { ...thread, sessionConfigOptions: null };
-        }
-        return carryPendingThreadInput(thread, {
-          ...thread,
-          status: "inactive" as ThreadStatus,
-          attention: "none" as ThreadAttention,
-          sessionConfigOptions: null,
-        });
+        const next = resolveThreadWithoutSnapshot(
+          thread,
+          requestedThreadIds,
+          options?.preserveHostOwnedRootRows === true,
+        );
+        if (next !== thread) changed = true;
+        return next;
       });
 
       const turnsChanged =

@@ -37,11 +37,28 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
     required.add("resources/execd/manifest.json");
     required.add(`resources/execd/${target}/execd-v1${target.startsWith("win32-") ? ".exe" : ""}`);
 
+    // Host helpers carry one native target per machine: macOS stages a single
+    // universal binary, and Linux musl variants reuse the linux-<arch> build.
+    const helperTarget = helperTargetId(target);
+    const helperExtension = target.startsWith("win32-") ? ".exe" : "";
+    required.add("resources/credstore/manifest.json");
+    required.add(`resources/credstore/${helperTarget}/poracode-credstore${helperExtension}`);
+    required.add("resources/hostdb-writer/manifest.json");
+    required.add(
+      `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,
+    );
+
     const binding = sqlite.targets.find((candidate) => candidate.dir === target);
     if (!binding) throw new Error(`better-sqlite3 overlay does not advertise ${target}`);
     required.add(`native-overlay/${memberPath(binding.file)}`);
   }
   return [...required].sort();
+}
+
+function helperTargetId(target) {
+  if (target.startsWith("darwin-")) return "darwin-universal";
+  if (target.startsWith("linuxmusl-")) return `linux-${target.slice("linuxmusl-".length)}`;
+  return target;
 }
 
 export function verifyServerTarballContents({ tarball, overlayRoot, targets }) {

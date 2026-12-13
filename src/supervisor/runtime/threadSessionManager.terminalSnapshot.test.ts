@@ -1,8 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentKind } from "@/shared/contracts";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
+import { registerManagedPty, type IPty } from "../pty/managedPty";
+import { EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS } from "./threadOutputPipeline";
 import type { SessionRuntime, ShellSessionRuntime } from "./sessionTypes";
 import { ThreadSessionManager } from "./threadSessionManager";
 
@@ -16,7 +20,9 @@ afterEach(async () => {
   }
 });
 
-function createManager(): ThreadSessionManager {
+function createManager(
+  adapters: Map<AgentKind, SessionRuntime["adapter"]> = new Map(),
+): ThreadSessionManager {
   const tempDir = mkdtempSync(join(tmpdir(), "poracode-term-snapshot-"));
   tempDirs.push(tempDir);
   const manager = new ThreadSessionManager({
@@ -25,7 +31,7 @@ function createManager(): ThreadSessionManager {
     logsDir: join(tempDir, "logs"),
     settingsPath: join(tempDir, "settings.json"),
     readDisableCliHookPlugin: () => false,
-    adapters: new Map(),
+    adapters,
     resolveWindowsShell: () => ({
       shell: "powershell.exe",
       kind: "powershell",
@@ -50,6 +56,46 @@ function guiAdapter(): SessionRuntime["adapter"] {
 
 function mockPty(): NonNullable<SessionRuntime["pty"]> {
   return { cols: 80, rows: 24, pid: 1, kill: () => {}, resize: () => {} } as never;
+}
+
+function recoveredPty() {
+  const exitHandlers: Array<(event: { exitCode: number }) => void> = [];
+  return {
+    pid: 1,
+    cols: 80,
+    rows: 24,
+    onData: () => ({ dispose: () => {} }),
+    onExit: (handler: (event: { exitCode: number }) => void) => {
+      exitHandlers.push(handler);
+      return { dispose: () => {} };
+    },
+    write: () => {},
+    resize: () => {},
+    kill: () => {},
+    emitExit: (exitCode = 0) => {
+      for (const handler of [...exitHandlers]) handler({ exitCode });
+    },
+  };
+}
+
+function registerRecoveredCustody(pty: ReturnType<typeof recoveredPty>): void {
+  const closed = Promise.withResolvers<void>();
+  let confirmed = false;
+  registerManagedPty(pty as unknown as IPty, {
+    closed: closed.promise,
+    get exitConfirmed() {
+      return confirmed;
+    },
+    close: async () => {
+      confirmed = true;
+      pty.emitExit();
+      closed.resolve();
+    },
+    executorAdmission: {
+      ready: Promise.resolve(),
+      evidence: () => ({ pid: pty.pid, creationTicks: "1", jobName: "fixture" }),
+    },
+  });
 }
 
 describe("ThreadSessionManager.readTerminalSnapshot", () => {
@@ -98,6 +144,97 @@ describe("ThreadSessionManager.readTerminalSnapshot", () => {
     expect(manager.readTerminalSnapshot("thread-live")).toMatchObject({
       generation: "inst-live",
       processState: "running",
+    });
+  });
+
+  it("returns null after a naturally exited session released its transcript", () => {
+    // Natural exit settles `inactive`, which calls `releaseSessionBuffers`.
+    // Serving the resulting empty snapshot would shadow durable SQLite
+    // scrollback on reconnect, so the remote server must get the fallback.
+    const manager = createManager();
+    const session = {
+      instanceId: "inst-released",
+      threadId: "thread-released",
+      outputLength: 128,
+      terminalSize: { cols: 80, rows: 24 },
+      pty: mockPty(),
+      presentationMode: "terminal" as const,
+      adapter: terminalAdapter(),
+      ptyExited: true,
+    } as SessionRuntime;
+    manager.sessions.set("thread-released", session);
+
+    expect(manager.readTerminalSnapshot("thread-released")).toBeNull();
+  });
+
+  it("keeps the empty running snapshot before a live session has output", () => {
+    // The SQLite fallback is replace-only (generation null), so a live session
+    // that simply has not produced output yet must not hand over to it.
+    const manager = createManager();
+    const session = {
+      instanceId: "inst-no-output",
+      threadId: "thread-no-output",
+      outputLength: 0,
+      terminalSize: { cols: 80, rows: 24 },
+      pty: mockPty(),
+      presentationMode: "terminal" as const,
+      adapter: terminalAdapter(),
+      ptyExited: false,
+    } as SessionRuntime;
+    manager.sessions.set("thread-no-output", session);
+
+    expect(manager.readTerminalSnapshot("thread-no-output")).toMatchObject({
+      generation: "inst-no-output",
+      processState: "running",
+      fromCursor: 0,
+      toCursor: 0,
+      data: "",
+    });
+  });
+
+  it("caps a recovered executor session's transcript to the 16 KiB tail budget", () => {
+    const agentKind = "recovered-agent" as AgentKind;
+    const manager = createManager(new Map([[agentKind, terminalAdapter()]]));
+    const pty = recoveredPty();
+    registerRecoveredCustody(pty);
+    const threadId = "recovered-capped";
+    const operationId = randomUUID();
+    const scrollback = "s".repeat(40_000);
+
+    manager.attachRecoveredExecution(
+      {
+        threadId,
+        agentKind,
+        projectLocation: { kind: "windows", path: "C:\\repo" },
+        config: { model: "recovered/model" },
+        status: "idle",
+        attention: "none",
+        canResumeWithConfig: false,
+        scrollback,
+        outputLength: scrollback.length,
+      },
+      pty as unknown as IPty,
+      {
+        operationId,
+        executionGenerationId: operationId,
+        operationSeq: 1,
+        leaseId: randomUUID(),
+        scopeKey: threadId,
+      },
+      randomUUID(),
+    );
+
+    const transcript = manager.sessions.get(threadId)?.outputTranscript;
+    expect(transcript).toBeDefined();
+    expect((transcript as unknown as { maxLength: number }).maxLength).toBe(
+      EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS,
+    );
+    expect(manager.readTerminalScrollback(threadId)).toBe(
+      scrollback.slice(-EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS),
+    );
+    expect(manager.readTerminalSnapshot(threadId)).toMatchObject({
+      fromCursor: scrollback.length - EXECUTOR_TRANSCRIPT_TAIL_MAX_CHARS,
+      toCursor: scrollback.length,
     });
   });
 

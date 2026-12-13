@@ -32,7 +32,7 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    complete failing files after resolving the cause; for host contention, stop owned competing work and use supported
    worker limits without changing test thresholds. Preserve and report the original failures and retry results.
    Unavailable required QA or an unresolved red gate blocks merge.
-5. Use `commit`, push the intended branch, and use `pull-request` to create or update its PR against `master`.
+5. Use `commit`, fetch `origin` and merge the latest `origin/master` into the working branch (re-running affected checks if the merge brings in changes), push the intended branch, and use `pull-request` to create or update its PR against `master`.
    Finalize requests a ready PR. Include final verification/QA evidence and the screenshots the chosen level calls
    for. How verified lists the local checks and whether CI runs the full test suite for this diff
    (`scripts/ci-change-scope.mjs` decides).

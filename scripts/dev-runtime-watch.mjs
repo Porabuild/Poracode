@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, realpath, rm, unlink } from "node:fs/promises
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { lock } from "proper-lockfile";
+import { execdSourceDirectories } from "../src/build/nativeLauncherIdentity.ts";
 import { NativeReloadQueue } from "./native-dev-lib.mjs";
 import {
   runtimeConfigurationFiles,
@@ -208,7 +209,8 @@ export async function watchRuntime({
     }
     addWatcher(join(root, "resources", "plugins"), true, () => true);
     addOptionalWatcher("resources/execd", true, () => true);
-    addOptionalWatcher("native/execd", true, (path) => !path.split("/").includes("target"));
+    for (const directory of execdSourceDirectories)
+      addOptionalWatcher(directory, true, (path) => !path.split("/").includes("target"));
     addOptionalWatcher("native/.cargo", false, (path) => path === "native/.cargo/config.toml");
     addWatcher(join(root, "native"), false, (path) =>
       ["native/Cargo.toml", "native/Cargo.lock", "native/rust-toolchain.toml"].includes(path),

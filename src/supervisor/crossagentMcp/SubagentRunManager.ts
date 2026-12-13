@@ -19,7 +19,7 @@ import {
   type AttemptExecutionState,
   type SubagentAttemptEnvironment,
 } from "./SubagentAttemptRunner";
-import { SubagentTranscript } from "./SubagentTranscript";
+import { MAX_RETAINED_TRANSCRIPT_CHARS, SubagentTranscript } from "./SubagentTranscript";
 import { SubagentCapabilityChangeError, SubagentSpawnError } from "./errors";
 import { prepareSubagentRun, type PreparedSubagentRun } from "./spawnPlan";
 import type { parseCompactResult } from "./compactResult";
@@ -268,7 +268,10 @@ export class SubagentRunManager {
    * start count only grows while the thread is open, so comparing two reads
    * reveals a run that started and finished in between.
    */
-  memberRunActivity(parentThreadId: string): { active: number; started: number } {
+  memberRunActivity(parentThreadId: string): {
+    active: number;
+    started: number;
+  } {
     return {
       active: this.activeCountForParent(parentThreadId),
       started: this.startedRunCounts.get(parentThreadId) ?? 0,
@@ -1228,7 +1231,11 @@ export class SubagentRunManager {
       event.type === "item.completed" ||
       event.type === "content.delta"
     ) {
-      return { ...event, threadId: record.parentThreadId, itemId: prefix + event.itemId };
+      return {
+        ...event,
+        threadId: record.parentThreadId,
+        itemId: prefix + event.itemId,
+      };
     }
     return { ...event, threadId: record.parentThreadId };
   }
@@ -1321,6 +1328,21 @@ export class SubagentRunManager {
 
     this.drainPendingRequests(record);
     this.completeOpenForwardedItems(record);
+    // S5: freeze the settled transcript to its bounded tail before any consumer
+    // (attempt results, compact report handoff, result payload) retains it.
+    if (record.plan.resultMode === "compact") {
+      record.report = parseCompactRunReport(record.transcript.displayMessages());
+    }
+    const attemptOutput =
+      record.output.length > MAX_RETAINED_TRANSCRIPT_CHARS
+        ? record.output.slice(-MAX_RETAINED_TRANSCRIPT_CHARS)
+        : record.output;
+    record.transcript.releaseSegments(
+      errorMessage ? `${record.output}\n${errorMessage}`.trim() : record.output,
+    );
+    // Read the bounded tail back so the result payload retains the capped text
+    // rather than the pre-release full transcript.
+    const text = record.output;
     if (
       status !== "running" &&
       !record.attemptResults.some((attempt) => attempt.attempt === record.attemptIndex + 1)
@@ -1332,7 +1354,7 @@ export class SubagentRunManager {
           provider: attempt.provider,
           model: attempt.model,
           status,
-          output: record.output,
+          output: attemptOutput,
           ...(errorMessage ? { error: errorMessage } : {}),
           ...(record.turnDispatched ? { may_have_side_effects: true } : {}),
         });
@@ -1344,11 +1366,6 @@ export class SubagentRunManager {
       void this.teardown(record).catch(() => {});
     }
 
-    if (record.plan.resultMode === "compact") {
-      record.report = parseCompactRunReport(record.transcript.displayMessages());
-    }
-
-    const text = errorMessage ? `${record.output}\n${errorMessage}`.trim() : record.output;
     if (errorMessage) {
       // Preserve the legacy failed-run output shape while also exposing the
       // structured error metadata added for retry safety.
@@ -1357,7 +1374,6 @@ export class SubagentRunManager {
         may_have_side_effects: record.turnDispatched,
       };
     }
-    record.transcript.releaseSegments(text);
     const settlingProvider = record.plan.attempts[record.attemptIndex]?.provider;
     const payload: ToolCallPayload = {
       name: record.label,

@@ -5,6 +5,7 @@ import { createKnownSessionRef, primeWslLaunchEnvironment } from "../base";
 import { kimiDetectionSpec } from "./detection";
 import { createKimiAdapter, resolveKimiEmptyResponseError } from "./index";
 import { buildKimiLogoutCommand } from "./kimiLogout";
+import { KIMI_TERMINAL_STATUS_RULES } from "./terminal";
 
 const location = { kind: "windows", path: "C:\\repo" } as ProjectLocation;
 const config = { mode: "agent" } as ThreadConfig;
@@ -250,5 +251,22 @@ describe("resolveKimiEmptyResponseError", () => {
     expect(resolveKimiEmptyResponseError({ stopReason: "end_turn", stderr: [] }).message).toContain(
       "without returning a response",
     );
+  });
+});
+
+describe("KIMI_TERMINAL_STATUS_RULES", () => {
+  it("declares unique compilable rules and wires them onto the adapter", () => {
+    const rules = KIMI_TERMINAL_STATUS_RULES;
+    expect(rules.length).toBeGreaterThan(0);
+    const ids = rules.map((rule) => rule.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const rule of rules) {
+      expect(rule.id.length).toBeGreaterThan(0);
+      expect(rule.pattern.length).toBeGreaterThan(0);
+      // execd compiles the pattern as Rust regex. JS cannot parse the `(?i)`
+      // inline flag, so drop that supported prefix before checking the body.
+      expect(() => new RegExp(rule.pattern.replace(/^\(\?i\)/, ""))).not.toThrow();
+    }
+    expect(createKimiAdapter().terminalStatusRules).toBe(rules);
   });
 });

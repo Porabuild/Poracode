@@ -1,0 +1,22 @@
+[package]
+name = "poracode-hook"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "poracode_hook"
+path = "src/lib.rs"
+
+[[bin]]
+name = "poracode-hook"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

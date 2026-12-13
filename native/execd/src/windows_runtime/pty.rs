@@ -713,6 +713,7 @@ mod environment_tests {
             .collect(),
             cols: 80,
             rows: 24,
+            mode: crate::protocol::StartMode::Pty,
         };
         let block = environment(&start);
         let entries: Vec<_> = block
