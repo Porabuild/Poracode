@@ -2362,9 +2362,13 @@ describe("SubAgentContent", () => {
       render(content);
 
       expect(await screen.findByText("Cached response")).toBeInTheDocument();
-      await waitFor(() =>
-        expect(document.querySelector("[data-poracode-chat-scroller]")).toHaveClass("opacity-100"),
-      );
+      const scroller = document.querySelector("[data-poracode-chat-scroller]")!;
+      // Give the virtual list a measurable viewport so reveal can settle before the watchdog.
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 200 },
+        scrollHeight: { configurable: true, value: 200 },
+      });
+      await waitFor(() => expect(scroller).toHaveClass("opacity-100"));
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
       expect(mockBridge.subagentSubscribe).toHaveBeenCalledTimes(2);
       act(() => {
