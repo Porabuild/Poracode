@@ -17,11 +17,11 @@
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
-    "webSocketClientMessages": 12,
+    "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
   "manifestFormatVersion": 1,
-  "manifestHash": "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+  "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
   "portableTransformIds": [
     "agent-settings.strip-sensitive",
     "push.routing.client-connection-id.lowercase",
@@ -53152,6 +53152,19 @@
                   "type": "object",
                   "x-poracode-unknownFields": "strip"
                 },
+                "terminalInput": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
                 "threadConversationReads": {
                   "additionalProperties": true,
                   "properties": {
@@ -55936,6 +55949,19 @@
                   "x-poracode-unknownFields": "strip"
                 },
                 "terminalCursorSync": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "terminalInput": {
                   "additionalProperties": true,
                   "properties": {
                     "versions": {
@@ -100245,7 +100271,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:053059ded7f299c4e671829810728efe742cdf30177a0b43c064bf6e5f908629",
+  "sourceHash": "sha256:3d39f4fe1dbc2f6801c28ecc5ad1b801d76ee616aeead77fc10fd9980ec5758e",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [
@@ -100257,6 +100283,7 @@
       "cross-host-read-result",
       "git-state-interests",
       "ping",
+      "terminal-input",
       "terminal-unwatch",
       "terminal-watch",
       "terminal-watch-baseline-ack",
@@ -100824,6 +100851,31 @@
           "required": [
             "type",
             "id"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "data": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal-input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "data"
           ],
           "type": "object",
           "x-poracode-unknownFields": "strip"

@@ -76,9 +76,9 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
   let rootsSnapshot: readonly NativeSchemaRoot[] | undefined;
   const spy = vi.spyOn(schemaGraphModule, "buildNativeSchemaGraph").mockImplementation((roots) => {
     interceptedCalls += 1;
-    if (roots.length === 645) rootsSnapshot = structuredClone([...roots]);
+    if (roots.length === 646) rootsSnapshot = structuredClone([...roots]);
     const graph = realBuildGraph(roots);
-    if (roots.length === 645) snapshot = structuredClone(graph);
+    if (roots.length === 646) snapshot = structuredClone(graph);
     return graph;
   });
   try {
@@ -92,7 +92,7 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
     );
     if (interceptedCalls !== 1 || snapshot === undefined || rootsSnapshot === undefined) {
       throw new Error(
-        `authoritative build must construct exactly one 645-root schema graph (saw ${interceptedCalls} builds)`,
+        `authoritative build must construct exactly one 646-root schema graph (saw ${interceptedCalls} builds)`,
       );
     }
     return { output, graph: snapshot, roots: rootsSnapshot };
@@ -230,23 +230,25 @@ describe("remote v3 native binding generator", () => {
         // Optional `maxParallelChunks` on `chunkedAttachmentUpload` moves only the source hash.
         // Optional `iconDataUrl` on `Project` (host-cached project icon) moves only the source hash.
         // Optional PR queue metadata changes the source hash without adding roots or shards.
-        sourceHash: "sha256:053059ded7f299c4e671829810728efe742cdf30177a0b43c064bf6e5f908629",
-        manifestHash: "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd",
+        // Additive `capabilities.terminalInput` and WS `terminal-input` client frame add one
+        // WS client variant, one root, two structural types, and one Kotlin shard.
+        sourceHash: "sha256:3d39f4fe1dbc2f6801c28ecc5ad1b801d76ee616aeead77fc10fd9980ec5758e",
+        manifestHash: "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
         counts: {
           routes: 136,
           procedures: 195,
           voidProcedureResults: 67,
           jsonProcedureResults: 128,
-          webSocketClientVariants: 12,
+          webSocketClientVariants: 13,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
-          schemaRoots: 645,
-          structuralTypes: 1683,
+          schemaRoots: 646,
+          structuralTypes: 1685,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
           swiftFiles: 182,
-          kotlinFiles: 154,
+          kotlinFiles: 155,
           stateMachines: 5,
         },
       });
@@ -516,7 +518,7 @@ describe("remote v3 native binding generator", () => {
       const parsed = parsedAuthority();
       const roots = collectNativeSchemaRoots(parsed);
       const authoritativeIds = roots.map(({ id }) => id).sort();
-      expect(authoritativeIds).toHaveLength(645);
+      expect(authoritativeIds).toHaveLength(646);
       expect(
         authoritativeIds.filter((id) =>
           /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id),
@@ -534,7 +536,7 @@ describe("remote v3 native binding generator", () => {
         compareUnicodeCodePoints(left.id, right.id);
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(645);
+        expect(adapters).toHaveLength(646);
         expect(
           adapters
             .map((adapter) => adapter.id)

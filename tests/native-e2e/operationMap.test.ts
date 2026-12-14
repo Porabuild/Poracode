@@ -36,7 +36,7 @@ describe("operation-map inventory lock", () => {
     expect(committed.counts).toEqual({
       route: 136,
       procedure: 195,
-      "ws-client": 12,
+      "ws-client": 13,
       "ws-server": 14,
       replay: 19,
       runtime: 16,

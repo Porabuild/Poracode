@@ -149,26 +149,27 @@ data class WebSocketClientMessageU2DOptionU2D9_5af10e67b4(
     }
 }
 
-@Serializable(with = WebSocketClientMessage_e9bd2683fc.Serializer::class)
-sealed interface WebSocketClientMessage_e9bd2683fc {
-    data class Option1(val value: WebSocketClientMessageU2DOptionU2D1_71365ae672) : WebSocketClientMessage_e9bd2683fc
-    data class Option2(val value: WebSocketClientMessageU2DOptionU2D2_9eaa25e68d) : WebSocketClientMessage_e9bd2683fc
-    data class Option3(val value: WebSocketClientMessageU2DOptionU2D3_107db71e16) : WebSocketClientMessage_e9bd2683fc
-    data class Option4(val value: WebSocketClientMessageU2DOptionU2D4_1709690cf0) : WebSocketClientMessage_e9bd2683fc
-    data class Option5(val value: WebSocketClientMessageU2DOptionU2D5_2b7b34c95b) : WebSocketClientMessage_e9bd2683fc
-    data class Option6(val value: WebSocketClientMessageU2DOptionU2D6_0e8f58f429) : WebSocketClientMessage_e9bd2683fc
-    data class Option7(val value: WebSocketClientMessageU2DOptionU2D7_d550ef9994) : WebSocketClientMessage_e9bd2683fc
-    data class Option8(val value: WebSocketClientMessageU2DOptionU2D8_838adcbcaf) : WebSocketClientMessage_e9bd2683fc
-    data class Option9(val value: WebSocketClientMessageU2DOptionU2D9_5af10e67b4) : WebSocketClientMessage_e9bd2683fc
-    data class Option10(val value: WebSocketClientMessageU2DOptionU2D10_3f58316dbb) : WebSocketClientMessage_e9bd2683fc
-    data class Option11(val value: WebSocketClientMessageU2DOptionU2D11_d2299af726) : WebSocketClientMessage_e9bd2683fc
-    data class Option12(val value: WebSocketClientMessageU2DOptionU2D12_93bef3a552) : WebSocketClientMessage_e9bd2683fc
-    object Serializer : KSerializer<WebSocketClientMessage_e9bd2683fc> {
-        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("WebSocketClientMessage_e9bd2683fc")
-        override fun deserialize(decoder: Decoder): WebSocketClientMessage_e9bd2683fc {
-            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("WebSocketClientMessage_e9bd2683fc supports JSON only")
+@Serializable(with = WebSocketClientMessage_7185b81ec9.Serializer::class)
+sealed interface WebSocketClientMessage_7185b81ec9 {
+    data class Option1(val value: WebSocketClientMessageU2DOptionU2D1_71365ae672) : WebSocketClientMessage_7185b81ec9
+    data class Option2(val value: WebSocketClientMessageU2DOptionU2D2_9eaa25e68d) : WebSocketClientMessage_7185b81ec9
+    data class Option3(val value: WebSocketClientMessageU2DOptionU2D3_107db71e16) : WebSocketClientMessage_7185b81ec9
+    data class Option4(val value: WebSocketClientMessageU2DOptionU2D4_1709690cf0) : WebSocketClientMessage_7185b81ec9
+    data class Option5(val value: WebSocketClientMessageU2DOptionU2D5_2b7b34c95b) : WebSocketClientMessage_7185b81ec9
+    data class Option6(val value: WebSocketClientMessageU2DOptionU2D6_0e8f58f429) : WebSocketClientMessage_7185b81ec9
+    data class Option7(val value: WebSocketClientMessageU2DOptionU2D7_d550ef9994) : WebSocketClientMessage_7185b81ec9
+    data class Option8(val value: WebSocketClientMessageU2DOptionU2D8_838adcbcaf) : WebSocketClientMessage_7185b81ec9
+    data class Option9(val value: WebSocketClientMessageU2DOptionU2D9_5af10e67b4) : WebSocketClientMessage_7185b81ec9
+    data class Option10(val value: WebSocketClientMessageU2DOptionU2D10_c297491bae) : WebSocketClientMessage_7185b81ec9
+    data class Option11(val value: WebSocketClientMessageU2DOptionU2D11_3f58316dbb) : WebSocketClientMessage_7185b81ec9
+    data class Option12(val value: WebSocketClientMessageU2DOptionU2D12_d2299af726) : WebSocketClientMessage_7185b81ec9
+    data class Option13(val value: WebSocketClientMessageU2DOptionU2D13_93bef3a552) : WebSocketClientMessage_7185b81ec9
+    object Serializer : KSerializer<WebSocketClientMessage_7185b81ec9> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("WebSocketClientMessage_7185b81ec9")
+        override fun deserialize(decoder: Decoder): WebSocketClientMessage_7185b81ec9 {
+            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("WebSocketClientMessage_7185b81ec9 supports JSON only")
             val element = jsonDecoder.decodeJsonElement()
-            val matches = mutableListOf<RemoteUnionMatch<WebSocketClientMessage_e9bd2683fc>>()
+            val matches = mutableListOf<RemoteUnionMatch<WebSocketClientMessage_7185b81ec9>>()
             RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("cross-host-read-result")))) { Option1(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D1_71365ae672>(element)) }
             RemoteUnionCodec.tryOption(matches, 2, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("agent-vision-watch")))) { Option2(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D2_9eaa25e68d>(element)) }
             RemoteUnionCodec.tryOption(matches, 3, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("agent-vision-unwatch")))) { Option3(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D3_107db71e16>(element)) }
@@ -178,13 +179,14 @@ sealed interface WebSocketClientMessage_e9bd2683fc {
             RemoteUnionCodec.tryOption(matches, 7, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("browser-input")))) { Option7(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D7_d550ef9994>(element)) }
             RemoteUnionCodec.tryOption(matches, 8, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("terminal-watch")))) { Option8(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D8_838adcbcaf>(element)) }
             RemoteUnionCodec.tryOption(matches, 9, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("terminal-unwatch")))) { Option9(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D9_5af10e67b4>(element)) }
-            RemoteUnionCodec.tryOption(matches, 10, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("terminal-watch-baseline-ack")))) { Option10(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D10_3f58316dbb>(element)) }
-            RemoteUnionCodec.tryOption(matches, 11, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("git-state-interests")))) { Option11(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D11_d2299af726>(element)) }
-            RemoteUnionCodec.tryOption(matches, 12, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("thread-item-interests")))) { Option12(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D12_93bef3a552>(element)) }
-            return RemoteUnionCodec.single("WebSocketClientMessage_e9bd2683fc", matches)
+            RemoteUnionCodec.tryOption(matches, 10, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("terminal-input")))) { Option10(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D10_c297491bae>(element)) }
+            RemoteUnionCodec.tryOption(matches, 11, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("terminal-watch-baseline-ack")))) { Option11(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D11_3f58316dbb>(element)) }
+            RemoteUnionCodec.tryOption(matches, 12, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("git-state-interests")))) { Option12(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D12_d2299af726>(element)) }
+            RemoteUnionCodec.tryOption(matches, 13, RemoteUnionCodec.matchesProperty(element, "type", listOf(JsonPrimitive("thread-item-interests")))) { Option13(jsonDecoder.json.decodeFromJsonElement<WebSocketClientMessageU2DOptionU2D13_93bef3a552>(element)) }
+            return RemoteUnionCodec.single("WebSocketClientMessage_7185b81ec9", matches)
         }
-        override fun serialize(encoder: Encoder, value: WebSocketClientMessage_e9bd2683fc) {
-            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("WebSocketClientMessage_e9bd2683fc supports JSON only")
+        override fun serialize(encoder: Encoder, value: WebSocketClientMessage_7185b81ec9) {
+            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("WebSocketClientMessage_7185b81ec9 supports JSON only")
             val element = when (value) {
                 is Option1 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D1_71365ae672>(value.value)
                 is Option2 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D2_9eaa25e68d>(value.value)
@@ -195,9 +197,10 @@ sealed interface WebSocketClientMessage_e9bd2683fc {
                 is Option7 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D7_d550ef9994>(value.value)
                 is Option8 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D8_838adcbcaf>(value.value)
                 is Option9 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D9_5af10e67b4>(value.value)
-                is Option10 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D10_3f58316dbb>(value.value)
-                is Option11 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D11_d2299af726>(value.value)
-                is Option12 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D12_93bef3a552>(value.value)
+                is Option10 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D10_c297491bae>(value.value)
+                is Option11 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D11_3f58316dbb>(value.value)
+                is Option12 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D12_d2299af726>(value.value)
+                is Option13 -> jsonEncoder.json.encodeToJsonElement<WebSocketClientMessageU2DOptionU2D13_93bef3a552>(value.value)
             }
             jsonEncoder.encodeJsonElement(element)
         }

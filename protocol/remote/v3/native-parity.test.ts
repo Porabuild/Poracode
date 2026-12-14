@@ -59,7 +59,7 @@ const UI_DISPOSITIONS = [
 const EXPECTED_COUNTS = {
   httpRoutes: 136,
   procedures: 195,
-  webSocketClientMessages: 12,
+  webSocketClientMessages: 13,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
   webSocketServerMessages: 14,
   replayableEventTypes: 19,
@@ -267,6 +267,10 @@ const PLANNED_ABSENCE_TOKENS: Record<
   "cross-host-read-result": [
     { platform: "ios", token: "cross-host-read-result" },
     { platform: "android", token: "cross-host-read-result" },
+  ],
+  "terminal-input": [
+    { platform: "ios", token: "terminal-input" },
+    { platform: "android", token: "terminal-input" },
   ],
   "cross-host-read-request": [
     { platform: "ios", token: "cross-host-read-request" },

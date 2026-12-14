@@ -8,8 +8,8 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:053059ded7f299c4e671829810728efe742cdf30177a0b43c064bf6e5f908629"
-  public static let manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
+  public static let sourceHash = "sha256:3d39f4fe1dbc2f6801c28ecc5ad1b801d76ee616aeead77fc10fd9980ec5758e"
+  public static let manifestHash = "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
   public static let portableTransformIds = ["agent-settings.strip-sensitive", "push.routing.client-connection-id.lowercase", "string.trim"]
@@ -46,14 +46,14 @@ public enum RemoteContractMetadata {
     .init(id: "device-preview-open", method: "POST", path: "/api/threads/{threadId}/devices/{sessionId}/preview/v1", auth: "bearer", scopes: ["session:read"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RoutedeviceU2DPreviewU2DOpenRequest_5eca20bab2", responseType: "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", queryCodecs: []),
     .init(id: "device-preview-renew", method: "POST", path: "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew", auth: "bearer", scopes: ["session:read"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RoutedeviceU2DPreviewU2DCloseRequest_8bcac1a204", responseType: "RoutedeviceU2DPreviewU2DOpenResponse_42293281b6", queryCodecs: []),
     .init(id: "device-preview-websocket-ticket", method: "POST", path: "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket", auth: "bearer", scopes: ["session:read"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RoutedeviceU2DPreviewU2DWebsocketU2DTicketRequest_291e0a286e", responseType: "RoutedeviceU2DPreviewU2DWebsocketU2DTicketResponse_ddfb574eab", queryCodecs: []),
-    .init(id: "environment", method: "GET", path: "/.well-known/poracode/environment", auth: "public", scopes: [], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DLegacyResponse_9606145431", queryCodecs: []),
+    .init(id: "environment", method: "GET", path: "/.well-known/poracode/environment", auth: "public", scopes: [], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DLegacyResponse_f981d140c4", queryCodecs: []),
     .init(id: "environment-adopt-legacy", method: "POST", path: "/api/environments/{environmentId}/adopt-legacy", auth: "bearer", scopes: ["projects:manage", "session:operate", "ports:forward"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RouteenvironmentU2DAdoptU2DLegacyRequest_399c72fc19", responseType: "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", queryCodecs: []),
     .init(id: "environment-connect", method: "POST", path: "/api/environments/{environmentId}/connect", auth: "bearer", scopes: ["session:operate", "ports:forward"], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", queryCodecs: []),
     .init(id: "environment-create", method: "POST", path: "/api/environments", auth: "bearer", scopes: ["projects:manage", "session:operate", "ports:forward"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RouteenvironmentU2DCreateRequest_ccc27289c7", responseType: "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", queryCodecs: []),
     .init(id: "environment-delete", method: "POST", path: "/api/environments/{environmentId}/delete", auth: "bearer", scopes: ["projects:manage", "session:operate", "ports:forward"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RouteenvironmentU2DDeleteRequest_939b432562", responseType: "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", queryCodecs: []),
     .init(id: "environment-disconnect", method: "POST", path: "/api/environments/{environmentId}/disconnect", auth: "bearer", scopes: ["session:operate", "ports:forward"], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", queryCodecs: []),
     .init(id: "environment-get", method: "GET", path: "/api/environments/{environmentId}", auth: "bearer", scopes: ["session:read"], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec", queryCodecs: []),
-    .init(id: "environment-legacy", method: "GET", path: "/.well-known/lightcode/environment", auth: "public", scopes: [], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DLegacyResponse_9606145431", queryCodecs: []),
+    .init(id: "environment-legacy", method: "GET", path: "/.well-known/lightcode/environment", auth: "public", scopes: [], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DLegacyResponse_f981d140c4", queryCodecs: []),
     .init(id: "environment-list", method: "GET", path: "/api/environments", auth: "bearer", scopes: ["session:read"], bodyKind: "empty", responseKind: "json", status: 200, requestType: "RemoteUnit", responseType: "RouteenvironmentU2DListResponse_700ee4302b", queryCodecs: []),
     .init(id: "environment-media-release", method: "POST", path: "/api/environments/{environmentId}/media-release", auth: "bearer", scopes: ["session:operate", "ports:forward"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", responseType: "RouteattachmentU2DUploadU2DCancelResponse_badd682f35", queryCodecs: []),
     .init(id: "environment-media-renew", method: "POST", path: "/api/environments/{environmentId}/media-renew", auth: "bearer", scopes: ["session:operate", "ports:forward"], bodyKind: "json", responseKind: "json", status: 200, requestType: "RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133", responseType: "RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151", queryCodecs: []),
@@ -356,12 +356,13 @@ public enum RemoteContractMetadata {
     .init(direction: "client", type: "browser-unwatch", modelType: "WebSocketClientMessageU2DOptionU2D6_0e8f58f429"),
     .init(direction: "client", type: "browser-watch", modelType: "WebSocketClientMessageU2DOptionU2D5_2b7b34c95b"),
     .init(direction: "client", type: "cross-host-read-result", modelType: "WebSocketClientMessageU2DOptionU2D1_71365ae672"),
-    .init(direction: "client", type: "git-state-interests", modelType: "WebSocketClientMessageU2DOptionU2D11_d2299af726"),
+    .init(direction: "client", type: "git-state-interests", modelType: "WebSocketClientMessageU2DOptionU2D12_d2299af726"),
     .init(direction: "client", type: "ping", modelType: "WebSocketClientMessageU2DOptionU2D4_1709690cf0"),
+    .init(direction: "client", type: "terminal-input", modelType: "WebSocketClientMessageU2DOptionU2D10_c297491bae"),
     .init(direction: "client", type: "terminal-unwatch", modelType: "WebSocketClientMessageU2DOptionU2D9_5af10e67b4"),
     .init(direction: "client", type: "terminal-watch", modelType: "WebSocketClientMessageU2DOptionU2D8_838adcbcaf"),
-    .init(direction: "client", type: "terminal-watch-baseline-ack", modelType: "WebSocketClientMessageU2DOptionU2D10_3f58316dbb"),
-    .init(direction: "client", type: "thread-item-interests", modelType: "WebSocketClientMessageU2DOptionU2D12_93bef3a552"),
+    .init(direction: "client", type: "terminal-watch-baseline-ack", modelType: "WebSocketClientMessageU2DOptionU2D11_3f58316dbb"),
+    .init(direction: "client", type: "thread-item-interests", modelType: "WebSocketClientMessageU2DOptionU2D13_93bef3a552"),
     .init(direction: "server", type: "agent-vision-frame", modelType: "WebSocketServerMessageU2DOptionU2D3_48916cddaa"),
     .init(direction: "server", type: "browser-frame", modelType: "WebSocketServerMessageU2DOptionU2D9_8f58c1d1ac"),
     .init(direction: "server", type: "browser-mirror-status", modelType: "WebSocketServerMessageU2DOptionU2D10_0ad133ee58"),

@@ -53,7 +53,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EClient: RemoteRootCodec<WebSocketClientMessage_e9bd2683fc> = .init(id: "websocket.client", schema: RemoteSchemas.schema_e9bd2683fcd5aa4a)
+  static let websocketU2EClient: RemoteRootCodec<WebSocketClientMessage_7185b81ec9> = .init(id: "websocket.client", schema: RemoteSchemas.schema_7185b81ec9e83cf8)
 }
 
 public extension RemoteRootCodecs {
@@ -81,11 +81,15 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EClientU2EGitU2DStateU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D11_d2299af726> = .init(id: "websocket.client.git-state-interests", schema: RemoteSchemas.schema_d2299af726097d6c)
+  static let websocketU2EClientU2EGitU2DStateU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D12_d2299af726> = .init(id: "websocket.client.git-state-interests", schema: RemoteSchemas.schema_d2299af726097d6c)
 }
 
 public extension RemoteRootCodecs {
   static let websocketU2EClientU2EPing: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D4_1709690cf0> = .init(id: "websocket.client.ping", schema: RemoteSchemas.schema_1709690cf0edf961)
+}
+
+public extension RemoteRootCodecs {
+  static let websocketU2EClientU2ETerminalU2DInput: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D10_c297491bae> = .init(id: "websocket.client.terminal-input", schema: RemoteSchemas.schema_c297491baec44cb5)
 }
 
 public extension RemoteRootCodecs {
@@ -97,11 +101,11 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EClientU2ETerminalU2DWatchU2DBaselineU2DAck: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D10_3f58316dbb> = .init(id: "websocket.client.terminal-watch-baseline-ack", schema: RemoteSchemas.schema_3f58316dbb160752)
+  static let websocketU2EClientU2ETerminalU2DWatchU2DBaselineU2DAck: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D11_3f58316dbb> = .init(id: "websocket.client.terminal-watch-baseline-ack", schema: RemoteSchemas.schema_3f58316dbb160752)
 }
 
 public extension RemoteRootCodecs {
-  static let websocketU2EClientU2EThreadU2DItemU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D12_93bef3a552> = .init(id: "websocket.client.thread-item-interests", schema: RemoteSchemas.schema_93bef3a552bf787e)
+  static let websocketU2EClientU2EThreadU2DItemU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D13_93bef3a552> = .init(id: "websocket.client.thread-item-interests", schema: RemoteSchemas.schema_93bef3a552bf787e)
 }
 
 public extension RemoteRootCodecs {
