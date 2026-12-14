@@ -1,6 +1,7 @@
 import { composerDraftStorage } from "../composerDraftStorage";
 import {
   type AppView,
+  type BackgroundTask,
   type Thread,
   type ThreadConfig,
   type ThreadServerRequestId,
@@ -12,6 +13,7 @@ import {
   reorderThreadsAcrossProjects,
   reorderThreadsInProject,
 } from "../reorder";
+import { useThreadBackgroundTasksDockStore } from "../threadBackgroundTasksDockStore";
 import { useThreadFollowUpQueueStore } from "../threadFollowUpQueueStore";
 import { makeThreadTitle, removePaneFromView, replacePaneInView, stripPlanMode } from "./helpers";
 import { appendCompletedTurnIfClosed, type TurnCloseUpdate } from "./threadTurnHelpers";
@@ -216,7 +218,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
     });
     return thread;
   },
-  applyProviderSwitch: (threadId, input) =>
+  applyProviderSwitch: (threadId, input) => {
+    let droppedBackgroundTasks: readonly BackgroundTask[] | undefined;
     set((state) => {
       const now = new Date().toISOString();
       let changed = false;
@@ -294,6 +297,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       // provider reports its own set (or none).
       const { [threadId]: _droppedBackgroundTasks, ...runtimeBackgroundTasksByThread } =
         state.runtimeBackgroundTasksByThread;
+      droppedBackgroundTasks = _droppedBackgroundTasks;
       // A steer staged against the abandoned session has nothing left to
       // consume it; no `thread-reset` is emitted on this path to clear it.
       const { [threadId]: _droppedSteer, ...pendingSteerByThreadId } = state.pendingSteerByThreadId;
@@ -352,8 +356,15 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           [threadId]: input.config,
         },
       };
-    }),
-  deleteThread: (threadId) =>
+    });
+    if (droppedBackgroundTasks && droppedBackgroundTasks.length > 0) {
+      useThreadBackgroundTasksDockStore.getState().recordFinished(
+        threadId,
+        droppedBackgroundTasks.map((task) => ({ task, endedBy: "exited" })),
+      );
+    }
+  },
+  deleteThread: (threadId) => {
     set((state) => {
       composerDraftStorage()?.remove("thread", threadId);
       clearRuntimeStructuralChangeHint(threadId);
@@ -453,7 +464,9 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         keepAlivePaneIds,
         view: nextView,
       };
-    }),
+    });
+    useThreadBackgroundTasksDockStore.getState().clearThread(threadId);
+  },
   renameThread: (threadId, title) =>
     set((state) => ({
       threads: state.threads.map((thread) =>
@@ -777,12 +790,14 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         threads: state.threads.map((t) => (t.id === threadId ? setThreadStarredRow(t, false) : t)),
       };
     }),
-  purgeStaleArchivedThreads: (maxAgeDays) =>
+  purgeStaleArchivedThreads: (maxAgeDays) => {
+    const purgedThreadIds: string[] = [];
     set((state) => {
       const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
       const nextThreads = state.threads.filter((thread) => {
         const keep = shouldKeepThreadAfterArchiveSweep(thread, cutoff);
         if (!keep) {
+          purgedThreadIds.push(thread.id);
           forgetTimelineMeasurements(thread.id);
           forgetThreadGalleryCache(thread.id);
           confirmPendingThreadInput(thread.id);
@@ -797,7 +812,12 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           Object.entries(state.chatPromptAnchorIds).filter(([id]) => keptThreadIds.has(id)),
         ),
       };
-    }),
+    });
+    if (purgedThreadIds.length > 0) {
+      const dockStore = useThreadBackgroundTasksDockStore.getState();
+      for (const id of purgedThreadIds) dockStore.clearThread(id);
+    }
+  },
   archiveOldDoneThreads: (maxAgeDays) =>
     set((state) => {
       if (maxAgeDays <= 0) return {};
@@ -826,7 +846,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
 
       return { threads, view: nextView };
     }),
-  markThreadExited: (threadId) =>
+  markThreadExited: (threadId) => {
+    let exitedBackgroundTasks: readonly BackgroundTask[] | undefined;
     set((state) => {
       let changed = false;
       let turnUpdate: TurnCloseUpdate = {
@@ -866,6 +887,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       // unload) — the list must not outlive it.
       const { [threadId]: droppedBackgroundTasks, ...runtimeBackgroundTasksByThread } =
         state.runtimeBackgroundTasksByThread;
+      exitedBackgroundTasks = droppedBackgroundTasks;
       const launchConfigPatch = droppedLaunchConfig ? { runtimeLaunchConfigByThreadId } : undefined;
       const mentionToolsPatch = droppedMentionTools
         ? { threadMentionToolsAvailableByThreadId }
@@ -894,7 +916,14 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         ...(crossHostReadsPatch ?? {}),
         ...(backgroundTasksPatch ?? {}),
       };
-    }),
+    });
+    if (exitedBackgroundTasks && exitedBackgroundTasks.length > 0) {
+      useThreadBackgroundTasksDockStore.getState().recordFinished(
+        threadId,
+        exitedBackgroundTasks.map((task) => ({ task, endedBy: "exited" })),
+      );
+    }
+  },
   touchThread: (threadId, updatedAt) =>
     set((state) => {
       const candidate = updatedAt ?? new Date().toISOString();

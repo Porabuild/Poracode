@@ -21,6 +21,7 @@ import { msg } from "@/shared/messages";
 import { currentProjectIdentityOptions } from "../projectReferences";
 import { reorderIds, type ReorderPlacement } from "../reorder";
 import { useThreadFollowUpQueueStore } from "../threadFollowUpQueueStore";
+import { useThreadBackgroundTasksDockStore } from "../threadBackgroundTasksDockStore";
 import { forgetTimelineMeasurements } from "../timelineMeasurementCache";
 import { forgetThreadGalleryCache } from "../threadGalleryCache";
 import { confirmPendingThreadInput, retirePendingProviderSwitch } from "../pendingThreadInput";
@@ -186,7 +187,8 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
 
     return ensured!;
   },
-  deleteProject: (projectId, options) =>
+  deleteProject: (projectId, options) => {
+    let deletedThreadIds: Set<string> | undefined;
     set((state) => {
       const nextProjects = state.projects.filter((project) => project.id !== projectId);
 
@@ -197,6 +199,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
       const projectThreadIds = new Set(
         state.threads.filter((thread) => thread.projectId === projectId).map((thread) => thread.id),
       );
+      deletedThreadIds = projectThreadIds;
       for (const threadId of projectThreadIds) {
         useThreadFollowUpQueueStore.getState().setQueue(threadId, null);
         forgetTimelineMeasurements(threadId);
@@ -272,7 +275,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
         view: nextView,
         ...(state.lastDraftProjectId === projectId ? { lastDraftProjectId: null } : {}),
       };
-    }),
+    });
+    if (deletedThreadIds && deletedThreadIds.size > 0) {
+      const dockStore = useThreadBackgroundTasksDockStore.getState();
+      for (const threadId of deletedThreadIds) dockStore.clearThread(threadId);
+    }
+  },
   updateProjectDraftConfig: (projectId, draftConfig) =>
     set((state) => {
       const project = state.projects.find((item) => item.id === projectId);

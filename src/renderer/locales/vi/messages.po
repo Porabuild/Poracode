@@ -4683,6 +4683,7 @@ msgstr "Hoàn thành các lời nhắc trong thiết bị đầu cuối này. Đ
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "hoàn thành"
@@ -6767,6 +6768,10 @@ msgstr "Loại bỏ"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Loại bỏ lỗi"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Loại bỏ các tác vụ đã xong"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11848,6 +11853,14 @@ msgstr "Thêm, {count, plural, one {# lượt chạy} other {# lượt chạy}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Thêm, {count, plural, one {# lượt chạy} other {# lượt chạy}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Thêm, {count, plural, one {# tác vụ} other {# tác vụ}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Thêm, {count, plural, one {# tác vụ} other {# tác vụ}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Giờ hoạt động nhiều nhất"
@@ -12721,6 +12734,10 @@ msgid "No other agents installed"
 msgstr "Không có tác nhân nào khác được cài đặt"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Không có đầu ra"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Chưa có đầu ra"
 
@@ -13174,6 +13191,14 @@ msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Cũ hơn, {count, plural, one {# tác vụ} other {# tác vụ}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Cũ hơn, {count, plural, one {# tác vụ} other {# tác vụ}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13292,7 +13317,7 @@ msgstr "Chỉ khi lưu trữ hoặc đánh dấu xong"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Chỉ cuộc trò chuyện được chuyển: thư mục này không phải là kho Git."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Chỉ hiển thị phần cuối của đầu ra ({0} byte)."
@@ -15358,6 +15383,10 @@ msgstr "Gói Qwen Token"
 msgid "Ralph autonomous loop"
 msgstr "Vòng lặp tự động Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Đã chạy trong {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Đã hết"
@@ -15815,6 +15844,10 @@ msgstr "Xóa “{removingTarget}” khỏi OpenCode? Bạn có thể cài lại 
 msgid "Remove {0}"
 msgstr "Xóa {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Xóa {label} khỏi bảng điều khiển"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Xóa {pattern}"
@@ -15891,6 +15924,7 @@ msgid "Remove from group"
 msgstr "Xóa khỏi nhóm"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Xóa khỏi bảng điều khiển"
 
@@ -19150,7 +19184,12 @@ msgstr "Dừng nhập bằng giọng nói"
 msgid "Stop when"
 msgstr "Dừng khi"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "đã dừng"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Đã dừng"
 

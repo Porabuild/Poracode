@@ -4683,6 +4683,7 @@ msgstr "Виконайте підказки в цьому терміналі. В
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "завершено"
@@ -6767,6 +6768,10 @@ msgstr "Закрити"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "Закрити помилку"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "Закрити завершені завдання"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11848,6 +11853,14 @@ msgstr "Ще, {count, plural, one {# запуск} few {# запуски} many {
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Ще, {count, plural, one {# запуск} few {# запуски} many {# запусків} other {# запуску}}, {failedCount, plural, one {# не вдалося} few {# не вдалося} many {# не вдалося} other {# не вдалося}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "Ще, {count, plural, one {# завдання} few {# завдання} many {# завдань} other {# завдання}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Ще, {count, plural, one {# завдання} few {# завдання} many {# завдань} other {# завдання}}, {failedCount, plural, one {# не вдалося} few {# не вдалося} many {# не вдалося} other {# не вдалося}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "Найактивніша година"
@@ -12721,6 +12734,10 @@ msgid "No other agents installed"
 msgstr "Інших встановлених агентів немає"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "Немає виводу"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "Виводу ще немає"
 
@@ -13174,6 +13191,14 @@ msgstr "Старі, {count, plural, one {# запуск} few {# запуски} 
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "Старі, {count, plural, one {# запуск} few {# запуски} many {# запусків} other {# запуску}}, {failedCount, plural, one {# не вдалося} few {# не вдалося} many {# не вдалося} other {# не вдалося}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "Старі, {count, plural, one {# завдання} few {# завдання} many {# завдань} other {# завдання}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Старі, {count, plural, one {# завдання} few {# завдання} many {# завдань} other {# завдання}}, {failedCount, plural, one {# не вдалося} few {# не вдалося} many {# не вдалося} other {# не вдалося}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13292,7 +13317,7 @@ msgstr "Лише під час архівації або завершення"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "Переноситься лише розмова: ця папка не є Git-репозиторієм."
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Показано лише кінець виводу ({0} байт)."
@@ -15358,6 +15383,10 @@ msgstr "Тариф Qwen Token"
 msgid "Ralph autonomous loop"
 msgstr "Автономний цикл Ralph"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "Виконувалося {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "Вичерпано"
@@ -15815,6 +15844,10 @@ msgstr "Видалити «{removingTarget}» з OpenCode? Ви зможете �
 msgid "Remove {0}"
 msgstr "Видалити {0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "Видалити {label} з панелі"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "Видалити {pattern}"
@@ -15891,6 +15924,7 @@ msgid "Remove from group"
 msgstr "Видалити з групи"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Видалити з панелі"
 
@@ -19150,7 +19184,12 @@ msgstr "Зупинити голосове введення"
 msgid "Stop when"
 msgstr "Умова зупинки"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "зупинено"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "Зупинено"
 

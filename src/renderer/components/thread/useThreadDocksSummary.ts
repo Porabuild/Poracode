@@ -24,7 +24,9 @@ import {
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
 import {
   backgroundTasksKey,
+  finishedTasksKey,
   useThreadBackgroundTasksDockStore,
+  type FinishedBackgroundTask,
 } from "@/renderer/state/threadBackgroundTasksDockStore";
 import type { AppStoreState } from "@/renderer/state/slices/shared";
 import {
@@ -44,7 +46,8 @@ import {
 } from "./threadGoalState";
 import { selectThreadTodoDockState, type ThreadTodoDockState } from "./threadTodoState";
 
-const EMPTY_TASKS: readonly BackgroundTask[] = Object.freeze([]) as readonly BackgroundTask[];
+const EMPTY_TASKS: readonly BackgroundTask[] = Object.freeze([]);
+const EMPTY_FINISHED_TASKS: readonly FinishedBackgroundTask[] = Object.freeze([]);
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
 interface VisibleWorkflowStatus {
@@ -135,6 +138,7 @@ export function selectThreadHasDockContent(
   dismissedAgentIds: Readonly<Record<string, true>> | undefined,
   dismissedGoal: ThreadGoalDockDismissal | undefined,
   dismissedBackgroundTasksKey: string | undefined,
+  hasFinishedBackgroundTasks = false,
 ): boolean {
   if (selectVisibleThreadTodoDockState(state, threadId, retiredTodoSourceItemId) !== null) {
     return true;
@@ -146,6 +150,7 @@ export function selectThreadHasDockContent(
   ) {
     return true;
   }
+  if (hasFinishedBackgroundTasks) return true;
   const backgroundTasks = state.runtimeBackgroundTasksByThread[threadId] ?? [];
   return (
     backgroundTasks.length > 0 &&
@@ -193,6 +198,85 @@ export function useVisibleThreadBackgroundTasks(threadId: string): readonly Back
     (s) => s.dismissedTasksKeyByThread[threadId],
   );
   return tasks.length > 0 && backgroundTasksKey(tasks) !== dismissedKey ? tasks : EMPTY_TASKS;
+}
+
+type FinishedTasksVisibility = "none" | "visible" | "unlessActiveDismissed";
+
+function selectFinishedTasksVisibility(
+  state: ReturnType<typeof useThreadBackgroundTasksDockStore.getState>,
+  threadId: string | null,
+): FinishedTasksVisibility {
+  if (!threadId) return "none";
+  const finished = state.finishedByThread[threadId];
+  if (!finished || finished.length === 0) return "none";
+  const dismissedFinishedKey = state.dismissedFinishedKeyByThread[threadId];
+  return dismissedFinishedKey !== undefined && finishedTasksKey(finished) === dismissedFinishedKey
+    ? "unlessActiveDismissed"
+    : "visible";
+}
+
+function activeDismissalMatchesLiveTasks(
+  tasks: readonly BackgroundTask[] | undefined,
+  dismissedTasksKey: string | undefined,
+): boolean {
+  return (
+    tasks !== undefined &&
+    tasks.length > 0 &&
+    dismissedTasksKey !== undefined &&
+    backgroundTasksKey(tasks) === dismissedTasksKey
+  );
+}
+
+/** Finished background tasks unless hidden alongside an actively dismissed live dock. */
+export function useVisibleFinishedThreadBackgroundTasks(
+  threadId: string | null,
+): readonly FinishedBackgroundTask[] {
+  const finishedTasks = useThreadBackgroundTasksDockStore((s) =>
+    threadId ? (s.finishedByThread[threadId] ?? EMPTY_FINISHED_TASKS) : EMPTY_FINISHED_TASKS,
+  );
+  const dismissedTasksKey = useThreadBackgroundTasksDockStore((s) =>
+    threadId ? s.dismissedTasksKeyByThread[threadId] : undefined,
+  );
+  const dismissedFinishedKey = useThreadBackgroundTasksDockStore((s) =>
+    threadId ? s.dismissedFinishedKeyByThread[threadId] : undefined,
+  );
+  const activeDismissalActive = useAppStore((s) => {
+    if (!threadId || dismissedTasksKey === undefined || dismissedFinishedKey === undefined) {
+      return false;
+    }
+    return activeDismissalMatchesLiveTasks(
+      s.runtimeBackgroundTasksByThread[threadId],
+      dismissedTasksKey,
+    );
+  });
+  if (finishedTasks.length === 0) return EMPTY_FINISHED_TASKS;
+  if (activeDismissalActive && finishedTasksKey(finishedTasks) === dismissedFinishedKey) {
+    return EMPTY_FINISHED_TASKS;
+  }
+  return finishedTasks;
+}
+
+/** Primitive boolean availability of the right-panel background tasks section. */
+export function useHasVisibleBackgroundTasks(threadId: string): boolean {
+  const dismissedTasksKey = useThreadBackgroundTasksDockStore(
+    (s) => s.dismissedTasksKeyByThread[threadId],
+  );
+  const finishedVisibility = useThreadBackgroundTasksDockStore((s) =>
+    selectFinishedTasksVisibility(s, threadId),
+  );
+  return useAppStore((s) => {
+    const tasks = s.runtimeBackgroundTasksByThread[threadId];
+    const hasVisibleActive =
+      tasks !== undefined &&
+      tasks.length > 0 &&
+      (dismissedTasksKey === undefined || backgroundTasksKey(tasks) !== dismissedTasksKey);
+    if (hasVisibleActive) return true;
+    if (finishedVisibility === "visible") return true;
+    if (finishedVisibility === "unlessActiveDismissed") {
+      return !activeDismissalMatchesLiveTasks(tasks, dismissedTasksKey);
+    }
+    return false;
+  });
 }
 
 /** Compact per-dock facts for the composer bubbles. */
@@ -292,34 +376,49 @@ export function useThreadContextSummary(threadId: string): {
 export function useThreadDocksPanelAvailable(): boolean {
   const currentThreadId = useFocusedThreadId();
   const threadDocksPanelOpen = usePanelStore((s) => s.threadDocksPanelOpen);
+  const activePanelThreadId = currentThreadId && threadDocksPanelOpen ? currentThreadId : null;
   const isReturnTarget = usePanelStore(
-    (s) => currentThreadId !== null && s.threadDocksReturnThreadId === currentThreadId,
+    (s) => activePanelThreadId !== null && s.threadDocksReturnThreadId === activePanelThreadId,
   );
   const hasReturnTarget = usePanelStore((state) => state.threadDocksReturnThreadId !== null);
   const retiredTodoSourceItemId = useThreadTodoDockStore((state) =>
-    currentThreadId ? state.byThreadId[currentThreadId]?.retiredSourceItemId : undefined,
+    activePanelThreadId ? state.byThreadId[activePanelThreadId]?.retiredSourceItemId : undefined,
   );
   const dismissedGoal = useThreadGoalDockStore((state) =>
-    currentThreadId ? state.dismissedByThread[currentThreadId] : undefined,
+    activePanelThreadId ? state.dismissedByThread[activePanelThreadId] : undefined,
   );
   const dismissedAgentIds = useThreadSubAgentDockStore((state) =>
-    currentThreadId ? state.dismissedByThread[currentThreadId] : undefined,
+    activePanelThreadId ? state.dismissedByThread[activePanelThreadId] : undefined,
   );
   const dismissedBackgroundTasksKey = useThreadBackgroundTasksDockStore((state) =>
-    currentThreadId ? state.dismissedTasksKeyByThread[currentThreadId] : undefined,
+    activePanelThreadId ? state.dismissedTasksKeyByThread[activePanelThreadId] : undefined,
   );
-  return useAppStore((state) =>
-    currentThreadId !== null && threadDocksPanelOpen
-      ? isReturnTarget ||
-        (!hasReturnTarget && state.threads.some((thread) => thread.id === currentThreadId)) ||
-        selectThreadHasDockContent(
-          state,
-          currentThreadId,
-          retiredTodoSourceItemId,
-          dismissedAgentIds,
-          dismissedGoal,
+  const finishedBackgroundTasksVisibility = useThreadBackgroundTasksDockStore((state) =>
+    selectFinishedTasksVisibility(state, activePanelThreadId),
+  );
+  return useAppStore((state) => {
+    if (!activePanelThreadId) return false;
+    if (
+      isReturnTarget ||
+      (!hasReturnTarget && state.threads.some((thread) => thread.id === activePanelThreadId))
+    ) {
+      return true;
+    }
+    const hasVisibleFinishedBackgroundTasks =
+      finishedBackgroundTasksVisibility === "visible" ||
+      (finishedBackgroundTasksVisibility === "unlessActiveDismissed" &&
+        !activeDismissalMatchesLiveTasks(
+          state.runtimeBackgroundTasksByThread[activePanelThreadId],
           dismissedBackgroundTasksKey,
-        )
-      : false,
-  );
+        ));
+    return selectThreadHasDockContent(
+      state,
+      activePanelThreadId,
+      retiredTodoSourceItemId,
+      dismissedAgentIds,
+      dismissedGoal,
+      dismissedBackgroundTasksKey,
+      hasVisibleFinishedBackgroundTasks,
+    );
+  });
 }

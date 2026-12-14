@@ -7,7 +7,15 @@ import { AppProvider } from "@/renderer/components/ui/provider";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
-import { ThreadBackgroundTaskRow } from "./ThreadBackgroundTaskRow";
+import {
+  consumeBackgroundTaskStopRequested,
+  getCachedFinishedBackgroundTaskOutput,
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
+import { useAppStore } from "@/renderer/state/appStore";
+import { ThreadBackgroundTaskRow, type FinishedTaskRowInfo } from "./ThreadBackgroundTaskRow";
+import { ThreadBackgroundTasksDock } from "./ThreadBackgroundTasksDock";
 
 type SessionActionRequest = {
   threadId: string;
@@ -50,10 +58,20 @@ const displayTask: BackgroundTask = {
   stopAction: { id: STOP_ACTION_ID, payload: { taskId: "server", token: "run-1" } },
 };
 
-const row = (value: BackgroundTask = task, placement: ThreadDocksPlacement = "composer") => (
+const row = (
+  value: BackgroundTask = task,
+  placement: ThreadDocksPlacement = "composer",
+  extra?: { finished?: FinishedTaskRowInfo; onRemove?: () => void },
+) => (
   <AppProvider>
     <ul>
-      <ThreadBackgroundTaskRow threadId="thread" task={value} placement={placement} />
+      <ThreadBackgroundTaskRow
+        threadId="thread"
+        task={value}
+        placement={placement}
+        {...(extra?.finished ? { finished: extra.finished } : {})}
+        {...(extra?.onRemove ? { onRemove: extra.onRemove } : {})}
+      />
     </ul>
   </AppProvider>
 );
@@ -77,12 +95,16 @@ async function flushReads() {
 describe("background task row", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    resetThreadBackgroundTasksDockStore();
+    useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
     invoke.mockReset();
     invoke.mockImplementation(async ({ actionId }) =>
       actionId === STOP_ACTION_ID ? {} : { output: "ready\n", totalBytes: 6, truncated: false },
     );
   });
   afterEach(async () => {
+    resetThreadBackgroundTasksDockStore();
+    useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
     await act(async () => {
       useSharedSettings.setState({ locale: "system" });
       await dynamicActivate("en");
@@ -742,5 +764,200 @@ describe("background task row", () => {
     expect(screen.getByText("Output isn’t available for this task.")).toBeInTheDocument();
     expect(screen.queryByText("No progress reported")).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("renders a completed finished task with settled tokens, frozen duration, cached output, and remove button without polling", async () => {
+    const startedAt = Date.now() - 45_000;
+    const finishedAt = startedAt + 12_000;
+    const onRemove = vi.fn<() => void>();
+    render(
+      row(
+        {
+          ...task,
+          startedAt,
+        },
+        "right",
+        {
+          finished: {
+            finishedAt,
+            status: "completed",
+            cachedOutput: { output: "cached line\n", totalBytes: 12, truncated: false },
+          },
+          onRemove,
+        },
+      ),
+    );
+
+    const icon = screen.getByRole("img", { name: "completed" });
+    expect(icon.getAttribute("class")).toContain("dock-settled-glyph");
+    expect(screen.getByRole("button", { name: "Start admin UI" })).toHaveAccessibleDescription(
+      /completed/,
+    );
+    const titleSpan = screen.getByText("Start admin UI");
+    expect(titleSpan.getAttribute("class")).toContain("dock-settled-title");
+    expect(screen.getByText("12s")).toHaveAttribute("title", "Ran for 12s");
+    expect(screen.queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument();
+
+    // Advance fake timers: frozen elapsed duration stays static at 12s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.getByText("12s")).toBeInTheDocument();
+
+    // Expanding renders cached output with zero transport calls.
+    fireEvent.click(screen.getByRole("button", { name: "Start admin UI" }));
+    await flushReads();
+    expect(screen.getByText("cached line")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Remove button exposes touch visibility + danger styling and invokes onRemove.
+    const removeButton = screen.getByRole("button", { name: "Remove Start admin UI from panel" });
+    expect(removeButton.closest("span.opacity-0")?.className).toContain(
+      "[@media(pointer:coarse)]:opacity-100",
+    );
+    expect(removeButton.className).toContain("text-danger");
+    fireEvent.click(removeButton);
+    expect(onRemove).toHaveBeenCalledOnce();
+  });
+
+  it("renders a stopped finished task with empty cached output or unavailable message", async () => {
+    const onRemove = vi.fn<() => void>();
+    const { rerender } = render(
+      row(
+        {
+          taskId: "watch",
+          kind: "command",
+          category: "command",
+          description: "Watch server",
+          startedAt: Date.now() - 30_000,
+        },
+        "right",
+        {
+          finished: {
+            finishedAt: Date.now() - 5_000,
+            status: "stopped",
+            cachedOutput: { output: "", totalBytes: 0, truncated: false },
+          },
+          onRemove,
+        },
+      ),
+    );
+
+    const icon = screen.getByRole("img", { name: "stopped" });
+    expect(icon.getAttribute("class")).toContain("dock-settled-glyph-soft");
+    expect(screen.getByRole("button", { name: "Watch server" })).toHaveAccessibleDescription(
+      /Stopped/,
+    );
+    expect(screen.getByText("Stopped")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Watch server" }));
+    expect(screen.getByText("No output")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalled();
+
+    rerender(
+      row(
+        {
+          taskId: "watch",
+          kind: "command",
+          category: "command",
+          description: "Watch server",
+          startedAt: Date.now() - 30_000,
+        },
+        "right",
+        {
+          finished: {
+            finishedAt: Date.now() - 5_000,
+            status: "stopped",
+          },
+          onRemove,
+        },
+      ),
+    );
+    expect(screen.getByText("Output isn’t available for this task.")).toBeInTheDocument();
+  });
+
+  it("marks stop requested before the Stop RPC settles and clears the mark if Stop fails", async () => {
+    const stop = deferred<Record<string, unknown>>();
+    invoke.mockImplementationOnce(async () => stop.promise);
+    const { rerender } = render(row(task, "right"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop Start admin UI" }));
+    expect(consumeBackgroundTaskStopRequested("thread", task)).toBe(true);
+    await act(async () => stop.resolve({}));
+
+    invoke.mockRejectedValueOnce(new Error("Stop rejected"));
+    rerender(row(task, "right"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop Start admin UI" }));
+    await flushReads();
+    expect(consumeBackgroundTaskStopRequested("thread", task)).toBe(false);
+  });
+
+  it("attaches an in-flight output read to the finished row when a task finishes mid-read", async () => {
+    const firstRead = deferred<Record<string, unknown>>();
+    invoke.mockImplementationOnce(async () => firstRead.promise);
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: { "thread-live-finish": [task] },
+    });
+
+    render(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-live-finish" placement="right" />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Start admin UI" }));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Task completes while the output read is still in flight.
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-live-finish", {
+        type: "background_tasks.changed",
+        threadId: "thread-live-finish",
+        tasks: [],
+      });
+    });
+
+    await act(async () => {
+      firstRead.resolve({ output: "late resolved output\n", totalBytes: 21, truncated: false });
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Start admin UI" }));
+    expect(screen.getByText("late resolved output")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Clearing finished tasks prevents a late read from repopulating the cache.
+    const orphanRead = deferred<Record<string, unknown>>();
+    const secondTask: BackgroundTask = {
+      ...task,
+      taskId: "server-2",
+      description: "Second server",
+      outputAction: { id: OUTPUT_ACTION_ID, payload: { taskId: "server-2", token: "run-2" } },
+    };
+    invoke.mockImplementationOnce(async () => orphanRead.promise);
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-live-finish", {
+        type: "background_tasks.changed",
+        threadId: "thread-live-finish",
+        tasks: [secondTask],
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Second server" }));
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-live-finish", {
+        type: "background_tasks.changed",
+        threadId: "thread-live-finish",
+        tasks: [],
+      });
+      useThreadBackgroundTasksDockStore.getState().clearFinished("thread-live-finish");
+    });
+    await act(async () => {
+      orphanRead.resolve({ output: "orphan\n", totalBytes: 7, truncated: false });
+      await Promise.resolve();
+    });
+    expect(
+      getCachedFinishedBackgroundTaskOutput(
+        "thread-live-finish",
+        `server-2:${secondTask.startedAt}`,
+      ),
+    ).toBeUndefined();
   });
 });
