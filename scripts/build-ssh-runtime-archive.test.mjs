@@ -177,6 +177,20 @@ function writeFixture() {
     "mach-o\n",
   );
   writeFileSync(join(wslHelpersDir, "git-helper", "linux-x64", "poracode-git-helper"), "elf\n");
+  mkdirSync(join(wslHelpersDir, "hook", "darwin-universal"), { recursive: true });
+  mkdirSync(join(wslHelpersDir, "hook", "linux-x64"), { recursive: true });
+  writeFileSync(join(wslHelpersDir, "hook", "darwin-universal", "poracode-hook"), "mach-o\n");
+  writeFileSync(join(wslHelpersDir, "hook", "linux-x64", "poracode-hook"), "elf\n");
+  mkdirSync(join(wslHelpersDir, "usage-scanner", "darwin-universal"), { recursive: true });
+  mkdirSync(join(wslHelpersDir, "usage-scanner", "linux-x64"), { recursive: true });
+  writeFileSync(
+    join(wslHelpersDir, "usage-scanner", "darwin-universal", "poracode-usage-scanner"),
+    "mach-o\n",
+  );
+  writeFileSync(
+    join(wslHelpersDir, "usage-scanner", "linux-x64", "poracode-usage-scanner"),
+    "elf\n",
+  );
   writeFileSync(join(skillsDir, "demo", "SKILL.md"), "skill\n");
   writeFileSync(join(pluginsDir, "demo", "plugin.json"), "{}\n");
   writeFileSync(
@@ -371,6 +385,17 @@ void test("buildSshRuntimeArchive emits the loader manifest from the frozen clos
   );
   assert.ok(
     existsSync(join(extract, "wsl-helpers", "git-helper", "linux-x64", "poracode-git-helper")),
+  );
+  assert.equal(existsSync(join(extract, "wsl-helpers", "hook", "darwin-universal")), false);
+  assert.ok(existsSync(join(extract, "wsl-helpers", "hook", "linux-x64", "poracode-hook")));
+  assert.equal(
+    existsSync(join(extract, "wsl-helpers", "usage-scanner", "darwin-universal")),
+    false,
+  );
+  assert.ok(
+    existsSync(
+      join(extract, "wsl-helpers", "usage-scanner", "linux-x64", "poracode-usage-scanner"),
+    ),
   );
   assert.ok(existsSync(join(extract, "skills", "demo", "SKILL.md")));
   assert.ok(existsSync(join(extract, "plugins", "demo", "plugin.json")));
