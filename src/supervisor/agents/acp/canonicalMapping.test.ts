@@ -65,6 +65,25 @@ function completedItem(
 }
 
 describe("mapAcpSessionUpdate", () => {
+  it("keeps a successful file read containing an API failure in the tool result", () => {
+    const state = createAcpMapperState("quota-example");
+    mapAcpSessionUpdate(
+      note({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read file", kind: "read" }),
+      state,
+    );
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "read",
+        status: "completed",
+        rawOutput: "Error: 429 status code (no body)",
+      }),
+      state,
+    );
+    expect(events.map((event) => event.type)).toContain("item.completed");
+    expect(events.map((event) => event.type)).not.toContain("error");
+  });
+
   it("keeps video resources alongside command-resolved output without an explicit terminal reference", () => {
     const state = createAcpMapperState("video-command-thread");
     state.resolveTerminalOutputByCommand = () => "recording finished\n";
