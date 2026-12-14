@@ -44,8 +44,13 @@ describe("findStickyPromptIndex", () => {
     expect(findStickyPromptIndex(7, promptsAt(0, 3, 9))).toBe(3);
   });
 
-  it("returns null while the prompt itself is the first visible row", () => {
-    expect(findStickyPromptIndex(3, promptsAt(0, 3))).toBeNull();
+  it("returns null while the first prompt itself is the first visible row", () => {
+    expect(findStickyPromptIndex(0, promptsAt(0, 3))).toBeNull();
+    expect(findStickyPromptIndex(2, promptsAt(2, 5))).toBeNull();
+  });
+
+  it("keeps the previous prompt while a later prompt is the first visible row", () => {
+    expect(findStickyPromptIndex(3, promptsAt(0, 3))).toBe(0);
   });
 
   it("returns null when no prompt precedes the visible content", () => {

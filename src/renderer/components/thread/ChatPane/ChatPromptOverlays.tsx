@@ -9,6 +9,8 @@ interface ChatPromptOverlaysProps {
   scrollElement: HTMLDivElement | null;
   /** False while the transcript is still hidden for its initial scroll. */
   isEnabled: boolean;
+  /** False in headerless `chatOnly` panes so only headered threads publish sticky prompts. */
+  publishStickyPrompt?: boolean;
   /** The prompt being paged in for a jump; its tick shows progress. */
   pendingPromptId: string | null;
   onScrollToEntry: (index: number) => void;
@@ -25,6 +27,7 @@ export function ChatPromptOverlays({
   entries,
   scrollElement,
   isEnabled,
+  publishStickyPrompt = true,
   pendingPromptId,
   onScrollToEntry,
   onJumpToPrompt,
@@ -35,8 +38,8 @@ export function ChatPromptOverlays({
       <StickyPrompt
         threadId={threadId}
         entries={entries}
-        scrollElement={scrollElement}
         isEnabled={isEnabled}
+        publishStickyPrompt={publishStickyPrompt}
         visibleRange={visibleRange}
         onScrollToEntry={onScrollToEntry}
         onJumpToPrompt={onJumpToPrompt}
