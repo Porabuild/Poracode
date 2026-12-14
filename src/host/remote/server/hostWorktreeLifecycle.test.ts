@@ -12,15 +12,35 @@ import {
   worktreeHasUnmergedPullRequest,
 } from "./hostWorktreeLifecycle";
 
+const mockedCatalog = vi.hoisted(() => ({
+  projects: vi.fn<() => unknown[]>(),
+  threads: vi.fn<() => unknown[]>(),
+  state: vi.fn<() => null>(() => null),
+}));
+
 vi.mock("@/host/db/asyncReads", async (original) => ({
   ...(await original<typeof import("@/host/db/asyncReads")>()),
   readDatabaseAsync: (await import("./snapshotReads.testFixtures")).readFixtureDatabaseAsync,
 }));
 vi.mock("@/host/db", () => ({
-  dbGetProject: (id: string) => dbGetProjects().find((p) => p.id === id) ?? null,
-  dbGetProjects: vi.fn<() => unknown[]>(),
-  dbGetThreads: vi.fn<() => unknown[]>(),
-  dbGetState: vi.fn<() => null>(() => null),
+  dbGetProject: (id: string) =>
+    mockedCatalog.projects().find((p) => (p as { id: string }).id === id) ?? null,
+  dbGetProjects: mockedCatalog.projects,
+  dbGetThreads: mockedCatalog.threads,
+  dbGetState: mockedCatalog.state,
+}));
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProject: (id: string) =>
+    mockedCatalog.projects().find((p) => (p as { id: string }).id === id) ?? null,
+  dbGetProjects: mockedCatalog.projects,
+  dbGetThreads: mockedCatalog.threads,
+  dbGetState: mockedCatalog.state,
+  dbFindProjectByLocation: vi.fn<() => null>(() => null),
+  dbGetThread: vi.fn<() => null>(() => null),
+  dbGetThreadsPage: vi.fn<() => { threads: never[]; nextCursor: null }>(() => ({
+    threads: [],
+    nextCursor: null,
+  })),
 }));
 
 import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";

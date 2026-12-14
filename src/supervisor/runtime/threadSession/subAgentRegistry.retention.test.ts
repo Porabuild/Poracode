@@ -113,7 +113,7 @@ describe("unopened child output admission", () => {
   );
 
   it("includes in-progress spilled prefixes in a synchronous producer stop", () => {
-    vi.spyOn(RuntimeEventSpool.prototype, "append").mockImplementationOnce(() => {
+    vi.spyOn(RuntimeEventSpool.prototype, "appendBatch").mockImplementationOnce(() => {
       throw new Error("disk full");
     });
     vi.spyOn(console, "error").mockImplementation(() => {});

@@ -31,16 +31,39 @@ const PROCESS_TREE_KILL_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-struct Cancellation;
+#[cfg(unix)]
+pub(super) struct Cancellation(&'static AtomicBool);
+#[cfg(not(unix))]
+pub(super) struct Cancellation;
+
 impl Cancellation {
-    fn is_cancelled(&self) -> bool {
+    pub(super) fn live() -> Self {
         #[cfg(unix)]
         {
-            TERMINATION_REQUESTED.load(Ordering::Relaxed)
+            Self(&TERMINATION_REQUESTED)
+        }
+        #[cfg(not(unix))]
+        {
+            Self
+        }
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.0.load(Ordering::Relaxed)
         }
         #[cfg(not(unix))]
         {
             false
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err("SSH operation was cancelled.".into())
+        } else {
+            Ok(())
         }
     }
 }
@@ -782,7 +805,7 @@ fn run(op: &str, params: &Value, cancellation: &Cancellation) -> Result<Value, S
         .unwrap_or(15_000)
         .clamp(1, 60_000);
     match op {
-        "host.ssh.bundle.build" => bundle::build(params),
+        "host.ssh.bundle.build" => bundle::build(params, cancellation),
         "host.ssh.archive.read" => bundle::read_archive(params),
         "host.ssh.archive.upload" => ssh_archive_upload(params, cancellation),
         "host.ssh.runtime.install" => ssh_runtime_install(params, cancellation),
@@ -980,7 +1003,7 @@ pub fn serve() -> io::Result<()> {
             );
         }
     }
-    let cancellation = Cancellation;
+    let cancellation = Cancellation::live();
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let mut stdout = io::BufWriter::new(io::stdout().lock());
@@ -1098,7 +1121,7 @@ mod tests {
             "args": ["argument with spaces", "; not shell syntax", "single'quote"],
         });
         let result =
-            run("host.ssh.execScript", &params, &Cancellation).map_err(io::Error::other)?;
+            run("host.ssh.execScript", &params, &Cancellation::live()).map_err(io::Error::other)?;
         assert_eq!(
             result["stdout"].as_str(),
             Some("argument with spaces|; not shell syntax|single'quote\n")
@@ -1107,7 +1130,8 @@ mod tests {
         let mut large = params.clone();
         large["script"] = json!("yes x | head -c 300000; printf tail");
         large["args"] = json!([]);
-        let result = run("host.ssh.execScript", &large, &Cancellation).map_err(io::Error::other)?;
+        let result =
+            run("host.ssh.execScript", &large, &Cancellation::live()).map_err(io::Error::other)?;
         let output = result["stdout"]
             .as_str()
             .ok_or_else(|| io::Error::other("script stdout missing"))?;
@@ -1117,7 +1141,7 @@ mod tests {
         let mut failed = params;
         failed["script"] = json!("printf 'remote diagnostic' >&2; exit 7");
         failed["args"] = json!([]);
-        let error = run("host.ssh.execScript", &failed, &Cancellation)
+        let error = run("host.ssh.execScript", &failed, &Cancellation::live())
             .err()
             .ok_or_else(|| io::Error::other("nonzero remote script did not fail"))?;
         assert_eq!(error, "remote diagnostic");
@@ -1174,12 +1198,12 @@ mod tests {
             "timeoutMs": 5000,
         });
         params["archiveSha256"] = json!("b".repeat(64));
-        assert!(run("host.ssh.archive.upload", &params, &Cancellation).is_err());
+        assert!(run("host.ssh.archive.upload", &params, &Cancellation::live()).is_err());
         assert!(!log_path.exists());
         params["archiveSha256"] = json!(archive_sha256);
 
-        let result =
-            run("host.ssh.archive.upload", &params, &Cancellation).map_err(io::Error::other)?;
+        let result = run("host.ssh.archive.upload", &params, &Cancellation::live())
+            .map_err(io::Error::other)?;
         assert_eq!(result["uploaded"], true);
         let args = fs::read_to_string(log_path)?
             .lines()
@@ -1232,7 +1256,7 @@ mod tests {
             "ssh-process-tree-test".to_owned(),
             pid_file.to_string_lossy().into_owned(),
         ];
-        let error = command_result("/bin/sh", &args, 500, &Cancellation)
+        let error = command_result("/bin/sh", &args, 500, &Cancellation::live())
             .err()
             .ok_or_else(|| io::Error::other("the sleeping command did not time out"))?;
         if !error.contains("timed out") {

@@ -1,5 +1,6 @@
 import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { useNativeManagedHostFixture as createNativeManagedHostFixture } from "@/host/managedHost.testFixtures";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,10 +23,26 @@ import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixture
 import type { RemoteServerContext } from "./context";
 import { handoffHostThread } from "./threadHandoff";
 
+const managedRoot = vi.hoisted(() => ({ value: "" }));
+vi.mock("@/host/managedHost", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/managedHost")>();
+  const fixtureModule = await import("@/host/managedHost.testFixtures");
+  return {
+    ...actual,
+    bindManagedHost: (root: string) =>
+      managedRoot.value === root
+        ? <T>(op: string, params: Record<string, unknown>) =>
+            fixtureModule.executeNativeManagedHostTestOperation<T>(root, op, params)
+        : actual.bindManagedHost(root),
+  };
+});
+
 const sourceThreadId = "thread-1";
 const sourceKind = "fixture-source";
 const targetKind = "fixture-target";
+const managedHost = createNativeManagedHostFixture();
 let directory: string;
+let attachmentsDir: string;
 let project: Project;
 let source: Thread;
 
@@ -33,6 +50,9 @@ beforeEach(async () => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync("tmp", { recursive: true });
   directory = mkdtempSync(resolve("tmp/app-thread-handoff-"));
+  const managed = managedHost();
+  managedRoot.value = managed.root;
+  attachmentsDir = managed.paths.attachmentsDir;
   const path = join(directory, "state.sqlite");
   initDatabase(path);
   project = {
@@ -69,6 +89,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  managedRoot.value = "";
   await closeAsyncDatabaseWrites();
   closeDatabase();
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
@@ -270,7 +291,7 @@ describe("host-owned provider handoff", () => {
 
   it("stores actual Chat history for a fork when transcript access is disabled", async () => {
     const f = fixture({ disableReadThread: true });
-    const result = await handoffHostThread(f.ctx, directory, request({ intent: "fork" }));
+    const result = await handoffHostThread(f.ctx, attachmentsDir, request({ intent: "fork" }));
     expect(result).toMatchObject({
       mode: "fork",
       context: "context-file",

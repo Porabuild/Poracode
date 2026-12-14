@@ -1,3 +1,5 @@
+import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +52,9 @@ describe.skipIf(!sqliteAvailable)("gitAddWorktree host placement", () => {
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-worktree-placement-"));
-    initDatabase(join(dir, "state.sqlite"));
+    const dbPath = join(dir, "state.sqlite");
+    initDatabase(dbPath);
+    await startNativeTestWriter(dbPath);
     dbUpsertProject(
       { id: "project-1", name: "Repo", createdAt: "2026-01-01", location: projectLocation },
       0,
@@ -75,6 +79,7 @@ describe.skipIf(!sqliteAvailable)("gitAddWorktree host placement", () => {
 
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
+    await closeAsyncDatabaseWrites();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;

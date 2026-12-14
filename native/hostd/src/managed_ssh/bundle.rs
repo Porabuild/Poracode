@@ -313,7 +313,13 @@ fn copy_file(
     Ok(())
 }
 
-fn copy_directory(source: Option<&Path>, destination: &Path, required: bool) -> Result<(), String> {
+fn copy_directory(
+    source: Option<&Path>,
+    destination: &Path,
+    required: bool,
+    cancellation: &super::Cancellation,
+) -> Result<(), String> {
+    cancellation.check()?;
     fs::create_dir_all(destination).map_err(|e| e.to_string())?;
     let Some(source) = source else {
         if required {
@@ -330,6 +336,7 @@ fn copy_directory(source: Option<&Path>, destination: &Path, required: bool) -> 
         return Err("Runtime source is not a regular directory.".into());
     }
     for file in inventory(source)? {
+        cancellation.check()?;
         let relative = Path::new(&file.path);
         copy_file(
             &file.source,
@@ -341,9 +348,10 @@ fn copy_directory(source: Option<&Path>, destination: &Path, required: bool) -> 
     Ok(())
 }
 
-fn hash_tree(root: &Path) -> Result<String, String> {
+fn hash_tree(root: &Path, cancellation: &super::Cancellation) -> Result<String, String> {
     let mut digest = Sha256::new();
     for file in inventory(root)? {
+        cancellation.check()?;
         let bytes = read_bounded(&file.source, MAX_FILE_BYTES)?;
         digest.update(file.path.as_bytes());
         digest.update([0]);
@@ -376,7 +384,12 @@ fn archive_digest(path: &Path, limit: u64) -> Result<String, String> {
     Ok(hex_bytes(digest.as_ref()))
 }
 
-fn create_archive(stage: &Path, path: &Path) -> Result<(), String> {
+fn create_archive(
+    stage: &Path,
+    path: &Path,
+    cancellation: &super::Cancellation,
+) -> Result<(), String> {
+    cancellation.check()?;
     let temp = NamedTempFile::new_in(path.parent().ok_or("Archive path has no parent.")?)
         .map_err(|e| e.to_string())?;
     let encoder = GzBuilder::new().mtime(0).write(
@@ -386,6 +399,7 @@ fn create_archive(stage: &Path, path: &Path) -> Result<(), String> {
     let mut archive = Builder::new(encoder);
     let mut files = inventory(stage)?;
     for entry in &files {
+        cancellation.check()?;
         let header_path = entry.path.replace('\\', "/");
         let bytes = read_bounded(&entry.source, MAX_FILE_BYTES)?;
         let metadata = fs::symlink_metadata(&entry.source).map_err(|e| e.to_string())?;
@@ -409,6 +423,7 @@ fn create_archive(stage: &Path, path: &Path) -> Result<(), String> {
     files.clear();
     let encoder = archive.into_inner().map_err(|e| e.to_string())?;
     encoder.finish().map_err(|e| e.to_string())?;
+    cancellation.check()?;
     // The encoder wrote through the temp's reopened handle. Close all handles
     // before replacing the content-addressed path.
     temp.persist(path).map_err(|e| e.error.to_string())?;
@@ -501,7 +516,8 @@ fn write_manifest(path: &Path, manifest: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn build(params: &Value) -> Result<Value, String> {
+pub(super) fn build(params: &Value, cancellation: &super::Cancellation) -> Result<Value, String> {
+    cancellation.check()?;
     let request: BuildRequest = serde_json::from_value(params.clone())
         .map_err(|e| format!("Invalid runtime bundle request: {e}"))?;
     if request.key.is_empty() || request.key.len() > MAX_MANIFEST_BYTES as usize {
@@ -562,12 +578,21 @@ pub(super) fn build(params: &Value) -> Result<Value, String> {
         && hex_digest(&manifest.hash)
     {
         let archive = request.cache_dir.join(format!("{}.tar.gz", manifest.hash));
-        if let Ok(hash) = archive_digest(&archive, MAX_ARCHIVE_BYTES)
-            && manifest.archive_sha256.as_deref() == Some(hash.as_str())
-        {
-            return Ok(
-                json!({"archivePath": archive, "hash": manifest.hash, "archiveSha256": hash}),
-            );
+        match fs::symlink_metadata(&archive) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err("Runtime archive is not a regular file.".into());
+            }
+            Ok(_) => {
+                if let Ok(hash) = archive_digest(&archive, MAX_ARCHIVE_BYTES)
+                    && manifest.archive_sha256.as_deref() == Some(hash.as_str())
+                {
+                    return Ok(
+                        json!({"archivePath": archive, "hash": manifest.hash, "archiveSha256": hash}),
+                    );
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     let temp = tempfile::Builder::new()
@@ -576,6 +601,7 @@ pub(super) fn build(params: &Value) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let stage = temp.path();
     for file in &request.code_files {
+        cancellation.check()?;
         let destination = stage.join(&file.path);
         copy_file(
             &file.source,
@@ -585,6 +611,7 @@ pub(super) fn build(params: &Value) -> Result<Value, String> {
         )?;
     }
     for directory in &request.directories {
+        cancellation.check()?;
         if !valid_relative_path(&directory.destination) {
             return Err("Invalid runtime directory destination.".into());
         }
@@ -592,8 +619,10 @@ pub(super) fn build(params: &Value) -> Result<Value, String> {
             directory.source.as_deref(),
             &stage.join(&directory.destination),
             directory.required,
+            cancellation,
         )?;
     }
+    cancellation.check()?;
     let main_dir = request
         .code_files
         .first()
@@ -614,12 +643,20 @@ pub(super) fn build(params: &Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    let hash = hash_tree(stage)?;
+    let hash = hash_tree(stage, cancellation)?;
+    cancellation.check()?;
     let archive = request.cache_dir.join(format!("{hash}.tar.gz"));
-    if fs::symlink_metadata(&archive).is_ok() {
-        let _ = fs::remove_file(&archive);
+    match fs::symlink_metadata(&archive) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err("Runtime archive is not a regular file.".into());
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&archive);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
     }
-    create_archive(stage, &archive)?;
+    create_archive(stage, &archive, cancellation)?;
     let archive_sha256 = archive_digest(&archive, MAX_ARCHIVE_BYTES)?;
     write_manifest(
         &manifest_path,
@@ -782,5 +819,23 @@ mod tests {
             windows_archive_entry_mode(b"{\"name\":\"poracode\"}"),
             0o644
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_archive_creation_does_not_publish_tarball() -> std::io::Result<()> {
+        use std::sync::atomic::AtomicBool;
+
+        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        let dir = tempfile::tempdir()?;
+        let stage = dir.path().join("stage");
+        fs::create_dir_all(&stage)?;
+        fs::write(stage.join("file.txt"), b"hello")?;
+        let archive = dir.path().join("out.tar.gz");
+
+        let result = create_archive(&stage, &archive, &super::super::Cancellation(&CANCELLED));
+        assert!(matches!(&result, Err(error) if error.contains("cancelled")));
+        assert!(!archive.exists());
+        Ok(())
     }
 }

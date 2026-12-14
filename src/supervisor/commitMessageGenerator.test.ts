@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import type { AgentAdapter } from "./agents/base";
 
-const spawnMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+const startOneShotTransportMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const buildAgentCommandMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -32,14 +32,15 @@ const getDiffMock = vi.hoisted(() =>
   >(),
 );
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: spawnMock,
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
+  startOneShotTransport: startOneShotTransportMock,
 }));
 
 vi.mock("./agents/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents/base")>()),
   buildAgentCommand: buildAgentCommandMock,
+  prepareAgentLocationEnvironment: vi.fn<() => Promise<void>>(async () => {}),
 }));
 
 vi.mock("./git", () => ({
@@ -54,19 +55,51 @@ vi.mock("./git", () => ({
 import { cleanCommitMessage, generateCommitMessage } from "./commitMessageGenerator";
 
 type MockChildProcess = EventEmitter & {
-  stdout: EventEmitter;
+  messages: EventEmitter;
   stderr: EventEmitter;
   stdin: { end: ReturnType<typeof vi.fn<(input?: string) => void>> };
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
   killed: boolean;
+  kill: ReturnType<typeof vi.fn<(signal?: NodeJS.Signals | number) => boolean>>;
+  emitStdout(text: string): void;
+  emitError(error: Error): void;
+  emitClose(code: number | null): void;
 };
 
 function createMockChildProcess(): MockChildProcess {
   const child = new EventEmitter() as MockChildProcess;
-  child.stdout = new EventEmitter();
+  child.messages = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdin = { end: vi.fn<(input?: string) => void>() };
+  child.exitCode = null;
+  child.signalCode = null;
   child.killed = false;
+  child.kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => {
+    child.killed = true;
+    return true;
+  });
+  child.emitStdout = (text: string) => {
+    child.messages.emit("data", {
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: Buffer.from(text).toString("base64"),
+    });
+  };
+  child.emitError = (error: Error) => {
+    child.emit("error", error);
+    child.emitClose(null);
+  };
+  child.emitClose = (code: number | null) => {
+    child.exitCode = code;
+    child.emit("exit", code, null);
+    child.emit("close", code, null);
+  };
   return child;
+}
+
+function startedTransport(child: MockChildProcess) {
+  return { child, ready: Promise.resolve() };
 }
 
 async function flushPromises(): Promise<void> {
@@ -204,7 +237,7 @@ describe("generateCommitMessage", () => {
 
   it("pipes the generated prompt over stdin and uses the project cwd on Windows", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
@@ -216,27 +249,26 @@ describe("generateCommitMessage", () => {
       undefined,
       undefined,
     );
-    expect(spawnMock).toHaveBeenCalledWith(
-      "codex",
-      ["exec", "-m", "gpt-5.4-mini", "-"],
+    expect(startOneShotTransportMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        command: "codex",
+        args: ["exec", "-m", "gpt-5.4-mini", "-"],
         cwd: windowsProject.path,
-        stdio: ["pipe", "pipe", "pipe"],
       }),
     );
     expect(child.stdin.end).toHaveBeenCalledWith(
       expect.stringContaining("Generate a git commit message for the supplied changes"),
     );
 
-    child.stdout.emit("data", Buffer.from("fix(git): restore Windows commit generation"));
-    child.emit("close", 0);
+    child.emitStdout("fix(git): restore Windows commit generation");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("fix(git): restore Windows commit generation");
   });
 
   it("injects a language directive when a language is requested", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter(), undefined, "German");
     await flushPromises();
@@ -247,14 +279,14 @@ describe("generateCommitMessage", () => {
     // feat|fix|… detection still works.
     expect(stdin).toContain("keep the Conventional Commits type prefix (feat, fix, …) in English");
 
-    child.stdout.emit("data", Buffer.from("feat(ui): Seitenleiste hinzufügen"));
-    child.emit("close", 0);
+    child.emitStdout("feat(ui): Seitenleiste hinzufügen");
+    child.emitClose(0);
     await expect(pending).resolves.toBe("feat(ui): Seitenleiste hinzufügen");
   });
 
   it("omits the language directive by default", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
@@ -262,14 +294,14 @@ describe("generateCommitMessage", () => {
     const stdin = child.stdin.end.mock.calls[0]?.[0];
     expect(stdin).not.toContain("Write the commit message subject and body in");
 
-    child.stdout.emit("data", Buffer.from("feat(ui): add sidebar"));
-    child.emit("close", 0);
+    child.emitStdout("feat(ui): add sidebar");
+    child.emitClose(0);
     await expect(pending).resolves.toBe("feat(ui): add sidebar");
   });
 
   it("delegates to buildAgentCommand for WSL projects", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(wslProject, createAdapter());
     await flushPromises();
@@ -282,15 +314,15 @@ describe("generateCommitMessage", () => {
       undefined,
     );
 
-    child.stdout.emit("data", Buffer.from("fix(wsl): route commit generation through WSL"));
-    child.emit("close", 0);
+    child.emitStdout("fix(wsl): route commit generation through WSL");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("fix(wsl): route commit generation through WSL");
   });
 
   it("carries the complete utility selection to the WSL builder, including empty and false carriers", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
     const builder = vi.fn<NonNullable<AgentAdapter["buildOneShotCommand"]>>(
       (model: string, effort?: string) => ({
         command: "codex",
@@ -327,25 +359,22 @@ describe("generateCommitMessage", () => {
       thinking: false,
     });
 
-    child.stdout.emit("data", Buffer.from("fix(wsl): carry the full selection"));
-    child.emit("close", 0);
+    child.emitStdout("fix(wsl): carry the full selection");
+    child.emitClose(0);
     await expect(pending).resolves.toBe("fix(wsl): carry the full selection");
   });
 
   it("strips code fences and preamble from LLM output", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
-    child.stdout.emit(
-      "data",
-      Buffer.from(
-        "Here's the commit message:\n\n```\nfeat(worktree): add worktree deletion\n\n- Add delete dialog\n- Handle force removal\n```\n",
-      ),
+    child.emitStdout(
+      "Here's the commit message:\n\n```\nfeat(worktree): add worktree deletion\n\n- Add delete dialog\n- Handle force removal\n```\n",
     );
-    child.emit("close", 0);
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe(
       "feat(worktree): add worktree deletion\n\n- Add delete dialog\n- Handle force removal",
@@ -354,41 +383,35 @@ describe("generateCommitMessage", () => {
 
   it("strips thinking tags from LLM output", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
-    child.stdout.emit(
-      "data",
-      Buffer.from(
-        "<think>This is a multi-concern changeset...</think>\nfix(platform): use bridge.platform for detection",
-      ),
+    child.emitStdout(
+      "<think>This is a multi-concern changeset...</think>\nfix(platform): use bridge.platform for detection",
     );
-    child.emit("close", 0);
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("fix(platform): use bridge.platform for detection");
   });
 
   it("extracts the result field from Cursor JSON output", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
-    child.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ result: "fix(cursor): add cursor-agent adapter" })),
-    );
-    child.emit("close", 0);
+    child.emitStdout(JSON.stringify({ result: "fix(cursor): add cursor-agent adapter" }));
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("fix(cursor): add cursor-agent adapter");
   });
 
   it("lists all changed files and keeps later-file diff excerpts when the first file is large", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
     getStatusMock.mockResolvedValue({
       ...cleanStatus,
       staged: [
@@ -434,15 +457,15 @@ describe("generateCommitMessage", () => {
     );
     expect(child.stdin.end).toHaveBeenCalledWith(expect.stringContaining("+newSetting: true"));
 
-    child.stdout.emit("data", Buffer.from("feat(settings): update generated settings"));
-    child.emit("close", 0);
+    child.emitStdout("feat(settings): update generated settings");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("feat(settings): update generated settings");
   });
 
   it("includes untracked file diffs when generating for unstaged add-all changes", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
     getStatusMock.mockResolvedValue({
       ...cleanStatus,
       unstaged: [
@@ -489,8 +512,8 @@ describe("generateCommitMessage", () => {
       expect.stringContaining("+export function newFeature() {}"),
     );
 
-    child.stdout.emit("data", Buffer.from("feat: add tracked and new feature changes"));
-    child.emit("close", 0);
+    child.emitStdout("feat: add tracked and new feature changes");
+    child.emitClose(0);
 
     await expect(pending).resolves.toBe("feat: add tracked and new feature changes");
   });
@@ -506,34 +529,43 @@ describe("generateCommitMessage", () => {
   });
 
   it("turns a killed child process into a timeout error", async () => {
-    const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const child = createMockChildProcess();
+      startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
-    const pending = generateCommitMessage(windowsProject, createAdapter());
-    await flushPromises();
-    child.killed = true;
-    child.emit("close", null);
+      const pending = generateCommitMessage(windowsProject, createAdapter());
+      await flushPromises();
+      child.emit("spawn");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      child.emitClose(null);
 
-    await expect(pending).rejects.toThrow("Agent timed out");
+      await expect(pending).rejects.toThrow("Agent timed out");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retries with a files-only prompt when the first spawn fails with ENAMETOOLONG", async () => {
     const first = createMockChildProcess();
     const second = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    startOneShotTransportMock
+      .mockReturnValueOnce(startedTransport(first))
+      .mockReturnValueOnce(startedTransport(second));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
     const argvErr = Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" });
-    first.emit("error", argvErr);
+    first.emitError(argvErr);
     await flushPromises();
 
-    second.stdout.emit("data", Buffer.from("fix(commit-gen): shrink argv"));
-    second.emit("close", 0);
+    second.emitStdout("fix(commit-gen): shrink argv");
+    second.emitClose(0);
 
     await expect(pending).resolves.toBe("fix(commit-gen): shrink argv");
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(2);
 
     const fullStdin = first.stdin.end.mock.calls[0]?.[0];
     expect(fullStdin).toContain("diff --git");
@@ -548,32 +580,34 @@ describe("generateCommitMessage", () => {
   it("retries on Linux E2BIG too", async () => {
     const first = createMockChildProcess();
     const second = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    startOneShotTransportMock
+      .mockReturnValueOnce(startedTransport(first))
+      .mockReturnValueOnce(startedTransport(second));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
-    first.emit("error", Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" }));
+    first.emitError(Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" }));
     await flushPromises();
 
-    second.stdout.emit("data", Buffer.from("fix: handle linux argv cap"));
-    second.emit("close", 0);
+    second.emitStdout("fix: handle linux argv cap");
+    second.emitClose(0);
 
     await expect(pending).resolves.toBe("fix: handle linux argv cap");
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(2);
   });
 
   it("propagates non-argv spawn errors without retrying", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(child);
+    startOneShotTransportMock.mockReturnValueOnce(startedTransport(child));
 
     const pending = generateCommitMessage(windowsProject, createAdapter());
     await flushPromises();
 
     const otherErr = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
-    child.emit("error", otherErr);
+    child.emitError(otherErr);
 
     await expect(pending).rejects.toThrow("spawn ENOENT");
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(1);
   });
 });

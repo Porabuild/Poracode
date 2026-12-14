@@ -52,7 +52,15 @@ vi.mock("node:child_process", async () => {
         this.requests.push(request);
         callback?.();
         if (request.op === "ping") {
-          queueMicrotask(() => this.respond(request.id, { pong: true }));
+          queueMicrotask(() =>
+            this.respond(
+              request.id,
+              { pong: true },
+              request.params.activityVersion === 2
+                ? { activity: { version: 2, evidence: [], projects: [], threads: [] } }
+                : undefined,
+            ),
+          );
         } else if (request.op === "shutdown") {
           queueMicrotask(() => {
             this.respond(request.id, null);
@@ -68,8 +76,8 @@ vi.mock("node:child_process", async () => {
     });
     stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
     stderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn<() => void>() });
-    respond(id: number, result: unknown): void {
-      this.stdout.emit("data", `${JSON.stringify({ id, ok: true, result })}\n`);
+    respond(id: number, result: unknown, extra?: Record<string, unknown>): void {
+      this.stdout.emit("data", `${JSON.stringify({ id, ok: true, result, ...extra })}\n`);
     }
     respondRaw(line: string): void {
       this.stdout.emit("data", `${line}\n`);

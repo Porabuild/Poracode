@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { get, Server } from "node:http";
+import { get } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import type { McpServer } from "@/shared/contracts";
+import { NativeHttpListener } from "@/supervisor/native/nativeHttpListener";
 import { McpOAuthService } from "./McpOAuthService";
 import { McpOAuthRefresh } from "./McpOAuthRefresh";
 
@@ -246,7 +247,25 @@ it("refuses a pre-cancelled or disposed sign-in before discovery", async () => {
 it("joins a callback listener still opening when cancellation arrives", async () => {
   const service = fixture();
   const controller = new AbortController();
-  const close = vi.spyOn(Server.prototype, "close");
+  let listenResolved = false;
+  let closedWhileOpening = false;
+  const originalListen = NativeHttpListener.prototype.listen;
+  const listen = vi
+    .spyOn(NativeHttpListener.prototype, "listen")
+    .mockImplementation(async function (this: NativeHttpListener, ...args) {
+      try {
+        return await originalListen.apply(this, args);
+      } finally {
+        listenResolved = true;
+      }
+    });
+  const originalClose = NativeHttpListener.prototype.close;
+  const close = vi.spyOn(NativeHttpListener.prototype, "close").mockImplementation(function (
+    this: NativeHttpListener,
+  ) {
+    closedWhileOpening = !listenResolved;
+    return originalClose.apply(this);
+  });
   authenticate.mockRejectedValue(new Error("Discovery must not run after cancellation"));
   try {
     const beginning = service.beginForCredential(server, undefined, controller.signal);
@@ -257,8 +276,10 @@ it("joins a callback listener still opening when cancellation arrives", async ()
     });
     expect(authenticate).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
-    expect(close.mock.contexts[0]).toMatchObject({ listening: false });
+    expect(closedWhileOpening).toBe(true);
+    expect(listenResolved).toBe(true);
   } finally {
+    listen.mockRestore();
     close.mockRestore();
   }
 });
@@ -266,11 +287,11 @@ it("joins a callback listener still opening when cancellation arrives", async ()
 it("does not report success after caller cancellation during listener retirement", async () => {
   const service = fixture();
   const controller = new AbortController();
-  const originalClose = Server.prototype.close;
-  const close = vi.spyOn(Server.prototype, "close");
-  close.mockImplementation(function (this: Server, ...args: Parameters<Server["close"]>) {
+  const originalClose = NativeHttpListener.prototype.close;
+  const close = vi.spyOn(NativeHttpListener.prototype, "close");
+  close.mockImplementation(function (this: NativeHttpListener) {
     controller.abort();
-    return originalClose.apply(this, args);
+    return originalClose.apply(this);
   });
   authenticate.mockResolvedValue("AUTHORIZED");
   try {

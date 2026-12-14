@@ -34,12 +34,8 @@ import {
   getThreadAttachmentDirName,
   saveUploadedAttachmentFile,
 } from "./attachmentStorage";
-import {
-  closeDatabase,
-  dbListThreadIds,
-  onThreadsDeleted,
-  type DbExperimentIntentCommand,
-} from "@/host/db";
+import { closeDatabase, onThreadsDeleted, type DbExperimentIntentCommand } from "@/host/db";
+import { dbListThreadIds } from "@/host/db/projectsThreads.testFixtures";
 import { dbDeleteThread, dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
 import { dbDeleteProject, dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { initDatabase, getSqlite } from "@/host/db/connection";
@@ -291,27 +287,26 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
       fileName: "a.png",
     });
 
-    wire();
     const stopWriter = await startManagedTestWriter(getSqlite().name);
-    let report;
+    wire();
     try {
-      report = await runThreadHousekeeping({
+      const report = await runThreadHousekeeping({
         getAutoArchiveDoneAfterDays: () => 0,
         now: () => new Date().toISOString(),
         runThreadMutation: (_threadId, operation) => operation(),
         closeThreadConfirmed: async () => true,
         publishThreadsChanged: () => {},
       });
+      expect(report.purgedThreadIds).toEqual(["purge-1"]);
+
+      await vi.waitFor(() =>
+        expect(existsSync(join(paths.attachmentsDir, getThreadAttachmentDirName("purge-1")))).toBe(
+          false,
+        ),
+      );
     } finally {
       await stopWriter();
     }
-    expect(report.purgedThreadIds).toEqual(["purge-1"]);
-
-    await vi.waitFor(() =>
-      expect(existsSync(join(paths.attachmentsDir, getThreadAttachmentDirName("purge-1")))).toBe(
-        false,
-      ),
-    );
   });
 
   it("keeps the directory when an outer transaction rolled the delete back", async () => {

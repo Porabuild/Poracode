@@ -1,4 +1,4 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -172,7 +172,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
       { id: "project-2", name: "Other", location: locationFor(otherRepo), createdAt: "2026-01-01" },
       1,
     );
-    await startNativeTestWriter(database);
+    await startManagedTestWriter(database);
     events = [];
     watcher = new ProjectWatcher({
       onGitChanged: (projectId) => events.push(`git:${projectId}`),
@@ -457,6 +457,8 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
       expect(watched(watcher).worktrees).toEqual([worktree]);
 
       dbUpsertThread(worktreeThread("thread-9", worktree), 0);
+      await closeAsyncDatabaseWrites();
+      await startManagedTestWriter(join(dir, "state.sqlite"));
       await expectOk(
         command("thread-9", {
           kind: "delete-worktree-group",

@@ -21,6 +21,17 @@ vi.mock("@/host/db/preparedDatabaseWriteAdmission", async (importOriginal) => ({
 vi.mock("@/host/db/projectWrites.testFixtures", () => ({
   dbUpsertProject: vi.fn<() => void>(),
 }));
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetProjects: vi.fn<() => []>(() => []),
+}));
+vi.mock("./delegatedAgentBootSettle.testFixtures", () => ({
+  settleOrphanedDelegatedAgentRuns: vi.fn<
+    () => { threads: number; items: number; settledBatches: [] }
+  >(() => ({ threads: 0, items: 0, settledBatches: [] })),
+  settleDeferredDelegatedAgentRuns: vi.fn<
+    () => Promise<{ settledBatches: []; deferredBatches: [] }>
+  >(async () => ({ settledBatches: [], deferredBatches: [] })),
+}));
 vi.mock("@/host/db/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/host/db/connection")>()),
   initDatabase: () => {

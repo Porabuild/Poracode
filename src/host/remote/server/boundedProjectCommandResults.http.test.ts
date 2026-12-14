@@ -1,4 +1,4 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import {
   remoteProjectSchema,
 } from "@/shared/remote";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
-import { closeDatabase, dbGetProject } from "@/host/db";
+import { closeDatabase, dbGetProject, dbSetProjectLastDraftConfig } from "@/host/db";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
@@ -175,6 +175,7 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
   });
 
   async function startServer(options: Partial<RemoteAccessServerOptions> = {}): Promise<void> {
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -224,11 +225,10 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
     })();
   }
 
-  beforeEach(async () => {
+  beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-bounded-project-"));
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
-    await startNativeTestWriter(join(dir, "state.sqlite"));
   });
 
   afterEach(async () => {
@@ -503,9 +503,7 @@ describe.skipIf(!sqliteAvailable)("bounded project-command results over real HTT
 
     // Restore the unrelated row: the same declared mutation now succeeds and
     // the undeclared socket receives the truthful full event.
-    getSqlite()
-      .prepare("UPDATE projects SET last_draft_config = NULL WHERE id = 'project-2'")
-      .run();
+    await dbSetProjectLastDraftConfig("project-2", null);
     const ok = await postCommand(
       { kind: "update", projectId: "project-1", patch: { name: "Committed name 2" } },
       { commandId: "bounded-project-fault-2", bounded: true },

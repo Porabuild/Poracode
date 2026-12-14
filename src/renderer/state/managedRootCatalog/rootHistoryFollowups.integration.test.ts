@@ -19,6 +19,9 @@ import { readHostThreadHistory } from "../hostThreadHistory";
 import { beginHistorySnapshotRead, readHistoryResume } from "../historyResumeRegistry";
 import { installHistoryResume } from "../historyResumeInstall";
 import { dbDeleteThread } from "@/host/db/threadWrites.testFixtures";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread as fixtureDbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { createSupervisorEventReducer } from "../remote/reducers/supervisorEventReducer";
 import { acquireHistoryItemDetails } from "../historyItemDetails";
 import { toRuntimeChatItem } from "../slices/runtimeEventSlice";
@@ -42,7 +45,16 @@ import {
   teardownManagedRootFixture,
 } from "./managedRootFixture";
 
-beforeEach(setupManagedRootFixture);
+beforeEach(async () => {
+  await setupManagedRootFixture();
+  const nativeDbGetThread = projectsThreads.dbGetThread;
+  vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+    (threadId: string, view: "activity") =>
+      getAsyncDatabaseWrites()?.required
+        ? nativeDbGetThread(threadId, view)
+        : fixtureDbGetThread(threadId, view),
+  );
+});
 
 /** The managed host's bounded tail for one thread, read through the shared host history read. */
 async function readBoundedPage(threadId: string) {

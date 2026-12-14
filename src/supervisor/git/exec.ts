@@ -5,7 +5,7 @@ import type { GitRemoteInfo, ProjectLocation, RemoteHostPlatform } from "@/share
 import { parseForgeRemote } from "@/shared/forgeRemote";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { attachErrorDetails, errorDetail, msg } from "@/shared/messages";
-import { runNativeCommand } from "@/shared/native/runNativeCommand";
+import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import { getProjectName } from "@/shared/wsl";
 import { sanitizeWorktreeBranchName, sanitizeWorktreePathSegment } from "@/shared/worktree";
 import type { WslBridgeClient, WslGitExecResult } from "../wsl/bridge/client";
@@ -383,7 +383,8 @@ function gitBridgeResultToError(result: WslGitExecResult): Error {
  */
 function buildGitCommandError(command: string, error: unknown): Error {
   const stderr = extractStderr(error);
-  const summary = msg("git.commandFailed", { command, detail: errorDetail(error) });
+  const detail = error instanceof NativeCommandError && stderr ? stderr : errorDetail(error);
+  const summary = msg("git.commandFailed", { command, detail });
   const message = stderr ? attachErrorDetails(summary, stderr) : summary;
   return new Error(message, { cause: error });
 }

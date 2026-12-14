@@ -10,7 +10,10 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { NativeThreadActivityChange } from "@/shared/backendHostProtocol";
 import { HostOwnerController } from "./ownership/HostOwnerController";
 import { dbUpsertThread as registerThread } from "@/host/db/threadWrites";
@@ -27,6 +30,20 @@ import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { inspectFixtureDatabase, withFixtureWriter } from "@/host/db/nativeWriter.testFixtures";
 import { initDatabase, getSqlite } from "@/host/db/connection";
 import { sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
+
+beforeEach(() => {
+  const nativeDbGetThread = projectsThreads.dbGetThread;
+  vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+    (threadId: string, view: "activity") =>
+      getAsyncDatabaseWrites()?.required
+        ? nativeDbGetThread(threadId, view)
+        : dbGetThread(threadId, view),
+  );
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 it.skipIf(!sqliteAvailable || process.platform === "win32")(
   "persists final IPC from a real retiring supervisor before closing SQLite",

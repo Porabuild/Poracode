@@ -25,6 +25,20 @@ const runNativeCommandMock = vi.hoisted(() =>
     ) => Promise<{ stdout: string; stderr: string }>
   >(),
 );
+const downloadToFileMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      url: string,
+      destPath: string,
+      options?: {
+        signal?: AbortSignal;
+        sha256?: string;
+        onVerifyStart?: () => void;
+        onProgress?: (event: { bytesReceived: number; bytesTotal: number }) => void;
+      },
+    ) => Promise<void>
+  >(),
+);
 
 vi.mock("../../agents/base", () => ({
   batchWslCommandsAsync: batchWslCommandsAsyncMock,
@@ -36,6 +50,9 @@ vi.mock("../../agents/base", () => ({
 }));
 vi.mock("@/shared/native/runNativeCommand", () => ({
   runNativeCommand: runNativeCommandMock,
+}));
+vi.mock("../../runtime/download", () => ({
+  downloadToFile: downloadToFileMock,
 }));
 
 vi.mock("../staging", () => ({
@@ -76,6 +93,7 @@ beforeEach(() => {
   execInWslMock.mockReset();
   getWslCommandMock.mockReturnValue("wsl.exe");
   pathExistsMock.mockReset().mockResolvedValue(false);
+  downloadToFileMock.mockReset().mockRejectedValue(new Error("unexpected downloadToFile call"));
   runNativeCommandMock.mockReset().mockImplementation(async (_command, args) => {
     const distro = args[1];
     if (distro && args[3] === "sh") {
@@ -219,7 +237,7 @@ describe("resolveNodeForDistro", () => {
       ],
       [{ ok: true, stdout: "x86_64" }],
     );
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("network down")));
+    downloadToFileMock.mockRejectedValue(new Error("network down"));
     const { resolveNodeForDistro } = await loadRuntime();
 
     const events: string[] = [];
@@ -250,7 +268,7 @@ describe("resolveNodeForDistro", () => {
       ],
       [{ ok: true, stdout: "x86_64" }],
     );
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("network down")));
+    downloadToFileMock.mockRejectedValue(new Error("network down"));
     const { resolveNodeForDistro } = await loadRuntime();
 
     await expect(resolveNodeForDistro("Ubuntu")).resolves.toMatchObject({
@@ -294,7 +312,7 @@ describe("resolveNodeForDistro", () => {
       ],
       [{ ok: true, stdout: "x86_64" }],
     );
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("network down")));
+    downloadToFileMock.mockRejectedValue(new Error("network down"));
     const { resolveNodeForDistro } = await loadRuntime();
 
     await expect(resolveNodeForDistro("Ubuntu")).rejects.toThrow("network down");
@@ -311,7 +329,7 @@ describe("resolveNodeForDistro", () => {
       ],
       [{ ok: true, stdout: "x86_64" }],
     );
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("network down")));
+    downloadToFileMock.mockRejectedValue(new Error("network down"));
     const { resolveNodeForDistro } = await loadRuntime();
 
     await expect(resolveNodeForDistro("Ubuntu")).rejects.toThrow("network down");
@@ -389,7 +407,7 @@ describe("resolveNodeForDistro single-flight", () => {
       ],
       [{ ok: true, stdout: "x86_64" }],
     );
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("network down")));
+    downloadToFileMock.mockRejectedValue(new Error("network down"));
     const { resolveNodeForDistro } = await loadRuntime();
 
     const results = await Promise.allSettled([

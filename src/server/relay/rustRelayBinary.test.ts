@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tryResolveRelayBinary } from "./rustRelayBinary";
 
@@ -97,11 +97,7 @@ describe("tryResolveRelayBinary", () => {
   it("returns undefined when no relay binary is available", () => {
     const root = temporaryDirectory();
     useWorkingDirectory(root);
-    // The install-root candidates still include this source checkout, so a
-    // staged repo artifact would legitimately win from any working directory.
-    const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
-    const repoStaged = join(repoRoot, "resources", "relay", stagedTargetId(), binaryName());
 
-    expect(tryResolveRelayBinary()).toBe(existsSync(repoStaged) ? repoStaged : undefined);
+    expect(tryResolveRelayBinary(join(root, "dist", "main"))).toBeUndefined();
   });
 });

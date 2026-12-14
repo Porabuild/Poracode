@@ -1,4 +1,4 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -293,9 +293,9 @@ describe.skipIf(!sqliteAvailable)("experiment authority over real HTTP", () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-experiment-http-"));
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
-    await startNativeTestWriter(join(dir, "state.sqlite"));
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     custodyEvents = [];
     retireImpl = async () => true;
     custody = {

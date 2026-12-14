@@ -480,7 +480,7 @@ describe("SSH environment worker service", () => {
           readdirSync(config.cacheDir).some((name) => name.startsWith("stage-"));
         expect(staged).toBe(true);
       },
-      { timeout: 20_000 },
+      { timeout: 20_000, interval: 1 },
     );
 
     child.send(requestFrame(1, "shutdown-1", { kind: "shutdown" }));

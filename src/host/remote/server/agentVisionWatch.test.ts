@@ -6,11 +6,16 @@ import type { AuthenticatedRemoteSession } from "../auth";
 import type { RemoteServerContext } from "./context";
 import { watchAgentVision } from "./agentVisionWatch";
 
+const mockDbGetThread = vi.hoisted(() => vi.fn<() => { id: string }>(() => ({ id: "thread" })));
+
 vi.mock("@/host/db/asyncReads", () => ({
   readDatabaseAsync: async (_op: string, [id]: string[]) => dbGetThread(id!),
 }));
 vi.mock("@/host/db", () => ({
-  dbGetThread: vi.fn<() => { id: string }>(() => ({ id: "thread" })),
+  dbGetThread: mockDbGetThread,
+}));
+vi.mock("@/host/db/projectsThreads.testFixtures", () => ({
+  dbGetThread: mockDbGetThread,
 }));
 afterEach(() => {
   vi.useRealTimers();

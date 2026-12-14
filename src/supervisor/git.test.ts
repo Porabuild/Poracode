@@ -1,5 +1,4 @@
 import { homedir } from "node:os";
-import type { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -9,24 +8,35 @@ import type {
   WslLocation,
 } from "./wsl/bridge/client";
 
-const { execFileMock, mkdirMock, readFileMock, readWslCommandOutputAsync, rmMock, statMock } =
-  vi.hoisted(() => ({
-    execFileMock:
-      vi.fn<
-        (
-          cmd: string,
-          args: string[],
-          opts: unknown,
-          callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-        ) => void
-      >(),
-    mkdirMock: vi.fn<() => Promise<void>>(),
-    readFileMock: vi.fn<() => Promise<string | Buffer>>(),
-    readWslCommandOutputAsync:
-      vi.fn<() => Promise<{ ok: boolean; stdout: string; stderr: string }>>(),
-    rmMock: vi.fn<() => Promise<void>>(),
-    statMock: vi.fn<() => Promise<{ isFile(): boolean; size: number; mtimeMs: number }>>(),
-  }));
+const {
+  mkdirMock,
+  readFileMock,
+  readWslCommandOutputAsync,
+  rmMock,
+  runNativeCommandMock,
+  statMock,
+} = vi.hoisted(() => ({
+  mkdirMock: vi.fn<() => Promise<void>>(),
+  readFileMock: vi.fn<() => Promise<string | Buffer>>(),
+  readWslCommandOutputAsync:
+    vi.fn<() => Promise<{ ok: boolean; stdout: string; stderr: string }>>(),
+  rmMock: vi.fn<() => Promise<void>>(),
+  runNativeCommandMock: vi.fn<
+    (
+      command: string,
+      args: string[],
+      options?: {
+        cwd?: string;
+        env?: NodeJS.ProcessEnv;
+        timeout?: number;
+        maxBuffer?: number;
+        input?: string;
+        signal?: AbortSignal;
+      },
+    ) => Promise<{ stdout: string; stderr: string }>
+  >(),
+  statMock: vi.fn<() => Promise<{ isFile(): boolean; size: number; mtimeMs: number }>>(),
+}));
 
 vi.mock("./agents/base", async () => {
   const actual = await vi.importActual<typeof import("./agents/base")>("./agents/base");
@@ -48,18 +58,16 @@ vi.mock("node:fs/promises", async () => {
   };
 });
 
-// Mock execFile (used by execGit internally via promisify(execFile))
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+// Mock runNativeCommand (used by execGit internally)
+vi.mock("@/shared/native/runNativeCommand", async () => {
+  const actual = await vi.importActual<typeof import("@/shared/native/runNativeCommand")>(
+    "@/shared/native/runNativeCommand",
+  );
   return {
     ...actual,
-    execFile: execFileMock,
+    runNativeCommand: runNativeCommandMock,
   };
 });
-
-vi.mock("@/shared/processTree", () => ({
-  attachChildProcessTreeCleanup: vi.fn<(child: ChildProcess) => void>(),
-}));
 
 import { computeDefaultWorktreePath, GitService } from "./git";
 import { GIT_ADMISSION_QUEUE_FULL_CODE, GitProcessAdmissionError } from "./git/gitProcessAdmission";
@@ -79,24 +87,16 @@ function gitSubcommandArgs(args: string[]): string[] {
   return args[0] === "-c" && args[1] === "core.quotepath=false" ? args.slice(2) : args;
 }
 
-/** Helper to set up execFile mock for git commands. */
+/** Helper to set up runNativeCommand mock for git commands. */
 function mockGitCommands(handler: (args: string[]) => { stdout?: string; error?: Error }) {
-  execFileMock.mockImplementation(
-    (
-      _cmd: string,
-      rawArgs: string[],
-      _opts: unknown,
-      callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
-    ) => {
-      const args = gitSubcommandArgs(rawArgs);
-      const result = handler(args);
-      if (result.error) {
-        callback(result.error, { stdout: "", stderr: result.error.message });
-      } else {
-        callback(null, { stdout: result.stdout ?? "", stderr: "" });
-      }
-    },
-  );
+  runNativeCommandMock.mockImplementation(async (_cmd, rawArgs) => {
+    const args = gitSubcommandArgs(rawArgs);
+    const result = handler(args);
+    if (result.error) {
+      throw result.error;
+    }
+    return { stdout: result.stdout ?? "", stderr: "" };
+  });
 }
 
 describe("git worktree contract validation", () => {
@@ -301,19 +301,21 @@ describe("GitService.addWorktree", () => {
   it("allows a checkout to finish after the ordinary Git timeout", async () => {
     vi.useFakeTimers();
     try {
-      execFileMock.mockImplementation((_cmd, _args, options, callback) => {
-        const timeout = (options as { timeout: number }).timeout;
+      runNativeCommandMock.mockImplementation((_cmd, _args, options) => {
+        const timeout = options?.timeout ?? 15_000;
         const checkoutDuration = 16_000;
-        setTimeout(
-          () => {
-            if (timeout < checkoutDuration) {
-              callback(new Error("checkout timed out"), { stdout: "", stderr: "" });
-            } else {
-              callback(null, { stdout: "", stderr: "" });
-            }
-          },
-          Math.min(timeout, checkoutDuration),
-        );
+        return new Promise((resolve, reject) => {
+          setTimeout(
+            () => {
+              if (timeout < checkoutDuration) {
+                reject(new Error("checkout timed out"));
+              } else {
+                resolve({ stdout: "", stderr: "" });
+              }
+            },
+            Math.min(timeout, checkoutDuration),
+          );
+        });
       });
 
       const result = new GitService().addWorktree(location, "C:\\worktrees\\slow", "slow", false);
@@ -327,9 +329,12 @@ describe("GitService.addWorktree", () => {
   it("allows multiple slow worktree checkouts to proceed concurrently", async () => {
     vi.useFakeTimers();
     try {
-      execFileMock.mockImplementation((_cmd, _args, _options, callback) => {
-        setTimeout(() => callback(null, { stdout: "", stderr: "" }), 16_000);
-      });
+      runNativeCommandMock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ stdout: "", stderr: "" }), 16_000);
+          }),
+      );
 
       const service = new GitService();
       const names = ["one", "two", "three"];
@@ -344,11 +349,11 @@ describe("GitService.addWorktree", () => {
         ),
       );
       await vi.advanceTimersByTimeAsync(0);
-      const initialStarts = execFileMock.mock.calls.length;
+      const initialStarts = runNativeCommandMock.mock.calls.length;
       await vi.advanceTimersByTimeAsync(32_001);
       const settled = await result;
       expect(initialStarts).toBe(2);
-      expect(execFileMock).toHaveBeenCalledTimes(3);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(3);
       expect(settled).toEqual(
         names.map((name) => ({ status: "fulfilled", value: { path: `C:\\worktrees\\${name}` } })),
       );
@@ -360,9 +365,12 @@ describe("GitService.addWorktree", () => {
   it("does not stash source changes while waiting for checkout capacity", async () => {
     vi.useFakeTimers();
     try {
-      execFileMock.mockImplementation((_cmd, _args, _options, callback) => {
-        setTimeout(() => callback(null, { stdout: "", stderr: "" }), 90_000);
-      });
+      runNativeCommandMock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ stdout: "", stderr: "" }), 90_000);
+          }),
+      );
       const service = new GitService();
       const project = (name: string) => ({ ...location, path: `${location.path}-${name}` });
       const result = Promise.allSettled([
@@ -386,9 +394,11 @@ describe("GitService.addWorktree", () => {
         status: "rejected",
         reason: { code: "git_admission_wait_timeout" },
       });
-      expect(execFileMock).toHaveBeenCalledTimes(2);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(2);
       expect(
-        execFileMock.mock.calls.every(([, args]) => gitSubcommandArgs(args)[0] === "worktree"),
+        runNativeCommandMock.mock.calls.every(
+          ([, args]) => gitSubcommandArgs(args)[0] === "worktree",
+        ),
       ).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -398,9 +408,12 @@ describe("GitService.addWorktree", () => {
   it("serializes slow worktree checkouts in the same repository", async () => {
     vi.useFakeTimers();
     try {
-      execFileMock.mockImplementation((_cmd, _args, _options, callback) => {
-        setTimeout(() => callback(null, { stdout: "", stderr: "" }), 160_000);
-      });
+      runNativeCommandMock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ stdout: "", stderr: "" }), 160_000);
+          }),
+      );
 
       const service = new GitService();
       const names = ["one", "two"];
@@ -408,12 +421,12 @@ describe("GitService.addWorktree", () => {
         names.map((name) => service.addWorktree(location, `C:\\worktrees\\${name}`, name, false)),
       );
       await vi.advanceTimersByTimeAsync(0);
-      const initialStarts = execFileMock.mock.calls.length;
+      const initialStarts = runNativeCommandMock.mock.calls.length;
       await vi.advanceTimersByTimeAsync(320_001);
       const settled = await result;
 
       expect(initialStarts).toBe(1);
-      expect(execFileMock).toHaveBeenCalledTimes(2);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(2);
       expect(settled).toEqual(
         names.map((name) => ({ status: "fulfilled", value: { path: `C:\\worktrees\\${name}` } })),
       );
@@ -425,18 +438,21 @@ describe("GitService.addWorktree", () => {
   it("does not run a timed-out repository waiter or let later work bypass the active checkout", async () => {
     vi.useFakeTimers();
     try {
-      execFileMock.mockImplementation((_cmd, _args, _options, callback) => {
-        setTimeout(() => callback(null, { stdout: "", stderr: "" }), 160_000);
-      });
+      runNativeCommandMock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ stdout: "", stderr: "" }), 160_000);
+          }),
+      );
       const service = new GitService();
       const add = (name: string) =>
         service.addWorktree(location, `C:\\worktrees\\${name}`, name, false);
       const firstThree = Promise.allSettled([add("one"), add("two"), add("three")]);
       await vi.advanceTimersByTimeAsync(240_001);
-      const startsBeforeFourth = execFileMock.mock.calls.length;
+      const startsBeforeFourth = runNativeCommandMock.mock.calls.length;
       const fourth = Promise.allSettled([add("four")]);
       await vi.advanceTimersByTimeAsync(0);
-      const startsWhileSecondActive = execFileMock.mock.calls.length;
+      const startsWhileSecondActive = runNativeCommandMock.mock.calls.length;
       await vi.advanceTimersByTimeAsync(240_000);
       const initialResults = await firstThree;
       const fourthResult = await fourth;
@@ -452,7 +468,7 @@ describe("GitService.addWorktree", () => {
       expect(fourthResult).toEqual([
         { status: "fulfilled", value: { path: "C:\\worktrees\\four" } },
       ]);
-      expect(execFileMock).toHaveBeenCalledTimes(3);
+      expect(runNativeCommandMock).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
@@ -473,7 +489,7 @@ describe("GitService.addWorktree", () => {
       true,
     );
 
-    const configCall = execFileMock.mock.calls.find(
+    const configCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "config" &&
@@ -509,7 +525,7 @@ describe("GitService.addWorktree", () => {
       "experiment-1",
     );
 
-    const sourceConfigCall = execFileMock.mock.calls.find(
+    const sourceConfigCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "config" &&
@@ -519,7 +535,7 @@ describe("GitService.addWorktree", () => {
     );
     expect(sourceConfigCall).toBeDefined();
     expect(sourceConfigCall![1]).toContain("main");
-    const ownerConfigCall = execFileMock.mock.calls.find(
+    const ownerConfigCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[]).includes(
@@ -528,7 +544,7 @@ describe("GitService.addWorktree", () => {
     );
     expect(ownerConfigCall).toBeDefined();
     expect(ownerConfigCall![1]).toContain("experiment-1");
-    const commands = execFileMock.mock.calls.map((call: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((call: unknown[]) =>
       gitSubcommandArgs(call[1] as string[]),
     );
     expect(commands).toContainEqual([
@@ -592,7 +608,7 @@ describe("GitService.addWorktree", () => {
       `Rollback left worktree at ${worktreePath}: Git worktree failed: remove failed; branch poracode/brave-heron: Git branch failed: delete failed`,
     );
 
-    const commands = execFileMock.mock.calls.map((call: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((call: unknown[]) =>
       gitSubcommandArgs(call[1] as string[]),
     );
     expect(commands).toContainEqual(["worktree", "remove", "--force", worktreePath]);
@@ -624,7 +640,7 @@ describe("GitService.addWorktree", () => {
       "poracode/silver-meadow-abcd",
     );
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(
@@ -642,7 +658,7 @@ describe("GitService.addWorktree", () => {
     );
 
     // The recorded source branch is the qualified ref, so diff bases line up.
-    const configCall = execFileMock.mock.calls.find(
+    const configCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "config" &&
@@ -671,7 +687,7 @@ describe("GitService.addWorktree", () => {
       "origin/master",
     );
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(
@@ -704,7 +720,7 @@ describe("GitService.addWorktree", () => {
       "main",
     );
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(
@@ -739,7 +755,7 @@ describe("GitService.addWorktree", () => {
       "feature/x",
     );
 
-    const wtAdd = execFileMock.mock.calls
+    const wtAdd = runNativeCommandMock.mock.calls
       .map((c: unknown[]) => gitSubcommandArgs(c[1] as string[]).join(" "))
       .find((c) => c.startsWith("worktree add --no-track -b poracode/brave-heron"));
     expect(wtAdd?.endsWith("upstream/feature/x")).toBe(true);
@@ -770,7 +786,7 @@ describe("GitService.addWorktree", () => {
       "feature/x",
     );
 
-    const wtAdd = execFileMock.mock.calls
+    const wtAdd = runNativeCommandMock.mock.calls
       .map((c: unknown[]) => gitSubcommandArgs(c[1] as string[]).join(" "))
       .find((c) => c.startsWith("worktree add --no-track -b poracode/brave-heron"));
     expect(wtAdd?.endsWith("origin/feature/x")).toBe(true);
@@ -794,7 +810,7 @@ describe("GitService.addWorktree", () => {
       "feature/x",
     );
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     const wtAdd = commands.find((c) =>
@@ -894,7 +910,7 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
 
     expect(result.changesTransferred).toBe(true);
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands.some((c) => c.startsWith("stash push -u"))).toBe(true);
@@ -904,7 +920,7 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
 
     // Move semantics: the pinned stash is applied ONLY inside the worktree (the
     // source is left clean — not re-applied), then dropped.
-    const applyCwds = execFileMock.mock.calls
+    const applyCwds = runNativeCommandMock.mock.calls
       .filter(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
@@ -946,14 +962,14 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
 
     expect(result.changesTransferred).toBe(true);
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands).not.toContain("stash pop");
 
     // Copy semantics: the pinned stash is applied into BOTH the worktree and the
     // source, then dropped — the source keeps its changes.
-    const applyCwds = execFileMock.mock.calls
+    const applyCwds = runNativeCommandMock.mock.calls
       .filter(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
@@ -996,7 +1012,7 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
     // The source was already left clean by the stash push; a conflicting apply
     // keeps the work recoverable in the stash rather than dropping it.
     expect(result.changesTransferred).toBe(false);
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands.some((c) => c.startsWith("stash drop"))).toBe(false);
@@ -1019,7 +1035,7 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
       true,
     );
 
-    const stashCall = execFileMock.mock.calls.find(
+    const stashCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "stash",
     );
     expect(stashCall).toBeUndefined();
@@ -1046,7 +1062,7 @@ describe("GitService.addWorktree (transfer uncommitted changes)", () => {
       true,
     );
 
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     // The worktree is still created, but the unrelated stash is never applied or
@@ -1141,7 +1157,7 @@ describe("GitService.revert", () => {
 
     await new GitService().revert(location, "README.md");
 
-    const checkoutCall = execFileMock.mock.calls.find(
+    const checkoutCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("checkout"),
     );
@@ -1157,7 +1173,7 @@ describe("GitService.revert", () => {
 
     await new GitService().revert(location, "README.md");
 
-    const cleanCall = execFileMock.mock.calls.find(
+    const cleanCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("clean"),
     );
@@ -1176,14 +1192,14 @@ describe("GitService.revert", () => {
 
     await new GitService().revert(location, "docs/new-name.md");
 
-    const cleanCall = execFileMock.mock.calls.find(
+    const cleanCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("clean"),
     );
     expect(cleanCall).toBeDefined();
     expect(cleanCall![1]).toContain("docs/new-name.md");
 
-    const checkoutCall = execFileMock.mock.calls.find(
+    const checkoutCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("checkout"),
     );
@@ -1210,7 +1226,7 @@ describe("GitService.commit", () => {
         false,
       ),
     ).rejects.toThrow("WSL bridge unavailable for Git");
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 
   it("runs WSL commits through the bridge with login-shell env when available", async () => {
@@ -1245,7 +1261,7 @@ describe("GitService.commit", () => {
           timeoutMs: expect.any(Number),
         }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1277,7 +1293,7 @@ describe("GitService.commit", () => {
           false,
         ),
       ).rejects.toThrow("pre-commit hook failed");
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1299,11 +1315,10 @@ describe("GitService.init", () => {
 
     await new GitService().init(location);
 
-    expect(execFileMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "git",
       [...GIT_QUOTEPATH_PREFIX, "init"],
       expect.objectContaining({ cwd: location.path }),
-      expect.any(Function),
     );
   });
 });
@@ -1323,11 +1338,10 @@ describe("GitService.addRemote", () => {
 
     await new GitService().addRemote(location, "origin", "https://github.com/demo/repo.git");
 
-    expect(execFileMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "git",
       [...GIT_QUOTEPATH_PREFIX, "remote", "add", "origin", "https://github.com/demo/repo.git"],
       expect.objectContaining({ cwd: location.path }),
-      expect.any(Function),
     );
   });
 });
@@ -1370,7 +1384,7 @@ describe("GitService WSL bridge exec", () => {
           loginEnv: true,
         }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1413,7 +1427,7 @@ describe("GitService WSL bridge exec", () => {
           loginEnv: true,
         }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1479,12 +1493,11 @@ describe("GitService WSL bridge exec", () => {
       false,
     );
 
-    expect(execFileMock).toHaveBeenCalledTimes(1);
-    expect(execFileMock).toHaveBeenCalledWith(
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
+    expect(runNativeCommandMock).toHaveBeenCalledWith(
       "git",
       [...GIT_QUOTEPATH_PREFIX, "remote"],
       expect.objectContaining({ cwd: "C:\\Users\\demo\\work\\not-repo" }),
-      expect.any(Function),
     );
   });
 
@@ -1512,7 +1525,7 @@ describe("GitService WSL bridge exec", () => {
         expect.objectContaining({ distro: "Ubuntu" }),
         expect.objectContaining({ args: [...GIT_QUOTEPATH_PREFIX, "remote"], loginEnv: true }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1547,7 +1560,7 @@ describe("GitService WSL bridge exec", () => {
         expect.objectContaining({ distro: "Ubuntu" }),
         expect.objectContaining({ args: [...GIT_QUOTEPATH_PREFIX, "remote"], loginEnv: true }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -1570,21 +1583,22 @@ describe("GitService.fetch status invalidation", () => {
       "# branch.head feature",
       "# branch.upstream origin/feature",
     ].join("\n");
-    execFileMock.mockImplementation((_cmd, rawArgs, opts, callback) => {
+    runNativeCommandMock.mockImplementation((_cmd, rawArgs, opts) => {
       const args = gitSubcommandArgs(rawArgs);
-      const cwd = (opts as { cwd?: string }).cwd;
-      if (args[0] === "remote") return callback(null, { stdout: "origin\n", stderr: "" });
-      if (args[0] === "rev-parse") return callback(null, { stdout: "true\n", stderr: "" });
+      const cwd = opts?.cwd;
+      if (args[0] === "remote") return Promise.resolve({ stdout: "origin\n", stderr: "" });
+      if (args[0] === "rev-parse") return Promise.resolve({ stdout: "true\n", stderr: "" });
       if (args[0] === "status" && cwd === worktree.path) {
         worktreeStatusRuns += 1;
         // The first computation stays in flight, as one begun before the fetch.
         if (worktreeStatusRuns === 1) {
-          releaseFirst = () => callback(null, { stdout: porcelain, stderr: "" });
-          return;
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve({ stdout: porcelain, stderr: "" });
+          });
         }
-        return callback(null, { stdout: porcelain, stderr: "" });
+        return Promise.resolve({ stdout: porcelain, stderr: "" });
       }
-      return callback(null, { stdout: "", stderr: "" });
+      return Promise.resolve({ stdout: "", stderr: "" });
     });
     const service = new GitService();
 
@@ -1608,20 +1622,21 @@ describe("GitService.fetch status invalidation", () => {
       "# branch.head feature",
       "# branch.upstream origin/feature",
     ].join("\n");
-    execFileMock.mockImplementation((_cmd, rawArgs, opts, callback) => {
+    runNativeCommandMock.mockImplementation((_cmd, rawArgs, opts) => {
       const args = gitSubcommandArgs(rawArgs);
-      const cwd = (opts as { cwd?: string }).cwd;
-      if (args[0] === "remote") return callback(null, { stdout: "origin\n", stderr: "" });
-      if (args[0] === "rev-parse") return callback(null, { stdout: "true\n", stderr: "" });
+      const cwd = opts?.cwd;
+      if (args[0] === "remote") return Promise.resolve({ stdout: "origin\n", stderr: "" });
+      if (args[0] === "rev-parse") return Promise.resolve({ stdout: "true\n", stderr: "" });
       if (args[0] === "status" && cwd === worktree.path) {
         worktreeStatusRuns += 1;
         if (worktreeStatusRuns === 1) {
-          releaseFirst = () => callback(null, { stdout: porcelain, stderr: "" });
-          return;
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve({ stdout: porcelain, stderr: "" });
+          });
         }
-        return callback(null, { stdout: porcelain, stderr: "" });
+        return Promise.resolve({ stdout: porcelain, stderr: "" });
       }
-      return callback(null, { stdout: "", stderr: "" });
+      return Promise.resolve({ stdout: "", stderr: "" });
     });
     const service = new GitService();
     // Git never started: the admission scheduler refused the fetch.
@@ -1687,7 +1702,7 @@ describe("GitService.getDiff", () => {
 
     expect(result.diff).toBe(headDiff);
     expect(
-      execFileMock.mock.calls.some((call) =>
+      runNativeCommandMock.mock.calls.some((call) =>
         gitSubcommandArgs(call[1] as string[]).includes("HEAD"),
       ),
     ).toBe(true);
@@ -1752,7 +1767,7 @@ describe("GitService.getExperimentCandidateDiff", () => {
       diff: `${trackedDiff}\n${untrackedDiff}`,
       headCommit,
     });
-    const diffCommands = execFileMock.mock.calls
+    const diffCommands = runNativeCommandMock.mock.calls
       .map((call: unknown[]) => gitSubcommandArgs(call[1] as string[]))
       .filter((args) => args[0] === "diff");
     expect(diffCommands).toContainEqual(["diff", baseRef, "--"]);
@@ -1763,7 +1778,7 @@ describe("GitService.getExperimentCandidateDiff", () => {
     await expect(
       new GitService().getExperimentCandidateDiff(location, "--output=stolen"),
     ).rejects.toThrow("must be a full commit hash");
-    expect(execFileMock).not.toHaveBeenCalled();
+    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 
   it("fails instead of silently omitting an unreadable untracked file", async () => {
@@ -1889,7 +1904,7 @@ describe("GitService.getStatus Windows path normalization", () => {
     });
 
     const result = await new GitService().getStatus(location, "summary");
-    const commands = execFileMock.mock.calls.map((call) => gitSubcommandArgs(call[1]));
+    const commands = runNativeCommandMock.mock.calls.map((call) => gitSubcommandArgs(call[1]));
 
     expect(result.detail).toBe("summary");
     expect(result.branch).toBe("main");
@@ -2066,7 +2081,7 @@ describe("GitService.getStatus Windows path normalization", () => {
           ]),
         }),
       );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -2189,7 +2204,7 @@ describe("GitService.getStatus Windows path normalization", () => {
         loginEnv: true,
         timeoutMs: 10_000,
       });
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(runNativeCommandMock).not.toHaveBeenCalled();
     } finally {
       service.setWslClient(undefined);
     }
@@ -2235,14 +2250,14 @@ describe("GitService.pullFromSource", () => {
     const result = await new GitService().pullFromSource(location, "main");
 
     expect(result).toEqual({ merged: true, fastForward: true });
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("merge"),
     );
     expect(mergeCall![1]).toContain("--ff-only");
     expect(mergeCall![1]).toContain("origin/main");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
           gitSubcommandArgs(c[1] as string[]).join(" ") === "fetch --no-auto-gc origin --prune",
@@ -2260,7 +2275,7 @@ describe("GitService.pullFromSource", () => {
     const result = await new GitService().pullFromSource(location, "main");
 
     expect(result).toEqual({ merged: true, fastForward: false });
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("merge"),
     );
@@ -2276,7 +2291,7 @@ describe("GitService.pullFromSource", () => {
 
     await expect(new GitService().pullFromSource(location, "main")).rejects.toThrow("fetch failed");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "merge",
       ),
     ).toBe(false);
@@ -2309,7 +2324,7 @@ describe("GitService.pullFromSource", () => {
 
     expect(result).toMatchObject({ merged: false, fastForward: false, needsStash: true });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "merge",
       ),
     ).toBe(false);
@@ -2324,7 +2339,7 @@ describe("GitService.pullFromSource", () => {
     const result = await new GitService().pullFromSource(location, "main", true);
 
     expect(result).toEqual({ merged: true, fastForward: true });
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands).toContain("stash push -u -m Poracode: before pull from main");
@@ -2375,7 +2390,7 @@ describe("GitService.pullFromSource", () => {
       stashCommit,
     });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
           gitSubcommandArgs(c[1] as string[])
@@ -2434,7 +2449,7 @@ describe("GitService.mergeToSource (non-FF path)", () => {
   it("passes --no-ff flag in the non-fast-forward merge path", async () => {
     await new GitService().mergeToSource(repoLocation, worktreeLocation, "feature", "main");
 
-    const mergeCalls = execFileMock.mock.calls.filter(
+    const mergeCalls = runNativeCommandMock.mock.calls.filter(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("merge"),
     );
@@ -2508,7 +2523,7 @@ describe("GitService.mergeToSource immutable commit validation", () => {
       newSourceCommit: mergedCommit,
     });
 
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "merge",
     );
@@ -2576,7 +2591,7 @@ describe("GitService.mergeToSource immutable commit validation", () => {
       ),
     ).rejects.toThrow(error);
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (call: unknown[]) =>
           Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "merge",
       ),
@@ -2634,7 +2649,7 @@ describe("GitService.mergeToSource fast-forward safety", () => {
       new GitService().mergeToSource(repoLocation, worktreeLocation, "feature", "main"),
     ).rejects.toThrow("has uncommitted changes");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (call: unknown[]) =>
           Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "merge",
       ),
@@ -2671,7 +2686,7 @@ describe("GitService.mergeToSource fast-forward safety", () => {
       newSourceCommit: worktreeCommit,
     });
 
-    const commands = execFileMock.mock.calls.map((call: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((call: unknown[]) =>
       gitSubcommandArgs(call[1] as string[]),
     );
     expect(commands).toContainEqual([
@@ -2736,7 +2751,7 @@ describe("GitService.mergeToSource (source branch checked out elsewhere)", () =>
       newSourceCommit: "abc123",
     });
 
-    const worktreeAddCall = execFileMock.mock.calls.find(
+    const worktreeAddCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "worktree" &&
@@ -2744,7 +2759,7 @@ describe("GitService.mergeToSource (source branch checked out elsewhere)", () =>
     );
     expect(worktreeAddCall).toBeUndefined();
 
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "merge" &&
@@ -2787,7 +2802,7 @@ describe("GitService.mergeToSource (source branch checked out elsewhere)", () =>
     expect(result.merged).toBe(false);
     expect(result.error).toContain("Expected source worktree branch master");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (call: unknown[]) =>
           Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "merge",
       ),
@@ -2828,7 +2843,7 @@ describe("GitService.mergeToSource (source branch checked out elsewhere)", () =>
     expect(result.merged).toBe(false);
     expect(result.error).toContain("has uncommitted changes");
 
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "merge",
     );
@@ -2882,7 +2897,7 @@ describe("GitService worktree metadata", () => {
       sourceAhead: 1,
     });
 
-    const configCall = execFileMock.mock.calls.find(
+    const configCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "config" &&
@@ -2893,13 +2908,13 @@ describe("GitService worktree metadata", () => {
     );
     expect(configCall).toBeDefined();
     expect(configCall![1]).toContain("master");
-    const revListCall = execFileMock.mock.calls.find(
+    const revListCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "rev-list",
     );
     expect(revListCall![1]).toContain("origin/master...poracode/brave-heron");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (call: unknown[]) =>
           Array.isArray(call[1]) && gitSubcommandArgs(call[1] as string[])[0] === "fetch",
       ),
@@ -2992,7 +3007,7 @@ describe("GitService.push", () => {
 
     await new GitService().push(location, "origin", undefined, true);
 
-    const pushCall = execFileMock.mock.calls.find(
+    const pushCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "push" &&
@@ -3028,7 +3043,7 @@ describe("GitService.removeWorktree", () => {
 
     await new GitService().removeWorktree(location, worktreePath, true);
 
-    const removeCall = execFileMock.mock.calls.find(
+    const removeCall = runNativeCommandMock.mock.calls.find(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "worktree" &&
@@ -3057,7 +3072,7 @@ describe("GitService.removeWorktree", () => {
       new GitService().removeWorktree(location, worktreePath, true, false, "experiment-candidate"),
     ).rejects.toThrow("Expected worktree branch experiment-candidate, but found important-work");
     expect(
-      execFileMock.mock.calls.some((call: unknown[]) => {
+      runNativeCommandMock.mock.calls.some((call: unknown[]) => {
         const args = gitSubcommandArgs(call[1] as string[]);
         return args[0] === "worktree" && args[1] === "remove";
       }),
@@ -3088,7 +3103,7 @@ describe("GitService.removeWorktree", () => {
       ),
     ).rejects.toThrow("Expected worktree owner experiment-1:candidate-1");
     expect(
-      execFileMock.mock.calls.some((call: unknown[]) => {
+      runNativeCommandMock.mock.calls.some((call: unknown[]) => {
         const args = gitSubcommandArgs(call[1] as string[]);
         return args[0] === "worktree" && args[1] === "remove";
       }),
@@ -3126,7 +3141,7 @@ describe("GitService.removeWorktree", () => {
 
     await new GitService().pruneWorktrees(location, [], [managedRoot]);
 
-    const removeCalls = execFileMock.mock.calls.filter(
+    const removeCalls = runNativeCommandMock.mock.calls.filter(
       (call: unknown[]) =>
         Array.isArray(call[1]) &&
         gitSubcommandArgs(call[1] as string[])[0] === "worktree" &&
@@ -3305,7 +3320,7 @@ describe("GitService.deleteBranch", () => {
     await new GitService().deleteBranch(location, "feature/x", true);
 
     expect(forceDeleteAttempted).toBe(true);
-    const softDeleteCall = execFileMock.mock.calls.find(
+    const softDeleteCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("-d"),
     );
     expect(softDeleteCall).toBeUndefined();
@@ -3323,7 +3338,7 @@ describe("GitService.deleteBranch", () => {
       new GitService().deleteBranch(location, "feature/x", true, "experiment-1:candidate-1"),
     ).rejects.toThrow("Expected worktree owner experiment-1:candidate-1");
     expect(
-      execFileMock.mock.calls.some((call: unknown[]) => {
+      runNativeCommandMock.mock.calls.some((call: unknown[]) => {
         const args = gitSubcommandArgs(call[1] as string[]);
         return args[0] === "branch" && args[1] === "-D";
       }),
@@ -3351,7 +3366,7 @@ describe("GitService.deleteBranch", () => {
     await new GitService().deleteBranch(location, "feature/x", true);
 
     expect(forceDeleteAttempts).toBe(2);
-    const pruneCall = execFileMock.mock.calls.find(
+    const pruneCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) &&
         gitSubcommandArgs(c[1] as string[])[0] === "worktree" &&
@@ -3371,7 +3386,7 @@ describe("GitService.deleteBranch", () => {
     await expect(new GitService().deleteBranch(location, "feature/x", false)).rejects.toThrow(
       "not fully merged",
     );
-    const forceDeleteCall = execFileMock.mock.calls.find(
+    const forceDeleteCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("-D"),
     );
     expect(forceDeleteCall).toBeUndefined();
@@ -3393,7 +3408,9 @@ describe("GitService.deleteRemoteBranch", () => {
 
     await new GitService().deleteRemoteBranch(location, "origin", "feature/x");
 
-    expect(execFileMock.mock.calls.map((call) => gitSubcommandArgs(call[1] as string[]))).toEqual([
+    expect(
+      runNativeCommandMock.mock.calls.map((call) => gitSubcommandArgs(call[1] as string[])),
+    ).toEqual([
       ["push", "origin", "--delete", "feature/x"],
       ["update-ref", "-d", "refs/remotes/origin/feature/x"],
     ]);
@@ -3415,7 +3432,7 @@ describe("GitService.abortMerge", () => {
 
     await new GitService().abortMerge(location);
 
-    const mergeCall = execFileMock.mock.calls.find(
+    const mergeCall = runNativeCommandMock.mock.calls.find(
       (c: unknown[]) =>
         Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[]).includes("merge"),
     );
@@ -3434,7 +3451,7 @@ describe("GitService.abortMerge", () => {
     const result = await new GitService().abortMerge(location, stashCommit);
 
     expect(result).toEqual({ stashReapplied: true });
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands).toContain("merge --abort");
@@ -3452,7 +3469,7 @@ describe("GitService.abortMerge", () => {
 
     expect(result).toEqual({ stashPreserved: true });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
           gitSubcommandArgs(c[1] as string[])
@@ -3484,7 +3501,7 @@ describe("GitService.finishMerge", () => {
     const result = await new GitService().finishMerge(location, stashCommit);
 
     expect(result).toEqual({ success: true, stashReapplied: true });
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands).toContain("commit --no-edit");
@@ -3520,7 +3537,7 @@ describe("GitService.finishMerge", () => {
 
     expect(result).toEqual({ success: true, stashPreserved: true });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
           gitSubcommandArgs(c[1] as string[])
@@ -3540,7 +3557,7 @@ describe("GitService.finishMerge", () => {
 
     expect(result).toMatchObject({ success: false });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "stash",
       ),
     ).toBe(false);
@@ -3570,7 +3587,7 @@ describe("GitService.commit pull-stash re-apply", () => {
     const result = await new GitService().commit(location, "merge master", false, stashCommit);
 
     expect(result).toEqual({ hash: "abc1234", stashReapplied: true });
-    const commands = execFileMock.mock.calls.map((c: unknown[]) =>
+    const commands = runNativeCommandMock.mock.calls.map((c: unknown[]) =>
       gitSubcommandArgs(c[1] as string[]).join(" "),
     );
     expect(commands).toContain("stash pop stash@{1}");
@@ -3607,7 +3624,7 @@ describe("GitService.commit pull-stash re-apply", () => {
 
     expect(result).toEqual({ hash: "abc1234", stashPreserved: true });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) =>
           Array.isArray(c[1]) &&
           gitSubcommandArgs(c[1] as string[])
@@ -3627,7 +3644,7 @@ describe("GitService.commit pull-stash re-apply", () => {
       new GitService().commit(location, "merge master", false, stashCommit),
     ).rejects.toThrow("pre-commit hook failed");
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "stash",
       ),
     ).toBe(false);
@@ -3643,7 +3660,7 @@ describe("GitService.commit pull-stash re-apply", () => {
 
     expect(result).toEqual({ hash: "abc1234" });
     expect(
-      execFileMock.mock.calls.some(
+      runNativeCommandMock.mock.calls.some(
         (c: unknown[]) => Array.isArray(c[1]) && gitSubcommandArgs(c[1] as string[])[0] === "stash",
       ),
     ).toBe(false);

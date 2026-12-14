@@ -574,11 +574,15 @@ export class McpOAuthService {
     const listener = new NativeHttpListener(
       createServer((req, res) => this.handleCallback(flow, req, res)),
     );
+    flow.listener = listener;
     try {
       flow.port = await listener.listen(0, "127.0.0.1");
       return listener;
     } catch (error) {
-      await listener.close().catch(() => undefined);
+      if (flow.listener === listener) {
+        flow.listener = undefined;
+        await listener.close().catch(() => undefined);
+      }
       throw error;
     }
   }
@@ -701,10 +705,10 @@ export class McpOAuthService {
     flow.unlinkCancellation?.();
     if (flow.timeout) clearTimeout(flow.timeout);
     const listener = flow.listener;
+    flow.listener = undefined;
     if (listener) {
       flow.closing = this.trackFlow(flow, listener.close());
     }
-    flow.listener = undefined;
     if (retainResult && !this.disposed) {
       flow.timeout = setTimeout(() => this.flows.delete(flow.id), FLOW_TIMEOUT_MS);
       flow.timeout.unref?.();

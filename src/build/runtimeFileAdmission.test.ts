@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { build } from "tsdown";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { stageAgentPlugins } from "../../scripts/prepare-agent-plugins.mjs";
+import { tryResolveHostdBinary } from "../shared/native/hostdBinary";
 import { RUNTIME_BUILD_SOURCE_HASH as SOURCE_HASH_PLACEHOLDER } from "../shared/runtimeBuildIdentity";
 import {
   SSH_RUNTIME_ENTRY_NAMES,
@@ -77,9 +78,14 @@ describe.skipIf(process.platform === "win32")("runtime file admission", () => {
     let intervention = false;
     let stderr = "";
     try {
+      const hostdBin = tryResolveHostdBinary();
       child = fork(resolve(import.meta.dirname, "testFixtures/runtimeFileAdmissionChild.mjs"), [], {
         execArgv: [],
-        env: { ...process.env, NODE_OPTIONS: "" },
+        env: {
+          ...process.env,
+          NODE_OPTIONS: "",
+          ...(hostdBin ? { PORACODE_HOSTD_BIN: hostdBin } : {}),
+        },
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       child.stderr?.on("data", (data: Buffer) => {

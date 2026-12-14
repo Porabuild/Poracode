@@ -10,6 +10,7 @@ import type {
   ProjectTreeEntry,
 } from "@/shared/contracts";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
+import { runNativeCommand } from "@/shared/native/runNativeCommand";
 import { execGit } from "./exec";
 import {
   GIT_HELPER_BINARY_NAME,
@@ -30,10 +31,11 @@ const MAX_QUEUED_REQUESTS = 64;
 
 /**
  * True when the native `poracode-git-helper` sidecar may execute real OS/Git
- * queries without bypassing an active unit-test mock on `execGit` or `execFile`.
+ * queries without bypassing an active unit-test mock on `execGit`, `execFile`,
+ * or `runNativeCommand`.
  */
 export function isNativeGitHelperActive(): boolean {
-  if ("mock" in execGit || "mock" in execFile) {
+  if ("mock" in execGit || "mock" in execFile || "mock" in runNativeCommand) {
     return false;
   }
   return nativeGitHelperBinaryPath() !== undefined;

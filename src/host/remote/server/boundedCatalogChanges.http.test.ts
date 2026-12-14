@@ -1,4 +1,4 @@
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import {
   remoteProjectSchema,
 } from "@/shared/remote";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
-import { closeDatabase } from "@/host/db";
+import { closeDatabase, dbSetProjectLastDraftConfig } from "@/host/db";
 import { dbUpsertProject } from "@/host/db/projectWrites.testFixtures";
 import { initDatabase, getSqlite } from "@/host/db/connection";
 import {
@@ -215,6 +215,7 @@ describe.skipIf(!sqliteAvailable)("bounded catalog-change notifications over rea
   });
 
   async function startServer(options: Partial<RemoteAccessServerOptions> = {}): Promise<void> {
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
       appVersion: "1.0.0",
@@ -230,11 +231,10 @@ describe.skipIf(!sqliteAvailable)("bounded catalog-change notifications over rea
     token = await exchangePairingUrl(info.pairingUrl, ["session:read", "projects:manage"]);
   }
 
-  beforeEach(async () => {
+  beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-bounded-catalog-"));
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
-    await startNativeTestWriter(join(dir, "state.sqlite"));
   });
 
   afterEach(async () => {
@@ -476,9 +476,7 @@ describe.skipIf(!sqliteAvailable)("bounded catalog-change notifications over rea
 
     // Restore the row and prove the undeclared socket receives the real full
     // event afterwards.
-    getSqlite()
-      .prepare("UPDATE projects SET last_draft_config = NULL WHERE id = 'project-2'")
-      .run();
+    await dbSetProjectLastDraftConfig("project-2", null);
     const ok = await postCommand(
       info,
       token,

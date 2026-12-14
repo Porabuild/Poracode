@@ -2,7 +2,7 @@ import {
   dbReadProjectOrderRows,
   dbReadThreadOrderRowsByProject,
 } from "@/host/db/catalogIntents.testFixtures";
-import { startNativeTestWriter } from "@/host/db/nativeWriter.testFixtures";
+import { startManagedTestWriter } from "@/host/db/nativeWriter.testFixtures";
 import { closeAsyncDatabaseWrites, getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -210,12 +210,16 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   let onProjectsChanged: ReturnType<typeof vi.fn<(projects: readonly Project[]) => void>>;
   let dispatchThreadCommand: ReturnType<typeof vi.fn<(command: RemoteThreadCommand) => boolean>>;
 
+  async function refreshManagedWriter() {
+    await closeAsyncDatabaseWrites();
+    await startManagedTestWriter(join(dir, "state.sqlite"));
+  }
+
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-http-"));
     template ??= createClosedDatabaseTemplate(nativeBindingEnv);
     initDatabase(template.copyInto(dir), { schemaMode: "validate" });
-    await startNativeTestWriter(join(dir, "state.sqlite"));
     ["p1", "p2", "p3", "p4"].forEach((id, index) =>
       dbUpsertProject(testProject(id, `Project ${id}`), index),
     );
@@ -232,6 +236,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       ),
     );
     dbUpsertThread(testThread("q1", "p2"), 0);
+    await startManagedTestWriter(join(dir, "state.sqlite"));
     onProjectsChanged = vi.fn<(projects: readonly Project[]) => void>();
     dispatchThreadCommand = vi.fn<(command: RemoteThreadCommand) => boolean>(() => false);
     server = new RemoteAccessServer({
@@ -562,7 +567,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       await closeAsyncDatabaseWrites();
       closeDatabase();
       initDatabase(join(dir, "state.sqlite"));
-      await startNativeTestWriter(join(dir, "state.sqlite"));
+      await startManagedTestWriter(join(dir, "state.sqlite"));
       const snapshotResponse = await fetch(new URL("/api/snapshot", info.httpBaseUrl), {
         headers: { authorization: `Bearer ${operatorToken}` },
       });
@@ -870,6 +875,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       }),
       0,
     );
+    await refreshManagedWriter();
     const readRow = () =>
       getSqlite()
         .prepare(
@@ -955,6 +961,7 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   it("persists lastDraftConfig without clobbering a concurrently renamed project", async () => {
     const renamed = { ...testProject("p1", "Renamed by client B") };
     dbUpsertProject(renamed, 0);
+    await refreshManagedWriter();
 
     const response = await postCommand(
       info,

@@ -120,9 +120,11 @@ function descriptorFetch(desktopId: string): typeof fetch {
 function fakeTunnelChild() {
   const child = new EventEmitter() as EventEmitter & {
     exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     kill: ReturnType<typeof vi.fn>;
   };
   child.exitCode = null;
+  child.signalCode = null;
   child.kill = vi.fn<() => boolean>(() => {
     child.exitCode = 0;
     child.emit("exit", 0, null);

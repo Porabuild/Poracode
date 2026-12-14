@@ -59,6 +59,9 @@ import {
 } from "@/host/db/runtimePersistenceRuntime";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
 import { persistThreadStateEvent } from "./threadStatePersistence.testFixtures";
+import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import * as projectsThreads from "@/host/db/projectsThreads";
+import { dbGetThread as fixtureDbGetThread } from "@/host/db/projectsThreads.testFixtures";
 
 function turn(index: number, anchor: string | null = `item-${index}`): PersistedCompletedTurn {
   const hour = String(Math.floor(index / 60)).padStart(2, "0");
@@ -195,6 +198,13 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
   });
 
   beforeEach(() => {
+    const nativeDbGetThread = projectsThreads.dbGetThread;
+    vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
+      (threadId: string, view: "activity") =>
+        getAsyncDatabaseWrites()?.required
+          ? nativeDbGetThread(threadId, view)
+          : fixtureDbGetThread(threadId, view),
+    );
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-b4-history-server-"));
     initDatabase(template.copyInto(dir));
@@ -215,6 +225,7 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("includes current foreign-read eligibility in bounded reconnect snapshots", async () => {

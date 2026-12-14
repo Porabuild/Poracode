@@ -30,9 +30,10 @@ let root: string | undefined;
 let lease: HostOwnerLease | undefined;
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-afterEach(() => {
+afterEach(async () => {
   closeDatabase();
   lease?.release();
+  await lease?.nativeProfile?.close();
   lease = undefined;
   vi.restoreAllMocks();
   if (root) rmSync(root, { recursive: true, force: true });
@@ -66,7 +67,7 @@ it("promotes the actual released schema42 and preserves history through current 
     released.close();
   }
   const paths = resolveDesktopHostRootPaths(namespace);
-  lease = HostOwnerLease.acquire(paths, "desktop");
+  lease = await HostOwnerLease.acquireNative(paths, "desktop");
   const unseal = vi.fn<(sealed: string) => Promise<string>>(async () =>
     Buffer.alloc(32, 7).toString("base64"),
   );
@@ -139,7 +140,8 @@ it("promotes the actual released schema42 and preserves history through current 
   await checkUpgraded();
   expect(digest(sourceDatabase)).toBe(before);
   lease.release();
-  lease = HostOwnerLease.acquire(paths, "desktop");
+  await lease.nativeProfile?.close();
+  lease = await HostOwnerLease.acquireNative(paths, "desktop");
   expect((await ensureDesktopOwnedRoot(lease)).baseDir).toBe(promoted.baseDir);
   await checkUpgraded();
   const preserved = new Database(sourceDatabase, { readonly: true });

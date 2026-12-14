@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import type { AgentAdapter } from "./agents/base";
 
-const spawnMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+const startOneShotTransportMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const buildAgentCommandMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -20,9 +20,9 @@ const buildAgentCommandMock = vi.hoisted(() =>
 const getLogRangeMock = vi.hoisted(() => vi.fn<() => Promise<string>>());
 const getDiffRangeMock = vi.hoisted(() => vi.fn<() => Promise<string>>());
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: spawnMock,
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
+  startOneShotTransport: startOneShotTransportMock,
 }));
 
 vi.mock("./agents/base", async (importOriginal) => ({
@@ -40,19 +40,51 @@ vi.mock("./git", () => ({
 import { cleanPrSummary, generatePrSummary } from "./prSummaryGenerator";
 
 type MockChildProcess = EventEmitter & {
-  stdout: EventEmitter;
+  messages: EventEmitter;
   stderr: EventEmitter;
   stdin: { end: ReturnType<typeof vi.fn<(input?: string) => void>> };
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
   killed: boolean;
+  kill: ReturnType<typeof vi.fn<(signal?: NodeJS.Signals | number) => boolean>>;
+  emitStdout(text: string): void;
+  emitError(error: Error): void;
+  emitClose(code: number | null): void;
 };
 
 function createMockChildProcess(): MockChildProcess {
   const child = new EventEmitter() as MockChildProcess;
-  child.stdout = new EventEmitter();
+  child.messages = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdin = { end: vi.fn<(input?: string) => void>() };
+  child.exitCode = null;
+  child.signalCode = null;
   child.killed = false;
+  child.kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => {
+    child.killed = true;
+    return true;
+  });
+  child.emitStdout = (text: string) => {
+    child.messages.emit("data", {
+      kind: "terminalOutput",
+      stream: "stdout",
+      data: Buffer.from(text).toString("base64"),
+    });
+  };
+  child.emitError = (error: Error) => {
+    child.emit("error", error);
+    child.emitClose(null);
+  };
+  child.emitClose = (code: number | null) => {
+    child.exitCode = code;
+    child.emit("exit", code, null);
+    child.emit("close", code, null);
+  };
   return child;
+}
+
+function startedTransport(child: MockChildProcess) {
+  return { child, ready: Promise.resolve() };
 }
 
 async function flushPromises(): Promise<void> {
@@ -113,7 +145,7 @@ describe("generatePrSummary", () => {
 
   it("pipes branch, log, file inventory, and balanced diff excerpts over stdin", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
     getDiffRangeMock.mockResolvedValue(
       [
         "diff --git a/src/large.ts b/src/large.ts",
@@ -146,12 +178,11 @@ describe("generatePrSummary", () => {
       undefined,
       undefined,
     );
-    expect(spawnMock).toHaveBeenCalledWith(
-      "codex",
-      ["exec", "-m", "gpt-5.4-mini", "-"],
+    expect(startOneShotTransportMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        command: "codex",
+        args: ["exec", "-m", "gpt-5.4-mini", "-"],
         cwd: windowsProject.path,
-        stdio: ["pipe", "pipe", "pipe"],
       }),
     );
     expect(child.stdin.end).toHaveBeenCalledWith(
@@ -169,11 +200,10 @@ describe("generatePrSummary", () => {
       expect.stringContaining("+export function newFeature() {}"),
     );
 
-    child.stdout.emit(
-      "data",
-      Buffer.from("TITLE: SIT-123: Add settings\nDESCRIPTION:\n- Add settings UI\n- Add feature"),
+    child.emitStdout(
+      "TITLE: SIT-123: Add settings\nDESCRIPTION:\n- Add settings UI\n- Add feature",
     );
-    child.emit("close", 0);
+    child.emitClose(0);
 
     await expect(pending).resolves.toEqual({
       title: "SIT-123: Add settings",
@@ -191,13 +221,13 @@ describe("generatePrSummary", () => {
 
   it("rejects empty generated titles", async () => {
     const child = createMockChildProcess();
-    spawnMock.mockReturnValue(child);
+    startOneShotTransportMock.mockReturnValue(startedTransport(child));
 
     const pending = generatePrSummary(windowsProject, createAdapter(), "feature/x", "main");
     await flushPromises();
 
-    child.stdout.emit("data", Buffer.from("DESCRIPTION:\n- Missing title"));
-    child.emit("close", 0);
+    child.emitStdout("DESCRIPTION:\n- Missing title");
+    child.emitClose(0);
 
     await expect(pending).rejects.toThrow("PR summary generation returned empty title");
   });
@@ -205,7 +235,9 @@ describe("generatePrSummary", () => {
   it("falls back to a files-only prompt when the first spawn fails with ENAMETOOLONG", async () => {
     const first = createMockChildProcess();
     const second = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    startOneShotTransportMock
+      .mockReturnValueOnce(startedTransport(first))
+      .mockReturnValueOnce(startedTransport(second));
     getDiffRangeMock.mockResolvedValue(
       [
         "diff --git a/src/big.ts b/src/big.ts",
@@ -219,20 +251,17 @@ describe("generatePrSummary", () => {
     const pending = generatePrSummary(windowsProject, createAdapter(), "feature/SIT-123-x", "main");
     await flushPromises();
 
-    first.emit("error", Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
+    first.emitError(Object.assign(new Error("spawn ENAMETOOLONG"), { code: "ENAMETOOLONG" }));
     await flushPromises();
 
-    second.stdout.emit(
-      "data",
-      Buffer.from("TITLE: SIT-123: Trim PR summary\nDESCRIPTION:\n- Smaller prompt"),
-    );
-    second.emit("close", 0);
+    second.emitStdout("TITLE: SIT-123: Trim PR summary\nDESCRIPTION:\n- Smaller prompt");
+    second.emitClose(0);
 
     await expect(pending).resolves.toEqual({
       title: "SIT-123: Trim PR summary",
       description: "- Smaller prompt",
     });
-    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(startOneShotTransportMock).toHaveBeenCalledTimes(2);
 
     const fullStdin = first.stdin.end.mock.calls[0]?.[0];
     expect(fullStdin).toContain("diff --git");
