@@ -10,6 +10,7 @@ import { formatter } from "@lingui/format-po";
 import { SUPPORTED_LOCALES } from "./src/shared/locale.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
 import { extensionCommonDiffGrammars } from "./src/build/extensionCommonDiffGrammars.ts";
+import { extensionCompactLayoutCss } from "./src/build/extensionCompactLayoutCss.ts";
 import { extensionOmittedSurfaces } from "./src/build/extensionOmittedSurfaces.ts";
 import { slimMaterialIconManifest } from "./src/build/slimMaterialIconManifest.ts";
 
@@ -523,7 +524,9 @@ export default defineConfig(({ command, mode }) => ({
     lingui(),
     ...materialIconAssets(),
     slimMaterialIconManifest(),
-    ...(extensionOnly ? [extensionOmittedSurfaces(), extensionCommonDiffGrammars()] : []),
+    ...(extensionOnly
+      ? [extensionOmittedSurfaces(), extensionCommonDiffGrammars(), extensionCompactLayoutCss()]
+      : []),
   ],
   worker: {
     plugins: () => (extensionOnly ? [extensionCommonDiffGrammars()] : []),
