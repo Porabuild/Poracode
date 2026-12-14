@@ -234,4 +234,20 @@ describe("closing a local port", () => {
     expect(await closeLocalPort(payload)).toEqual({ closed: false });
     expect(process.kill).toHaveBeenCalledExactlyOnceWith(pid, "SIGTERM");
   });
+
+  it("handles ESRCH and EPERM races cleanly when signalling a listener owner", async () => {
+    vi.mocked(process.kill).mockImplementationOnce(() => {
+      throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    });
+    run
+      .mockResolvedValueOnce({ stdout: JSON.stringify([row]) })
+      .mockResolvedValueOnce({ stdout: "[]" });
+    expect(await closeLocalPort(payload)).toEqual({ closed: true });
+
+    vi.mocked(process.kill).mockImplementationOnce(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    run.mockResolvedValueOnce({ stdout: JSON.stringify([row]) });
+    expect(await closeLocalPort(payload)).toEqual({ closed: false });
+  });
 });

@@ -6,6 +6,11 @@ import Database from "better-sqlite3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { readRemoteImageRef, remoteImageRef } from "@/shared/remote";
+import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
+import * as asyncWrites from "@/host/db/asyncWrites";
+import { AsyncDatabaseWrites } from "@/host/db/asyncWrites";
+import { computeDatabaseRegistryDigest, LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
+import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import {
   createClosedDatabaseTemplate,
@@ -386,7 +391,43 @@ describe("preview attachment", () => {
   });
 
   it("does not reuse a persisted preview after replacing an image at the same location", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-preview-replacement-"));
+    const previewHostDir = mkdtempSync(join(tmpdir(), "poracode-preview-replacement-"));
+    const owner = await HostOwnerController.acquireHeadless(join(previewHostDir, "profile"));
+    const initialized = await owner.initialize({ mode: "session-only" });
+    const root = initialized.paths.baseDir;
+    const { nativeProfile, generation } = initialized.lease;
+    const hostdBinary = tryResolveHostdBinary();
+    if (!nativeProfile || !hostdBinary) {
+      await owner.close();
+      rmSync(previewHostDir, { recursive: true, force: true });
+      throw new Error("Missing native host for image preview replacement test.");
+    }
+    const previewWriter = new AsyncDatabaseWrites(
+      join(root, "state.sqlite"),
+      hostdBinary,
+      [
+        "--managed-stdio-v2",
+        root,
+        generation,
+        String(LATEST_SCHEMA_VERSION),
+        computeDatabaseRegistryDigest(),
+      ],
+      false,
+      nativeProfile.attach(generation),
+    );
+    try {
+      await previewWriter.waitUntilReady();
+    } catch (error) {
+      try {
+        await previewWriter.abortStartup();
+      } finally {
+        await owner.close();
+        rmSync(previewHostDir, { recursive: true, force: true });
+      }
+      throw error;
+    }
+    const writeSpy = vi.spyOn(asyncWrites, "getAsyncDatabaseWrites").mockReturnValue(previewWriter);
+    const dir = join(root, "cache", "image-previews-v1");
     try {
       setImagePreviewGenerator(() => "data:image/jpeg;base64,QQ==");
       await setImagePreviewStoreDir(dir);
@@ -411,8 +452,20 @@ describe("preview attachment", () => {
       expect(readRemoteImageRef(next.images[0])?.preview).toBe("data:image/jpeg;base64,Qg==");
       expect(generator).toHaveBeenCalledTimes(1);
     } finally {
-      await setImagePreviewStoreDir(null);
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        await setImagePreviewStoreDir(null);
+      } finally {
+        writeSpy.mockRestore();
+        try {
+          await previewWriter.close();
+        } finally {
+          try {
+            await owner.close();
+          } finally {
+            rmSync(previewHostDir, { recursive: true, force: true });
+          }
+        }
+      }
     }
   });
 

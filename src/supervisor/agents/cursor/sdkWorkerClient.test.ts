@@ -581,6 +581,28 @@ function discoveryEchoOf(probeResult: CursorSdkWorkerProbeResult): unknown {
   return (probeResult as { echo?: unknown }).echo;
 }
 
+function writeWorkerScriptFixture(
+  prefix: string,
+  body: string,
+): {
+  directory: string;
+  path: string;
+} {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  tempDirectories.push(directory);
+  const path = join(directory, "worker.mjs");
+  writeFileSync(
+    path,
+    [
+      'import { createInterface } from "node:readline";',
+      "const input = createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      body,
+    ].join("\n"),
+    "utf8",
+  );
+  return { directory, path };
+}
+
 function makeProtocolFixture(
   protocolVersion = CURSOR_SDK_WORKER_PROTOCOL_VERSION,
   exitOnInitialize = false,
@@ -589,16 +611,11 @@ function makeProtocolFixture(
   directory: string;
   path: string;
 } {
-  const directory = mkdtempSync(join(tmpdir(), "poracode-cursor-sdk-client-"));
-  tempDirectories.push(directory);
-  const path = join(directory, "worker.mjs");
-  writeFileSync(
-    path,
+  return writeWorkerScriptFixture(
+    "poracode-cursor-sdk-client-",
     `
-import { createInterface } from "node:readline";
 process.stdout.write("login shell banner\\n");
 process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: ${protocolVersion} }) + "\\n");
-const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   const request = JSON.parse(line);
   if (${exitOnInitialize} && request.method === "initialize") {
@@ -637,9 +654,7 @@ input.on("line", (line) => {
   }
 });
 `,
-    "utf8",
   );
-  return { directory, path };
 }
 
 function makeDelayedMethodFixture(
@@ -649,17 +664,12 @@ function makeDelayedMethodFixture(
   directory: string;
   path: string;
 } {
-  const directory = mkdtempSync(join(tmpdir(), "poracode-cursor-sdk-client-delayed-"));
-  tempDirectories.push(directory);
-  const path = join(directory, "worker.mjs");
-  writeFileSync(
-    path,
+  return writeWorkerScriptFixture(
+    "poracode-cursor-sdk-client-delayed-",
     `
-import { createInterface } from "node:readline";
 process.stdout.write(
   JSON.stringify({ type: "ready", protocolVersion: ${CURSOR_SDK_WORKER_PROTOCOL_VERSION} }) + "\\n",
 );
-const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   const request = JSON.parse(line);
   const result = request.method === "initialize"
@@ -674,9 +684,7 @@ input.on("line", (line) => {
   else respond();
 });
 `,
-    "utf8",
   );
-  return { directory, path };
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {

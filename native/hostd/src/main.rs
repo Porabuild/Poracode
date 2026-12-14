@@ -1515,7 +1515,9 @@ fn serve_managed(
                 poracode_hostd::managed_settings::dispatch(root, op, params)
             }
             "host.prWatch.evaluate" => poracode_hostd::managed_pr_watch::evaluate(params),
-            "host.tls.load" => poracode_hostd::managed_tls::dispatch(root, op, params),
+            "host.tls.load" | "host.tls.probe" => {
+                poracode_hostd::managed_tls::dispatch(root, op, params)
+            }
             "host.audit.append" => poracode_hostd::managed_audit::append_events(root, params),
             _ if op.starts_with("host.push.") => {
                 poracode_hostd::managed_push::dispatch(root, op, params)
@@ -1718,6 +1720,9 @@ fn run() -> Result<(), String> {
             }
             "--shell-listeners-v1" => {
                 return poracode_hostd::managed_listener::serve_shell().map_err(|e| e.to_string());
+            }
+            "--tls-probe-stdio" => {
+                return poracode_hostd::managed_tls::serve_probe();
             }
             _ => {}
         }

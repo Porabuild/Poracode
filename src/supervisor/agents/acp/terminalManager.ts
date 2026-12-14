@@ -181,7 +181,10 @@ export class AcpTerminalManager {
     child.once("exit", (code, signal) => {
       if (record.exitStatus) return;
       const status = childExitStatus(code, signal);
-      exitDrainTimer = setTimeout(() => completeAcpTerminal(record, status), TERMINAL_EXIT_DRAIN_MS);
+      exitDrainTimer = setTimeout(
+        () => completeAcpTerminal(record, status),
+        TERMINAL_EXIT_DRAIN_MS,
+      );
     });
     // The native helper reports the leader's exit after the same bounded drain
     // window while retaining custody of descendants and their output pipes.
@@ -260,6 +263,11 @@ export class AcpTerminalManager {
    */
   clearReleasedTerminalOutput(): void {
     this.releasedAcpTerminalOutput.clear();
+    for (const terminalId of [...this.acpTerminalCommandById.keys()]) {
+      if (!this.acpTerminals.has(terminalId)) {
+        this.acpTerminalCommandById.delete(terminalId);
+      }
+    }
   }
 
   /**

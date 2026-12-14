@@ -35,8 +35,8 @@ function piFixtureScript(): string {
     "send({ type: 'response', success: true, data: { unsolicited: true, fixture: 'synthetic' } });",
     "send({ type: 'response', id: 'pi-second', success: true, data: { order: 2, fixture: 'synthetic' } });",
     "setTimeout(() => send({ type: 'response', id: 'pi-first', success: true, data: { order: 1, fixture: 'synthetic' } }), 35);",
-    "setTimeout(() => send({ type: 'response', id: 'pi-deadline', success: true, data: { late: true } }), 250);",
-    "setTimeout(() => process.exit(0), 350);",
+    "setTimeout(() => send({ type: 'response', id: 'pi-deadline', success: true, data: { late: true } }), 400);",
+    "setTimeout(() => process.exit(0), 500);",
     "}",
     "});",
   ].join("\n");
@@ -112,7 +112,12 @@ describe("native Pi RPC transport end-to-end", () => {
       }
       child.messages.on("data", (message: NativeProviderMessage) => {
         received.push(message);
-        if (message.classification !== "response" || !message.raw || typeof message.raw !== "object") return;
+        if (
+          message.classification !== "response" ||
+          !message.raw ||
+          typeof message.raw !== "object"
+        )
+          return;
         const id = (message.raw as Record<string, unknown>).id;
         if (typeof id !== "string") return;
         const resolve = pending.get(id);
@@ -129,7 +134,7 @@ describe("native Pi RPC transport end-to-end", () => {
           Promise.allSettled([
             writePiRequest(child, "pi-first", 1_000),
             writePiRequest(child, "pi-second", 1_000),
-            writePiRequest(child, "pi-deadline", 100),
+            writePiRequest(child, "pi-deadline", 200),
           ]),
           child,
         );
@@ -181,7 +186,9 @@ describe("native Pi RPC transport end-to-end", () => {
           value: "alpha",
           fixture: "echoed-ui-response",
         });
-        const responseFrames = received.filter(({ classification }) => classification === "response");
+        const responseFrames = received.filter(
+          ({ classification }) => classification === "response",
+        );
         expect(responseFrames.map(({ raw }) => (raw as Record<string, unknown>).id)).toEqual([
           undefined,
           "pi-second",

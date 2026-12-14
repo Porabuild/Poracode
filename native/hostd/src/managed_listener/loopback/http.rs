@@ -116,11 +116,10 @@ impl Pool {
         if total >= self.max_free_sockets {
             return;
         }
-        let abort = connection
-            .driver
-            .as_ref()
-            .expect("connection driver missing")
-            .abort_handle();
+        let Some(driver) = connection.driver.as_ref() else {
+            return;
+        };
+        let abort = driver.abort_handle();
         let idle_timeout = self.idle_timeout;
         if !idle_timeout.is_zero() {
             connection.expiry = Some(tokio::spawn(async move {

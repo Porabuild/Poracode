@@ -1432,38 +1432,43 @@ export async function logoutAcpAgent(
       console.log("%s stderr: %s", tag, String(chunk).trimEnd());
     });
 
-    await Promise.race([
-      (async () => {
-        await started.ready;
-        const toAgent = Writable.toWeb(child!.requestMessages) as WritableStream<AnyMessage>;
-        const fromAgent = Readable.toWeb(child!.messages, {
-          strategy: { highWaterMark: 1, size: () => 1 },
-        }) as unknown as ReadableStream<NativeProviderMessage>;
-        const connection = connectAcpClient(createAcpInboundStream(toAgent, fromAgent), {
-          requestPermission() {
-            throw new Error("ACP logout did not request permission support.");
-          },
-          sessionUpdate() {
-            return Promise.resolve();
-          },
-          extNotification() {
-            return Promise.resolve();
-          },
-        });
-        const initResult = await connection.initialize({
-          protocolVersion: PROTOCOL_VERSION,
-          clientInfo: { name: "poracode-auth", version: "0.1.0" },
-        });
-        if (initResult.agentCapabilities?.auth?.logout === undefined) {
-          throw new Error("ACP logout is not supported by this agent.");
-        }
-        console.log("%s logging out", tag);
-        await connection.logout({});
-      })(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("ACP logout timed out")), timeoutMs),
-      ),
-    ]);
+    let logoutTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          await started.ready;
+          const toAgent = Writable.toWeb(child!.requestMessages) as WritableStream<AnyMessage>;
+          const fromAgent = Readable.toWeb(child!.messages, {
+            strategy: { highWaterMark: 1, size: () => 1 },
+          }) as unknown as ReadableStream<NativeProviderMessage>;
+          const connection = connectAcpClient(createAcpInboundStream(toAgent, fromAgent), {
+            requestPermission() {
+              throw new Error("ACP logout did not request permission support.");
+            },
+            sessionUpdate() {
+              return Promise.resolve();
+            },
+            extNotification() {
+              return Promise.resolve();
+            },
+          });
+          const initResult = await connection.initialize({
+            protocolVersion: PROTOCOL_VERSION,
+            clientInfo: { name: "poracode-auth", version: "0.1.0" },
+          });
+          if (initResult.agentCapabilities?.auth?.logout === undefined) {
+            throw new Error("ACP logout is not supported by this agent.");
+          }
+          console.log("%s logging out", tag);
+          await connection.logout({});
+        })(),
+        new Promise<never>((_, reject) => {
+          logoutTimer = setTimeout(() => reject(new Error("ACP logout timed out")), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (logoutTimer !== undefined) clearTimeout(logoutTimer);
+    }
   } finally {
     if (child && !child.killed) await stopProviderTransport(child);
   }

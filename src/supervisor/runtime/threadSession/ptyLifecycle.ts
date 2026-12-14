@@ -1,7 +1,16 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { EXECD_PTY_RETIREMENT_TIMEOUT_MS } from "../../pty/execdWindowsPty";
 import type { IPty } from "../../pty/managedPty";
 import { managedPtyCustody } from "../../pty/managedPty";
 import type { SessionRuntime, ShellSessionRuntime } from "../sessionTypes";
+
+/**
+ * Bounded wait for a managed executor PTY (`ExecdWindowsPty` / `WslexecPty`)
+ * to confirm retirement. Strictly exceeds `EXECD_PTY_RETIREMENT_TIMEOUT_MS`
+ * (8s) so orderly `execd` drains (5s + 2s = 7s) complete before `waitForExit`
+ * reports unconfirmed retirement or triggers `Executor executions remain unretired.`.
+ */
+export const MANAGED_PTY_CLOSE_TIMEOUT_MS = EXECD_PTY_RETIREMENT_TIMEOUT_MS + 500;
 
 /**
  * Tracks PTY process exit for agent and shell sessions and performs
@@ -11,6 +20,7 @@ import type { SessionRuntime, ShellSessionRuntime } from "../sessionTypes";
  */
 export class PtyLifecycle {
   private static readonly CLOSE_TIMEOUT_MS = 2_000;
+  private static readonly MANAGED_CLOSE_TIMEOUT_MS = MANAGED_PTY_CLOSE_TIMEOUT_MS;
   private readonly exitPromises = new WeakMap<object, Promise<void>>();
   private readonly exitResolvers = new WeakMap<object, () => void>();
   private readonly trackedSessions = new Set<SessionRuntime | ShellSessionRuntime>();
@@ -70,7 +80,7 @@ export class PtyLifecycle {
       try {
         return await Promise.race([
           managed.closed.then(() => managed.exitConfirmed),
-          sleep(PtyLifecycle.CLOSE_TIMEOUT_MS, undefined, { signal: deadline.signal }).then(
+          sleep(PtyLifecycle.MANAGED_CLOSE_TIMEOUT_MS, undefined, { signal: deadline.signal }).then(
             () => false,
           ),
         ]);

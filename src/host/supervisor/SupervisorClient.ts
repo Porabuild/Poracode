@@ -1033,7 +1033,7 @@ export class SupervisorClient {
         (pending) => pending.stop(),
         () => undefined,
       );
-      this.stopPromise = stopping.then(() => {
+      this.stopPromise = stopping.finally(() => {
         this.stopPromise = null;
       });
       return this.stopPromise;
@@ -1041,16 +1041,20 @@ export class SupervisorClient {
     if (!child) return this.resetPromise ?? Promise.resolve();
     this.rejectPendingRequests(error);
     this.retiringChild = child;
-    this.stopPromise = child.stop().then(async () => {
-      this.releaseTransport(child);
-      if (this.child === child) {
-        this.child = null;
-        this.reset(error);
-      }
-      if (this.resetPromise) await this.resetPromise;
-      this.retiringChild = null;
-      this.stopPromise = null;
-    });
+    this.stopPromise = child
+      .stop()
+      .then(async () => {
+        this.releaseTransport(child);
+        if (this.child === child) {
+          this.child = null;
+          this.reset(error);
+        }
+        if (this.resetPromise) await this.resetPromise;
+      })
+      .finally(() => {
+        if (this.retiringChild === child) this.retiringChild = null;
+        this.stopPromise = null;
+      });
     return this.stopPromise;
   }
 

@@ -2052,6 +2052,10 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "read_legacy_shell_catalog" => crate::reader::op_read_legacy_shell_catalog(conn, params),
         "read_catalog_thread_page" => crate::reader::op_read_catalog_thread_page(conn, params),
         "read_catalog_project_page" => crate::reader::op_read_catalog_project_page(conn, params),
+        "read_catalog_project_phase1" => crate::reader::op_read_catalog_project_phase1(conn, params),
+        "read_catalog_project_summaries" => {
+            crate::reader::op_read_catalog_project_summaries(conn, params)
+        }
         "read_catalog_shell" => crate::reader::op_read_catalog_shell(conn, params),
         "read_image_reference" => crate::reader::op_read_image_reference(conn, params),
         "read_history_detail" => crate::reader::history::detail(conn, params),

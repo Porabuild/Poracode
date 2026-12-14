@@ -398,7 +398,7 @@ fn create_archive(stage: &Path, path: &Path) -> Result<(), String> {
             header.set_mode(metadata.permissions().mode() & 0o777);
         }
         #[cfg(not(unix))]
-        header.set_mode(0o644);
+        header.set_mode(windows_archive_entry_mode(&bytes));
         header.set_mtime(0);
         header.set_path(header_path).map_err(|e| e.to_string())?;
         header.set_cksum();
@@ -747,6 +747,20 @@ pub(super) fn verify_archive_sha256(path: &Path, expected: &str) -> Result<(), S
     Ok(())
 }
 
+#[cfg(any(not(unix), test))]
+fn windows_archive_entry_mode(bytes: &[u8]) -> u32 {
+    if bytes.starts_with(b"\x7fELF")
+        || bytes.starts_with(b"#!")
+        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        || bytes.starts_with(&[0xfe, 0xed, 0xfa, 0xcf])
+        || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+    {
+        0o755
+    } else {
+        0o644
+    }
+}
+
 fn safe_archive_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
@@ -754,4 +768,19 @@ fn safe_archive_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_archive_entry_mode_preserves_executable_bits_for_elf_and_scripts() {
+        assert_eq!(windows_archive_entry_mode(b"\x7fELF\x02\x01\x01"), 0o755);
+        assert_eq!(windows_archive_entry_mode(b"#!/bin/sh\necho ok\n"), 0o755);
+        assert_eq!(
+            windows_archive_entry_mode(b"{\"name\":\"poracode\"}"),
+            0o644
+        );
+    }
 }

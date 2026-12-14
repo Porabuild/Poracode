@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
-import { startAcpTerminalTransport, type ProviderTransportProcess } from "@/shared/native/providerTransportClient";
+import {
+  startAcpTerminalTransport,
+  type ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
 
 const hostdAvailable = Boolean(tryResolveHostdBinary());
 
@@ -121,9 +124,12 @@ describe("ACP terminal transport end-to-end", () => {
         const stderrBytes = Buffer.concat(stderrChunks);
         const firstLineEnd = stdoutBytes.indexOf(0x0a);
         expect(firstLineEnd).toBeGreaterThan(0);
-        expect(
-          JSON.parse(stdoutBytes.subarray(0, firstLineEnd).toString("utf8")),
-        ).toEqual(expectedEnv);
+        const observedEnv = JSON.parse(
+          stdoutBytes.subarray(0, firstLineEnd).toString("utf8"),
+        ) as Record<string, string>;
+        // macOS CoreFoundation injects __CF_USER_TEXT_ENCODING into child processes.
+        if (process.platform === "darwin") delete observedEnv.__CF_USER_TEXT_ENCODING;
+        expect(observedEnv).toEqual(expectedEnv);
         expect(stdoutBytes.subarray(firstLineEnd + 1)).toEqual(
           Buffer.concat([
             unicodePayload,
@@ -134,14 +140,17 @@ describe("ACP terminal transport end-to-end", () => {
         expect(stderrBytes).toEqual(
           Buffer.concat([stderrPayload, ...(expectDescendantOutput ? [lateStderr] : [])]),
         );
-        expect(decodeChunks(stdoutChunks)).toBe(
-          `${JSON.stringify(expectedEnv)}\n${unicodePayload.toString("utf8")}${stdoutLargePayload.toString("utf8")}${expectDescendantOutput ? lateStdout.toString("utf8") : ""}`,
+        const decodedPayload = decodeChunks(stdoutChunks);
+        const decodedFirstLineEnd = decodedPayload.indexOf("\n");
+        expect(decodedFirstLineEnd).toBeGreaterThan(0);
+        expect(decodedPayload.slice(decodedFirstLineEnd + 1)).toBe(
+          `${unicodePayload.toString("utf8")}${stdoutLargePayload.toString("utf8")}${expectDescendantOutput ? lateStdout.toString("utf8") : ""}`,
         );
         expect(decodeChunks(stderrChunks)).toBe(
           `${stderrPayload.toString("utf8")}${expectDescendantOutput ? lateStderr.toString("utf8") : ""}`,
         );
         expect(stdoutChunks.length).toBeGreaterThan(1);
-        if (expectDescendantOutput) expect(stderrChunks.length).toBeGreaterThan(1);
+        expect(stderrChunks.length).toBeGreaterThan(expectDescendantOutput ? 1 : 0);
         expect(await readFile(leaderMarker, "utf8")).toBe("leader-exited");
         expect(child.exitCode).toBe(0);
         expect(child.signalCode).toBeNull();

@@ -258,7 +258,14 @@ export async function closeLocalPort(payload: CloseLocalPortPayload): Promise<{ 
     port.processStartedAt === payload.processStartedAt;
   const current = (await listLocalPorts()).ports.find(matches);
   if (!current?.canClose) return { closed: false };
-  process.kill(payload.pid, "SIGTERM");
+  try {
+    process.kill(payload.pid, "SIGTERM");
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "EPERM") return { closed: false };
+    if (code === "ESRCH") return { closed: !(await listLocalPorts()).ports.some(matches) };
+    throw error;
+  }
   // SIGTERM may be handled asynchronously or ignored. Only report success once
   // the selected listener is actually gone; never escalate to a forced kill.
   for (let attempt = 0; attempt < 3; attempt++) {

@@ -164,6 +164,15 @@ export const RUST_READ_ROUTES: Record<DatabaseReadOperation, RustReadRoute> = {
     }),
     decode: decodeNativeReadResult,
   },
+  catalogProjectPhase1: {
+    op: "read_catalog_project_phase1",
+    params: ([query]) => ({ query }),
+    decode: decodeNativeReadResult,
+  },
+  catalogProjectSummaries: {
+    op: "read_catalog_project_summaries",
+    params: ([ids]) => ({ ids }),
+  },
   catalogShell: {
     op: "read_catalog_shell",
     params: (args) => ({ projection: args[0], negotiation: args[1] }),

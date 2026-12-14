@@ -3031,10 +3031,16 @@ export class ThreadSessionManager {
       this.pendingStartAborts.add(threadId);
     }
     const controlledRetirement = this.executionControl.dispose();
+    const shellRetirements = [...this.shellSessions.values()].map((shell) => {
+      shell.ignoreExit = true;
+      this.rememberRemovedThread(shell.shellId);
+      return this.sessionRetirement.retireShellSession(shell);
+    });
 
     this.runtimeEventRouter.flush();
-    await Promise.allSettled(
-      [...this.sessions.values()]
+    await Promise.allSettled([
+      ...shellRetirements,
+      ...[...this.sessions.values()]
         .filter((session) => !this.executionControl.ownsThread(session.threadId))
         .map(async (session) => {
           session.ignoreExit = true;
@@ -3042,12 +3048,7 @@ export class ThreadSessionManager {
           this.outputPipeline.clearSessionTimers(session);
           await this.sessionRetirement.retireAgentSession(session);
         }),
-    );
-    for (const shell of this.shellSessions.values()) {
-      shell.ignoreExit = true;
-      this.rememberRemovedThread(shell.shellId);
-      void this.sessionRetirement.retireShellSession(shell);
-    }
+    ]);
     const controlledExited = await controlledRetirement;
     this.sessions.clear();
     this.sessionsBySessionId.clear();

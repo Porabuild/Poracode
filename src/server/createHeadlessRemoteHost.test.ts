@@ -25,7 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
@@ -484,7 +484,7 @@ describe("createHeadlessRemoteHost", () => {
       renameSync(auth, auth + ".saved");
       mkdirSync(auth);
       try {
-        await expect(host.server.revokeAccessSession(paired.sessionId)).rejects.toThrow();
+        await expect(host.server.revokeAccessSession(paired.sessionId)).rejects.toThrow(/\S+/);
         expect(host.server.listAccessSessions().map((s) => s.id)).toContain(paired.sessionId);
         expect((await post("/api/auth/websocket-ticket", {}, paired.accessToken)).status).toBe(401);
         expect(
@@ -627,8 +627,6 @@ describe("createHeadlessRemoteHost", () => {
     const held = Promise.withResolvers<Awaited<ReturnType<SendPush>>>();
     h.sendPush.mockReturnValue(held.promise);
     h.sharedSettings = { ...h.sharedSettings, remotePushEnabled: true };
-    mkdirSync(h.tmpBase, { recursive: true });
-    writeSharedSettingsFile(join(h.tmpBase, "settings.json"), h.sharedSettings);
     const host = await makeHost();
     let closing: Promise<void> | undefined;
     let successor: HostOwnerController | undefined;
@@ -1599,7 +1597,7 @@ describe("createHeadlessRemoteHost", () => {
         projectId: "project-1",
         projectLocation: root,
       });
-      expect(watched.status, await watched.text()).toBe(200);
+      expect(watched.status).toBe(200);
       expect((await call(second, "gitUnwatchProject", { projectId: "project-1" })).status).toBe(
         200,
       );
@@ -1660,25 +1658,28 @@ describe("createHeadlessRemoteHost", () => {
       mcpServers: [globalServer],
       disabledBuiltInMcpServers: { chrome: true },
     };
-    mkdirSync(h.tmpBase, { recursive: true });
-    writeSharedSettingsFile(join(h.tmpBase, "settings.json"), h.sharedSettings);
+    const custodyDir = dirname(await existingCustodyPath());
+    writeSharedSettingsFile(join(custodyDir, "settings.json"), h.sharedSettings);
 
     const host = await makeHost();
-    const resolver = (
-      host.server as unknown as {
-        options: {
-          resolveMcpLaunchSnapshot?: (projectId: string) => unknown;
-        };
-      }
-    ).options.resolveMcpLaunchSnapshot;
+    try {
+      const resolver = (
+        host.server as unknown as {
+          options: {
+            resolveMcpLaunchSnapshot?: (projectId: string) => unknown;
+          };
+        }
+      ).options.resolveMcpLaunchSnapshot;
 
-    expect(resolver?.("project-1")).toEqual({
-      mcpServers: [projectServer],
-      disabledBuiltInMcpServerIds: ["chrome"],
-      disabledBuiltInMcpTools: {},
-      projectPluginOverrides: {},
-    });
-    await host.dispose();
+      expect(resolver?.("project-1")).toEqual({
+        mcpServers: [projectServer],
+        disabledBuiltInMcpServerIds: ["chrome"],
+        disabledBuiltInMcpTools: {},
+        projectPluginOverrides: {},
+      });
+    } finally {
+      await host.dispose();
+    }
   });
 
   it("persists remote attachment uploads without Electron", async () => {

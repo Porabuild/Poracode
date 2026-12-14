@@ -340,7 +340,7 @@ pub fn run() -> bool {
     use crate::windows_runtime::pty::{coord, create_job, launch, process_exit, terminate_job};
     use std::io::Read;
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Console::ResizePseudoConsole;
+    use windows::Win32::System::Console::{ClosePseudoConsole, ResizePseudoConsole};
 
     struct SendHandle(HANDLE);
     // Safety: Windows process handles are kernel handles valid across threads
@@ -463,7 +463,11 @@ pub fn run() -> bool {
                 if eof {
                     return emit(exit_frame(code, signal));
                 }
-                run.pseudo.0 = None;
+                if let Some(hpc) = run.pseudo.0.take() {
+                    thread::spawn(move || unsafe {
+                        ClosePseudoConsole(hpc);
+                    });
+                }
             }
         }
     }

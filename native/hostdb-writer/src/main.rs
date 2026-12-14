@@ -38,6 +38,7 @@ struct CliOptions {
     migrate: bool,
     serve: bool,
     batch: bool,
+    chromium_import_stdio: bool,
     export_session: bool,
     import_transfer: Option<PathBuf>,
     parse_only: bool,
@@ -56,6 +57,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         migrate: false,
         serve: false,
         batch: false,
+        chromium_import_stdio: false,
         export_session: false,
         import_transfer: None,
         parse_only: false,
@@ -74,6 +76,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             "--migrate" => options.migrate = true,
             "--serve" => options.serve = true,
             "--batch" => options.batch = true,
+            "--chromium-import-stdio" => options.chromium_import_stdio = true,
             "--export-session" => options.export_session = true,
             "--parse-only" => options.parse_only = true,
             "--import-transfer" => {
@@ -219,6 +222,24 @@ fn main() -> ExitCode {
         println!("{}", hello_json());
         return ExitCode::SUCCESS;
     }
+    if options.chromium_import_stdio {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut input = stdin.lock();
+        let mut output = stdout.lock();
+        return match poracode_hostdb_writer::chromium_import::serve_stdio(&mut input, &mut output)
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error[{}]: {}", error.code, error.message);
+                if error.code == "bad-request" {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+        };
+    }
     if let Some(package) = options.import_transfer.as_deref() {
         let mode = if options.parse_only {
             ImportMode::ParseOnly {
@@ -320,7 +341,7 @@ fn main() -> ExitCode {
         };
     }
     eprintln!(
-        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, or --import-transfer is required"
+        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, --import-transfer, or --chromium-import-stdio is required"
     );
     ExitCode::from(2)
 }

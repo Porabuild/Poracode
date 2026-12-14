@@ -1,4 +1,7 @@
-vi.mock("@/shared/ipc/transport/framedChild",async()=>import("@/shared/ipc/transport/framedChild.testFixtures"));
+vi.mock(
+  "@/shared/ipc/transport/framedChild",
+  async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
+);
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
@@ -42,6 +45,11 @@ import {
   BACKEND_HOST_MAX_PENDING_REQUESTS,
   BackendHostClient,
 } from "./BackendHostClient";
+import {
+  BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS,
+  BACKEND_HOST_DISPOSE_TIMEOUT_MS,
+  BACKEND_HOST_FORCE_KILL_GRACE_MS,
+} from "./backendShutdownBudget";
 
 type SendCallback = (error: Error | null) => void;
 
@@ -359,7 +367,7 @@ describe("BackendHostClient", () => {
     expect(forkMock).toHaveBeenCalledTimes(3);
     expect(client.getQueueDiagnostics()).toBeUndefined();
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
   });
 
@@ -663,7 +671,7 @@ describe("BackendHostClient", () => {
         await closing;
       } finally {
         result.resolve(null);
-        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
         await closing;
       }
     },
@@ -701,7 +709,7 @@ describe("BackendHostClient", () => {
     } finally {
       result.resolve(null);
       const closing = client.disposeAsync();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
       await closing;
     }
   });
@@ -734,7 +742,7 @@ describe("BackendHostClient", () => {
       reply(child, failure);
     } finally {
       const closing = client.disposeAsync();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
       await closing;
     }
   });
@@ -840,7 +848,9 @@ describe("BackendHostClient", () => {
     // default budget spans the initialization deadline, so it stays parked
     // instead of failing before the hung attempt can recover.
     await vi.advanceTimersByTimeAsync(BACKEND_HOST_INITIALIZATION_DEADLINE_MS);
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(second, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(second, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
     expect(reportError).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("did not complete within") }),
       expect.objectContaining({ "poracode.feature_area": "backend-host" }),
@@ -862,7 +872,7 @@ describe("BackendHostClient", () => {
 
     await expect(call).resolves.toEqual([{ id: "project" }]);
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
   });
 
@@ -886,7 +896,9 @@ describe("BackendHostClient", () => {
     expect(awaitTerminationMock).not.toHaveBeenCalled();
     expect(requests(first)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
 
     // The replacement is admitted only after the failed child's exit.
     await vi.advanceTimersByTimeAsync(5_000);
@@ -907,7 +919,7 @@ describe("BackendHostClient", () => {
     expect(requests(second).filter((r) => r.operation === "start-supervisor")).toHaveLength(1);
 
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
   });
 
@@ -939,14 +951,18 @@ describe("BackendHostClient", () => {
     // The initialize request never settles; disposal must clean up the
     // deadline so no late kill or respawn follows the terminated child.
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
     await expect(start).rejects.toThrow("Backend host disposed.");
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
 
     await vi.advanceTimersByTimeAsync(BACKEND_HOST_INITIALIZATION_DEADLINE_MS + 10 * 60_000);
     expect(forkMock).toHaveBeenCalledTimes(1);
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(first, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
   });
 
   it("reserves the forced-kill escalation inside the disposal budget", async () => {
@@ -963,11 +979,14 @@ describe("BackendHostClient", () => {
     expect(requestFor(child, "dispose")).toBeDefined();
     // The drain window is the caller's budget minus the escalation reserve
     // (SIGTERM grace plus the bounded join after the forced kill).
-    await vi.advanceTimersByTimeAsync(3_999);
+    const drainBudgetMs = 10_000 - BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS;
+    await vi.advanceTimersByTimeAsync(drainBudgetMs - 1);
     expect(awaitTerminationMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await disposal;
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
   });
 
   it("escalates only after the draining backend answers its own dispose request", async () => {
@@ -986,7 +1005,9 @@ describe("BackendHostClient", () => {
     // budget expires: admitted work is joined first, then the child is retired.
     reply(child, disposeRequest);
     await vi.advanceTimersByTimeAsync(0);
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
     await disposal;
   });
 
@@ -1028,7 +1049,9 @@ describe("BackendHostClient", () => {
     });
     const call = client.callDatabase("dbGetProjects", {});
     await expect(call).rejects.toThrow("Supervisor IPC send failed permanently: EPIPE");
-    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
 
     // A fatally stuck child is retained; no successor is admitted while its
     // exit is unconfirmed.
@@ -1075,7 +1098,9 @@ describe("BackendHostClient", () => {
     await vi.waitFor(() => expect(requests(second)).toHaveLength(1));
     replyFailure(second, requestFor(second, "initialize"), "schema validation failed");
     await vi.waitFor(() =>
-      expect(awaitTerminationMock).toHaveBeenCalledWith(second, { graceMs: 3_000 }),
+      expect(awaitTerminationMock).toHaveBeenCalledWith(second, {
+        graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+      }),
     );
 
     second.emit("exit", 1);
@@ -1102,7 +1127,9 @@ describe("BackendHostClient", () => {
     await vi.waitFor(() => expect(requests(first)).toHaveLength(1));
     replyFailure(first, requestFor(first, "initialize"), "database is locked");
     await vi.waitFor(() =>
-      expect(awaitTerminationMock).toHaveBeenCalledWith(first, { graceMs: 3_000 }),
+      expect(awaitTerminationMock).toHaveBeenCalledWith(first, {
+        graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+      }),
     );
 
     first.emit("exit", 1);
@@ -1149,7 +1176,9 @@ describe("BackendHostClient", () => {
       await vi.waitFor(() => expect(requests(child)).toHaveLength(1));
       replyFailure(child, requestFor(child, "initialize"), `failure ${index + 1}`);
       await vi.waitFor(() =>
-        expect(awaitTerminationMock).toHaveBeenCalledWith(child, { graceMs: 3_000 }),
+        expect(awaitTerminationMock).toHaveBeenCalledWith(child, {
+          graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+        }),
       );
       // Only a confirmed exit releases the parked respawn.
       child.emit("exit", 1);
@@ -1179,7 +1208,9 @@ describe("BackendHostClient", () => {
     await vi.waitFor(() => expect(requests(children[1]!)).toHaveLength(1));
     replyFailure(children[1]!, requestFor(children[1]!, "initialize"), "transient");
     await vi.waitFor(() =>
-      expect(awaitTerminationMock).toHaveBeenCalledWith(children[1]!, { graceMs: 3_000 }),
+      expect(awaitTerminationMock).toHaveBeenCalledWith(children[1]!, {
+        graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+      }),
     );
     children[1]!.emit("exit", 1);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1193,7 +1224,7 @@ describe("BackendHostClient", () => {
     expect(forkMock).toHaveBeenCalledTimes(4);
 
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
   });
 
@@ -1222,12 +1253,14 @@ describe("BackendHostClient", () => {
     expect(onThreadActivity).not.toHaveBeenCalled();
 
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
 
     await expect(call).rejects.toThrow("Backend host disposed.");
     expect(forkMock).toHaveBeenCalledTimes(2);
-    expect(awaitTerminationMock).toHaveBeenLastCalledWith(second, { graceMs: 3_000 });
+    expect(awaitTerminationMock).toHaveBeenLastCalledWith(second, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
 
     await vi.advanceTimersByTimeAsync(30_000);
     expect(forkMock).toHaveBeenCalledTimes(2);
@@ -1261,7 +1294,7 @@ describe("BackendHostClient", () => {
 
     await expect(call).resolves.toEqual([{ id: "project" }]);
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
   });
 
@@ -1316,10 +1349,54 @@ describe("BackendHostClient", () => {
     // dispatches only the surviving operations — never the deleted ownership
     // table push.
     const disposal = client.disposeAsync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(BACKEND_HOST_DISPOSE_TIMEOUT_MS);
     await disposal;
     const dispatched = new Set(requests(child).map((r) => r.operation as string));
     expect(dispatched.has("set-renderer-stream-ownership")).toBe(false);
     expect(dispatched.has("initialize")).toBe(true);
+  });
+
+  it("allows a healthy 7s supervisor drain during unbounded disposal before terminating", async () => {
+    vi.useFakeTimers();
+    const child = makeFakeChild();
+    forkMock.mockReturnValue(child);
+    const { client } = createClient();
+    await startClient(client, child);
+
+    const disposal = client.disposeAsync();
+    await vi.advanceTimersByTimeAsync(0);
+    const disposeRequest = requestFor(child, "dispose");
+
+    // 7_000ms covers supervisor's 5s+1s drain and managed_supervisor's 7s wait.
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(awaitTerminationMock).not.toHaveBeenCalled();
+
+    reply(child, disposeRequest);
+    await disposal;
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
+  });
+
+  it("allows a 6s supervisor drain inside the 10s desktop quit disposal budget", async () => {
+    vi.useFakeTimers();
+    const child = makeFakeChild();
+    forkMock.mockReturnValue(child);
+    const { client } = createClient();
+    await startClient(client, child);
+
+    const disposal = client.disposeAsync({ timeoutMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    const disposeRequest = requestFor(child, "dispose");
+
+    // 5_999ms leaves the full supervisor 5s+1s budget un-interrupted by SIGTERM.
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(awaitTerminationMock).not.toHaveBeenCalled();
+
+    reply(child, disposeRequest);
+    await disposal;
+    expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
+      graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
+    });
   });
 });

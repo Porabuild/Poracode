@@ -6,13 +6,16 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendHostClient } from "./BackendHostClient";
+import { BACKEND_HOST_FORCE_KILL_GRACE_MS } from "./backendShutdownBudget";
 
 // Plan D5: the desktop main process is the external watchdog for its backend
 // child. This suite uses a real fork (no mocked processTree) with a child that
 // registers a SIGTERM handler and then blocks its event loop synchronously on
 // `dispose`: only a bounded SIGKILL escalation can release the child's
 // resources, and the test verifies the actual process death and port release.
-const FIXTURE_SOURCE = framedPeerPrelude + `
+const FIXTURE_SOURCE =
+  framedPeerPrelude +
+  `
 const net = require("node:net");
 const fs = require("node:fs");
 const portFile = process.env.PORACODE_TEST_WEDGE_PORT_FILE;
@@ -166,7 +169,7 @@ describe.skipIf(process.platform === "win32")("BackendHostClient external watchd
       // before flushing the zero drain budget and advancing the grace.
       await waitForMarkerFile(`${portFile}.blocked.${childPid}`, 10_000);
       await vi.advanceTimersByTimeAsync(0);
-      await vi.advanceTimersByTimeAsync(3_100);
+      await vi.advanceTimersByTimeAsync(BACKEND_HOST_FORCE_KILL_GRACE_MS + 100);
       await awaitWithRealDeadline(disposal, "watchdog disposal");
       await waitForDeath(childPid);
       // Bounded escalation, not the 60s wedge and not an orphaned child.

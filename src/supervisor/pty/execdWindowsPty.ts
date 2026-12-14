@@ -46,6 +46,12 @@ const MAX_PENDING_CONTROLS = 256;
 const MAX_PENDING_OSC_FRAMES = 64;
 // Older executors send a generic launch error, which is not no-admission proof.
 const NOT_ADMITTED_DETAIL = "terminal launch not admitted";
+/**
+ * Bounded wait for an `execd` execution retirement frame after `close` or
+ * `exited`. Matches `execd`'s own `DRAIN_LIMIT (5s) + 2s` shutdown window plus
+ * IPC headroom.
+ */
+export const EXECD_PTY_RETIREMENT_TIMEOUT_MS = 8_000;
 
 /**
  * Optional data-driven rule tables for a `start` request plus the callbacks
@@ -209,6 +215,9 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   }
   get exitConfirmed(): boolean {
     return this.confirmed;
+  }
+  get closing(): boolean {
+    return this.closeRequested && !this.finished;
   }
   /**
    * Stream-authority commit position for durable write-back. Exact when read
@@ -411,7 +420,12 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     this.controlInFlight = true;
     if (control.body.type === "start") this.startSent = true;
     try {
+      let shifted = false;
       const sent = this.service.sendExecution(this.execution, control.body, () => {
+        if (!shifted && this.pendingControls[0] === control) {
+          this.pendingControls.shift();
+          shifted = true;
+        }
         this.controlInFlight = false;
         control.callback?.();
         this.pumpControls();
@@ -421,7 +435,10 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
         if (control.body.type === "start") this.startSent = false;
         return false;
       }
-      this.pendingControls.shift();
+      if (!shifted && this.pendingControls[0] === control) {
+        this.pendingControls.shift();
+        shifted = true;
+      }
     } catch {
       this.service.fail(new Error("Windows PTY executor control send failed."));
     }
@@ -597,7 +614,7 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     if (this.retirementTimer || this.finished) return;
     this.retirementTimer = setTimeout(() => {
       this.closeResult.reject(new Error("Windows PTY executor retirement remains unconfirmed."));
-    }, 8_000);
+    }, EXECD_PTY_RETIREMENT_TIMEOUT_MS);
     this.retirementTimer.unref?.();
   }
   private finish(): void {

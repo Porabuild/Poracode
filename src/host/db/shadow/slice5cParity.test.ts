@@ -642,10 +642,28 @@ describe.skipIf(!sqliteAvailable)("slice 5c Rust writer parity", { timeout: 180_
           compare("read_catalog_project_page", { negotiation, cursor }, () =>
             databaseReadOperations.catalogProjectPage(negotiation, cursor),
           );
+          const phase1Query = { mode, limit: 2, ...(cursor ? { cursor } : {}) };
+          compare("read_catalog_project_phase1", { query: phase1Query }, () =>
+            databaseReadOperations.catalogProjectPhase1(phase1Query),
+          );
         }
       }
+      compare(
+        "read_catalog_project_summaries",
+        { ids: ["project-c", "missing", "project-a", "project-c"] },
+        () =>
+          databaseReadOperations.catalogProjectSummaries([
+            "project-c",
+            "missing",
+            "project-a",
+            "project-c",
+          ]),
+      );
+      compare("read_catalog_project_summaries", { ids: [] }, () =>
+        databaseReadOperations.catalogProjectSummaries([]),
+      );
     })();
-    expect(verify()).toBe(29);
+    expect(verify()).toBe(35);
   });
 
   it("advertises the pinned registry digest in --hello", () => {

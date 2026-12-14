@@ -40,6 +40,8 @@ void test("tarball verification follows host and cross-target overlay manifest p
       ["chrome-native-host", "chrome-native-host"],
       ["hook", "wsl-helpers/hook"],
       ["usage-scanner", "wsl-helpers/usage-scanner"],
+      ["mcp-relay", "wsl-helpers/mcp-relay"],
+      ["git-helper", "wsl-helpers/git-helper"],
     ]) {
       const folder = join(stage, "resources", dir);
       await mkdir(join(folder, "darwin-universal"), { recursive: true });
@@ -158,6 +160,10 @@ void test("required members include nested Windows overlay names as /-separated 
       "resources/hostd/manifest.json",
       "resources/hostdb-writer/win32-x64/poracode-hostdb-writer.exe",
       "resources/hostd/win32-x64/poracode-hostd.exe",
+      "resources/wsl-helpers/mcp-relay/manifest.json",
+      "resources/wsl-helpers/mcp-relay/win32-x64/poracode-mcp-relay.exe",
+      "resources/wsl-helpers/git-helper/manifest.json",
+      "resources/wsl-helpers/git-helper/win32-x64/poracode-git-helper.exe",
     ]) {
       assert.ok(required.includes(member), `${member} must be required`);
     }

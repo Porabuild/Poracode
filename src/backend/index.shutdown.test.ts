@@ -9,6 +9,7 @@ import {
 } from "@/shared/backendHostProtocol";
 import type { ServerLogFileHandle } from "@/server/serverLogFile";
 import { LATE_SHUTDOWN_EXIT_MS } from "./shutdownEscalation";
+import { BACKEND_HOST_FORCE_KILL_GRACE_MS } from "@/main/backend/backendShutdownBudget";
 
 const state = vi.hoisted(() => ({
   closed: false,
@@ -749,5 +750,32 @@ it("ends a stop that already committed once its remaining teardown is all that i
     vi.useRealTimers();
   }
   expect(error).not.toHaveBeenCalled();
+  expect(process.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+it("keeps late shutdown escalation strictly inside the owner's force-kill grace and lets slow supervisor joins commit cleanly", async () => {
+  expect(LATE_SHUTDOWN_EXIT_MS).toBeLessThan(BACKEND_HOST_FORCE_KILL_GRACE_MS);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const supervisorStopped = Promise.withResolvers<void>();
+  state.stopSupervisor.mockImplementation(() => supervisorStopped.promise);
+  initialize();
+  await reply("initialize");
+  dispose();
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    // Supervisor takes 7s total (within managed_supervisor's exit wait), while
+    // desktop quit sends SIGTERM after its 6s drain window.
+    await vi.advanceTimersByTimeAsync(6_000);
+    signal("SIGTERM");
+    await vi.advanceTimersByTimeAsync(1_000);
+    supervisorStopped.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(error).not.toHaveBeenCalled();
+  expect(state.closed).toBe(true);
   expect(process.exit).toHaveBeenCalledExactlyOnceWith(0);
 });

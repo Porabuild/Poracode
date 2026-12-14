@@ -17,7 +17,10 @@ import { readAtInlineImagePath } from "@/shared/inlineImagePayload";
 import { dbReadRuntimePresentationSource } from "./runtimePresentationReads.testFixtures";
 import { dbReadThreadHistoryItemMetadata } from "./historyReads.testFixtures";
 import { readProjectedHistoryWindow } from "../remote/server/historyWindow.testFixtures";
-import { dbReadCompletedTurnPhase1, dbReadCompletedTurnPhase2 } from "./completedTurnPages.testFixtures";
+import {
+  dbReadCompletedTurnPhase1,
+  dbReadCompletedTurnPhase2,
+} from "./completedTurnPages.testFixtures";
 import {
   packCompletedTurnsWithinSoftTarget,
   refuseOversizedCompletedTurn,
@@ -67,6 +70,10 @@ import {
   type CatalogReadProjection,
   type CatalogReadNegotiation,
 } from "../remote/server/catalogPageBuilders.testFixtures";
+import {
+  dbReadCatalogProjectPhase1,
+  dbReadCatalogProjectSummaries,
+} from "./catalogReads.testFixtures";
 
 export function readLocationRegistry(kind?: import("@/shared/contracts").ProjectLocation["kind"]) {
   const projects = dbGetProjects()
@@ -184,6 +191,8 @@ export const databaseReadOperations = {
   catalogProjectPage(negotiation: CatalogReadNegotiation, cursor: string | undefined) {
     return buildCatalogProjectListPage({ seq: 0, options: {} }, negotiation, cursor);
   },
+  catalogProjectPhase1: dbReadCatalogProjectPhase1,
+  catalogProjectSummaries: dbReadCatalogProjectSummaries,
   catalogShell(projection: CatalogReadProjection, negotiation: CatalogReadNegotiation) {
     return readCatalogShellSnapshotPage(projection, negotiation);
   },

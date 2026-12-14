@@ -54,6 +54,16 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
     required.add("resources/wsl-helpers/hook/manifest.json");
     required.add(`resources/wsl-helpers/hook/${helperTarget}/poracode-hook${helperExtension}`);
 
+    required.add("resources/wsl-helpers/mcp-relay/manifest.json");
+    required.add(
+      `resources/wsl-helpers/mcp-relay/${helperTarget}/poracode-mcp-relay${helperExtension}`,
+    );
+
+    required.add("resources/wsl-helpers/git-helper/manifest.json");
+    required.add(
+      `resources/wsl-helpers/git-helper/${helperTarget}/poracode-git-helper${helperExtension}`,
+    );
+
     required.add("resources/chrome-native-host/manifest.json");
     required.add(
       `resources/chrome-native-host/${helperTarget}/poracode-chrome-native-host${helperExtension}`,

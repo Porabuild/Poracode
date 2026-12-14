@@ -2232,9 +2232,13 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             } else if frame["executionGenerationId"] == active["executionGenerationId"] {
                 // The triggered frame was retained while stdout was stalled; it
                 // must arrive after resume without gaps or reordering.
-                append_output(&frame, &mut active_cursor, &mut active_output);
-                active_output_seen =
-                    String::from_utf8_lossy(&active_output).contains(&expected_output);
+                if frame["type"] == "output" {
+                    append_output(&frame, &mut active_cursor, &mut active_output);
+                    active_output_seen =
+                        String::from_utf8_lossy(&active_output).contains(&expected_output);
+                } else {
+                    assert_eq!(frame["type"], "terminal-osc");
+                }
             } else {
                 assert_ne!(frame["type"], "error");
                 following_started |= frame["type"] == "started"

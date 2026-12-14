@@ -19,9 +19,17 @@ import {
   createClosedDatabaseTemplate,
   type ClosedDatabaseTemplate,
 } from "./migratedDatabase.testFixtures";
-import { dbGetProject, dbGetThread, encodeDbThreadPageCursor } from "./projectsThreads.testFixtures";
+import {
+  dbGetProject,
+  dbGetThread,
+  encodeDbThreadPageCursor,
+} from "./projectsThreads.testFixtures";
 import { dbUpsertThread } from "./threadWrites.testFixtures";
 import { dbUpsertProject } from "./projectWrites.testFixtures";
+import {
+  dbReadCatalogProjectPhase1 as dbReadNativeCatalogProjectPhase1,
+  dbReadCatalogProjectSummaries as dbReadNativeCatalogProjectSummaries,
+} from "./catalogReads";
 import {
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectPhase2,
@@ -143,6 +151,36 @@ describe.skipIf(!sqliteAvailable)("catalogReads (real sqlite)", () => {
       /invalid|mcpServers|scripts|ghAccount|lastDraftConfig/,
     );
     expect(dbReadCatalogProjectSummaries([])).toEqual([]);
+  });
+
+  it("reads project phase 1 and summaries through the native Rust reader", async () => {
+    dbUpsertProject(testProject("project-2"), 1);
+    getSqlite()
+      .prepare(`UPDATE projects SET mcp_servers = ?, scripts = ?,
+      last_draft_config = ?, gh_account = ?, disabled = 1 WHERE id = ?`)
+      .run(
+        "invalid-private-credentials",
+        "invalid-private-script",
+        "invalid-config",
+        "invalid-account",
+        "project-1",
+      );
+    expect(
+      await dbReadNativeCatalogProjectSummaries(["project-2", "missing", "project-1"]),
+    ).toEqual(dbReadCatalogProjectSummaries(["project-2", "missing", "project-1"]));
+    expect(await dbReadNativeCatalogProjectSummaries([])).toEqual([]);
+    expect(await dbReadNativeCatalogProjectPhase1({ mode: "inventory", limit: 1 })).toEqual(
+      dbReadCatalogProjectPhase1({ mode: "inventory", limit: 1 }),
+    );
+    expect(await dbReadNativeCatalogProjectPhase1({ mode: "page", limit: 5 })).toEqual(
+      dbReadCatalogProjectPhase1({ mode: "page", limit: 5 }),
+    );
+    await expect(
+      dbReadNativeCatalogProjectPhase1({ mode: "inventory", limit: 1, cursor: "invalid" }),
+    ).rejects.toThrow(CatalogCursorError);
+    await expect(dbReadNativeCatalogProjectPhase1({ mode: "inventory", limit: 0 })).rejects.toThrow(
+      /Catalog page limit/,
+    );
   });
 
   function commitDirectories(paths: string[]): void {

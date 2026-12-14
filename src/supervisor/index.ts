@@ -105,7 +105,9 @@ bindNativePluginDigest(async (root) =>
   nativePluginDigestSchema.parse(await requestNativeHost("plugins.packageDigest", { root })),
 );
 bindNativePluginArtwork(async (input) => {
-  const { bytesBase64 } = nativePluginArtworkSchema.parse(await requestNativeHost("plugins.artwork", input));
+  const { bytesBase64 } = nativePluginArtworkSchema.parse(
+    await requestNativeHost("plugins.artwork", input),
+  );
   return Buffer.from(bytesBase64, "base64");
 });
 bindNativeLinkPreview(
@@ -247,21 +249,28 @@ const trustedPromptHandlers = createSupervisorIpcHandlers(runtime, true);
 const workspaceRequest = createWorkspaceRuntimeRequestHandler(runtime.threadSessionManager);
 
 let isShuttingDown = false;
+let devForceExitScheduled = false;
+let devOrphanWatchdog: ReturnType<typeof startDevOrphanWatchdog> | undefined;
 const SUPERVISOR_SHUTDOWN_TIMEOUT_MS = 5_000;
 const SUPERVISOR_IPC_FLUSH_TIMEOUT_MS = 1_000;
 const DEV_SHUTDOWN_REPEAT_FORCE_EXIT_MS = 250;
 
-async function shutdownSupervisor(exitCode = 0): Promise<void> {
+async function shutdownSupervisor(
+  exitCode = 0,
+  options: { escalate?: boolean } = {},
+): Promise<void> {
   if (isShuttingDown) {
-    if (isDev) {
-      // Dev-only: a repeated disconnect/signal means the first shutdown has
-      // not finished yet. Force the exit instead of no-opping so a soft kill
-      // can never look hung.
+    if (isDev && options.escalate && !devForceExitScheduled) {
+      // Dev-only: a repeated OS signal means the first shutdown has not
+      // finished yet. Force the exit instead of no-opping so a soft kill can
+      // never look hung; channel closure must not truncate active disposal.
+      devForceExitScheduled = true;
       setTimeout(() => process.exit(exitCode || 1), DEV_SHUTDOWN_REPEAT_FORCE_EXIT_MS).unref();
     }
     return;
   }
   isShuttingDown = true;
+  devOrphanWatchdog?.stop();
   let finalExitCode = exitCode;
   try {
     await awaitSupervisorShutdown(runtime.disposeAsync(), SUPERVISOR_SHUTDOWN_TIMEOUT_MS);
@@ -271,7 +280,7 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
   } finally {
     if (hostChannel.isConnected) {
       const drained = await ipcSender.flushAndWait(SUPERVISOR_IPC_FLUSH_TIMEOUT_MS);
-      if (!drained) {
+      if (!drained && hostChannel.isConnected) {
         finalExitCode = 1;
         console.error("[supervisor] IPC queue did not drain before shutdown.");
       }
@@ -410,15 +419,15 @@ hostChannel.onClose(() => {
 });
 
 process.on("SIGINT", () => {
-  void shutdownSupervisor(0);
+  void shutdownSupervisor(0, { escalate: true });
 });
 
 process.on("SIGTERM", () => {
-  void shutdownSupervisor(0);
+  void shutdownSupervisor(0, { escalate: true });
 });
 
 if (isDev) {
-  startDevOrphanWatchdog({
+  devOrphanWatchdog = startDevOrphanWatchdog({
     isConnected: () => hostChannel.isConnected,
     requestShutdown: () => {
       void shutdownSupervisor(1);

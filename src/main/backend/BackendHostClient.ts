@@ -5,6 +5,7 @@ import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
 import type { Readable } from "node:stream";
 import {
+  BACKEND_HOST_DISPOSE_TIMEOUT_MS as DISPOSE_TIMEOUT_MS,
   BACKEND_HOST_FORCE_KILL_GRACE_MS as DISPOSE_FORCE_KILL_GRACE_MS,
   BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS,
 } from "./backendShutdownBudget";
@@ -37,7 +38,7 @@ import type {
   SupervisorProcedureName,
 } from "@/shared/ipc";
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
-import {launchFramedChild,childChannel} from "@/shared/ipc/transport/framedChild";
+import { launchFramedChild, childChannel } from "@/shared/ipc/transport/framedChild";
 import type { FramedIpcChannel } from "@/shared/ipc/transport/framedIpcTransport";
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 
@@ -50,7 +51,6 @@ const RESTART_DELAY_MS = 1_000;
 const RESTART_MAX_DELAY_MS = 8_000;
 // Five failed attempts allow 15s of backoff; five hung attempts take at most 315s.
 const MAX_INITIALIZATION_FAILURES = 5;
-const DISPOSE_TIMEOUT_MS = 1_000;
 // Covers one 60s hung attempt, its 1s backoff, and 29s of replacement startup.
 export const BACKEND_HOST_INIT_WAIT_TIMEOUT_MS = 90_000;
 
@@ -175,7 +175,7 @@ export class BackendHostClient {
     if (this.disposed || this.child || this.retiringChild) return;
     let child: ChildProcess | null;
     try {
-      child = launchFramedChild(this.options.backendHostPath,process.env);
+      child = launchFramedChild(this.options.backendHostPath, process.env);
     } catch (error) {
       this.handleSpawnFailure(
         error instanceof Error ? error : new Error("Failed to spawn backend host."),

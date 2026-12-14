@@ -91,7 +91,10 @@ fn read_request(mut input: impl BufRead) -> io::Result<Option<Request>> {
 
 fn large_forge_request_input_bytes(request: &Request) -> Option<usize> {
     let body = &request.body;
-    let command = body.get("command").and_then(Value::as_str).unwrap_or_default();
+    let command = body
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let args = body.get("args").and_then(Value::as_array);
     if request.op != "/v1/process/exec"
         || !std::path::Path::new(command).is_absolute()
@@ -226,7 +229,7 @@ mod tests {
             }
         }))?;
         assert!(forge.len() > MAX_STANDARD_LINE_BYTES);
-        forge.push(b'\\n');
+        forge.push(b'\n');
         assert!(read_request(&forge[..])?.is_some());
 
         let mut generic = serde_json::to_vec(&json!({
@@ -234,7 +237,7 @@ mod tests {
             "op":"/v1/process/exec",
             "body":{"command":"cat","args":[],"input":"x".repeat(3 * 1024 * 1024)}
         }))?;
-        generic.push(b'\\n');
+        generic.push(b'\n');
         assert!(read_request(&generic[..]).is_err());
         Ok(())
     }

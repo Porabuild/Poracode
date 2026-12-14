@@ -1,6 +1,5 @@
 import { bindManagedHost } from "@/host/managedHost";
 import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
-import { existsSync } from "node:fs";
 import { z } from "zod";
 
 /**
@@ -18,51 +17,6 @@ import { z } from "zod";
 const STATUS_TIMEOUT_MS = 5_000;
 const SERVE_TIMEOUT_MS = 15_000;
 const SERVE_HTTPS_PORT = 443;
-
-/** Well-known install locations probed before falling back to `tailscale` on PATH. */
-const POSIX_WELL_KNOWN_PATHS = [
-  "/opt/homebrew/bin/tailscale",
-  "/usr/local/bin/tailscale",
-  "/usr/bin/tailscale",
-  "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-] as const;
-
-function windowsWellKnownPaths(): string[] {
-  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
-  return [`${programFiles}\\Tailscale\\tailscale.exe`];
-}
-
-let cachedCliPath: string | null | undefined;
-
-/**
- * Locates the tailscale CLI via a well-known-paths probe, falling back to plain
- * `tailscale` on PATH. Cached for the process lifetime. `null` means no binary
- * was found in any known location (still returns `"tailscale"` as a last resort
- * via {@link tailscaleCliPath}; `resolveTailscaleCliPath` reports the probe).
- */
-export function resolveTailscaleCliPath(): string | null {
-  if (cachedCliPath !== undefined) return cachedCliPath;
-  const candidates =
-    process.platform === "win32" ? windowsWellKnownPaths() : [...POSIX_WELL_KNOWN_PATHS];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      cachedCliPath = candidate;
-      return cachedCliPath;
-    }
-  }
-  cachedCliPath = null;
-  return cachedCliPath;
-}
-
-/** The executable to invoke: a resolved well-known path, or `tailscale` on PATH. */
-function tailscaleCliPath(): string {
-  return resolveTailscaleCliPath() ?? "tailscale";
-}
-
-/** Test seam: reset the cached CLI path. */
-export function resetTailscaleCliCache(): void {
-  cachedCliPath = undefined;
-}
 
 export interface TailscaleRunResult {
   readonly stdout: string;
@@ -105,9 +59,7 @@ function nativeFailure(result: NativeTailscaleResult): Record<string, unknown> |
   return {
     message:
       result.spawnError ??
-      (result.outputExceeded
-        ? "Tailscale output exceeded its 1 MiB limit."
-        : undefined) ??
+      (result.outputExceeded ? "Tailscale output exceeded its 1 MiB limit." : undefined) ??
       (result.timedOut
         ? "Tailscale command timed out."
         : `Tailscale command exited with ${result.code ?? "unknown"}.`),

@@ -9,11 +9,7 @@ import type { Project, ProjectLocation, Thread, ThreadContextUsage } from "@/sha
 import type { ThreadTokenUsage } from "@/shared/contracts/threadTokenUsage";
 import type { RuntimeItemRead } from "./runtimeItemRead";
 import type { RuntimePresentationSource } from "./runtimePresentationReads";
-import type {
-  DbThreadListPage,
-  DbThreadListPageQuery,
-  DbTraySnapshot,
-} from "./projectsThreads";
+import type { DbThreadListPage, DbThreadListPageQuery, DbTraySnapshot } from "./projectsThreads";
 import type {
   CatalogReadProjection,
   CatalogReadNegotiation,
@@ -26,6 +22,8 @@ import type { RemoteRuntimeHistoryNotice } from "@/shared/remote";
 import type { HistoryRuntimeItem } from "@/shared/remote/historyPresentation";
 import type { HistoryPageRowMeta } from "./historyReadTypes";
 import type { MaterializedCompletedTurn } from "./completedTurnPageTypes";
+import type { DbCatalogPhase1Page, DbCatalogPhase1Query } from "./catalogReads";
+import type { HostProjectSummary } from "@/shared/contracts/hostProjects";
 
 export interface BoundedHistoryItemsInput {
   readonly threadId: string;
@@ -112,6 +110,8 @@ export interface DatabaseReadOperations {
     cursor: string | undefined,
   ): string;
   catalogProjectPage(negotiation: CatalogReadNegotiation, cursor: string | undefined): string;
+  catalogProjectPhase1(query: DbCatalogPhase1Query): DbCatalogPhase1Page;
+  catalogProjectSummaries(ids: readonly string[]): HostProjectSummary[];
   catalogShell(
     projection: CatalogReadProjection,
     negotiation: CatalogReadNegotiation,

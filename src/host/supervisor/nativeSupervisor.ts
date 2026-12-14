@@ -47,6 +47,7 @@ export function launchNativeSupervisor(
       throw error;
     }
     let joining = false;
+    let stopping: Promise<void> | null = null;
     const joined = new Promise<void>((resolve, reject) => {
       ipcChannel.onClose(() => {
         if (joining) return;
@@ -64,13 +65,27 @@ export function launchNativeSupervisor(
       id,
       pid,
       ipcChannel,
-      async stop() {
-        if (!joining && process.platform === "win32" && ipcChannel.isConnected) {
-          // Windows has no catchable SIGTERM. Rust bounds this grace period.
-          ipcChannel.send("supervisor-shutdown-v1");
-        }
-        if (!joining) await invoke("host.supervisor.stop", { id });
-        await joined;
+      stop() {
+        stopping ??= (async () => {
+          if (!joining && process.platform === "win32" && ipcChannel.isConnected) {
+            // Windows has no catchable SIGTERM. Rust bounds this grace period.
+            ipcChannel.send("supervisor-shutdown-v1");
+          }
+          if (!joining) {
+            try {
+              await invoke("host.supervisor.stop", { id });
+            } catch (error) {
+              // `ipcChannel.onClose` may have already started `host.supervisor.join`
+              // and retired the generation while `stop` was in flight, even if
+              // the socket FIN has not fired `onClose` locally yet.
+              const stale =
+                error instanceof Error && error.message.includes("stale supervisor generation");
+              if (!joining && !stale) throw error;
+            }
+          }
+          await joined;
+        })();
+        return stopping;
       },
     });
   });

@@ -3484,6 +3484,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ws_bearer_without_ticket_is_rejected() {
+        let (state, _, access) = state_with_auth();
+        let head = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let request = parse_request(head.as_bytes(), Vec::new());
+        match dispatch_ws(&state, &request) {
+            Dispatch::Respond(response) => {
+                assert_eq!(response.status, 401);
+                assert_eq!(error_code(&response), "invalid_websocket_ticket");
+            }
+            Dispatch::Upgrade { .. } => {
+                assert!(false, "bearer token alone must not authorize /ws upgrade")
+            }
+        }
+    }
+
+    #[test]
+    fn ws_revoked_session_invalidates_ticket_and_sets_ws_revocation_latch() {
+        let (state, auth, access) = state_with_auth();
+        let session_id = auth
+            .authenticate(&access, &["session:read"])
+            .expect("session")
+            .session_id;
+        let (live_ticket, _) = auth.issue_ws_ticket(&access).expect("live ticket");
+        let (pending_ticket, _) = auth.issue_ws_ticket(&access).expect("pending ticket");
+
+        let revocation = match dispatch_ws(&state, &ws_request(&live_ticket, &[])) {
+            Dispatch::Upgrade { revocation, .. } => revocation,
+            Dispatch::Respond(response) => {
+                assert!(
+                    false,
+                    "expected upgrade, got {} {}",
+                    response.status,
+                    body_text(&response)
+                );
+                return;
+            }
+        };
+        assert!(!revocation.is_revoked());
+
+        let revoke_req = v1_request(
+            "DELETE",
+            &format!("/api/v1/auth/sessions/{session_id}"),
+            &access,
+        );
+        let revoke_res = api_dispatch(&revoke_req, &state);
+        assert_eq!(revoke_res.status, 200);
+        assert!(revocation.is_revoked());
+
+        match dispatch_ws(&state, &ws_request(&pending_ticket, &[])) {
+            Dispatch::Respond(response) => {
+                assert_eq!(response.status, 401);
+                assert_eq!(error_code(&response), "invalid_websocket_ticket");
+            }
+            Dispatch::Upgrade { .. } => {
+                assert!(false, "revoked session ticket must not upgrade")
+            }
+        }
+    }
+
     /// Read one request from a loopback peer that writes `data` and (optionally)
     /// half-closes so EOF is observable.
     fn read_from_peer(data: &[u8], deadline: Duration, shutdown_write: bool) -> HeadRead {

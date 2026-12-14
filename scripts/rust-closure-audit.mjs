@@ -99,6 +99,30 @@ export const PACKAGED_RUST_BINARIES = Object.freeze([
     token: "poracode-wslexec",
     marker: "resources/wsl-helpers",
   },
+  {
+    id: "binary:poracode-usage-scanner",
+    label: "poracode-usage-scanner",
+    token: "poracode-usage-scanner",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-hook",
+    label: "poracode-hook",
+    token: "poracode-hook",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-forge-http",
+    label: "poracode-forge-http",
+    token: "poracode-forge-http",
+    marker: "resources/wsl-helpers",
+  },
+  {
+    id: "binary:poracode-chrome-native-host",
+    label: "poracode-chrome-native-host",
+    token: "poracode-chrome-native-host",
+    marker: "resources/chrome-native-host",
+  },
 ]);
 
 export const ROLLOUT_FLAGS = Object.freeze([

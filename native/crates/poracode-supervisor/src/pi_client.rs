@@ -13,10 +13,13 @@
 //! Events that this client does not model still reach the callback as
 //! [`PiEvent::Other`] so a newer Pi build cannot abort a turn.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
 use serde_json::{Value, json};
+
+const MAX_PENDING_EVENTS: usize = 16_384;
 
 /// Run the hostd-owned Pi process transport.
 ///
@@ -233,6 +236,7 @@ pub struct PiClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    pending_events: VecDeque<PiEvent>,
 }
 
 impl<R: Read, W: Write> PiClient<R, W> {
@@ -242,6 +246,7 @@ impl<R: Read, W: Write> PiClient<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            pending_events: VecDeque::new(),
         }
     }
 
@@ -272,6 +277,12 @@ impl<R: Read, W: Write> PiClient<R, W> {
         }))?;
 
         loop {
+            while let Some(queued) = self.pending_events.pop_front() {
+                on_event(&queued);
+                if let PiEvent::AgentEnd(agent_end) = queued {
+                    return Ok(agent_end);
+                }
+            }
             let raw = self.read_message()?;
             if raw.get("type").and_then(Value::as_str) == Some("response")
                 && raw.get("id").and_then(Value::as_str) == Some(request_id.as_str())
@@ -296,6 +307,82 @@ impl<R: Read, W: Write> PiClient<R, W> {
         }
     }
 
+    /// Send a correlated command (`get_session_stats`, `switch_session`, `abort`, ...),
+    /// buffering any intervening events for [`Self::next_event`] or [`Self::prompt`].
+    pub fn request(
+        &mut self,
+        command: &str,
+        params: Value,
+    ) -> Result<Option<Value>, PiClientError> {
+        if command.trim().is_empty() {
+            return Err(invalid("Pi RPC command must not be empty"));
+        }
+        let request_id = self.reserve_id()?.to_string();
+        let mut message = match params {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(map) => map,
+            _ => return Err(invalid("Pi RPC params must be an object or null")),
+        };
+        message.insert("id".to_owned(), Value::String(request_id.clone()));
+        message.insert("type".to_owned(), Value::String(command.to_owned()));
+        self.send_message(&Value::Object(message))?;
+
+        loop {
+            let raw = self.read_message()?;
+            if raw.get("type").and_then(Value::as_str) == Some("response") {
+                if raw.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
+                    if raw.get("success").and_then(Value::as_bool) != Some(true) {
+                        return Err(PiClientError::Rejected {
+                            message: raw
+                                .get("error")
+                                .map(value_to_string)
+                                .filter(|message| !message.is_empty())
+                                .unwrap_or_else(|| "unknown Pi error".to_owned()),
+                            data: raw.get("data").cloned(),
+                        });
+                    }
+                    return Ok(raw.get("data").cloned());
+                }
+                if raw.get("id").is_some() {
+                    return Err(invalid(format!(
+                        "unexpected Pi command response id while awaiting {command}"
+                    )));
+                }
+            }
+            if self.pending_events.len() >= MAX_PENDING_EVENTS {
+                return Err(invalid("Pi pending event buffer exceeded limit"));
+            }
+            self.pending_events.push_back(parse_event(&raw)?);
+        }
+    }
+
+    /// Query `get_session_stats` and return the non-empty `sessionId`.
+    pub fn get_session_id(&mut self) -> Result<String, PiClientError> {
+        let data = self.request("get_session_stats", Value::Null)?;
+        data.as_ref()
+            .and_then(|value| value.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("Pi get_session_stats did not return a sessionId"))
+    }
+
+    /// Switch/resume an existing Pi session file (`switch_session`).
+    pub fn switch_session(&mut self, session_path: &str) -> Result<(), PiClientError> {
+        if session_path.trim().is_empty() {
+            return Err(invalid("Pi sessionPath must not be empty"));
+        }
+        self.request("switch_session", json!({ "sessionPath": session_path }))?;
+        Ok(())
+    }
+
+    /// Send a correlated `abort` command and await its response.
+    pub fn abort_request(&mut self) -> Result<(), PiClientError> {
+        self.request("abort", Value::Null)?;
+        Ok(())
+    }
+
     /// Send the `abort` command without waiting for a correlated response.
     ///
     /// Pi settles the interrupted run by emitting `agent_end`; keep reading
@@ -307,15 +394,18 @@ impl<R: Read, W: Write> PiClient<R, W> {
     /// Read and parse the next event.
     ///
     /// Returns `None` when Pi closes the stream. A correlated command response
-    /// with no active request is a protocol error: [`Self::prompt`] consumes
-    /// its own response before streaming events.
+    /// (carrying an `id`) with no active request is a protocol error; idless
+    /// responses are surfaced as [`PiEvent::Other`].
     pub fn next_event(&mut self) -> Result<Option<PiEvent>, PiClientError> {
+        if let Some(queued) = self.pending_events.pop_front() {
+            return Ok(Some(queued));
+        }
         let raw = match self.read_message() {
             Ok(raw) => raw,
             Err(PiClientError::Closed) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if raw.get("type").and_then(Value::as_str) == Some("response") {
+        if raw.get("type").and_then(Value::as_str) == Some("response") && raw.get("id").is_some() {
             return Err(invalid(
                 "unexpected Pi command response with no pending request",
             ));
@@ -902,5 +992,58 @@ mod tests {
             client.prompt("Ping", &mut |_| {}),
             Err(PiClientError::Closed)
         ));
+    }
+
+    #[test]
+    fn session_stats_switch_session_and_abort_request_correlate_replies() {
+        let mut client = scripted(&[
+            event("agent_start", json!({})),
+            json!({
+                "type": "response",
+                "id": "1",
+                "command": "get_session_stats",
+                "success": true,
+                "data": { "sessionId": "pi-ses-1" }
+            }),
+            json!({
+                "type": "response",
+                "id": "2",
+                "command": "switch_session",
+                "success": true
+            }),
+            json!({
+                "type": "response",
+                "id": "3",
+                "command": "abort",
+                "success": true
+            }),
+            json!({
+                "type": "response",
+                "command": "abort",
+                "success": true
+            }),
+        ]);
+        assert_eq!(
+            client.get_session_id().expect("get_session_id"),
+            "pi-ses-1"
+        );
+        client
+            .switch_session("/sessions/pi-ses-1.jsonl")
+            .expect("switch_session");
+        client.abort_request().expect("abort_request");
+        assert!(matches!(
+            client.next_event().expect("buffered agent_start"),
+            Some(PiEvent::Other { ref event_type, .. }) if event_type == "agent_start"
+        ));
+        assert!(matches!(
+            client.next_event().expect("idless abort response"),
+            Some(PiEvent::Other { ref event_type, .. }) if event_type == "response"
+        ));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["type"], "get_session_stats");
+        assert_eq!(messages[1]["type"], "switch_session");
+        assert_eq!(messages[1]["sessionPath"], "/sessions/pi-ses-1.jsonl");
+        assert_eq!(messages[2]["type"], "abort");
     }
 }

@@ -7,6 +7,7 @@
 //! level.
 
 pub mod base_schema;
+pub mod chromium_import;
 pub mod export_session;
 pub mod js_json;
 pub mod migrations;

@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 /// does not serve yet.
 const METHOD_NOT_FOUND: i64 = -32601;
 
+/// Maximum number of notifications buffered while waiting for a unary RPC reply.
+const MAX_PENDING_NOTIFICATIONS: usize = 16_384;
+
 /// Client identity sent in the `initialize` request.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +172,125 @@ pub struct CodexThreadStartOutcome {
     pub model_provider: Option<String>,
     /// The raw `thread/start` result, so callers can read vendor fields.
     pub raw: Value,
+}
+
+/// One `thread/resume` request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexThreadResumeParams {
+    /// Existing Codex thread id to resume. Required.
+    pub thread_id: String,
+    /// Optional working directory override.
+    pub cwd: Option<String>,
+    /// Model override for the resumed thread.
+    pub model: Option<String>,
+    /// Approval policy override (`never`, `on-request`, ...).
+    pub approval_policy: Option<String>,
+    /// Sandbox mode override (`read-only`, `workspace-write`, ...).
+    pub sandbox: Option<String>,
+    /// Free-form app-server config overrides.
+    pub config: Option<Value>,
+    /// Replacement base instructions for the thread.
+    pub base_instructions: Option<String>,
+    /// Omit historical turns (`excludeTurns: true`), falling back when an older
+    /// server rejects the field.
+    pub exclude_turns: bool,
+}
+
+impl Default for CodexThreadResumeParams {
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            cwd: None,
+            model: None,
+            approval_policy: None,
+            sandbox: None,
+            config: None,
+            base_instructions: None,
+            exclude_turns: true,
+        }
+    }
+}
+
+impl CodexThreadResumeParams {
+    /// Resume parameters for `thread_id`, omitting historical turns by default.
+    pub fn new(thread_id: impl Into<String>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Set the working directory override.
+    pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    /// Set the model override.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+
+    /// Set the approval policy override.
+    pub fn with_approval_policy(mut self, approval_policy: impl Into<String>) -> Self {
+        self.approval_policy = Some(approval_policy.into());
+        self
+    }
+
+    /// Set the sandbox mode override.
+    pub fn with_sandbox(mut self, sandbox: impl Into<String>) -> Self {
+        self.sandbox = Some(sandbox.into());
+        self
+    }
+
+    /// Set the app-server config overrides.
+    pub fn with_config(mut self, config: Value) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// Set the base instructions.
+    pub fn with_base_instructions(mut self, base_instructions: impl Into<String>) -> Self {
+        self.base_instructions = Some(base_instructions.into());
+        self
+    }
+
+    /// Control whether `excludeTurns` is sent.
+    pub fn with_exclude_turns(mut self, exclude_turns: bool) -> Self {
+        self.exclude_turns = exclude_turns;
+        self
+    }
+
+    fn to_params(&self, include_exclude_turns: bool) -> Result<Value, CodexClientError> {
+        ensure_non_empty(&self.thread_id, "thread id")?;
+        let mut params = json!({ "threadId": self.thread_id });
+        if let Some(cwd) = &self.cwd {
+            if cwd.trim().is_empty() {
+                return Err(invalid("thread cwd must not be empty"));
+            }
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(approval_policy) = &self.approval_policy {
+            params["approvalPolicy"] = json!(approval_policy);
+        }
+        if let Some(sandbox) = &self.sandbox {
+            params["sandbox"] = json!(sandbox);
+        }
+        if let Some(config) = &self.config {
+            params["config"] = config.clone();
+        }
+        if let Some(base_instructions) = &self.base_instructions {
+            params["baseInstructions"] = json!(base_instructions);
+        }
+        if include_exclude_turns && self.exclude_turns {
+            params["excludeTurns"] = json!(true);
+        }
+        Ok(params)
+    }
 }
 
 /// One turn input.
@@ -560,6 +682,26 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         parse_thread_start_result(result)
     }
 
+    /// Resume an existing thread (`thread/resume`) without rebuilding its full
+    /// transcript, falling back once if an older server rejects `excludeTurns`.
+    pub fn thread_resume(
+        &mut self,
+        params: &CodexThreadResumeParams,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        let request_params = params.to_params(true)?;
+        match self.request("thread/resume", request_params) {
+            Ok(result) => parse_thread_start_result(result),
+            Err(CodexClientError::Rpc { code: -32602, ref message, .. })
+                if params.exclude_turns && is_unknown_exclude_turns_error(message) =>
+            {
+                let legacy_params = params.to_params(false)?;
+                let result = self.request("thread/resume", legacy_params)?;
+                parse_thread_start_result(result)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Start one turn, dispatching its streaming notifications to
     /// `on_notification` until `turn/completed` for the started turn arrives.
     ///
@@ -720,6 +862,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     )?;
                 }
                 CodexMessage::Notification { method, params } => {
+                    if self.pending_notifications.len() >= MAX_PENDING_NOTIFICATIONS {
+                        return Err(invalid("Codex pending notification buffer exceeded limit"));
+                    }
                     let notification = parse_notification(&method, &params)?;
                     self.pending_notifications.push_back(notification);
                 }
@@ -1157,6 +1302,12 @@ fn parse_rpc_error(value: &Value) -> CodexClientError {
 
 fn invalid(message: impl Into<String>) -> CodexClientError {
     CodexClientError::InvalidMessage(message.into())
+}
+
+fn is_unknown_exclude_turns_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    (lower.contains("unknown field") || lower.contains("unknown parameter"))
+        && lower.contains("excludeturns")
 }
 
 /// Run the native Codex provider transport selected by `poracode-hostd
@@ -1964,6 +2115,62 @@ mod tests {
                 assert!(message.contains("neither"), "{message}");
             }
             other => panic!("expected a missing-result error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn thread_resume_sends_exclude_turns_and_falls_back_on_legacy_servers() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {
+                    "code": -32602,
+                    "message": "unknown field `excludeTurns`"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "thread": { "id": "thread-resumed" },
+                    "model": "gpt-5"
+                }
+            }),
+        ]);
+        let outcome = client
+            .thread_resume(
+                &CodexThreadResumeParams::new("thread-resumed")
+                    .with_cwd("/work/project")
+                    .with_model("gpt-5"),
+            )
+            .expect("thread/resume fallback");
+        assert_eq!(outcome.thread_id, "thread-resumed");
+        assert_eq!(outcome.model.as_deref(), Some("gpt-5"));
+
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["method"], "thread/resume");
+        assert_eq!(messages[0]["params"]["excludeTurns"], true);
+        assert_eq!(messages[1]["method"], "thread/resume");
+        assert!(messages[1]["params"].get("excludeTurns").is_none());
+    }
+
+    #[test]
+    fn pending_notifications_are_bounded_during_requests() {
+        let mut lines = Vec::with_capacity(MAX_PENDING_NOTIFICATIONS + 1);
+        for index in 0..=MAX_PENDING_NOTIFICATIONS {
+            lines.push(notify(
+                "thread/started",
+                json!({ "thread": { "id": format!("thread-{index}") } }),
+            ));
+        }
+        let mut client = scripted(&lines);
+        match client.thread_start(&CodexThreadStartParams::new("/work/project")) {
+            Err(CodexClientError::InvalidMessage(message)) => {
+                assert!(message.contains("notification buffer"), "{message}");
+            }
+            other => panic!("expected notification buffer limit error, got {other:?}"),
         }
     }
 

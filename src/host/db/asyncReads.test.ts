@@ -1,5 +1,9 @@
 import { startNativeTestWriter } from "./nativeWriter.testFixtures";
-import { closeAsyncDatabaseWrites } from "./asyncWrites";
+import * as asyncWrites from "./asyncWrites";
+import { AsyncDatabaseWrites, closeAsyncDatabaseWrites } from "./asyncWrites";
+import { computeDatabaseRegistryDigest } from "./databaseRegistry";
+import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
+import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import {
   AsyncDatabaseReads,
   enableAsyncDatabaseReads,
@@ -283,7 +287,11 @@ describe("worker-backed SQLite reads", () => {
     "persists and restores bounded history previews (%s)",
     async (mode) => {
       const reader = (previews: boolean) => {
-        if (mode === "worker") return pool(workerPath, previews);
+        if (mode === "worker") {
+          const reads = new AsyncDatabaseReads(dbPath, workerPath, previews, 60_000, () => null);
+          pools.push(reads);
+          return reads;
+        }
         const writer: RustReadWriter = {
           isReady: true,
           async executeOp<T>(op: string, params: Record<string, unknown>) {
@@ -300,9 +308,6 @@ describe("worker-backed SQLite reads", () => {
         pools.push(reads);
         return reads;
       };
-      if (mode === "native") setImagePreviewGenerator(generateImagePreview);
-      const previewDir = join(directory, "image-previews-v1");
-      await setImagePreviewStoreDir(previewDir);
       const png = await sharp(randomBytes(256 * 256 * 3), {
         raw: { width: 256, height: 256, channels: 3 },
       })
@@ -321,50 +326,101 @@ describe("worker-backed SQLite reads", () => {
           },
         },
       ]);
-      const input = { threadId: "thread-1", limit: 50 };
-      const caps = resolveCatalogEffectiveCaps({});
-      const reads = reader(true);
-      const item = await reads.read("runtimeItem", [
-        "thread-1",
-        "image-1",
-        { preserveExternalizedImageStubs: true },
-      ]);
-      expect(readVerifiedInlineImageRefs(item?.payload)?.size).toBe(
-        mode === "native" ? 1 : undefined,
+
+      const previewHostDir = mkdtempSync(join(directory, "preview-host-"));
+      const owner = await HostOwnerController.acquireHeadless(join(previewHostDir, "profile"));
+      const initialized = await owner.initialize({ mode: "session-only" });
+      const root = initialized.paths.baseDir;
+      const { nativeProfile, generation } = initialized.lease;
+      const hostdBinary = tryResolveHostdBinary();
+      if (!nativeProfile || !hostdBinary) {
+        await owner.close();
+        throw new Error("Missing native host for image preview persistence test.");
+      }
+      const previewWriter = new AsyncDatabaseWrites(
+        join(root, "state.sqlite"),
+        hostdBinary,
+        [
+          "--managed-stdio-v2",
+          root,
+          generation,
+          String(LATEST_SCHEMA_VERSION),
+          computeDatabaseRegistryDigest(),
+        ],
+        false,
+        nativeProfile.attach(generation),
       );
-      expect(item).not.toHaveProperty("$poracodeVerifiedImages");
-      const first = await reads.read("boundedSnapshot", [
-        "thread-1",
-        {
-          compactDetails: false,
-          includeTerminalScrollback: false,
-          completedTurnsLimit: 10,
-          targetTimelineEntryCount: 50,
-          caps,
-        },
-      ]);
-      const payload = first.projectedDesc[0]!.payload as { images: unknown[] };
-      expect(readRemoteImageRef(payload.images[0])?.preview).toBeUndefined();
-      await vi.waitFor(() => expect(readImagePreviewSnapshot("thread-1")).toHaveLength(1));
-      await vi.waitFor(() =>
-        expect(readdirSync(previewDir).filter((name) => name.endsWith(".json"))).toHaveLength(1),
-      );
-      await reads.close();
-      resetImagePreviews();
-      if (mode === "native") setImagePreviewGenerator(generateImagePreview);
-      await setImagePreviewStoreDir(previewDir);
-      const replacement = reader(true);
-      const next = JSON.parse(
-        await replacement.read("boundedItems", [input, caps, undefined, false]),
-      );
-      expect(readRemoteImageRef(next.items[0].payload.images[0])?.preview).toMatch(
-        /^data:image\/jpeg;base64,/,
-      );
-      const headless = reader(false);
-      const without = JSON.parse(
-        await headless.read("boundedItems", [input, caps, undefined, false]),
-      );
-      expect(readRemoteImageRef(without.items[0].payload.images[0])?.preview).toBeUndefined();
+      try {
+        await previewWriter.waitUntilReady();
+      } catch (error) {
+        try {
+          await previewWriter.abortStartup();
+        } finally {
+          await owner.close();
+        }
+        throw error;
+      }
+      const writeSpy = vi
+        .spyOn(asyncWrites, "getAsyncDatabaseWrites")
+        .mockReturnValue(previewWriter);
+      try {
+        if (mode === "native") setImagePreviewGenerator(generateImagePreview);
+        const previewDir = join(root, "cache", "image-previews-v1");
+        await setImagePreviewStoreDir(previewDir);
+        const input = { threadId: "thread-1", limit: 50 };
+        const caps = resolveCatalogEffectiveCaps({});
+        const reads = reader(true);
+        const item = await reads.read("runtimeItem", [
+          "thread-1",
+          "image-1",
+          { preserveExternalizedImageStubs: true },
+        ]);
+        expect(readVerifiedInlineImageRefs(item?.payload)?.size).toBe(
+          mode === "native" ? 1 : undefined,
+        );
+        expect(item).not.toHaveProperty("$poracodeVerifiedImages");
+        const first = await reads.read("boundedSnapshot", [
+          "thread-1",
+          {
+            compactDetails: false,
+            includeTerminalScrollback: false,
+            completedTurnsLimit: 10,
+            targetTimelineEntryCount: 50,
+            caps,
+          },
+        ]);
+        const payload = first.projectedDesc[0]!.payload as { images: unknown[] };
+        expect(readRemoteImageRef(payload.images[0])?.preview).toBeUndefined();
+        await vi.waitFor(() => expect(readImagePreviewSnapshot("thread-1")).toHaveLength(1));
+        await vi.waitFor(() =>
+          expect(readdirSync(previewDir).filter((name) => name.endsWith(".json"))).toHaveLength(1),
+        );
+        await reads.close();
+        resetImagePreviews();
+        if (mode === "native") setImagePreviewGenerator(generateImagePreview);
+        await setImagePreviewStoreDir(previewDir);
+        const replacement = reader(true);
+        const next = JSON.parse(
+          await replacement.read("boundedItems", [input, caps, undefined, false]),
+        );
+        expect(readRemoteImageRef(next.items[0].payload.images[0])?.preview).toMatch(
+          /^data:image\/jpeg;base64,/,
+        );
+        const headless = reader(false);
+        const without = JSON.parse(
+          await headless.read("boundedItems", [input, caps, undefined, false]),
+        );
+        expect(readRemoteImageRef(without.items[0].payload.images[0])?.preview).toBeUndefined();
+      } finally {
+        resetImagePreviews();
+        await setImagePreviewStoreDir(null);
+        writeSpy.mockRestore();
+        try {
+          await previewWriter.close();
+        } finally {
+          await owner.close();
+        }
+      }
     },
   );
   it("keeps shell response bytes stable after a read process is replaced", async () => {
@@ -1429,10 +1485,10 @@ describe("Rust-writer-backed reads", () => {
       "thread-list",
     );
     const reads = new AsyncDatabaseReads(dbPath, "nonexistent-worker", false, 60_000, () =>
-      rustWriter(async () => ({
+      rustWriter(async (op) => ({
         $poracodeReadFailure: {
           kind: "catalog-cursor",
-          resource: "thread",
+          resource: op === "read_catalog_project_phase1" ? "project" : "thread",
           message: "Invalid cursor",
         },
       })),
@@ -1448,10 +1504,17 @@ describe("Rust-writer-backed reads", () => {
     for (const route of [
       RUST_READ_ROUTES.catalogThreadPage,
       RUST_READ_ROUTES.catalogProjectPage,
+      RUST_READ_ROUTES.catalogProjectPhase1,
       RUST_READ_ROUTES.catalogShell,
     ]) {
       expect(route).not.toHaveProperty("fallbackToWorker");
     }
+    await expect(
+      reads.read("catalogProjectPhase1", [{ mode: "inventory", limit: 2, cursor: "invalid" }]),
+    ).rejects.toMatchObject({
+      name: "CatalogCursorError",
+      kind: "project",
+    });
   });
 
   it("routes every database read operation to the Rust writer", () => {
@@ -1465,7 +1528,7 @@ describe("Rust-writer-backed reads", () => {
     expect(RUST_READ_ROUTES).not.toHaveProperty("scheduleRuns");
     // Indexing must never send full message bodies back through IPC.
     expect(RUST_READ_ROUTES).not.toHaveProperty("conversationSearchBatch");
-    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(45);
+    expect(Object.keys(RUST_READ_ROUTES)).toHaveLength(47);
     expect(RUST_READ_ROUTES).not.toHaveProperty("profileCoreRollup");
     expect(RUST_READ_ROUTES).not.toHaveProperty("profileTokenRollup");
     expect(RUST_READ_ROUTES.profileTokenStats.op).toBe("read_profile_token_stats");
@@ -1548,6 +1611,10 @@ describe("Rust-writer-backed reads", () => {
             return threadBody;
           case "read_catalog_project_page":
             return projectBody;
+          case "read_catalog_project_phase1":
+            return { rows: [], moreBeyondWindow: false };
+          case "read_catalog_project_summaries":
+            return [];
           case "read_catalog_shell":
             return shellBody;
           default:
@@ -1579,10 +1646,17 @@ describe("Rust-writer-backed reads", () => {
     expect(await reads.read("catalogProjectPage", [projectNegotiation, undefined])).toBe(
       projectBody,
     );
+    expect(await reads.read("catalogProjectPhase1", [{ mode: "inventory", limit: 2 }])).toEqual({
+      rows: [],
+      moreBeyondWindow: false,
+    });
+    expect(await reads.read("catalogProjectSummaries", [["p1", "p2"]])).toEqual([]);
     expect(await reads.read("catalogShell", [projection, shellNegotiation])).toEqual(shellBody);
     expect(executeOp.mock.calls).toEqual([
       ["read_catalog_thread_page", { projection, negotiation, cursor: "tp1.abc" }],
       ["read_catalog_project_page", { negotiation: projectNegotiation }],
+      ["read_catalog_project_phase1", { query: { mode: "inventory", limit: 2 } }],
+      ["read_catalog_project_summaries", { ids: ["p1", "p2"] }],
       ["read_catalog_shell", { projection, negotiation: shellNegotiation }],
     ]);
     expect(reads.hasPendingReads).toBe(false);

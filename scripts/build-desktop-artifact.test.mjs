@@ -24,6 +24,7 @@ import {
   buildElectronBuilderConfig,
   buildStagePackageJson,
   verifyDesktopExecdTargets,
+  verifyDesktopNativeHelpers,
   verifyDesktopWslTargets,
   verifyLockedComputerUseResources,
 } from "./build-desktop-artifact.mjs";
@@ -171,7 +172,7 @@ void test("desktop packaging verifies every selected execd target and includes o
   }
 });
 
-void test("desktop packaging requires hostd and includes other staged native helpers when present", () => {
+void test("desktop packaging requires hostd, hostdb-writer, credstore, and chrome-native-host", () => {
   const included = parse(
     buildElectronBuilderConfig("branded", "win", true, "x64", true, {
       includeCredstore: true,
@@ -188,10 +189,16 @@ void test("desktop packaging requires hostd and includes other staged native hel
       from,
     );
   }
-  const omitted = parse(buildElectronBuilderConfig("branded", "win", true, "x64", true));
-  assert.ok(omitted.extraResources.some((entry) => entry.from === "resources/hostd"));
-  assert.ok(omitted.extraResources.some((entry) => entry.from === "resources/hostdb-writer"));
-  assert.ok(!omitted.extraResources.some((entry) => entry.from === "resources/credstore"));
+  const defaulted = parse(buildElectronBuilderConfig("branded", "win", true, "x64", true));
+  assert.ok(defaulted.extraResources.some((entry) => entry.from === "resources/hostd"));
+  assert.ok(defaulted.extraResources.some((entry) => entry.from === "resources/hostdb-writer"));
+  assert.ok(defaulted.extraResources.some((entry) => entry.from === "resources/credstore"));
+  const withoutCredstore = parse(
+    buildElectronBuilderConfig("branded", "win", true, "x64", true, {
+      includeCredstore: false,
+    }),
+  );
+  assert.ok(!withoutCredstore.extraResources.some((entry) => entry.from === "resources/credstore"));
 });
 
 void test("pins runtime, required peers and packaging tools to installed versions", (t) => {
@@ -249,6 +256,12 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   assert.ok(config.files.includes("node_modules/**/*"));
   assert.ok(config.asarUnpack.includes("dist/renderer/**/*"));
   assert.ok(config.asarUnpack.includes("node_modules/better-sqlite3/**/*"));
+  assert.ok(config.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
+  for (const platform of ["win", "mac", "linux"]) {
+    const platformConfig = parse(buildElectronBuilderConfig("branded", platform));
+    assert.ok(platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
+    assert.ok(platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
+  }
 });
 
 void test("packages and signs the locked computer use plug-in on macOS only", () => {
@@ -348,4 +361,46 @@ test("Windows desktop requires both WSL services on both distro architectures", 
   verifyDesktopWslTargets(root);
   writeFileSync(join(root, "wsl-helpers/wslfs/linux-arm64/poracode-wslfs"), "");
   assert.throws(() => verifyDesktopWslTargets(root), /linux-arm64/u);
+});
+
+void test("desktop packaging verifies every required native helper target including Windows ARM64 and WSL", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "desktop-helpers-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stageHelper = (dir, binary, targets) => {
+    const helperDir = join(root, dir);
+    for (const target of targets) {
+      mkdirSync(join(helperDir, target), { recursive: true });
+      const file = target.startsWith("win32-") ? `${binary}.exe` : binary;
+      writeFileSync(join(helperDir, target, file), "fixture");
+    }
+    writeFileSync(join(helperDir, "manifest.json"), JSON.stringify({ targets }));
+  };
+  for (const [dir, binary] of [
+    ["credstore", "poracode-credstore"],
+    ["hostd", "poracode-hostd"],
+    ["hostdb-writer", "poracode-hostdb-writer"],
+    ["chrome-native-host", "poracode-chrome-native-host"],
+    ["wsl-helpers/usage-scanner", "poracode-usage-scanner"],
+    ["wsl-helpers/git-helper", "poracode-git-helper"],
+    ["computer-use-helper", "poracode-computer-use"],
+  ]) {
+    stageHelper(dir, binary, ["win32-x64", "win32-arm64"]);
+  }
+  stageHelper("wsl-helpers/hook", "poracode-hook", [
+    "win32-x64",
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+  ]);
+  stageHelper("wsl-helpers/mcp-relay", "poracode-mcp-relay", [
+    "win32-x64",
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+  ]);
+  stageHelper("wsl-helpers/forge-http", "poracode-forge-http", ["linux-x64", "linux-arm64"]);
+
+  verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win");
+  rmSync(join(root, "hostd/win32-arm64/poracode-hostd.exe"));
+  assert.throws(() => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"), /win32-arm64/u);
 });

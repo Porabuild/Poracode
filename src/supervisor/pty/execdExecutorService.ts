@@ -745,6 +745,15 @@ export class ExecdExecutorService {
 
   async shutdown(): Promise<void> {
     if (!this.child && !this.socket) return;
+    if (this.children.size > 0) {
+      // Allow executions whose retirement is already in flight to finish their
+      // bounded executor drain before rejecting unretired children; active
+      // unclosed executions still fail closed immediately below.
+      const retiring = [...this.children.values()].filter((pty) => pty.closing);
+      if (retiring.length > 0 && retiring.length === this.children.size) {
+        await Promise.allSettled(retiring.map((pty) => pty.close()));
+      }
+    }
     if (this.children.size > 0) throw new Error("Executor executions remain unretired.");
     if (this.failure) throw new Error("Executor service shutdown was not confirmed.");
     const authority = this.authority ?? this.offered;

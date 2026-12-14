@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url";
 
 const root = process.cwd();
 const modulePath = resolve(root, "dist/main/sshRuntimeBundle.cjs");
-const { ensureSshRuntimeBundleAsync } = await import(pathToFileURL(modulePath).href);
-const bundle = await ensureSshRuntimeBundleAsync({
+const { ensureSshRuntimeBundle } = await import(pathToFileURL(modulePath).href);
+const bundle = ensureSshRuntimeBundle({
   mainBundleDir: resolve(root, "dist/main"),
   agentPluginsDir: resolve(root, "resources/agent-plugins"),
   wslHelpersDir: resolve(root, "resources/wsl-helpers"),

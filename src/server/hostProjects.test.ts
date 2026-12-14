@@ -20,8 +20,8 @@ function fixture() {
   type Ports = NonNullable<Parameters<typeof administerProject>[2]>;
   const ports: Ports = {
     stat: vi.fn<Ports["stat"]>(async () => ({ isDirectory: () => true })),
-    page: vi.fn<Ports["page"]>(() => ({ rows: [], moreBeyondWindow: false })),
-    summaries: vi.fn<Ports["summaries"]>((ids) =>
+    page: vi.fn<Ports["page"]>(async () => ({ rows: [], moreBeyondWindow: false })),
+    summaries: vi.fn<Ports["summaries"]>(async (ids) =>
       rows
         .filter((row) => ids.includes(row.id))
         .map((row) => ({

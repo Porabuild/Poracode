@@ -26,7 +26,6 @@ import type { CodexThreadStatus } from "./acpProtocol";
 import type { OscNotification, OscTitle } from "@/shared/osc";
 import type { RuntimeEvent, ToolCallPayload } from "@/shared/contracts";
 
-import { codexIntentFor } from "./plugin/intentMap";
 import { resolveUpdateCommand } from "../updateAgent";
 import {
   mapCodexModels,
@@ -4594,27 +4593,6 @@ describe("createCodexAdapter handleOscNotification", () => {
       payload: { event: "exec_approval_requested" },
     };
     expect(adapter.handleOscNotification?.(nOk)?.status).toBe("needs_approval");
-  });
-});
-
-describe("codexIntentFor", () => {
-  it("maps hook events to Poracode intents", () => {
-    expect(codexIntentFor("SessionStart", { hook_event_name: "SessionStart" }, false)).toBe(
-      "session.started",
-    );
-    expect(codexIntentFor("UserPromptSubmit", { hook_event_name: "UserPromptSubmit" }, false)).toBe(
-      "session.turn_started",
-    );
-    expect(
-      codexIntentFor("PermissionRequest", { hook_event_name: "PermissionRequest" }, false),
-    ).toBe("session.needs_approval");
-    expect(codexIntentFor("Stop", { hook_event_name: "Stop" }, false)).toBe(
-      "session.turn_finished",
-    );
-    expect(codexIntentFor("PreToolUse", { hook_event_name: "PreToolUse" }, false)).toBeUndefined();
-    expect(codexIntentFor("PreToolUse", { hook_event_name: "PreToolUse" }, true)).toBe(
-      "session.turn_started",
-    );
   });
 });
 

@@ -1,7 +1,7 @@
 //! One supervised runtime per profile lease. Only the owning backend can
 //! request launch, signal and join via the private managed-host pipe.
-mod admission;
 mod acp_read;
+mod admission;
 mod artwork;
 mod endpoint;
 mod hook;
@@ -188,6 +188,13 @@ fn launch(request: Launch) -> io::Result<(Generation, Value)> {
     ))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TerminateReason {
+    Stopped,
+    ConnectionClosedCleanly,
+    ConnectionFailed,
+}
+
 async fn supervise(
     child: &mut Child,
     stopped: oneshot::Receiver<()>,
@@ -195,7 +202,7 @@ async fn supervise(
     attached: &std::cell::Cell<bool>,
 ) -> io::Result<ExitStatus> {
     tokio::pin!(connection);
-    let closed = tokio::select! {
+    let reason = tokio::select! {
         status=child.wait()=>{
             // The supervisor may have already written its final frames.
             if attached.get() {
@@ -203,13 +210,20 @@ async fn supervise(
             }
             return status
         }
-        _=stopped=>false,
+        _=stopped=>TerminateReason::Stopped,
         result=&mut connection=>{
-            if let Err(error)=result {eprintln!("supervisor transport: {error}");}
-            true
+            if let Err(error)=result {
+                eprintln!("supervisor transport: {error}");
+                TerminateReason::ConnectionFailed
+            } else {
+                TerminateReason::ConnectionClosedCleanly
+            }
         }
     };
     let terminate = async {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status);
+        }
         if let Some(pid) = child.id() {
             #[cfg(unix)]
             // SAFETY: this task exclusively owns the unreaped child. Its
@@ -219,9 +233,16 @@ async fn supervise(
             }
             #[cfg(windows)]
             {
-                // The backend sent an in-band shutdown before requesting
-                // stop. Allow final IPC to drain before forcing the tree down.
-                if !closed && let Ok(status) = timeout(Duration::from_secs(7), child.wait()).await {
+                // Allow in-band shutdown (or a cleanly closing supervisor) to
+                // exit and flush before forcing the tree down. Unattached
+                // children never received the IPC shutdown, so reap immediately.
+                if attached.get()
+                    && matches!(
+                        reason,
+                        TerminateReason::Stopped | TerminateReason::ConnectionClosedCleanly
+                    )
+                    && let Ok(status) = timeout(Duration::from_secs(7), child.wait()).await
+                {
                     return status;
                 }
                 if let Some(root) = std::env::var_os("SystemRoot") {
@@ -246,7 +267,7 @@ async fn supervise(
         child.start_kill()?;
         child.wait().await
     };
-    if closed {
+    if reason != TerminateReason::Stopped {
         return terminate.await;
     }
     tokio::pin!(terminate);
@@ -262,8 +283,10 @@ async fn supervise(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
     #[test]
     fn lifecycle_operations_require_an_active_generation() {
         let mut supervisor = Supervisor::default();
@@ -277,5 +300,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clean_connection_close_does_not_force_kill_an_exited_child() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn exiting child");
+        // Let the child exit before supervise polls so try_wait observes the
+        // completed status after the connection future resolves cleanly.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (_stop, stopped) = oneshot::channel();
+        let attached = std::cell::Cell::new(true);
+        let status = supervise(&mut child, stopped, async { Ok(()) }, &attached)
+            .await
+            .expect("supervise exit status");
+        assert!(status.success(), "expected clean exit, got {status:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_before_attachment_reaps_unattached_child() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 10"])
+            .spawn()
+            .expect("spawn sleeping child");
+        let (stop, stopped) = oneshot::channel();
+        let attached = std::cell::Cell::new(false);
+        let _ = stop.send(());
+        let status = supervise(
+            &mut child,
+            stopped,
+            std::future::pending::<io::Result<()>>(),
+            &attached,
+        )
+        .await
+        .expect("supervise stopped status");
+        assert!(!status.success());
     }
 }

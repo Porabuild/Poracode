@@ -105,6 +105,46 @@ pub struct AgentCapabilities {
     /// MCP transports the agent accepts.
     #[serde(default)]
     pub mcp_capabilities: McpCapabilities,
+    /// Session lifecycle capabilities (`resume`, `close`, ...).
+    #[serde(default)]
+    pub session_capabilities: SessionCapabilities,
+}
+
+/// Session lifecycle capabilities advertised during `initialize`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCapabilities {
+    /// Present (non-null) when `session/resume` is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
+    /// Present (non-null) when `session/close` is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<Value>,
+}
+
+impl SessionCapabilities {
+    /// Whether the agent advertises `session/resume`.
+    pub fn supports_resume(&self) -> bool {
+        self.resume.as_ref().is_some_and(|value| !value.is_null())
+    }
+
+    /// Whether the agent advertises `session/close`.
+    pub fn supports_close(&self) -> bool {
+        self.close.as_ref().is_some_and(|value| !value.is_null())
+    }
+}
+
+/// Result of opening, loading, or resuming an ACP session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionOpenOutcome {
+    /// Active session id (from the response or the requested id on load/resume).
+    pub session_id: String,
+    /// Agent modes state, when reported.
+    pub modes: Option<Value>,
+    /// Agent config options, when reported.
+    pub config_options: Option<Value>,
+    /// Raw JSON-RPC result object.
+    pub raw: Value,
 }
 
 /// Prompt content kinds the agent accepts.
@@ -610,6 +650,125 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             return Err(AcpClientError::EmptySessionId);
         }
         Ok(response.session_id)
+    }
+
+    /// Load an existing ACP session (`session/load`), dispatching replay
+    /// `session/update` notifications to `on_update`.
+    pub fn session_load(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        let mut handler = NoopHandler;
+        self.session_load_with_handler(session_id, cwd, mcp_servers, on_update, &mut handler)
+    }
+
+    /// Load an existing ACP session (`session/load`) while dispatching replay
+    /// updates and any agent-initiated client requests.
+    pub fn session_load_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        self.open_existing_session(
+            "session/load",
+            session_id,
+            cwd,
+            mcp_servers,
+            on_update,
+            handler,
+        )
+    }
+
+    /// Resume an existing ACP session (`session/resume`), dispatching any
+    /// `session/update` notifications to `on_update`.
+    pub fn session_resume(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        let mut handler = NoopHandler;
+        self.session_resume_with_handler(session_id, cwd, mcp_servers, on_update, &mut handler)
+    }
+
+    /// Resume an existing ACP session (`session/resume`) while dispatching
+    /// updates and any agent-initiated client requests.
+    pub fn session_resume_with_handler(
+        &mut self,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        self.open_existing_session(
+            "session/resume",
+            session_id,
+            cwd,
+            mcp_servers,
+            on_update,
+            handler,
+        )
+    }
+
+    /// Close a session (`session/close`) on a shared agent process.
+    pub fn session_close(&mut self, session_id: &str) -> Result<(), AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request("session/close", json!({ "sessionId": session_id }))?;
+        Ok(())
+    }
+
+    fn open_existing_session(
+        &mut self,
+        method: &str,
+        session_id: &str,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
+        ensure_session_id(session_id)?;
+        if cwd.is_empty() {
+            return Err(AcpClientError::InvalidMessage(
+                "session cwd must not be empty".to_owned(),
+            ));
+        }
+        let params = json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": mcp_servers
+        });
+        let result = self.request_streaming_with_handler(method, params, on_update, handler)?;
+        let object = result.as_object().ok_or_else(|| {
+            AcpClientError::InvalidMessage(format!("invalid ACP {method} response: expected object"))
+        })?;
+        let resolved_id = match object.get("sessionId") {
+            Some(value) => {
+                let id = value.as_str().ok_or_else(|| {
+                    AcpClientError::InvalidMessage(format!(
+                        "invalid ACP {method} response: sessionId must be a string"
+                    ))
+                })?;
+                if id.is_empty() {
+                    return Err(AcpClientError::EmptySessionId);
+                }
+                id.to_owned()
+            }
+            None => session_id.to_owned(),
+        };
+        Ok(SessionOpenOutcome {
+            session_id: resolved_id,
+            modes: object.get("modes").cloned(),
+            config_options: object.get("configOptions").cloned(),
+            raw: result,
+        })
     }
 
     /// Send one prompt turn, dispatching `session/update` notifications to
@@ -1917,6 +2076,93 @@ mod tests {
             }
             other => panic!("expected an RPC error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn session_load_resume_and_close_round_trip_capabilities_and_replay() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": {
+                            "resume": {},
+                            "close": {}
+                        }
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "replayed" }
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "modes": { "currentModeId": "default" },
+                    "configOptions": []
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": {
+                    "sessionId": "ses-1-resumed"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "result": {}
+            }),
+        ]);
+        let init = client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+        assert!(init.agent_capabilities.load_session);
+        assert!(init.agent_capabilities.session_capabilities.supports_resume());
+        assert!(init.agent_capabilities.session_capabilities.supports_close());
+
+        let mut replayed = Vec::new();
+        let loaded = client
+            .session_load("ses-1", "/repo", &[], &mut |update| {
+                replayed.push(update.clone())
+            })
+            .expect("session/load");
+        assert_eq!(loaded.session_id, "ses-1");
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(
+            replayed[0].kind,
+            SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+                text: "replayed".to_owned()
+            })
+        );
+
+        let resumed = client
+            .session_resume("ses-1", "/repo", &[], &mut |_| {})
+            .expect("session/resume");
+        assert_eq!(resumed.session_id, "ses-1-resumed");
+
+        client.session_close("ses-1-resumed").expect("session/close");
+
+        let requests = written_messages(client.writer());
+        assert_eq!(requests[1]["method"], "session/load");
+        assert_eq!(requests[1]["params"]["sessionId"], "ses-1");
+        assert_eq!(requests[2]["method"], "session/resume");
+        assert_eq!(requests[2]["params"]["sessionId"], "ses-1");
+        assert_eq!(requests[3]["method"], "session/close");
+        assert_eq!(requests[3]["params"]["sessionId"], "ses-1-resumed");
     }
 
     #[test]

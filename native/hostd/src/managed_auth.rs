@@ -584,4 +584,93 @@ mod invitation_tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn admit_socket_single_use_and_session_revocation_clears_tickets_and_grants()
+    -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut auth = ManagedAuth::default();
+        let issued = auth.dispatch(root.path(), "host.auth.startupInvitation", &json!({}))?;
+        let exchanged = auth.dispatch(
+            root.path(),
+            "host.auth.exchangePairing",
+            &json!({"credential": issued["credential"], "scopes": ["session:read"]}),
+        )?;
+        let access_token = exchanged["reply"]["accessToken"]
+            .as_str()
+            .ok_or("missing accessToken")?
+            .to_owned();
+        let session_id = exchanged["reply"]["sessionId"]
+            .as_str()
+            .ok_or("missing sessionId")?
+            .to_owned();
+
+        // WS ticket is single-use via admit_socket.
+        let ws_one = auth.dispatch(
+            root.path(),
+            "host.auth.issueWebSocketTicket",
+            &json!({"accessToken": access_token}),
+        )?;
+        let ticket_one = ws_one["ticket"].as_str().ok_or("missing ticket")?.to_owned();
+        let admitted = auth.admit_socket(root.path(), &format!("ticket={ticket_one}"), false)?;
+        assert_eq!(admitted["sessionId"], session_id);
+        let replayed = auth.admit_socket(root.path(), &format!("ticket={ticket_one}"), false)?;
+        assert_eq!(replayed["error"]["code"], "invalid_websocket_ticket");
+
+        // Second WS ticket, image ticket, and playback grant are all invalidated on revokeSession.
+        let ws_two = auth.dispatch(
+            root.path(),
+            "host.auth.issueWebSocketTicket",
+            &json!({"accessToken": access_token}),
+        )?;
+        let ticket_two = ws_two["ticket"].as_str().ok_or("missing ticket")?.to_owned();
+        let img = auth.dispatch(
+            root.path(),
+            "host.auth.issueImage",
+            &json!({"sessionId": session_id, "path": "/tmp/a.png"}),
+        )?;
+        let img_ticket = img["ticket"].as_str().ok_or("missing image ticket")?.to_owned();
+        let store_id = uuid::Uuid::new_v4().to_string();
+        let media = auth.dispatch(
+            root.path(),
+            "host.auth.playback",
+            &json!({
+                "storeId": store_id,
+                "action": "issue",
+                "sessionId": session_id,
+                "authorityExpiresAtMs": now_ms() + 120_000,
+            }),
+        )?;
+        let media_ticket = media["ticket"].as_str().ok_or("missing media ticket")?.to_owned();
+
+        let revoked = auth.dispatch(
+            root.path(),
+            "host.auth.revokeSession",
+            &json!({"sessionId": session_id}),
+        )?;
+        assert_eq!(revoked["reply"]["revoked"], true);
+
+        assert_eq!(
+            auth.admit_socket(root.path(), &format!("ticket={ticket_two}"), false)?["error"]
+                ["code"],
+            "invalid_websocket_ticket"
+        );
+        assert_eq!(
+            auth.dispatch(
+                root.path(),
+                "host.auth.consumeImage",
+                &json!({"ticket": img_ticket, "path": "/tmp/a.png"}),
+            )?["error"]["code"],
+            "invalid_image_ticket"
+        );
+        assert_eq!(
+            auth.dispatch(
+                root.path(),
+                "host.auth.playback",
+                &json!({"storeId": store_id, "action": "read", "ticket": media_ticket}),
+            )?["error"]["code"],
+            "invalid_media_ticket"
+        );
+        Ok(())
+    }
 }

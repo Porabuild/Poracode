@@ -360,6 +360,16 @@ jobs:
         env:
           PORACODE_LCU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+      - name: Prepare Windows dual-arch host helpers
+        if: matrix.platform == 'win'
+        run: |
+          node scripts/prepare-credstore.mjs --platform win --require
+          node scripts/prepare-hostdb-writer.mjs --platform win --require
+          node scripts/prepare-hostd.mjs --platform win --require
+          node scripts/prepare-chrome-native-host.mjs --platform win --require
+          node scripts/prepare-usage-scanner.mjs --platform win --require
+        shell: bash
+
       - name: Build the immutable SSH runtime archive
         # C3/S3: release-time preassembled SSH runtime from the same frozen
         # closure helpers as the standalone server tarball (pinned installed

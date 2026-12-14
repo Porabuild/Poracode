@@ -623,13 +623,16 @@ pub(super) async fn serve(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
-    use super::{application_headers, local_header_status};
+    use super::{application_headers, local_header_status, validate_local_header};
     use hyper::{
         HeaderMap,
         header::{HeaderName, HeaderValue},
     };
     use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn incoming_header_projection_matches_node_duplicate_rules() {
@@ -686,5 +689,40 @@ mod tests {
         assert!(local_header_status(&too_large).is_err());
         assert!(local_header_status(b"\r\nGET / HTTP/1.1\r\n").is_err());
         assert!(local_header_status(b"GET / HTTP/1.1\r\n").is_ok_and(|complete| !complete));
+    }
+
+    #[tokio::test]
+    async fn validate_local_header_accepts_bounded_and_rejects_oversized_or_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        // Valid bounded header succeeds without consuming bytes.
+        let (mut client, server) = tokio::join!(
+            async { TcpStream::connect(addr).await.expect("connect") },
+            async { listener.accept().await.expect("accept").0 }
+        );
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .expect("write");
+        assert!(validate_local_header(&server).await.is_ok());
+        drop((client, server));
+
+        // Oversized header (>= 4096 bytes without terminator) fails.
+        let (mut client, server) = tokio::join!(
+            async { TcpStream::connect(addr).await.expect("connect") },
+            async { listener.accept().await.expect("accept").0 }
+        );
+        client.write_all(&vec![b'A'; 4096]).await.expect("write");
+        assert!(validate_local_header(&server).await.is_err());
+        drop((client, server));
+
+        // Immediate EOF fails.
+        let (client, server) = tokio::join!(
+            async { TcpStream::connect(addr).await.expect("connect") },
+            async { listener.accept().await.expect("accept").0 }
+        );
+        drop(client);
+        assert!(validate_local_header(&server).await.is_err());
     }
 }

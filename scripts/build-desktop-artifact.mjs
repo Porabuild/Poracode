@@ -181,6 +181,61 @@ export function verifyDesktopExecdTargets(resourceRoot, arches, platform = "win3
   for (const arch of arches) readExecdArtifact(root, `${prefix}-${arch}`);
 }
 
+const DESKTOP_HOST_HELPERS = [
+  { dir: "credstore", binary: "poracode-credstore" },
+  { dir: "hostd", binary: "poracode-hostd" },
+  { dir: "hostdb-writer", binary: "poracode-hostdb-writer" },
+  { dir: "chrome-native-host", binary: "poracode-chrome-native-host" },
+  { dir: "wsl-helpers/usage-scanner", binary: "poracode-usage-scanner" },
+  { dir: "wsl-helpers/hook", binary: "poracode-hook" },
+  { dir: "wsl-helpers/mcp-relay", binary: "poracode-mcp-relay" },
+  { dir: "wsl-helpers/git-helper", binary: "poracode-git-helper" },
+  { dir: "computer-use-helper", binary: "poracode-computer-use" },
+];
+
+const WINDOWS_WSL_LINUX_HELPERS = [
+  { dir: "wsl-helpers/mcp-relay", binary: "poracode-mcp-relay" },
+  { dir: "wsl-helpers/hook", binary: "poracode-hook" },
+  { dir: "wsl-helpers/forge-http", binary: "poracode-forge-http" },
+];
+
+function verifyStagedHelperTargets(resourceRoot, { dir, binary }, targetIds) {
+  const helperRoot = join(resourceRoot, dir);
+  const manifestPath = join(helperRoot, "manifest.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`The desktop runtime requires a staged ${dir} manifest`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  for (const targetId of targetIds) {
+    const fileName = targetId.startsWith("win32-") ? `${binary}.exe` : binary;
+    const binaryPath = join(helperRoot, targetId, fileName);
+    const stat = statSync(binaryPath, { throwIfNoEntry: false });
+    if (
+      !Array.isArray(manifest.targets) ||
+      !manifest.targets.includes(targetId) ||
+      !stat?.isFile() ||
+      stat.size === 0
+    ) {
+      throw new Error(`Incomplete ${dir} staging for ${targetId}: ${binaryPath}`);
+    }
+  }
+}
+
+export function verifyDesktopNativeHelpers(resourceRoot, arches, platform = "win") {
+  const hostTargets =
+    platform === "mac"
+      ? ["darwin-universal"]
+      : arches.map((arch) => `${platform === "win" ? "win32" : "linux"}-${arch}`);
+  for (const helper of DESKTOP_HOST_HELPERS) {
+    verifyStagedHelperTargets(resourceRoot, helper, hostTargets);
+  }
+  if (platform === "win") {
+    for (const helper of WINDOWS_WSL_LINUX_HELPERS) {
+      verifyStagedHelperTargets(resourceRoot, helper, ["linux-x64", "linux-arm64"]);
+    }
+  }
+}
+
 // A missing peer of a runtime external surfaces as `ERR_MODULE_NOT_FOUND` deep
 // inside SDK code at app launch. Walk each external's installed package.json
 // and pull in any non-optional peer that the root itself declares as a dep —
@@ -373,26 +428,34 @@ async function main() {
   if (!skipBuild) {
     run("bun", ["run", "build"], { cwd: repoRoot });
     run("bun", ["run", "clean:sourcemaps"], { cwd: repoRoot });
-    const helperArgs = [
+    const targetArgs = ["--require", "--platform", platform];
+    if (arch && platform !== "mac") targetArgs.push("--arch", arch);
+    for (const script of [
       "scripts/prepare-computer-use-helper.mjs",
-      "--require",
-      "--platform",
-      platform,
-    ];
-    if (arch && platform !== "mac") helperArgs.push("--arch", arch);
-    run("node", helperArgs, { cwd: repoRoot });
-    const relayArgs = ["scripts/prepare-mcp-relay.mjs", "--require", "--platform", platform];
-    if (arch && platform !== "mac") relayArgs.push("--arch", arch);
-    run("node", relayArgs, { cwd: repoRoot });
-    const gitHelperArgs = ["scripts/prepare-git-helper.mjs", "--require", "--platform", platform];
-    if (arch && platform !== "mac") gitHelperArgs.push("--arch", arch);
-    run("node", gitHelperArgs, { cwd: repoRoot });
+      "scripts/prepare-mcp-relay.mjs",
+      "scripts/prepare-git-helper.mjs",
+      "scripts/prepare-credstore.mjs",
+      "scripts/prepare-hostdb-writer.mjs",
+      "scripts/prepare-hostd.mjs",
+      "scripts/prepare-chrome-native-host.mjs",
+      "scripts/prepare-usage-scanner.mjs",
+      "scripts/prepare-hook.mjs",
+    ]) {
+      run("node", [script, ...targetArgs], { cwd: repoRoot });
+    }
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot });
     }
     if (platform === "win") {
       run("node", ["scripts/prepare-wslfs.mjs", "--require"], { cwd: repoRoot });
       run("node", ["scripts/prepare-wslexec.mjs", "--require"], { cwd: repoRoot });
+      run(
+        "node",
+        ["scripts/prepare-forge-http.mjs", "--platform", "win", "--windows-only", "--require"],
+        {
+          cwd: repoRoot,
+        },
+      );
     }
     run("bun", ["run", "prepare:package-assets"], { cwd: repoRoot });
   }
@@ -459,18 +522,13 @@ async function main() {
       arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
       platform,
     );
-    for (const helper of [
-      "hostd",
-      "hostdb-writer",
-      "chrome-native-host",
-      "wsl-helpers/usage-scanner",
-      "wsl-helpers/hook",
-    ]) {
-      if (!existsSync(join(stageRoot, "resources", helper, "manifest.json")))
-        throw new Error("The desktop runtime requires a staged " + helper);
-    }
+    verifyDesktopNativeHelpers(
+      join(stageRoot, "resources"),
+      arch ? [arch] : DEFAULT_TARGET_ARCHES[platform],
+      platform,
+    );
     const stagedNativeHelperResources = {
-      includeCredstore: existsSync(join(stageRoot, "resources", "credstore")),
+      includeCredstore: true,
     };
 
     // 4. Generate stage package.json.
@@ -623,7 +681,7 @@ export function buildElectronBuilderConfig(
   includePtyOwner = platform === "win",
   arch,
   includeExecd = ["win", "mac", "linux"].includes(platform),
-  { includeCredstore = false } = {},
+  { includeCredstore = true } = {},
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -675,6 +733,7 @@ export function buildElectronBuilderConfig(
         "cursorSdkWorker.mjs",
         "remoteHttpBridge.cjs",
         "sshEnvironmentWorker.cjs",
+        "wslStagingWorker.cjs",
       ]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
@@ -799,6 +858,8 @@ asarUnpack:
   - dist/main/remoteHttpBridge.cjs
   # Same rule for the SSH environment utility: main forks this file path.
   - dist/main/sshEnvironmentWorker.cjs
+  # Same rule for the WSL staging worker: supervisor spawns ELECTRON_RUN_AS_NODE=1 on it.
+  - dist/main/wslStagingWorker.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
 
 afterPack: build/after-pack.cjs

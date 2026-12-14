@@ -11,7 +11,8 @@
 //! `read_conversation_search`,
 //! `read_profile_core_stats`, `read_profile_token_stats`,
 //! `read_legacy_shell_catalog`, `read_catalog_thread_page`,
-//! `read_catalog_project_page`, `read_catalog_shell`,
+//! `read_catalog_project_page`, `read_catalog_project_phase1`,
+//! `read_catalog_project_summaries`, `read_catalog_shell`,
 //! `read_bounded_snapshot`, `read_bounded_history_items`,
 //! `read_completed_turn_page`).
 //!
@@ -5033,6 +5034,143 @@ pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResul
     })
 }
 
+pub fn op_read_catalog_project_phase1(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let query = params
+        .get("query")
+        .and_then(Value::as_object)
+        .ok_or_else(|| failed("params.query must be an object"))?;
+    let mode = query
+        .get("mode")
+        .and_then(Value::as_str)
+        .filter(|m| *m == "inventory" || *m == "page")
+        .ok_or_else(|| failed("params.query.mode must be 'inventory' or 'page'"))?;
+    let limit = query
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|l| (1..=CATALOG_PAGE_MAX_LIMIT).contains(l))
+        .ok_or_else(|| {
+            failed(format!(
+                "Catalog page limit must be an integer between 1 and {CATALOG_PAGE_MAX_LIMIT}."
+            ))
+        })?;
+    let cursor = match query.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) => Some(cursor.as_str()),
+        _ => return Ok(catalog::cursor_error("project")),
+    };
+    let Some(phase1) = catalog_project_phase1(conn, mode, limit, cursor)? else {
+        return Ok(catalog::cursor_error("project"));
+    };
+    let rows: Vec<Value> = phase1
+        .rows
+        .into_iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id,
+                "sortOrder": row.sort_order,
+                "updatedAt": row.updated_at,
+                "createdAt": row.created_at,
+                "boundWireBytes": row.bound_wire_bytes,
+                "lowerBoundWireBytes": row.lower_bound_wire_bytes,
+                "lowerBoundDecodeBytes": row.lower_bound_decode_bytes,
+            })
+        })
+        .collect();
+    let mut page = Map::new();
+    page.insert("rows".into(), Value::Array(rows));
+    page.insert(
+        "moreBeyondWindow".into(),
+        Value::Bool(phase1.more_beyond_window),
+    );
+    if let Some(frontier) = phase1.frontier {
+        page.insert("frontier".into(), Value::String(frontier));
+    }
+    Ok(Value::Object(page))
+}
+
+pub fn op_read_catalog_project_summaries(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let raw_ids = params
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| failed("params.ids must be an array"))?;
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    for entry in raw_ids {
+        let Some(id) = entry.as_str() else {
+            return Err(failed("params.ids entries must be strings"));
+        };
+        ids.push(id.to_owned());
+    }
+    if ids.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let mut unique_ids = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    for id in &ids {
+        if seen.insert(id.as_str()) {
+            unique_ids.push(id.as_str());
+        }
+    }
+    let mut by_id: HashMap<String, Value> = HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, name, location_kind, location_path, \
+             location_distro, location_linux_path, location_unc_path, disabled, created_at \
+             FROM projects WHERE id IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+        let mapped = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, String>(8)?,
+                ))
+            })
+            .map_err(sql_failed)?;
+        for row in mapped {
+            let (
+                id,
+                name,
+                location_kind,
+                location_path,
+                location_distro,
+                location_linux_path,
+                location_unc_path,
+                disabled,
+                created_at,
+            ) = row.map_err(sql_failed)?;
+            let summary = serde_json::json!({
+                "id": id.clone(),
+                "name": name,
+                "location": project_location(
+                    &location_kind,
+                    location_path,
+                    location_distro,
+                    location_linux_path,
+                    location_unc_path,
+                ),
+                "disabled": disabled != 0,
+                "createdAt": created_at,
+            });
+            by_id.insert(id, summary);
+        }
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if let Some(summary) = by_id.get(id.as_str()) {
+            out.push(summary.clone());
+        }
+    }
+    Ok(Value::Array(out))
+}
+
 pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResult<Value> {
     let negotiation = params["negotiation"]
         .as_object()
@@ -9309,6 +9447,98 @@ mod tests {
             }),
         )?;
         assert_eq!(missing["$poracodeReadFailure"]["code"], "thread_not_found");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_project_phase1_and_summaries_preserve_bounds_and_ignore_private_json()
+    -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let empty = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 10}}),
+        )?;
+        assert_eq!(empty, json!({"rows": [], "moreBeyondWindow": false}));
+
+        for (id, sort_order) in [("p2", 2), ("p1", 1)] {
+            conn.execute(
+                "INSERT INTO projects (id, name, location_kind, location_path, sort_order, \
+                 disabled, created_at, mcp_servers, scripts, last_draft_config, gh_account) \
+                 VALUES (?1, ?2, 'posix', ?3, ?4, ?5, '2026-01-01T00:00:00.000Z', \
+                 'invalid-json', 'invalid-scripts', 'invalid-draft', 'invalid-gh')",
+                params![
+                    id,
+                    format!("Project {id}"),
+                    format!("/tmp/{id}"),
+                    sort_order,
+                    i64::from(id == "p1")
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+
+        let page = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "page", "limit": 1}}),
+        )?;
+        assert_eq!(page["moreBeyondWindow"], true);
+        assert_eq!(page["rows"][0]["id"], "p1");
+        assert!(page.get("frontier").is_none());
+
+        let inventory = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 1}}),
+        )?;
+        assert_eq!(inventory["moreBeyondWindow"], true);
+        assert_eq!(inventory["rows"][0]["id"], "p1");
+        assert_eq!(inventory["frontier"], "p2");
+
+        let bad_cursor = execute(
+            &conn,
+            "read_catalog_project_phase1",
+            json!({"query": {"mode": "inventory", "limit": 1, "cursor": "bad"}}),
+        )?;
+        assert_eq!(bad_cursor["$poracodeReadFailure"]["kind"], "catalog-cursor");
+        assert_eq!(bad_cursor["$poracodeReadFailure"]["resource"], "project");
+
+        let summaries = execute(
+            &conn,
+            "read_catalog_project_summaries",
+            json!({"ids": ["p2", "missing", "p1", "p2"]}),
+        )?;
+        assert_eq!(
+            summaries,
+            json!([
+                {
+                    "id": "p2",
+                    "name": "Project p2",
+                    "location": {"kind": "posix", "path": "/tmp/p2"},
+                    "disabled": false,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                },
+                {
+                    "id": "p1",
+                    "name": "Project p1",
+                    "location": {"kind": "posix", "path": "/tmp/p1"},
+                    "disabled": true,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                },
+                {
+                    "id": "p2",
+                    "name": "Project p2",
+                    "location": {"kind": "posix", "path": "/tmp/p2"},
+                    "disabled": false,
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                }
+            ])
+        );
+        assert_eq!(
+            execute(&conn, "read_catalog_project_summaries", json!({"ids": []}))?,
+            json!([])
+        );
         Ok(())
     }
 }

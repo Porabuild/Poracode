@@ -342,3 +342,20 @@ exit 0`,
     }
   },
 );
+
+it("prunes released terminal command metadata when clearing released output", async () => {
+  const { manager, create, request } = fixture();
+  const command = "printf 'released-output\\n'";
+  const { terminalId } = await create(command);
+  await manager.handleWaitForTerminalExit(request(terminalId));
+  await vi.waitFor(() => {
+    expect(manager.getTerminalOutput(terminalId)).toContain("released-output");
+  });
+
+  manager.handleReleaseTerminal(request(terminalId));
+  expect(manager.resolveAcpTerminalOutputByCommand(command)).toContain("released-output");
+
+  manager.clearReleasedTerminalOutput();
+  expect(manager.getTerminalOutput(terminalId)).toBeUndefined();
+  expect(manager.resolveAcpTerminalOutputByCommand(command)).toBeUndefined();
+});

@@ -199,6 +199,36 @@ impl OpenCodeClient {
         })
     }
 
+    /// Fetch an existing session (`GET /api/session/{id}`) for resume verification.
+    pub fn get_session(&self, session_id: &str) -> Result<OpenCodeSession, OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        let response = self
+            .request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("session get response is empty"))?;
+        let id = response
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| invalid("session get response is missing a string id"))?;
+        Ok(OpenCodeSession {
+            id: id.to_owned(),
+            raw: response,
+        })
+    }
+
+    /// Interrupt an in-flight session turn (`POST /api/session/{id}/interrupt`).
+    pub fn interrupt_session(&self, session_id: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/interrupt", encode_path_segment(session_id));
+        self.request_json("POST", &path, Some(&json!({})))?;
+        Ok(())
+    }
+
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() {
@@ -370,10 +400,11 @@ impl<R: Read> SseReader<R> {
         let mut data_lines: Vec<String> = Vec::new();
         let mut id: Option<String> = None;
         let mut retry: Option<u64> = None;
+        let mut event_bytes: usize = 0;
 
         loop {
             let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
+            let read = read_bounded_line(&mut self.reader, &mut line, MAX_BODY_BYTES)?;
             if read == 0 {
                 if event.is_none() && data_lines.is_empty() && id.is_none() && retry.is_none() {
                     return Ok(None);
@@ -399,6 +430,10 @@ impl<R: Read> SseReader<R> {
             }
             if line.starts_with(':') {
                 continue;
+            }
+            event_bytes = event_bytes.saturating_add(line.len().saturating_add(1));
+            if event_bytes > MAX_BODY_BYTES {
+                return Err(invalid("SSE event exceeds the size limit"));
             }
             let (field, value) = match line.split_once(':') {
                 Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
@@ -435,7 +470,7 @@ impl<R: BufRead> ChunkedReader<R> {
     fn read_chunk_size(&mut self) -> io::Result<Option<usize>> {
         loop {
             let mut line = String::new();
-            if self.reader.read_line(&mut line)? == 0 {
+            if read_bounded_line(&mut self.reader, &mut line, MAX_HEADER_BYTES)? == 0 {
                 return Ok(None);
             }
             let line = line.trim_end_matches(['\r', '\n']);
@@ -450,10 +485,20 @@ impl<R: BufRead> ChunkedReader<R> {
                 )
             })?;
             if size == 0 {
+                let mut trailer_bytes = 0usize;
                 loop {
                     let mut trailer = String::new();
-                    if self.reader.read_line(&mut trailer)? == 0 {
+                    let read =
+                        read_bounded_line(&mut self.reader, &mut trailer, MAX_HEADER_BYTES)?;
+                    if read == 0 {
                         break;
+                    }
+                    trailer_bytes = trailer_bytes.saturating_add(read);
+                    if trailer_bytes > MAX_HEADER_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "chunked trailers exceed the size limit",
+                        ));
                     }
                     if trailer.trim().is_empty() {
                         break;
@@ -514,7 +559,13 @@ struct ResponseHead {
 
 fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, OpenCodeClientError> {
     let mut status_line = String::new();
-    let mut total = reader.read_line(&mut status_line)?;
+    let mut total = read_bounded_line(reader, &mut status_line, MAX_HEADER_BYTES).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            OpenCodeClientError::MalformedResponse(error.to_string())
+        } else {
+            OpenCodeClientError::Io(error)
+        }
+    })?;
     if total == 0 {
         return Err(OpenCodeClientError::MalformedResponse(
             "server closed before the status line".to_owned(),
@@ -536,8 +587,17 @@ fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, OpenCo
     let mut headers = Vec::new();
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
-        total += read;
+        let remaining = MAX_HEADER_BYTES.saturating_sub(total);
+        let read = read_bounded_line(reader, &mut line, remaining).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                OpenCodeClientError::MalformedResponse(
+                    "response head exceeds the size limit".to_owned(),
+                )
+            } else {
+                OpenCodeClientError::Io(error)
+            }
+        })?;
+        total = total.saturating_add(read);
         if total > MAX_HEADER_BYTES {
             return Err(OpenCodeClientError::MalformedResponse(
                 "response head exceeds the size limit".to_owned(),
@@ -594,6 +654,38 @@ fn content_length(headers: &[(String, String)]) -> Result<Option<usize>, OpenCod
         .parse::<usize>()
         .map(Some)
         .map_err(|_| invalid(format!("invalid Content-Length header: {value}")))
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut String,
+    maximum: usize,
+) -> io::Result<usize> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(available.len(), |index| index + 1);
+        if bytes.len().saturating_add(take) > maximum {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "response line exceeds the size limit",
+            ));
+        }
+        bytes.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            break;
+        }
+    }
+    let count = bytes.len();
+    let text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    out.push_str(&text);
+    Ok(count)
 }
 
 fn read_limited<R: Read>(reader: &mut R) -> Result<Vec<u8>, OpenCodeClientError> {
@@ -918,5 +1010,67 @@ mod tests {
     fn path_segments_are_percent_encoded() {
         assert_eq!(encode_path_segment("ses_abc-1.2~"), "ses_abc-1.2~");
         assert_eq!(encode_path_segment("a/b c"), "a%2Fb%20c");
+    }
+
+    #[test]
+    fn get_and_interrupt_session_issue_expected_http_requests() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let address = listener.local_addr().expect("local addr");
+
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"id\":\"ses_resum\"}",
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"interrupted\":true}",
+            ] {
+                let (mut socket, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("request line");
+                requests.push(line.trim_end().to_owned());
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).expect("header");
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                }
+                socket.write_all(response.as_bytes()).expect("write");
+            }
+            requests
+        });
+
+        let client = OpenCodeClient::new(address);
+        let session = client.get_session("ses_resum").expect("get_session");
+        assert_eq!(session.id, "ses_resum");
+        client
+            .interrupt_session("ses_resum")
+            .expect("interrupt_session");
+
+        let requests = server.join().expect("server thread");
+        assert_eq!(requests[0], "GET /api/session/ses_resum HTTP/1.1");
+        assert_eq!(
+            requests[1],
+            "POST /api/session/ses_resum/interrupt HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn oversized_headers_chunks_and_sse_events_are_rejected() {
+        let oversized_status = format!("HTTP/1.1 200 {}\r\n\r\n", "x".repeat(MAX_HEADER_BYTES));
+        let mut head_reader = Cursor::new(oversized_status.into_bytes());
+        assert!(matches!(
+            read_response_head(&mut head_reader),
+            Err(OpenCodeClientError::MalformedResponse(_))
+        ));
+
+        let oversized_chunk = format!("{};\r\n", "1".repeat(MAX_HEADER_BYTES + 1));
+        let mut chunked = ChunkedReader::new(Cursor::new(oversized_chunk.into_bytes()));
+        let mut buf = [0u8; 16];
+        assert!(chunked.read(&mut buf).is_err());
+
+        let oversized_sse = format!("data: {}\n\n", "a".repeat(MAX_BODY_BYTES + 1));
+        let mut sse = SseReader::new(Cursor::new(oversized_sse.into_bytes()));
+        assert!(sse.next_event().is_err());
     }
 }

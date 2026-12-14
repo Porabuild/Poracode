@@ -285,6 +285,9 @@ impl Drop for RunningProvider {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // Sweep the process group/job unconditionally so descendants that
+        // ignored SIGTERM or detached from the leader cannot outlive drop.
+        self.custody.terminate(Some("SIGKILL"));
     }
 }
 
@@ -1548,7 +1551,9 @@ fn spawn_stdout_reader(
                                     id,
                                     raw: content.to_vec(),
                                 },
-                                None => Event::Message(classification, content.to_vec()),
+                                // Responses without a valid bounded id cannot match any
+                                // registered outbound request; drop them at the reader boundary.
+                                None => continue,
                             }
                         } else {
                             let raw = match normalized_line {
@@ -2081,6 +2086,31 @@ mod tests {
                 .map_err(std::io::Error::other)?,
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s"}})
         );
+        assert!(matches!(
+            receiver.recv().map_err(std::io::Error::other)?,
+            Event::StdoutClosed
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn acp_stdout_drops_responses_with_uncorrelatable_or_oversized_ids() -> std::io::Result<()> {
+        use std::io::Cursor;
+        use std::sync::mpsc;
+
+        let oversized_id = "r".repeat(crate::acp_rpc::MAX_REQUEST_ID_BYTES + 1);
+        let input = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":\"{oversized_id}\",\"result\":{{}}}}\n\
+             {{\"jsonrpc\":\"2.0\",\"id\":{{\"nested\":true}},\"result\":{{}}}}\n\
+             {{\"jsonrpc\":\"2.0\",\"id\":\"ok-1\",\"result\":{{\"ok\":true}}}}\n"
+        );
+        let (sender, receiver) = mpsc::sync_channel(super::EVENT_QUEUE_CAPACITY);
+        spawn_stdout_reader(Cursor::new(input.into_bytes()), sender, "acp".to_owned())?;
+
+        let Event::AcpResponse { id, .. } = receiver.recv().map_err(std::io::Error::other)? else {
+            return Err(std::io::Error::other("expected valid ACP response"));
+        };
+        assert_eq!(id, "\"ok-1\"");
         assert!(matches!(
             receiver.recv().map_err(std::io::Error::other)?,
             Event::StdoutClosed

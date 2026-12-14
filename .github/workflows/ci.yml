@@ -652,6 +652,10 @@ jobs:
           -p poracode-credstore
           -p poracode-wslfs
           -p poracode-wslexec
+          -p poracode-hook
+          -p poracode-mcp-relay
+          -p poracode-relay
+          -p poracode-forge-http
 
       - name: Upload debug native helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -668,6 +672,10 @@ jobs:
             native/target/debug/poracode-credstore
             native/target/debug/poracode-wslfs
             native/target/debug/poracode-wslexec
+            native/target/debug/poracode-hook
+            native/target/debug/poracode-mcp-relay
+            native/target/debug/poracode-relay
+            native/target/debug/poracode-forge-http
           if-no-files-found: error
           overwrite: true
           compression-level: 1

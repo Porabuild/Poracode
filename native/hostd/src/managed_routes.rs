@@ -596,11 +596,31 @@ mod tests {
         ];
         for denied in denied_policies {
             let mut request = denied;
-            request["target"] = json!(format!("/ws?ticket={}", ticket.as_str().unwrap_or_default()));
+            request["target"] = json!(format!(
+                "/ws?ticket={}",
+                ticket.as_str().unwrap_or_default()
+            ));
             request["method"] = json!("UPGRADE");
             request["allowPrimary"] = json!(true);
             let reply = routes.dispatch(root.path(), "host.route.target", &request, &mut auth)?;
             assert_eq!(reply["security"]["allowed"], false);
+            assert!(reply.get("socket").is_none());
+        }
+
+        // Disallowing primary (reserved env header) or non-UPGRADE method also preserves the ticket.
+        for (method, allow_primary) in [("UPGRADE", false), ("GET", true)] {
+            let reply = routes.dispatch(
+                root.path(),
+                "host.route.target",
+                &json!({
+                    "target": format!("/ws?ticket={}", ticket.as_str().unwrap_or_default()),
+                    "method": method,
+                    "allowPrimary": allow_primary,
+                    "security": allowed_policy,
+                }),
+                &mut auth,
+            )?;
+            assert_eq!(reply["security"]["allowed"], true);
             assert!(reply.get("socket").is_none());
         }
 
@@ -613,6 +633,79 @@ mod tests {
         let reply = routes.dispatch(root.path(), "host.route.target", &request, &mut auth)?;
         assert_eq!(reply["security"]["allowed"], true);
         assert!(reply["socket"]["sessionId"].is_string());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_host_or_origin_does_not_burn_token_exchange_rate_limit() -> Result<(), String> {
+        let root = tempdir().map_err(|e| e.to_string())?;
+        let mut routes = ManagedRoutes::default();
+        let mut auth = crate::managed_auth::ManagedAuth::default();
+        routes.register_routes(&json!({"routes":[
+            {"id":"token-exchange","method":"POST","path":"/oauth/token"}
+        ]}))?;
+        let exchange_limit = json!({"forwardedFor":"","windowMs":60_000,"maxAttempts":1});
+        for denied_security in [
+            json!({
+                "origin":"https://evil.example",
+                "canonicalOrigin":"https://evil.example",
+                "allowedOrigins":["https://good.example"],
+                "host":"good.example:443",
+                "hostnames":["good.example"],
+                "hostnamePorts":{"good.example":[443]},
+                "peer":"192.0.2.25",
+                "peerPresent":true,
+                "trustedProxies":[]
+            }),
+            json!({
+                "origin":"https://good.example",
+                "canonicalOrigin":"https://good.example",
+                "allowedOrigins":["https://good.example"],
+                "host":"evil.example:443",
+                "hostnames":["good.example"],
+                "hostnamePorts":{"good.example":[443]},
+                "peer":"192.0.2.25",
+                "peerPresent":true,
+                "trustedProxies":[]
+            }),
+        ] {
+            let reply = routes.dispatch(
+                root.path(),
+                "host.route.match",
+                &json!({
+                    "method":"POST",
+                    "path":"/oauth/token",
+                    "security":denied_security,
+                    "exchangeLimit":exchange_limit,
+                }),
+                &mut auth,
+            )?;
+            assert_eq!(reply["security"]["allowed"], false);
+            assert!(reply["route"].is_null());
+        }
+        let admitted = routes.dispatch(
+            root.path(),
+            "host.route.match",
+            &json!({
+                "method":"POST",
+                "path":"/oauth/token",
+                "security":{
+                    "origin":"https://good.example",
+                    "canonicalOrigin":"https://good.example",
+                    "allowedOrigins":["https://good.example"],
+                    "host":"good.example:443",
+                    "hostnames":["good.example"],
+                    "hostnamePorts":{"good.example":[443]},
+                    "peer":"192.0.2.25",
+                    "peerPresent":true,
+                    "trustedProxies":[]
+                },
+                "exchangeLimit":exchange_limit,
+            }),
+            &mut auth,
+        )?;
+        assert_eq!(admitted["security"]["allowed"], true);
+        assert_eq!(admitted["route"]["rateLimited"], false);
         Ok(())
     }
 }
@@ -653,9 +746,7 @@ fn security_admission(params: &Value) -> Result<Value, String> {
             .and_then(Value::as_array)
             .is_some_and(|xs| xs.iter().filter_map(Value::as_str).any(|x| x == origin));
         let loopback = (origin.starts_with("http://") || origin.starts_with("https://"))
-            && origin_host(&origin).is_some_and(|h| {
-                matches!(h, "localhost" | "127.0.0.1" | "::1") || h.ends_with(".localhost")
-            });
+            && origin_host(&origin).is_some_and(is_loopback_origin_host);
         if exact || loopback {
             cors_origin = Some(origin.to_owned());
             true
@@ -699,6 +790,19 @@ fn normalize_origin(raw: &str) -> Option<String> {
     }
     Some(format!("{scheme}://{authority}"))
 }
+fn is_loopback_origin_host(host: &str) -> bool {
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    let Some(prefix) = host.strip_suffix(".localhost") else {
+        return false;
+    };
+    !prefix.is_empty()
+        && prefix
+            .split('.')
+            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 fn origin_host(origin: &str) -> Option<&str> {
     authority_host(origin.split_once("://")?.1).map(|x| x.0)
 }
@@ -886,6 +990,9 @@ mod security_tests {
         for (origin, allowed) in [
             ("ftp://localhost", false),
             ("http://localhost.example", false),
+            ("http://evil\\.localhost", false),
+            ("http://..localhost", false),
+            ("http://.localhost", false),
             ("http://app.localhost:123", true),
             ("http://[::1]", true),
         ] {
