@@ -29,6 +29,12 @@ export const floatingGlassBubbleActiveClass = "poracode-floating-chrome--bubble-
 export const floatingGlassBubbleElevatedClass = "poracode-floating-chrome--bubble-elevated";
 
 /**
+ * Elevated floating-glass chrome for in-app toast notifications: translucent
+ * dark composer glass at rest and translucent light surface glass in light mode.
+ */
+export const floatingGlassToastClass = "poracode-floating-chrome poracode-floating-chrome--toast";
+
+/**
  * The composer-bubble base. Any new small control floating over content (a
  * pill, selector, or icon button) starts from one of these two shapes and adds
  * only its own padding, color, and placement, so every bubble shares the

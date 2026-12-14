@@ -87,7 +87,86 @@ export function normalizeToastContent(
   };
 }
 
-export function getToastActionLabel(actionProps: any): string | undefined {
+export const SHORT_DESCRIPTION_MAX_CHARS = 80;
+const SHORT_ACTION_WITH_DESCRIPTION_MAX_CHARS = 10;
+const SHORT_ACTION_WITHOUT_DESCRIPTION_MAX_CHARS = 14;
+
+/** Returns whether a toast description carries visible content. */
+export function hasToastDescription(description: ReactNode | undefined): boolean {
+  return description !== undefined && description !== null && description !== "";
+}
+
+/** Returns whether a toast description is a single short line suitable for inline actions. */
+export function isShortSingleLineDescription(description: ReactNode | undefined): boolean {
+  return (
+    typeof description === "string" &&
+    !description.includes("\n") &&
+    description.length <= SHORT_DESCRIPTION_MAX_CHARS
+  );
+}
+
+export function getToastActionLabel(
+  actionProps: { children?: unknown } | undefined,
+): string | undefined {
   const children = actionProps?.children;
-  return typeof children === "string" ? children : undefined;
+  if (typeof children !== "string") {
+    return undefined;
+  }
+  const trimmed = children.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+// Mark copy-details actions out-of-band so localized labels resolve as icon buttons
+// across all languages without coupling to English string prefixes.
+const copyToastActionProps = new WeakSet<object>();
+
+/** Marks a toast's `actionProps` object as a compact header copy action. */
+export function withCopyToastAction<T extends object>(actionProps: T): T {
+  copyToastActionProps.add(actionProps);
+  return actionProps;
+}
+
+export function isCopyToastAction(actionProps: unknown, actionLabel: string | undefined): boolean {
+  if (
+    typeof actionProps === "object" &&
+    actionProps !== null &&
+    copyToastActionProps.has(actionProps)
+  ) {
+    return true;
+  }
+  return actionLabel?.toLowerCase().startsWith("copy") ?? false;
+}
+
+export function shouldInlineToastAction(
+  actionLabel: string | undefined,
+  description: ReactNode | undefined,
+): boolean {
+  if (actionLabel === undefined || actionLabel.length === 0) {
+    return false;
+  }
+  if (!hasToastDescription(description)) {
+    return actionLabel.length <= SHORT_ACTION_WITHOUT_DESCRIPTION_MAX_CHARS;
+  }
+  return (
+    actionLabel.length <= SHORT_ACTION_WITH_DESCRIPTION_MAX_CHARS &&
+    isShortSingleLineDescription(description)
+  );
+}
+
+// `@heroui/react` `createContent` drops unknown top-level toast options such as `onPress`,
+// so thread notifications key their body press callback off `actionProps` instead.
+const toastBodyPressByActionProps = new WeakMap<object, () => void>();
+
+/** Associates a notification-body press callback with a toast's `actionProps` object. */
+export function withToastBodyPress<T extends object>(actionProps: T, onPress: () => void): T {
+  toastBodyPressByActionProps.set(actionProps, onPress);
+  return actionProps;
+}
+
+/** Resolves the toast-body press callback attached to `actionProps`. */
+export function getToastBodyPress(rawActionProps: unknown): (() => void) | undefined {
+  if (typeof rawActionProps === "object" && rawActionProps !== null) {
+    return toastBodyPressByActionProps.get(rawActionProps);
+  }
+  return undefined;
 }
