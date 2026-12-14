@@ -1,7 +1,7 @@
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export function manifestExtensionId(manifest) {
   if (typeof manifest.key !== "string" || !manifest.key)
@@ -36,6 +36,107 @@ export function externalizeBootstrapScripts(html) {
   return { html: result, scripts };
 }
 
+/** PWA-only files the extension's side panel never uses. */
+const PWA_ONLY_FILES = ["manifest.webmanifest", "service-worker.js", "robots.txt", ".well-known"];
+
+/** The side panel installs no web app; drop the PWA head links that point at it. */
+export function stripPwaHeadLinks(html) {
+  return html.replace(/[ \t]*<link rel="(?:manifest|apple-touch-icon)"[^>]*>\r?\n?/gu, "");
+}
+
+/**
+ * Chrome 116+ (the manifest minimum) always takes the woff2 source, so the
+ * woff and TrueType fallbacks in `@font-face` rules are never fetched.
+ */
+export function keepWoff2FontSources(css) {
+  return css.replace(/src:((?:[^;}()]|\([^)]*\))*)/gu, (declaration, sources) => {
+    const entries = sources.split(/,(?=\s*url\()/u);
+    const woff2 = entries.filter((entry) => /format\(\s*["']woff2["']\s*\)/u.test(entry));
+    return woff2.length > 0 && woff2.length < entries.length
+      ? `src:${woff2.join(",")}`
+      : declaration;
+  });
+}
+
+const REFERENCE_RE = /[\w.@-]+\.(?:js|css|wasm|woff2?|ttf|svg|png|mp3|json|webmanifest)/gu;
+const TEXT_FILE_RE = /\.(?:js|css|html|json|svg)$/u;
+
+async function listFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true, recursive: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+/**
+ * Removes files no shipped file names, walking references from the manifest,
+ * the worker and the side panel page. The renderer build can emit chunks for
+ * features the sidebar compiles out; nothing can load a file nothing names.
+ */
+export async function pruneUnreferencedFiles(output) {
+  const files = await listFiles(output);
+  const byName = new Map();
+  for (const file of files)
+    byName.set(basename(file), [...(byName.get(basename(file)) ?? []), file]);
+  const manifest = JSON.parse(await readFile(resolve(output, "manifest.json"), "utf8"));
+  const reachable = new Set();
+  const queue = [
+    "manifest.json",
+    manifest.background.service_worker,
+    manifest.side_panel.default_path,
+    ...Object.values(manifest.icons ?? {}),
+  ].map((path) => resolve(output, path));
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (reachable.has(file)) continue;
+    reachable.add(file);
+    if (!TEXT_FILE_RE.test(file)) continue;
+    for (const [name] of (await readFile(file, "utf8")).matchAll(REFERENCE_RE))
+      queue.push(...(byName.get(name) ?? []));
+  }
+  const unreferenced = files.filter((file) => !reachable.has(file));
+  await Promise.all(unreferenced.map((file) => rm(file)));
+  return unreferenced.length;
+}
+
+const CATALOG_CHUNK_RE = /^var (\w+)=JSON\.parse\(`[\s\S]*`\);export\{\1 as (\w+)\};\s*$/u;
+const QUOTED_TOKEN_RE = /(?<=[`"'])[\w.:-]{1,120}(?=[`"'])/gu;
+
+/**
+ * Drops translations no shipped code can ask for. Every catalog carries the
+ * whole app's messages, but the sidebar compiles most surfaces out, and the
+ * English and active-locale catalogs are parsed on every panel open. Lingui
+ * macros compile to literal message ids, so an id that no shipped script
+ * quotes can never be looked up. Returns the number of entries removed.
+ */
+export async function pruneCatalogMessages(output) {
+  const scripts = [];
+  for (const file of await listFiles(output)) {
+    if (file.endsWith(".js")) scripts.push({ file, source: await readFile(file, "utf8") });
+  }
+  const catalogs = scripts.filter(({ source }) => CATALOG_CHUNK_RE.test(source));
+  if (catalogs.length === 0) return 0;
+  const referenced = new Set();
+  for (const { source } of scripts) {
+    if (catalogs.some((catalog) => catalog.source === source)) continue;
+    for (const [token] of source.matchAll(QUOTED_TOKEN_RE)) referenced.add(token);
+  }
+  let removed = 0;
+  for (const { file, source } of catalogs) {
+    const [, local, exported] = CATALOG_CHUNK_RE.exec(source);
+    const catalogModule = await import(`${pathToFileURL(file).href}?prune`);
+    const messages = catalogModule[exported];
+    const kept = Object.entries(messages).filter(([id]) => referenced.has(id));
+    removed += Object.keys(messages).length - kept.length;
+    const json = JSON.stringify(Object.fromEntries(kept));
+    await writeFile(
+      file,
+      `var ${local}=JSON.parse(${JSON.stringify(json)});export{${local} as ${exported}};\n`,
+    );
+  }
+  return removed;
+}
+
 /** Fail packaging before a broken or over-permissive MV3 client is released. */
 export async function verifyPackagedExtension(output) {
   const manifest = JSON.parse(await readFile(resolve(output, "manifest.json"), "utf8"));
@@ -68,12 +169,22 @@ export async function packageChromeExtension(root = process.cwd()) {
   );
   const client = resolve(output, "client");
   await cp(resolve(root, "dist/extension-client"), client, { recursive: true });
-  const boot = externalizeBootstrapScripts(await readFile(resolve(client, "index.html"), "utf8"));
-  await writeFile(resolve(client, "index.html"), boot.html);
-  await Promise.all(
-    boot.scripts.map(({ filename, source }) => writeFile(resolve(client, filename), source)),
+  const boot = externalizeBootstrapScripts(
+    stripPwaHeadLinks(await readFile(resolve(client, "index.html"), "utf8")),
   );
+  await writeFile(resolve(client, "index.html"), boot.html);
+  await Promise.all([
+    ...boot.scripts.map(({ filename, source }) => writeFile(resolve(client, filename), source)),
+    ...PWA_ONLY_FILES.map((name) => rm(resolve(client, name), { recursive: true, force: true })),
+  ]);
+  for (const file of await listFiles(client)) {
+    if (!file.endsWith(".css")) continue;
+    await writeFile(file, keepWoff2FontSources(await readFile(file, "utf8")));
+  }
+  const pruned = await pruneUnreferencedFiles(output);
+  const untranslated = await pruneCatalogMessages(output);
   await verifyPackagedExtension(output);
+  console.log(`Removed ${pruned} unreferenced files and ${untranslated} unused translations.`);
   console.log(`Chrome sidebar extension: ${output}`);
 }
 

@@ -38,8 +38,21 @@ describe("deferredFeatures", () => {
   afterEach(() => {
     delete document.documentElement.dataset.windowKind;
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.resetModules();
+  });
+
+  it("prewarms nothing in the Chrome extension build", async () => {
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    runtimeMock.browser = true;
+    const { startDeferredFeaturePrewarm } = await import("./deferredFeatures");
+    const stop = startDeferredFeaturePrewarm("compact");
+    window.dispatchEvent(new Event("online"));
+    stop();
+
+    expect(idleCallbacks).toHaveLength(0);
+    expect(mobileModule.loaded).toBe(false);
   });
 
   it("does not import terminal prewarm in the quick composer window", async () => {

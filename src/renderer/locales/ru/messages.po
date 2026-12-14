@@ -9140,6 +9140,10 @@ msgstr "Hex обрабатывает другой голосовой запро�
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "Hex недоступен на этом хосте. Установите совместимый исполняемый файл Hex и перезапустите Poracode или выберите встроенную транскрипцию."
 
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "Hex недоступен на этом хосте. Установите совместимый исполняемый файл Hex и перезапустите Poracode."
+
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts

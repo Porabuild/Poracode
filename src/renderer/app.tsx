@@ -71,8 +71,11 @@ import { UserMessageActionsSheet } from "@/renderer/components/thread/ChatPane/U
 import { isBrowserClientRuntime, readElectronHostBridge } from "@/renderer/clientRuntime";
 
 const chatSidebarSurface = isChatSidebarSurface();
+const loadChatSidebarView = () => import("./sidebar/ChatSidebarView");
+// The sidebar renders nothing else: fetch its view while the stores hydrate.
+if (chatSidebarSurface) void loadChatSidebarView();
 const ChatSidebarView = lazy(() =>
-  import("./sidebar/ChatSidebarView").then((module) => ({ default: module.ChatSidebarView })),
+  loadChatSidebarView().then((module) => ({ default: module.ChatSidebarView })),
 );
 const browserClientRuntime = isBrowserClientRuntime();
 const BrowserRuntimeServices =
@@ -494,6 +497,11 @@ function MainApp() {
   // App-scoped, not overlay-scoped: PR watches must follow the current helper
   // agent whether or not the user opens the Git Review sidebar.
   usePrWatchAgentSync(!initialLoading && !chatSidebarSurface);
+  useEffect(() => {
+    // Pair while the sidebar view's code is still loading, not after it mounts.
+    if (chatSidebarSurface && !initialLoading)
+      void import("./sidebar/sidebarConnection").then((module) => module.startSidebarConnection());
+  }, [initialLoading]);
   const [showStartupRecovery, setShowStartupRecovery] = useState(false);
   const [startupRecoveryCycle, setStartupRecoveryCycle] = useState(0);
   // Reset the recovery screen while hydration is still pending: hiding it is

@@ -28,11 +28,14 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => ({
   useSharedSettings: (selector: (state: typeof mocks.settings) => unknown) =>
     selector(mocks.settings),
 }));
-vi.mock("@/renderer/speech/voiceTranscription", () => ({
+vi.mock("@/renderer/speech/voiceAudio", () => ({
   prepareVoiceAudio: mocks.prepareAudio,
+}));
+vi.mock("@/renderer/speech/voiceTranscriptionProgress", () => ({
   subscribeVoiceTranscriptionProgress: mocks.subscribeProgress,
 }));
 vi.mock("@/renderer/speech/dictation", () => ({
+  effectiveDictationBackend: (backend: string) => backend,
   transcribeDictation: mocks.transcribe,
   warmupDictation: mocks.warmup,
 }));
@@ -95,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   Object.defineProperty(window, "AudioContext", {
     configurable: true,
     value: originalAudioContext,
@@ -143,6 +147,15 @@ describe("VoiceInputButton", () => {
     await screen.findByRole("button", { name: "Audio settings" });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(mocks.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("offers no settings action in the chat sidebar, which has no settings", async () => {
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    mocks.begin.mockRejectedValue(new HexVoiceError("not_ready"));
+    render(<VoiceInputButton onTranscript={vi.fn<(transcript: string) => void>()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await screen.findByRole("heading", { name: "Voice input needs attention" });
+    expect(screen.queryByRole("button", { name: "Audio settings" })).toBeNull();
   });
 
   it("retries retained audio with the original model and bound session", async () => {

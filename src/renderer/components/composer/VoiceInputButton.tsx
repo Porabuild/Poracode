@@ -14,11 +14,10 @@ import { Button, PixelLoader } from "@/renderer/components/common";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { formatVoiceError, showVoiceCaptureError } from "./voiceError";
+import { prepareVoiceAudio } from "@/renderer/speech/voiceAudio";
+import { subscribeVoiceTranscriptionProgress } from "@/renderer/speech/voiceTranscriptionProgress";
 import {
-  prepareVoiceAudio,
-  subscribeVoiceTranscriptionProgress,
-} from "@/renderer/speech/voiceTranscription";
-import {
+  effectiveDictationBackend,
   transcribeDictation,
   warmupDictation,
   type DictationOptions,
@@ -122,7 +121,9 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
     const microphoneDeviceId = useSharedSettings((s) => s.audio.microphoneDeviceId);
     const transcriptionLanguage = useSharedSettings((s) => s.audio.transcriptionLanguage);
     const transcriptionModel = useSharedSettings((s) => s.audio.transcriptionModel);
-    const transcriptionBackend = useSharedSettings((s) => s.audio.transcriptionBackend);
+    const transcriptionBackend = effectiveDictationBackend(
+      useSharedSettings((s) => s.audio.transcriptionBackend),
+    );
     const hexModel = useSharedSettings((s) => s.audio.hexModel);
     const useWebGpu = useSharedSettings((s) => s.audio.useWebGpu);
     const captureRef = useRef<AudioCapture | null>(null);

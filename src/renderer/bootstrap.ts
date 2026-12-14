@@ -160,7 +160,9 @@ await import("./main");
 
 if (!window.poracodeHost) {
   void showBrowserPairing(window.location.href, true);
-  if (!isChatSidebarSurface())
+  // The inline build-target check lets the extension build drop the PWA
+  // service worker chunk; the extension never installs one.
+  if (import.meta.env.VITE_PORACODE_BUILD_TARGET !== "extension" && !isChatSidebarSurface())
     void import("./pwa/registerServiceWorker").then(({ registerCanonicalServiceWorker }) => {
       registerCanonicalServiceWorker();
     });

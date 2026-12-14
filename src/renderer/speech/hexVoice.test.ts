@@ -4,6 +4,7 @@ import { HEX_VOICE_CHUNK_BYTES, HEX_VOICE_MAX_AUDIO_BYTES } from "@/shared/contr
 import {
   encodeVoiceWav,
   createHexVoiceSession,
+  HexVoiceError,
   listHexVoiceModels,
   prepareHexVoiceModel,
   transcribeHexVoice,
@@ -71,6 +72,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("Hex client audio", () => {
@@ -379,5 +381,13 @@ describe("Hex client audio", () => {
     await expect(transcribeHexVoice(new Float32Array([0.5]), selection())).rejects.toMatchObject({
       code: "not_ready",
     });
+  });
+
+  it("offers the built-in backend only in builds that include it", () => {
+    expect(new HexVoiceError("unavailable").message).toContain("built-in backend");
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    expect(new HexVoiceError("unavailable").message).toBe(
+      "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode.",
+    );
   });
 });

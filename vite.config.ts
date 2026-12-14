@@ -9,6 +9,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { formatter } from "@lingui/format-po";
 import { SUPPORTED_LOCALES } from "./src/shared/locale.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
+import { extensionCommonDiffGrammars } from "./src/build/extensionCommonDiffGrammars.ts";
 
 const linguiPreset = linguiTransformerBabelPreset();
 const CLIENT_SOURCE_RE = /[\\/]src[\\/]renderer[\\/].*\.[tj]sx?(?:$|\?)/;
@@ -152,6 +153,33 @@ const devServerPort = Number.parseInt(process.env.PORACODE_DEV_SERVER_PORT ?? ""
 // into dist/web. There is no second application graph.
 const extensionOnly = process.env.PORACODE_BUILD_TARGET === "extension";
 const webOnly = extensionOnly || process.env.PORACODE_BUILD_TARGET === "web";
+// Roots the extension's chat sidebar never renders. Aliasing them to one stub
+// drops their module graphs (editor, settings, terminal, window apps) from the
+// extension package; see src/renderer/sidebar/extensionOmittedSurfaces.tsx.
+const EXTENSION_OMITTED_SURFACES = [
+  "@/renderer/views/MainView/MainView",
+  "@/renderer/windowApps/SideChatWindowApp",
+  "@/renderer/windowApps/ThreadWindowApp",
+  "@/renderer/windowApps/BrowserExtractWindowApp",
+  "@/renderer/pwa/BrowserRuntimeServices",
+  // MainView-only panels behind deferredFeatures: Rolldown still emits a
+  // dynamic import's chunk after tree-shaking drops the import, and those dead
+  // chunks would keep the device workspace and git review panel alive.
+  "@/renderer/views/MainView/parts/ProjectAuxiliaryPanel",
+  "@/renderer/views/MainView/parts/MobileWorkspacePage",
+  "@/renderer/views/PullRequestsOverlay/PullRequestsOverlay",
+  // The sidebar lists only GUI chats, so it never shows a terminal thread.
+  "@/renderer/components/terminal/XTermSurface",
+];
+const extensionSurfaceAliases = extensionOnly
+  ? EXTENSION_OMITTED_SURFACES.map((specifier) => ({
+      find: new RegExp(`^${specifier.replace(/[/.]/g, "\\$&")}$`),
+      replacement: resolve(
+        import.meta.dirname,
+        "src/renderer/sidebar/extensionOmittedSurfaces.tsx",
+      ),
+    }))
+  : [];
 const vercelAnalyticsEnabled =
   webOnly && ["preview", "production"].includes(process.env.VERCEL_ENV ?? "");
 const webBasePath = process.env.PORACODE_WEB_BASE_PATH?.trim() || "./";
@@ -519,7 +547,11 @@ export default defineConfig(({ command, mode }) => ({
     // so we never need a separate `lingui compile` step for the app build.
     lingui(),
     ...materialIconAssets(),
+    ...(extensionOnly ? [extensionCommonDiffGrammars()] : []),
   ],
+  worker: {
+    plugins: () => (extensionOnly ? [extensionCommonDiffGrammars()] : []),
+  },
   base: webOnly ? webBasePath : "./",
   define: {
     ...buildPostHogEnvDefines(mode),
@@ -531,9 +563,7 @@ export default defineConfig(({ command, mode }) => ({
   },
   resolve: {
     tsconfigPaths: true,
-    alias: {
-      "~file-icons": MATERIAL_ICON_DIR,
-    },
+    alias: [...extensionSurfaceAliases, { find: "~file-icons", replacement: MATERIAL_ICON_DIR }],
   },
   // The default dev server and the hosted/native-web target run side by side
   // in the dev:ios/dev:android flows and during

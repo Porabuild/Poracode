@@ -19,7 +19,11 @@ import {
 export class HexVoiceError extends Error {
   constructor(readonly code: HexVoiceErrorCode) {
     const messages = {
-      unavailable: msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend.`,
+      // The Chrome extension has no built-in backend to fall back to.
+      unavailable:
+        import.meta.env.VITE_PORACODE_BUILD_TARGET === "extension"
+          ? msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode.`
+          : msg`Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend.`,
       busy: msg`Hex is busy with another voice request. Try again shortly.`,
       invalid_request: msg`The voice request is invalid or has expired. Please try again.`,
       not_ready: msg`Prepare the selected Hex model in Audio settings before recording.`,
