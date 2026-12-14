@@ -32,6 +32,7 @@ import {
   resolveCommitGenConfig,
   type GeneratedCommitMessageWithProvider,
 } from "@/renderer/components/providers/commitGen";
+import { withCopyToastAction } from "@/renderer/components/ui/toastContent";
 import { resolveUtilitySelection } from "@/renderer/utils/utilitySelection";
 import { resolveFastValue } from "@/renderer/components/thread/threadDraftViewHelpers";
 import { usePrWriteActions } from "@/renderer/hooks/usePrWriteActions";
@@ -412,10 +413,10 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
       if (details) {
         toast.danger(summary, {
           description: truncateForToast(details),
-          actionProps: {
+          actionProps: withCopyToastAction({
             children: t`Copy details`,
             onPress: () => void navigator.clipboard.writeText(details),
-          },
+          }),
           timeout: 0,
         });
       } else {

@@ -7,7 +7,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -26,10 +25,9 @@ internal fun HomeTopOverlays(
     failurePopupHostState: SnackbarHostState?,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         AnimatedContent(
             targetState = notificationBanner,
-            modifier = Modifier.padding(12.dp),
             transitionSpec = {
                 (fadeIn() + slideInVertically { -it / 2 }) togetherWith
                     (fadeOut() + slideOutVertically { -it / 2 })
@@ -41,14 +39,13 @@ internal fun HomeTopOverlays(
                     banner = banner,
                     onOpen = { onOpenNotification(banner.id) },
                     onDismiss = { onDismissNotification(banner.id) },
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 380.dp),
                 )
             }
         }
         if (failurePopupHostState != null) {
             HomeFailurePopups(
                 hostState = failurePopupHostState,
-                modifier = Modifier.statusBarsPadding(),
                 aboveDock = false,
             )
         }
