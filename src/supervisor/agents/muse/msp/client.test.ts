@@ -9,9 +9,9 @@ import type {
   MuseMspTransportCommand,
   MuseMspTransportListener,
 } from "./stdioTransport";
-import { MuseMspStdioTransport } from "./stdioTransport";
+import { MUSE_TRANSPORT, MuseMspStdioTransport } from "./stdioTransport";
 
-const startMock = vi.hoisted(() => vi.fn());
+const startMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 vi.mock("@/shared/native/providerTransportClient", () => ({
   startProviderTransport: startMock,
 }));
@@ -311,7 +311,7 @@ describe("spawnMuseServeHost", () => {
       label: "[test]",
     });
     expect(startMock).toHaveBeenCalledWith(
-      "muse",
+      MUSE_TRANSPORT,
       expect.objectContaining({
         command: "/usr/bin/muse",
         args: ["serve", "--no-session-log", "--trust-workspace"],
@@ -329,7 +329,7 @@ describe("spawnMuseServeHost", () => {
       isolateCwd: false,
     });
     expect(startMock).toHaveBeenLastCalledWith(
-      "muse",
+      MUSE_TRANSPORT,
       expect.objectContaining({ command: "/usr/bin/muse", args: ["serve"], cwd: "/tmp/proj" }),
     );
 

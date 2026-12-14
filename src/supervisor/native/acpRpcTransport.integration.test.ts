@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import {
+  ACP_TRANSPORT,
   startProviderTransportSync,
   type NativeProviderMessage,
   type ProviderTransportProcess,
@@ -50,7 +51,7 @@ describe("native ACP JSON-RPC transport end-to-end", () => {
   it.skipIf(!hostdAvailable)(
     "preserves overlapping requests and drops stale replies without losing out-of-order siblings",
     async () => {
-      const { child, ready } = startProviderTransportSync("acp", {
+      const { child, ready } = startProviderTransportSync(ACP_TRANSPORT, {
         command: process.execPath,
         args: ["-e", acpAgentScript()],
       });
@@ -128,7 +129,10 @@ describe("native ACP JSON-RPC transport end-to-end", () => {
           "response",
           "response",
         ]);
-        expect(received[0]?.raw).toMatchObject({ id: "request-1", method: "session/request_permission" });
+        expect(received[0]?.raw).toMatchObject({
+          id: "request-1",
+          method: "session/request_permission",
+        });
         expect(received[1]?.raw).toMatchObject({ method: "session/update" });
         expect(received.map(({ raw }) => (raw as Record<string, unknown>).id ?? null)).toEqual([
           "request-1",
@@ -173,7 +177,7 @@ describe("native ACP JSON-RPC transport end-to-end", () => {
         "}",
         "});",
       ].join("\n");
-      const { child, ready } = startProviderTransportSync("acp", {
+      const { child, ready } = startProviderTransportSync(ACP_TRANSPORT, {
         command: process.execPath,
         args: ["-e", agentScript],
       });

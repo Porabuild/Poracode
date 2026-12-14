@@ -309,10 +309,28 @@ impl ChildCommand {
     }
 }
 
-/// Child-side tail shared by PTY and pipe spawns: close inherited parent
-/// fds, apply cwd and env, then exec. Callers have already bound stdio.
+/// Child-side tail shared by PTY and pipe spawns: reset signal mask and
+/// dispositions, close inherited parent fds, apply cwd and env, then exec.
+/// Callers have already bound stdio.
 fn exec_child(child: &ChildCommand) -> ! {
     unsafe {
+        let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+        if libc::sigemptyset(set.as_mut_ptr()) == 0 {
+            let set = set.assume_init();
+            libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+        }
+        for sig in [
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGPIPE,
+            libc::SIGTERM,
+            libc::SIGTSTP,
+            libc::SIGTTIN,
+            libc::SIGTTOU,
+        ] {
+            libc::signal(sig, libc::SIG_DFL);
+        }
         let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
         let cap = if max_fd > 2 && max_fd < 65536 {
             max_fd

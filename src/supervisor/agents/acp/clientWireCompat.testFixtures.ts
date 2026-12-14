@@ -16,6 +16,7 @@ import { Readable, Writable } from "node:stream";
 import { RequestError, type AnyMessage, type Stream } from "@agentclientprotocol/sdk/unstable";
 import { createAcpInboundStream } from "./sessionInboundStream";
 import {
+  ACP_TRANSPORT,
   startProviderTransport,
   type NativeProviderMessage,
 } from "@/shared/native/providerTransportClient";
@@ -167,7 +168,7 @@ export async function runWireCompatScenario(
   const handlerSettled: string[] = [];
   const outcomes: WireCompatTranscript["outcomes"] = [];
 
-  const { child } = await startProviderTransport("acp", {
+  const { child } = await startProviderTransport(ACP_TRANSPORT, {
     command: process.execPath,
     args: [WIRE_COMPAT_AGENT],
     env: {

@@ -3521,7 +3521,6 @@ fn count_add_i64(entries: &mut Vec<(i64, i64)>, key: i64, delta: i64) {
     entries.push((key, delta));
 }
 
-#[cfg(test)]
 fn tagged_map(entries: impl IntoIterator<Item = (Value, Value)>) -> Value {
     let pairs: Vec<Value> = entries
         .into_iter()
@@ -3532,7 +3531,6 @@ fn tagged_map(entries: impl IntoIterator<Item = (Value, Value)>) -> Value {
     Value::Object(marker)
 }
 
-#[cfg(test)]
 fn string_map(entries: &[(String, i64)]) -> Value {
     tagged_map(
         entries
@@ -3599,7 +3597,6 @@ impl CoreBucket {
         }
     }
 
-    #[cfg(test)]
     fn to_value(&self) -> Value {
         serde_json::json!({
             "dayIndex": self.day_index,

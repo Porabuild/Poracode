@@ -30,6 +30,7 @@ import type {
 } from "@/shared/contracts";
 import { canonicalizeEffortId, sortEffortsByCanonicalOrder } from "@/shared/effortOrder";
 import {
+  ACP_TRANSPORT,
   startProviderTransportSync,
   type NativeProviderMessage,
   type ProviderTransportProcess,
@@ -745,7 +746,7 @@ export async function probeAcpCapabilities(
     // (initialize + authenticate handshake), so mock sessions refuse it; the
     // probe fails like any other spawn error.
     assertAgentLaunchAllowed("session-probe");
-    const started = startProviderTransportSync("acp", {
+    const started = startProviderTransportSync(ACP_TRANSPORT, {
       command,
       args,
       ...(options?.processCwd ? { cwd: options.processCwd } : {}),
@@ -1335,7 +1336,7 @@ export async function authenticateAcpAgent(
     // Mock-QA enforcement: sign-in executes the real provider CLI's auth flow
     // and mutates real credentials — mock sessions refuse it outright.
     assertAgentLaunchAllowed("session-auth");
-    const started = startProviderTransportSync("acp", {
+    const started = startProviderTransportSync(ACP_TRANSPORT, {
       command,
       args,
       ...(options?.processCwd ? { cwd: options.processCwd } : {}),
@@ -1420,7 +1421,7 @@ export async function logoutAcpAgent(
     // Mock-QA enforcement: logout destroys real provider credentials — mock
     // sessions refuse it so QA cannot tear down the user's real sign-ins.
     assertAgentLaunchAllowed("session-auth");
-    const started = startProviderTransportSync("acp", {
+    const started = startProviderTransportSync(ACP_TRANSPORT, {
       command,
       args,
       ...(options?.processCwd ? { cwd: options.processCwd } : {}),

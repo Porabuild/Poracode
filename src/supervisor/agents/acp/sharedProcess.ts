@@ -22,6 +22,7 @@ import { toErrorMessage } from "@/shared/errorMessage";
 import type { CommandSpec } from "../base";
 import { createAcpInboundStream } from "./sessionInboundStream";
 import {
+  ACP_TRANSPORT,
   startProviderTransport,
   type ProviderTransportProcess,
 } from "@/shared/native/providerTransportClient";
@@ -280,7 +281,7 @@ class SharedAcpProcessEntry {
         ? await this.spec.options.prepare.materialize()
         : undefined;
       this.prepared = prepared;
-      const { child, ready } = await startProviderTransport("acp", {
+      const { child, ready } = await startProviderTransport(ACP_TRANSPORT, {
         command: this.spec.command.command,
         args: this.spec.command.args,
         env: {

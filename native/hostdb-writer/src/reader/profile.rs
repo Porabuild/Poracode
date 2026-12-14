@@ -57,9 +57,7 @@ impl Rollups {
     pub fn read(&mut self, conn: &Connection, op: &str, params: &Value) -> OpResult<Value> {
         let offset = required_int(params, "offset")?;
         let today = match op {
-            #[cfg(test)]
             "read_profile_core_rollup" => None,
-            #[cfg(test)]
             "read_profile_token_rollup" => Some(required_int(params, "todayIndex")?),
             "read_profile_core_stats" => None,
             "read_profile_token_stats" => Some(required_int(params, "todayIndex")?),
@@ -82,7 +80,6 @@ impl Rollups {
                 if after < last {
                     data.fold(&tx, stamp, after, day)?;
                 }
-                #[cfg(test)]
                 if op == "read_profile_token_rollup" {
                     return Ok(data.snapshot(stamp, day));
                 }
@@ -93,7 +90,6 @@ impl Rollups {
                 if after < last {
                     data.fold(&tx, stamp, after)?;
                 }
-                #[cfg(test)]
                 if op == "read_profile_core_rollup" {
                     return Ok(data.snapshot(stamp));
                 }
@@ -1026,7 +1022,6 @@ impl Core {
         }
         Ok(())
     }
-    #[cfg(test)]
     fn snapshot(&self, stamp: Stamp) -> Value {
         let Stamp {
             offset,
@@ -1153,7 +1148,6 @@ impl Tokens {
         }
         Ok(())
     }
-    #[cfg(test)]
     fn snapshot(&self, stamp: Stamp, today_index: i64) -> Value {
         let Stamp {
             offset,

@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { MUSE_TRANSPORT } from "@/supervisor/agents/muse/msp/stdioTransport";
 import {
   startProviderTransportSync,
   type NativeProviderMessage,
@@ -82,7 +83,7 @@ describe("native Muse MSP transport end-to-end", () => {
   it.skipIf(!hostdAvailable)(
     "handshakes, correlates overlapping requests, answers server requests, and expires late replies",
     async () => {
-      const { child, ready } = startProviderTransportSync("muse", {
+      const { child, ready } = startProviderTransportSync(MUSE_TRANSPORT, {
         command: process.execPath,
         args: ["-e", museAgentScript()],
       });
@@ -102,11 +103,13 @@ describe("native Muse MSP transport end-to-end", () => {
         rejectServerRequest = reject;
       });
 
-      for (const requestId of ["initialize", "request-first", "request-second", "request-timeout"]) {
-        responses.set(
-          requestId,
-          new Promise((resolve) => pending.set(requestId, resolve)),
-        );
+      for (const requestId of [
+        "initialize",
+        "request-first",
+        "request-second",
+        "request-timeout",
+      ]) {
+        responses.set(requestId, new Promise((resolve) => pending.set(requestId, resolve)));
       }
 
       child.messages.on("data", (message: NativeProviderMessage) => {
@@ -197,7 +200,12 @@ describe("native Muse MSP transport end-to-end", () => {
           child,
           received,
         );
-        await within("server request response acknowledgement", serverRequestAnswered, child, received);
+        await within(
+          "server request response acknowledgement",
+          serverRequestAnswered,
+          child,
+          received,
+        );
 
         const [first, second, timedOut, [code, signal]] = await Promise.all([
           within("first request response", responseFor("request-first"), child, received),
@@ -230,7 +238,9 @@ describe("native Muse MSP transport end-to-end", () => {
           params: { initialized: true },
         });
         expect(received[2]?.raw).toMatchObject({ id: 77, method: "session/request_permission" });
-        expect(received.some(({ raw }) => (raw as Record<string, unknown>).stale === true)).toBe(false);
+        expect(received.some(({ raw }) => (raw as Record<string, unknown>).stale === true)).toBe(
+          false,
+        );
         expect(pending.size).toBe(0);
         expect(code).toBe(0);
         expect(signal).toBeNull();
@@ -238,10 +248,7 @@ describe("native Muse MSP transport end-to-end", () => {
         if (child.exitCode === null && child.signalCode === null) {
           const exiting = once(child, "close");
           child.kill("SIGKILL");
-          await Promise.race([
-            exiting,
-            new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-          ]);
+          await Promise.race([exiting, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
         }
       }
     },

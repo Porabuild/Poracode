@@ -3,6 +3,7 @@ import type { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/host/hostd/HostdClient";
 import { startProviderTransport } from "@/shared/native/providerTransportClient";
+import { PI_TRANSPORT } from "@/supervisor/agents/pi/rpcClient";
 
 const hostdAvailable = Boolean(tryResolveHostdBinary());
 
@@ -16,7 +17,7 @@ describe("native provider transport", () => {
   it.skipIf(!hostdAvailable)(
     "preserves UTF-8 structured messages and provider stderr",
     async () => {
-      const { child, ready } = await startProviderTransport("pi", {
+      const { child, ready } = await startProviderTransport(PI_TRANSPORT, {
         command: process.execPath,
         args: [
           "-e",
@@ -52,7 +53,7 @@ describe("native provider transport", () => {
   it.skipIf(!hostdAvailable)(
     "bounds output while readers are paused, then resumes without loss",
     async () => {
-      const { child, ready } = await startProviderTransport("pi", {
+      const { child, ready } = await startProviderTransport(PI_TRANSPORT, {
         command: process.execPath,
         args: [
           "-e",
@@ -78,7 +79,7 @@ describe("native provider transport", () => {
   it.skipIf(!hostdAvailable)(
     "reports native startup failure and cleans up exactly once",
     async () => {
-      const { child, ready } = await startProviderTransport("pi", {
+      const { child, ready } = await startProviderTransport(PI_TRANSPORT, {
         command: "/definitely/missing/provider-executable",
         args: [],
       });
@@ -87,7 +88,7 @@ describe("native provider transport", () => {
       let closes = 0;
       child.on("error", () => errors++);
       child.on("close", () => closes++);
-      await expect(ready).rejects.toThrow();
+      await expect(ready).rejects.toThrow(/\S+/);
       await closed;
       expect(errors).toBeLessThanOrEqual(1);
       expect(closes).toBe(1);
@@ -97,7 +98,7 @@ describe("native provider transport", () => {
   it.skipIf(!hostdAvailable)(
     "routes termination through hostd and emits exit and close once",
     async () => {
-      const { child, ready } = await startProviderTransport("pi", {
+      const { child, ready } = await startProviderTransport(PI_TRANSPORT, {
         command: process.execPath,
         args: ["-e", "setInterval(()=>{},1000)"],
       });

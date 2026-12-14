@@ -10,7 +10,7 @@ import {
   CodexAppServerConnection,
   CodexAppServerRpc,
 } from "@/supervisor/agents/codex/appServerRpc";
-import { CodexStdioTransport } from "@/supervisor/agents/codex/stdioTransport";
+import { CODEX_TRANSPORT, CodexStdioTransport } from "@/supervisor/agents/codex/stdioTransport";
 import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 // No credentials or model turns: exercise the installed CLI's real config
@@ -75,7 +75,7 @@ describe("Codex native MCP transport collision", () => {
       nativeMcpNames,
       includeMcpConfig: false,
     });
-    const started = await startProviderTransport("codex", {
+    const started = await startProviderTransport(CODEX_TRANSPORT, {
       command: command.command,
       args: command.args,
       cwd: root,

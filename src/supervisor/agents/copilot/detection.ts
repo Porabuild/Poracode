@@ -5,6 +5,7 @@ import { createAcpInboundStream } from "../acp/sessionInboundStream";
 import type { AgentCapability, ProjectLocation } from "@/shared/contracts";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import {
+  ACP_TRANSPORT,
   startProviderTransport,
   type NativeProviderMessage,
   type ProviderTransportProcess,
@@ -118,7 +119,7 @@ async function probeCopilotModelEfforts(
 
   try {
     const spawnCwd = resolveProbeSpawnCwd(location, spec.cwd);
-    const started = await startProviderTransport("acp", {
+    const started = await startProviderTransport(ACP_TRANSPORT, {
       command: spec.command,
       args: spec.args,
       ...(spawnCwd ? { cwd: spawnCwd } : {}),

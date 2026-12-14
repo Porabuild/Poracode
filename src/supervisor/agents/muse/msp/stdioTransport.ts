@@ -1,4 +1,12 @@
-import type { ProviderTransportProcess } from "@/shared/native/providerTransportClient";
+import type {
+  NativeTransportCapability,
+  ProviderTransportProcess,
+} from "@/shared/native/providerTransportClient";
+
+export const MUSE_TRANSPORT: NativeTransportCapability = {
+  transportFlag: "--muse-transport",
+  inputMode: "json-rpc",
+};
 
 export interface MuseMspTransportListener {
   onMessage(message: MuseMspClassifiedMessage): void;

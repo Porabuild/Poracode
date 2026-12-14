@@ -2,8 +2,14 @@ import { stopProviderTransport } from "@/shared/native/stopProviderTransport";
 import {
   startProviderTransport,
   type NativeProviderMessage,
+  type NativeTransportCapability,
   type ProviderTransportProcess,
 } from "@/shared/native/providerTransportClient";
+
+export const PI_TRANSPORT: NativeTransportCapability = {
+  transportFlag: "--pi-transport",
+  inputMode: "json-rpc",
+};
 
 export interface PiRpcResponse {
   success: boolean;
@@ -56,12 +62,7 @@ export class PiRpcClient {
       child.on("exit", () => resolve());
     });
     void this.exitPromise.then(() => this.handleClose());
-    const onInputError = (error: Error) => {
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
-      void this.close().catch(() => undefined);
-    };
-    child.requestMessages.on("error", onInputError);
+    child.requestMessages.on("error", (error: Error) => this.abortPendingAndClose(error));
     child.messages.on("data", (message: NativeProviderMessage) => this.onMessage(message));
     child.stderr?.on("data", (chunk: Buffer | string) => {
       this.stderrTail.push(String(chunk));
@@ -70,7 +71,7 @@ export class PiRpcClient {
   }
 
   static async spawn(spec: PiRpcSpawnSpec): Promise<PiRpcClient> {
-    const { child, ready } = await startProviderTransport("pi", {
+    const { child, ready } = await startProviderTransport(PI_TRANSPORT, {
       command: spec.command,
       args: spec.args,
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
@@ -162,11 +163,14 @@ export class PiRpcClient {
     for (const handler of this.eventHandlers) handler(message);
   }
 
-  private failProtocol(reason: string): void {
-    const error = new Error(reason);
+  private abortPendingAndClose(error: Error): void {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    void this.close().catch(() => undefined);
+    if (!this.closed) void this.close().catch(() => undefined);
+  }
+
+  private failProtocol(reason: string): void {
+    this.abortPendingAndClose(new Error(reason));
   }
 
   private handleClose(): void {

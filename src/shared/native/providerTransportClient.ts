@@ -8,9 +8,21 @@ import {
   type PreparedJsonFrame,
 } from "@/shared/ipc/transport/framedIpcTransport";
 import { CodexRpcQueueBudget, MAX_CODEX_PENDING_INPUT_BYTES } from "./codexRpcBudget";
-import { providerTransportCommand } from "./providerTransport";
+import {
+  ACP_TERMINAL_TRANSPORT,
+  ACP_TRANSPORT,
+  ONE_SHOT_TRANSPORT,
+  providerTransportCommand,
+  resolveTransportMode,
+  type NativeTransportCapability,
+} from "./providerTransport";
 
-export type ProviderTransportName = "acp" | "codex" | "pi" | "muse";
+export {
+  ACP_TERMINAL_TRANSPORT,
+  ACP_TRANSPORT,
+  ONE_SHOT_TRANSPORT,
+  type NativeTransportCapability,
+};
 
 export interface NativeProviderMessage {
   readonly classification: string;
@@ -214,17 +226,16 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
     | { readonly kind: "call"; readonly callId: string }
     | { readonly kind: "cancel"; readonly channelId: string }
     | undefined;
+  private readonly terminal: boolean;
   private readonly stdinDecoder = new StringDecoder("utf8");
   readonly ready = new Promise<void>((resolve, reject) => {
     this.readyResolve = resolve;
     this.readyReject = reject;
   });
 
-  constructor(
-    private readonly terminal = false,
-    private readonly provider?: ProviderTransportName | "acp-terminal" | "one-shot",
-  ) {
+  constructor(private readonly capability: NativeTransportCapability) {
     super();
+    this.terminal = capability.outputMode === "terminal";
     // Consumers attach after readiness; internal listeners prevent a stream
     // error from becoming an unhandled EventEmitter error during that window.
     const ready = this.ready;
@@ -238,7 +249,7 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
         );
       },
       write: (chunk: Buffer | string, _encoding, callback) => {
-        if (this.provider !== "one-shot") {
+        if (this.capability.inputMode !== "raw") {
           callback(new Error("Raw stdin is available only for one-shot transports."));
           return;
         }
@@ -271,17 +282,12 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
         );
       },
       write: (message: unknown, _encoding, callback) => {
-        if (
-          this.provider !== "codex" &&
-          this.provider !== "pi" &&
-          this.provider !== "muse" &&
-          this.provider !== "acp"
-        ) {
+        if (this.capability.inputMode !== "json-rpc") {
           callback(new Error("Structured JSON-RPC input is unavailable for this transport."));
           return;
         }
         if (
-          this.provider === "codex" &&
+          this.capability.budgetedRpc &&
           typeof message === "object" &&
           message !== null &&
           CODEX_RPC_COMMAND in message
@@ -419,8 +425,8 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
       // confirms each raw one-shot chunk reached provider stdin.
       const writeId = ++this.writeId;
       this.pendingWrite = next;
-      this.send({ kind: "write", writeId, data: chunk.value }, (error) => {
-        if (error && this.writeId === writeId) this.completeWrite(error);
+      this.send({ kind: "write", writeId, data: chunk.value }, (writeError) => {
+        if (writeError && this.writeId === writeId) this.completeWrite(writeError);
       });
     };
     next();
@@ -651,20 +657,20 @@ class ProviderProcess extends EventEmitter implements ProviderTransportProcess {
  * this adapter preserves the Node child-process stream/event surface.
  */
 export function startProviderTransportSync(
-  provider: ProviderTransportName,
+  capability: NativeTransportCapability,
   spec: ProviderTransportLaunchSpec,
 ): StartedProviderTransport {
-  const child = new ProviderProcess(false, provider);
-  void launch(child, provider, spec).catch((error: unknown) => child.fail(asError(error)));
+  const child = new ProviderProcess(capability);
+  void launch(child, capability, spec).catch((error: unknown) => child.fail(asError(error)));
   return { child, ready: child.ready };
 }
 
 export async function startProviderTransport(
-  provider: ProviderTransportName,
+  capability: NativeTransportCapability,
   spec: ProviderTransportLaunchSpec,
 ): Promise<StartedProviderTransport> {
-  const child = new ProviderProcess(false, provider);
-  await launch(child, provider, spec);
+  const child = new ProviderProcess(capability);
+  await launch(child, capability, spec);
   return { child, ready: child.ready };
 }
 
@@ -672,16 +678,18 @@ export async function startProviderTransport(
 export function startAcpTerminalTransport(
   spec: ProviderTransportLaunchSpec & { readonly env: Readonly<Record<string, string>> },
 ): StartedProviderTransport {
-  const child = new ProviderProcess(true, "acp-terminal");
-  void launch(child, "acp-terminal", spec).catch((error: unknown) => child.fail(asError(error)));
+  const child = new ProviderProcess(ACP_TERMINAL_TRANSPORT);
+  void launch(child, ACP_TERMINAL_TRANSPORT, spec).catch((error: unknown) =>
+    child.fail(asError(error)),
+  );
   return { child, ready: child.ready };
 }
 
 export function startOneShotTransport(
   spec: ProviderTransportLaunchSpec & { readonly env: Readonly<Record<string, string>> },
 ): StartedProviderTransport {
-  const child = new ProviderProcess(true, "one-shot");
-  void launch(child, "one-shot", { ...spec, cwd: spec.cwd ?? process.cwd() }).catch(
+  const child = new ProviderProcess(ONE_SHOT_TRANSPORT);
+  void launch(child, ONE_SHOT_TRANSPORT, { ...spec, cwd: spec.cwd ?? process.cwd() }).catch(
     (error: unknown) => child.fail(asError(error)),
   );
   return { child, ready: child.ready };
@@ -689,10 +697,10 @@ export function startOneShotTransport(
 
 async function launch(
   child: ProviderProcess,
-  provider: ProviderTransportName | "acp-terminal" | "one-shot",
+  capability: NativeTransportCapability,
   spec: ProviderTransportLaunchSpec,
 ): Promise<void> {
-  const { command, args } = providerTransportCommand(provider);
+  const { command, args } = providerTransportCommand(capability);
   const helper = spawn(command, args, {
     stdio: ["pipe", "pipe", "inherit"],
     shell: false,
@@ -737,10 +745,9 @@ async function launch(
       role: "host",
       protocolVersion: 1,
       // The provider record plus a small, fixed native envelope.
-      maxFrameBytes:
-        provider === "acp" || provider === "codex"
-          ? MAX_LARGE_MESSAGE_FRAME_BYTES
-          : MAX_DEFAULT_MESSAGE_FRAME_BYTES,
+      maxFrameBytes: capability.largeFrames
+        ? MAX_LARGE_MESSAGE_FRAME_BYTES
+        : MAX_DEFAULT_MESSAGE_FRAME_BYTES,
     });
     child.attachTransport(ipcStream, transport);
     await transport.ready;
@@ -748,7 +755,7 @@ async function launch(
       child.send(
         {
           kind: "start",
-          provider,
+          provider: resolveTransportMode(capability),
           command: spec.command,
           args: spec.args,
           ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),

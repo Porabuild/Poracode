@@ -15,7 +15,7 @@ import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { resolveNodeForDistro } from "../../wsl/runtime";
 import { resolveProbeSpawnCwd } from "../probeCwd";
 import { buildCodexAppServerCommand } from "./argv";
-import { CodexStdioTransport } from "./stdioTransport";
+import { CODEX_TRANSPORT, CodexStdioTransport } from "./stdioTransport";
 import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 // ── Types ────────────────────────────────────────────────────────
@@ -449,7 +449,7 @@ async function runWithCodexAppServer<T>(
     // the initialize handshake, so mock sessions refuse it; the probe fails
     // like any other spawn error.
     assertAgentLaunchAllowed("session-probe");
-    const started = await startProviderTransport("codex", {
+    const started = await startProviderTransport(CODEX_TRANSPORT, {
       command: cmd.command,
       args: cmd.args,
       ...(spawnCwd ? { cwd: spawnCwd } : {}),

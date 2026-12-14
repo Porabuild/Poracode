@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { PI_TRANSPORT } from "@/supervisor/agents/pi/rpcClient";
 import {
   startProviderTransportSync,
   type NativeProviderMessage,
@@ -98,7 +99,7 @@ describe("native Pi RPC transport end-to-end", () => {
   it.skipIf(!hostdAvailable)(
     "correlates concurrent requests, preserves async events, settles deadlines, and drops late replies",
     async () => {
-      const { child, ready } = startProviderTransportSync("pi", {
+      const { child, ready } = startProviderTransportSync(PI_TRANSPORT, {
         command: process.execPath,
         args: ["-e", piFixtureScript()],
         env: { PORACODE_PI_FIXTURE: "synthetic-only" },

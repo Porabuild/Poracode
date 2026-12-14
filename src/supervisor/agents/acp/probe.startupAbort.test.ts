@@ -5,11 +5,12 @@ import type { ProviderTransportProcess } from "@/shared/native/providerTransport
 import { probeAcpCapabilities } from "./probe";
 
 const mocks = vi.hoisted(() => ({
-  start: vi.fn(),
-  stop: vi.fn(),
+  start: vi.fn<(...args: unknown[]) => unknown>(),
+  stop: vi.fn<(target: ProviderTransportProcess) => Promise<void>>(),
 }));
 
-vi.mock("@/shared/native/providerTransportClient", () => ({
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
   startProviderTransportSync: mocks.start,
 }));
 vi.mock("@/shared/native/stopProviderTransport", () => ({
@@ -64,8 +65,7 @@ describe("ACP probe startup cancellation", () => {
     controller.abort();
 
     await expect(pending).resolves.toBeUndefined();
-    expect(mocks.stop).toHaveBeenCalledOnce();
-    expect(mocks.stop).toHaveBeenCalledWith(child);
+    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith(child);
     expect(failureDetails).toEqual(["failed to spawn: ACP probe aborted"]);
   });
 });

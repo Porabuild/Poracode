@@ -6,16 +6,21 @@ import type { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import {
+  ACP_TRANSPORT,
   startProviderTransportSync,
   type NativeProviderMessage,
-  type ProviderTransportName,
+  type NativeTransportCapability,
   writeCodexRpcCall,
 } from "@/shared/native/providerTransportClient";
+import { CODEX_TRANSPORT } from "@/supervisor/agents/codex/stdioTransport";
+import { MUSE_TRANSPORT } from "@/supervisor/agents/muse/msp/stdioTransport";
+import { PI_TRANSPORT } from "@/supervisor/agents/pi/rpcClient";
 
 const hostdAvailable = Boolean(tryResolveHostdBinary());
 
 interface ProviderCase {
-  readonly provider: ProviderTransportName;
+  readonly provider: string;
+  readonly capability: NativeTransportCapability;
   readonly invalidLine: string;
   readonly finalMessage: NativeProviderMessage;
 }
@@ -23,6 +28,7 @@ interface ProviderCase {
 const providerCases: readonly ProviderCase[] = [
   {
     provider: "acp",
+    capability: ACP_TRANSPORT,
     invalidLine: "{broken}",
     finalMessage: {
       classification: "notification",
@@ -35,6 +41,7 @@ const providerCases: readonly ProviderCase[] = [
   },
   {
     provider: "codex",
+    capability: CODEX_TRANSPORT,
     invalidLine: '{"id":1}',
     finalMessage: {
       classification: "notification",
@@ -43,6 +50,7 @@ const providerCases: readonly ProviderCase[] = [
   },
   {
     provider: "pi",
+    capability: PI_TRANSPORT,
     invalidLine: '{"type":"message_update"}',
     finalMessage: {
       classification: "agent_end",
@@ -51,6 +59,7 @@ const providerCases: readonly ProviderCase[] = [
   },
   {
     provider: "muse",
+    capability: MUSE_TRANSPORT,
     invalidLine: '{"jsonrpc":"2.0","method":17}',
     finalMessage: {
       classification: "notification",
@@ -111,7 +120,7 @@ describe("native provider transport end-to-end", () => {
         "process.exit(0);",
         "});",
       ].join("\n");
-      const { child, ready } = startProviderTransportSync("pi", {
+      const { child, ready } = startProviderTransportSync(PI_TRANSPORT, {
         command: process.execPath,
         args: ["-e", script],
       });
@@ -146,8 +155,8 @@ describe("native provider transport end-to-end", () => {
 
   it.skipIf(!hostdAvailable).each(providerCases)(
     "$provider classifies invalid output and delivers the last frame before exit",
-    async ({ provider, invalidLine, finalMessage }) => {
-      const { child, ready } = startProviderTransportSync(provider, {
+    async ({ provider, capability, invalidLine, finalMessage }) => {
+      const { child, ready } = startProviderTransportSync(capability, {
         command: process.execPath,
         args: [
           "-e",
@@ -166,13 +175,9 @@ describe("native provider transport end-to-end", () => {
         diagnostics,
         exited,
       ]);
-      if (provider === "acp") {
-        expect(actualMessages).toEqual([finalMessage]);
-        expect(stderr).toBe("");
-      } else {
-        expect(stderr).toContain("Invalid");
-        expect(actualMessages).toEqual([finalMessage]);
-      }
+      expect(actualMessages).toEqual([finalMessage]);
+      expect(stderr === "").toBe(provider === "acp");
+      expect(stderr.includes("Invalid")).toBe(provider !== "acp");
       expect(actualMessages.at(-1)).toEqual(finalMessage);
       expect(code).toBe(0);
       expect(signal).toBeNull();
@@ -203,7 +208,7 @@ describe("native provider transport end-to-end", () => {
         method: "thread/start",
         params: { thread: { cwd: "/workspace/project" } },
       };
-      const { child, ready } = startProviderTransportSync("codex", {
+      const { child, ready } = startProviderTransportSync(CODEX_TRANSPORT, {
         command: process.execPath,
         args: ["-e", commandReader],
       });
@@ -263,7 +268,7 @@ describe("native provider transport end-to-end", () => {
         "}",
         "});",
       ].join("\n");
-      const { child, ready } = startProviderTransportSync("codex", {
+      const { child, ready } = startProviderTransportSync(CODEX_TRANSPORT, {
         command: process.execPath,
         args: ["-e", commandReader],
       });
@@ -339,7 +344,7 @@ describe("native provider transport end-to-end", () => {
         "setTimeout(() => { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { late: true } }) + '\\n'); setTimeout(() => process.exit(0), 50); }, 100);",
         "});",
       ].join("\n");
-      const { child, ready } = startProviderTransportSync("codex", {
+      const { child, ready } = startProviderTransportSync(CODEX_TRANSPORT, {
         command: process.execPath,
         args: ["-e", commandReader],
       });
@@ -388,7 +393,7 @@ describe("native provider transport end-to-end", () => {
         "}",
         "});",
       ].join("\n");
-      const { child, ready } = startProviderTransportSync("codex", {
+      const { child, ready } = startProviderTransportSync(CODEX_TRANSPORT, {
         command: process.execPath,
         args: ["-e", commandReader],
       });
@@ -417,8 +422,8 @@ describe("native provider transport end-to-end", () => {
 
   it.skipIf(!hostdAvailable).each(providerCases)(
     "$provider shutdown terminates the provider through hostd",
-    async ({ provider }) => {
-      const { child, ready } = startProviderTransportSync(provider, {
+    async ({ capability }) => {
+      const { child, ready } = startProviderTransportSync(capability, {
         command: process.execPath,
         args: ["-e", "setInterval(() => {}, 1000)"],
       });

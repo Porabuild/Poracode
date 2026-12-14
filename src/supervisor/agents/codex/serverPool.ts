@@ -13,7 +13,7 @@ import { buildCodexAppServerCommand } from "./argv";
 import type { CodexLocalProfileRoute } from "@/shared/agents/codex/localProfile";
 import { CodexAppServerConnection } from "./appServerRpc";
 import { buildCodexMcpSkillConflictArgs } from "./mcpSkillConflicts";
-import { CodexStdioTransport } from "./stdioTransport";
+import { CODEX_TRANSPORT, CodexStdioTransport } from "./stdioTransport";
 import { startProviderTransport } from "@/shared/native/providerTransportClient";
 
 interface ServerSnapshot {
@@ -137,7 +137,7 @@ export async function codexAppServerPoolKey(
 async function spawnAppServer(
   command: Awaited<ReturnType<typeof buildCodexAppServerCommand>>,
 ): Promise<StartedProviderTransport> {
-  return startProviderTransport("codex", {
+  return startProviderTransport(CODEX_TRANSPORT, {
     command: command.command,
     args: command.args,
     ...(command.cwd !== undefined ? { cwd: command.cwd } : {}),

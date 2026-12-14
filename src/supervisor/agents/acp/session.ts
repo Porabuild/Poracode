@@ -149,6 +149,7 @@ export {
 import { segmentsToContentBlocks } from "./sessionContentBlocks";
 import { createAcpInboundStream } from "./sessionInboundStream";
 import {
+  ACP_TRANSPORT,
   startProviderTransportSync,
   type NativeProviderMessage,
   type ProviderTransportProcess,
@@ -1173,7 +1174,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     // The proxy bypass for direct MCP endpoints is applied to `command.env`
     // in the factory — the one seam every location shares — so vars on the
     // `wsl.exe` process itself never need to cross.
-    const started = startProviderTransportSync("acp", {
+    const started = startProviderTransportSync(ACP_TRANSPORT, {
       command: command.command,
       args: command.args,
       ...(spawnCwd ? { cwd: spawnCwd } : {}),

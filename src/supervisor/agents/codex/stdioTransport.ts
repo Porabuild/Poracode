@@ -2,10 +2,18 @@ import type { EventEmitter } from "node:events";
 import {
   cancelCodexRpcChannel,
   writeCodexRpcCall,
+  type NativeTransportCapability,
   type ProviderTransportProcess,
 } from "@/shared/native/providerTransportClient";
 import { decodePowerShellClixml } from "../base/powershellClixml";
 import type { CodexRpcClassification } from "./acpProtocol";
+
+export const CODEX_TRANSPORT: NativeTransportCapability = {
+  transportFlag: "--codex-transport",
+  inputMode: "json-rpc",
+  largeFrames: true,
+  budgetedRpc: true,
+};
 
 const MAX_MESSAGES_BEFORE_LISTENER = 256;
 const MAX_PENDING_CALLS = 1024;
@@ -37,7 +45,9 @@ export class CodexStdioTransport {
   private disposed = false;
   private readonly pendingCalls = new Map<string, PendingCall>();
 
-  constructor(private readonly child: ProviderTransportProcess & Pick<EventEmitter, "on" | "once">) {
+  constructor(
+    private readonly child: ProviderTransportProcess & Pick<EventEmitter, "on" | "once">,
+  ) {
     child.stderr.setEncoding("utf8");
 
     child.messages.on("data", (payload: unknown) => {
@@ -123,7 +133,8 @@ export class CodexStdioTransport {
     message: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<unknown> {
-    if (this.disposed) return Promise.reject(new Error("Codex app-server stdio transport is disposed."));
+    if (this.disposed)
+      return Promise.reject(new Error("Codex app-server stdio transport is disposed."));
     const callId = message.id;
     if (typeof callId !== "string") {
       return Promise.reject(new Error("Codex JSON-RPC request id must be a string."));

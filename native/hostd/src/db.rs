@@ -789,18 +789,24 @@ impl EmbeddedDb {
     /// committed rows.
     pub fn usage_summary(&self, offset: i64, today_index: i64) -> Result<Value, String> {
         let conn = self.lock();
-        let core = execute_op(
-            &conn,
-            "read_profile_core_rollup",
-            &json!({ "offset": offset }),
-        )
-        .map_err(|error| error.message)?;
-        let tokens = execute_op(
-            &conn,
-            "read_profile_token_rollup",
-            &json!({ "offset": offset, "todayIndex": today_index }),
-        )
-        .map_err(|error| error.message)?;
+        let mut profile = self
+            .profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let core = profile
+            .read(
+                &conn,
+                "read_profile_core_rollup",
+                &json!({ "offset": offset }),
+            )
+            .map_err(|error| error.message)?;
+        let tokens = profile
+            .read(
+                &conn,
+                "read_profile_token_rollup",
+                &json!({ "offset": offset, "todayIndex": today_index }),
+            )
+            .map_err(|error| error.message)?;
         Ok(json!({
             "offset": offset,
             "todayIndex": today_index,

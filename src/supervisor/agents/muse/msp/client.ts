@@ -15,6 +15,7 @@ import {
   type MspRequestId,
 } from "./protocol";
 import {
+  MUSE_TRANSPORT,
   MuseMspStdioTransport,
   type MuseMspClassifiedMessage,
   type MuseMspTransport,
@@ -80,7 +81,7 @@ export async function spawnMuseServeHost(
   // Mock-QA enforcement: the session host is a real provider CLI process, so
   // mock sessions refuse it whether it is spawned for a session or a probe.
   assertAgentLaunchAllowed("session-host");
-  const { child, ready } = await startProviderTransport("muse", {
+  const { child, ready } = await startProviderTransport(MUSE_TRANSPORT, {
     command: cmd.command,
     args: cmd.args,
     ...(spawnCwd ? { cwd: spawnCwd } : {}),
@@ -93,6 +94,7 @@ export async function spawnMuseServeHost(
     child.kill("SIGTERM");
     throw new Error(
       `${tag} failed to spawn: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
     );
   }
   if (child.exitCode !== null) {
@@ -187,15 +189,18 @@ export class MuseMspClient {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       // Rust owns the request deadline. Keep a slower watchdog only for a
       // broken helper that fails to emit its timeout event.
-      const watchdog = setTimeout(() => {
-        if (!this.pending.delete(requestId)) return;
-        try {
-          this.transport.write({ msp: "cancel", requestId });
-        } catch {
-          // The timeout still settles the public promise if the host has gone.
-        }
-        reject(new Error(`Muse MSP request timed out: ${method} (native watchdog)`));
-      }, requestTimeoutMs + Math.max(100, requestTimeoutMs));
+      const watchdog = setTimeout(
+        () => {
+          if (!this.pending.delete(requestId)) return;
+          try {
+            this.transport.write({ msp: "cancel", requestId });
+          } catch {
+            // The timeout still settles the public promise if the host has gone.
+          }
+          reject(new Error(`Muse MSP request timed out: ${method} (native watchdog)`));
+        },
+        requestTimeoutMs + Math.max(100, requestTimeoutMs),
+      );
       if (typeof watchdog.unref === "function") watchdog.unref();
       this.pending.set(requestId, { resolve, reject, watchdog });
       try {

@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_AGENTS_ENV } from "@/supervisor/agentLaunchGuard";
 import type { AcpProbeResult } from "../acp";
 import type { DetectProbeCtx } from "../base";
-import type {
-  ProviderTransportLaunchSpec,
-  ProviderTransportProcess,
-  StartedProviderTransport,
+import {
+  ACP_TRANSPORT,
+  type NativeTransportCapability,
+  type ProviderTransportLaunchSpec,
+  type ProviderTransportProcess,
+  type StartedProviderTransport,
 } from "@/shared/native/providerTransportClient";
 
 const mocks = vi.hoisted(() => ({
@@ -20,9 +22,13 @@ const mocks = vi.hoisted(() => ({
         options?: { timeoutMs?: number; label?: string },
       ) => Promise<AcpProbeResult | undefined>
     >(),
-  startProviderTransport: vi.fn<
-    (provider: "acp", spec: ProviderTransportLaunchSpec) => Promise<StartedProviderTransport>
-  >(),
+  startProviderTransport:
+    vi.fn<
+      (
+        capability: NativeTransportCapability,
+        spec: ProviderTransportLaunchSpec,
+      ) => Promise<StartedProviderTransport>
+    >(),
   stopProviderTransport: vi.fn<(child: ProviderTransportProcess) => Promise<void>>(),
 }));
 
@@ -33,7 +39,8 @@ vi.mock("../acp", async (importOriginal) => ({
   probeAcpCapabilities: mocks.probeAcpCapabilities,
 }));
 
-vi.mock("@/shared/native/providerTransportClient", () => ({
+vi.mock("@/shared/native/providerTransportClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/native/providerTransportClient")>()),
   startProviderTransport: mocks.startProviderTransport,
 }));
 vi.mock("@/shared/native/stopProviderTransport", () => ({
@@ -66,7 +73,7 @@ function createFakeChild(): ProviderTransportProcess {
     exitCode: null,
     signalCode: null,
     killed: false,
-    kill: vi.fn(() => true),
+    kill: vi.fn<() => boolean>(() => true),
     ref() {
       return this;
     },
@@ -136,11 +143,10 @@ describe("copilot model-effort probe mock-QA guard", () => {
 
     const result = await pending;
     expect(mocks.startProviderTransport).toHaveBeenCalledWith(
-      "acp",
+      ACP_TRANSPORT,
       expect.objectContaining({ command: fixtureCommand, args: ["--acp", "--stdio"] }),
     );
-    expect(mocks.stopProviderTransport).toHaveBeenCalledOnce();
-    expect(mocks.stopProviderTransport).toHaveBeenCalledWith(fakeChild);
+    expect(mocks.stopProviderTransport).toHaveBeenCalledExactlyOnceWith(fakeChild);
     expect(result?.modelEfforts).toEqual({});
     expect(result?.models).toHaveLength(1);
   });
