@@ -251,8 +251,11 @@ export function ProfileAccountBillingCycles(props: {
     ? resolveHostUsageProviders(allSnapshots, [], hostView.agents)
     : usageProvidersForAgentInstances(agentInstances, usageInventory);
   for (const provider of providers) {
-    providerLabels[provider.id] = provider.label;
+    providerLabels[provider.sourceId ?? provider.id] = provider.label;
   }
 
-  return <AccountBillingCycles snapshots={filteredSnapshots} providerLabels={providerLabels} />;
+  const displayed = remoteConnectionKey
+    ? filteredSnapshots.filter((snapshot) => Object.hasOwn(providerLabels, snapshot.providerId))
+    : filteredSnapshots;
+  return <AccountBillingCycles snapshots={displayed} providerLabels={providerLabels} />;
 }

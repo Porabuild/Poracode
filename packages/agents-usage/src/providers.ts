@@ -28,20 +28,14 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
     needsLogin: false,
     windowIds: ["monthly"],
   },
-  cursor: {
-    id: "cursor",
-    rings: { outer: ["weekly", "cursor-auto"], inner: ["cursor-api"] },
-    label: "Grok Build SDK",
-    mechanism: "oauth-endpoint",
-    needsLogin: false,
-    windowIds: ["weekly", "monthly", "cursor-auto", "cursor-api", "extra-usage"],
-  },
   grok: {
     id: "grok",
+    rings: { outer: ["weekly", "cursor-auto"], inner: ["cursor-api"] },
     label: "Grok Build",
     mechanism: "oauth-endpoint",
     needsLogin: false,
-    windowIds: ["monthly"],
+    legacyIds: ["cursor"],
+    windowIds: ["weekly", "monthly", "cursor-auto", "cursor-api", "extra-usage"],
   },
   gemini: {
     id: "gemini",
@@ -190,9 +184,10 @@ export function allUsageProviderDescriptors(): UsageProviderDescriptor[] {
 
 function usageRingDescriptor(providerId: string): UsageProviderDescriptor | undefined {
   const descriptors = allUsageProviderDescriptors();
+  const base = providerId.split(":", 1)[0] ?? "";
   return (
     descriptors.find((item) => item.id === providerId) ??
-    descriptors.find((item) => item.id === providerId.split(":", 1)[0])
+    descriptors.find((item) => item.id === base || item.legacyIds?.includes(base))
   );
 }
 

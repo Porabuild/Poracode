@@ -608,10 +608,6 @@
       "label": "GitHub Copilot"
     },
     {
-      "id": "cursor",
-      "label": "Grok Build SDK"
-    },
-    {
       "id": "grok",
       "label": "Grok Build"
     },

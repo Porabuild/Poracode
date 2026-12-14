@@ -60,6 +60,7 @@ const STRIP = {
 
 function ProviderUsageRailItem(props: {
   id: string;
+  sourceId: string;
   label: string;
   index: number;
   group: string;
@@ -67,7 +68,7 @@ function ProviderUsageRailItem(props: {
 }) {
   const { id, label, index, group, connectionId } = props;
   const { t } = useLingui();
-  const snapshot = useProviderUsage(id, connectionId);
+  const snapshot = useProviderUsage(props.sourceId, connectionId);
   const selectedRingGroups = useSharedSettings((s) => s.usage.selectedRingGroups);
   const setUsageSetting = useSharedSettings((s) => s.setUsageSetting);
   const { ref, isDragging } = useSortable({
@@ -191,6 +192,7 @@ function UsageRailStrip(props: {
           <ProviderUsageRailItem
             key={p.id}
             id={p.id}
+            sourceId={p.sourceId ?? p.id}
             label={p.label}
             index={index}
             group={group}
@@ -312,7 +314,9 @@ function useProviderUsageRailState(hydrate: boolean) {
     (p, i) =>
       !sidebarHiddenProviders.includes(p.id) &&
       (scope.remote
-        ? hasRailUsage(view.usage.snapshots.find((snapshot) => snapshot.providerId === p.id))
+        ? hasRailUsage(
+            view.usage.snapshots.find((snapshot) => snapshot.providerId === (p.sourceId ?? p.id)),
+          )
         : eligible[i]),
   );
 

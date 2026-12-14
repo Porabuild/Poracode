@@ -1,4 +1,5 @@
 import { Suspense, type RefObject } from "react";
+import { useIsComposerProbe } from "./composerProbe";
 import { LazyVoiceInputButton } from "./LazyVoiceInputButton";
 import type { MentionInputHandle } from "./MentionInput";
 import type { VoiceInputHandle } from "./VoiceInputButton";
@@ -18,6 +19,8 @@ interface ComposerVoiceInputProps {
    * shortcut) can toggle recording via {@link VoiceInputHandle.toggle}.
    */
   voiceInputRef?: RefObject<VoiceInputHandle | null>;
+  /** Reports whether dictation is recording or transcribing. */
+  onDictatingChange?: (dictating: boolean) => void;
 }
 
 /**
@@ -32,14 +35,27 @@ export function ComposerVoiceInput({
   unavailableHint,
   mentionRef,
   voiceInputRef,
+  onDictatingChange,
 }: ComposerVoiceInputProps) {
+  const probe = useIsComposerProbe();
   if (!show) return null;
+  // Layout probes only measure width; a real button there would also claim
+  // the shared voice ref, so sends and shortcuts would reach a hidden copy.
+  if (probe) {
+    return (
+      <span
+        aria-hidden="true"
+        className="poracode-composer-voice-probe inline-block h-8 w-9 shrink-0"
+      />
+    );
+  }
   return (
     <Suspense fallback={null}>
       <LazyVoiceInputButton
         ref={voiceInputRef}
         isDisabled={isDisabled}
         {...(unavailableHint !== undefined ? { unavailableHint } : {})}
+        {...(onDictatingChange ? { onDictatingChange } : {})}
         onTranscript={(text) => mentionRef.current?.commitVoiceTranscript(text)}
         onTranscriptPreview={(text) => mentionRef.current?.previewVoiceTranscript(text)}
         onTranscriptCancel={() => mentionRef.current?.clearVoiceTranscriptPreview()}

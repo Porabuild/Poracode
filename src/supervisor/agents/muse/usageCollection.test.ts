@@ -215,7 +215,7 @@ describe("Muse usage source custody", () => {
     });
     expect(f.request).toHaveBeenCalledTimes(1);
     expect(f.request.mock.calls[0]?.[0].url).toMatch(/\/portal\/teams\/team-1\/usage\?/);
-    expect(JSON.parse(readFileSync(f.cachePath, "utf8"))).toMatchObject({ version: 20 });
+    expect(JSON.parse(readFileSync(f.cachePath, "utf8"))).toMatchObject({ version: 21 });
     expect(readFileSync(f.cachePath, "utf8")).not.toContain("llm_sess=test");
   });
 
@@ -309,23 +309,23 @@ describe("Muse usage source custody", () => {
     expect(snapshot?.cost?.amount).toBe(1.42);
   });
 
-  it("keeps cache version 20 and retires only the old Muse row via its source fingerprint", async () => {
-    const f = fixture({ cookie: "llm_sess=test", previousVersion: 20 });
+  it("keeps cache version 21 and retires only the old Muse row via its source fingerprint", async () => {
+    const f = fixture({ cookie: "llm_sess=test", previousVersion: 21 });
     expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
     const refreshed = await f.refresh();
     expect(snapshotsOf(refreshed)?.plan).toBe("Muse Code Power Usage");
     const cache = JSON.parse(readFileSync(f.cachePath, "utf8"));
-    expect(cache.version).toBe(20);
+    expect(cache.version).toBe(21);
     expect(typeof cache.profileIdentities.muse).toBe("string");
     // The browser cookie survives: the sealed secret store is never touched.
     expect(f.secrets.cookie).toBe("llm_sess=test");
   });
 
-  it("keeps another provider's v20 row while retiring the Muse row", async () => {
-    const f = fixture({ cookie: "llm_sess=test", previousVersion: 20 });
+  it("keeps another provider's v21 row while retiring the Muse row", async () => {
+    const f = fixture({ cookie: "llm_sess=test", previousVersion: 21 });
     const cache = JSON.parse(readFileSync(f.cachePath, "utf8"));
     cache.snapshots.push({
-      providerId: "cursor",
+      providerId: "codex",
       status: "ok",
       windows: [{ id: "weekly", label: "Weekly", usedPercent: 12, unit: "percent" }],
       fetchedAt: NOW,
@@ -333,25 +333,25 @@ describe("Muse usage source custody", () => {
     writeFileSync(f.cachePath, JSON.stringify(cache));
     f.restart();
     // The Muse row is retired by its new fingerprint, while the unrelated
-    // provider's v20 row survives into the next persisted cache.
+    // provider's v21 row survives into the next persisted cache.
     expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
     await f.refresh();
     const persisted = JSON.parse(readFileSync(f.cachePath, "utf8"));
-    expect(persisted.version).toBe(20);
+    expect(persisted.version).toBe(21);
     expect(
       persisted.snapshots.map((snapshot: { providerId: string }) => snapshot.providerId).sort(),
-    ).toEqual(["cursor", "muse"]);
+    ).toEqual(["codex", "muse"]);
     expect(
       persisted.snapshots.find(
-        (snapshot: { providerId: string }) => snapshot.providerId === "cursor",
+        (snapshot: { providerId: string }) => snapshot.providerId === "codex",
       ),
     ).toMatchObject({ status: "ok" });
   });
 
-  it("retires an old v20 Muse fingerprint even when cookie and team are unchanged", async () => {
+  it("retires an old v21 Muse fingerprint even when cookie and team are unchanged", async () => {
     const f = fixture({
       cookie: "llm_sess=test",
-      previousVersion: 20,
+      previousVersion: 21,
       previousIdentity: "legacy-browser-only-identity",
     });
     expect(await f.read()).toEqual({ snapshots: [], fromCache: false });

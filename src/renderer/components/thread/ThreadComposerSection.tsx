@@ -64,6 +64,7 @@ import { useThreadMentionItems } from "../composer/useThreadMentionItems";
 import { useCrewMentionItems } from "../crew/useCrewMentionItems";
 import { attachmentsFromPaths, useAttachments } from "../composer/useAttachments";
 import type { VoiceInputHandle } from "../composer/VoiceInputButton";
+import { useDictationSubmit } from "../composer/useDictationSubmit";
 import { isCompactClientSurface, isRemoteSession, readBridge } from "@/renderer/bridge";
 import { hostRunsOnThisMachine } from "@/renderer/state/hostLocality";
 import { useAttachmentImageAuthority } from "@/renderer/components/thread/threadImageAuthority";
@@ -202,6 +203,13 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const showVoiceInputButton = voiceInputEnabled;
   const mentionRef = useRef<MentionInputHandle>(null);
   const voiceInputRef = useRef<VoiceInputHandle>(null);
+  const dictation = useDictationSubmit(voiceInputRef);
+  // A send that waited for dictation runs with the composer's state at that
+  // point (thread status, pending approval), not the state when it was pressed.
+  const submitPromptRef = useRef<typeof submitPrompt>(null);
+  useLayoutEffect(() => {
+    submitPromptRef.current = submitPrompt;
+  });
   const liveVoiceActive = useLiveVoice((state) => state.phase !== "idle");
   const threadVoiceStatus = useLiveVoice((state) =>
     state.threadId !== thread.id || state.phase === "idle"
@@ -765,6 +773,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     canSubmit &&
     !isThreadTurnActive(thread.status) &&
     !hasContent &&
+    !dictation.dictating &&
     attachments.attachments.length === 0 &&
     !threadVoiceActive;
   const followUpBehavior = useSharedSettings((s) => s.followUpBehavior);
@@ -1455,7 +1464,15 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                           latestSegmentsRef.current = mentionRef.current?.serializeSegments() ?? [];
                           checkpointDraft();
                         }}
-                        onSubmit={submitPrompt}
+                        onSubmit={(segments) =>
+                          dictation.submitAfterDictation(
+                            (afterDictation) =>
+                              (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                                mentionRef.current?.serializeSegments() ?? segments,
+                              ),
+                            canSubmit,
+                          )
+                        }
                         onPasteImage={(file: File) => {
                           void attachments
                             .addClipboardImage(file)
@@ -1466,9 +1483,13 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return true;
                             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
                               e.preventDefault();
-                              submitPrompt(
-                                mentionRef.current?.serializeSegments() ?? [],
-                                followUpBehavior === "queue" ? "steer" : "queue",
+                              dictation.submitAfterDictation(
+                                (afterDictation) =>
+                                  (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                                    mentionRef.current?.serializeSegments() ?? [],
+                                    followUpBehavior === "queue" ? "steer" : "queue",
+                                  ),
+                                canSubmit,
                               );
                               return true;
                             }
@@ -1533,8 +1554,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     promptDisabled={!(showServerComposer || showTerminalComposer)}
                     stopPending={isInterrupting}
                     submitDisabled={
-                      !(hasContent || attachments.attachments.length > 0) || !canSubmit
+                      !(hasContent || dictation.dictating || attachments.attachments.length > 0) ||
+                      !canSubmit
                     }
+                    submitPending={dictation.pending}
                     submitLabel={
                       usesPendingSteerPath ||
                       (!usesTerminalPresentation && activeRuntimeRequest !== undefined)
@@ -1551,6 +1574,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     }
                     {...(!threadVoiceActive &&
                     !hasContent &&
+                    !dictation.dictating &&
                     attachments.attachments.length === 0 &&
                     // The host reports voice-session end and error frames only to
                     // the co-located desktop, so a session on another host (or in a
@@ -1612,6 +1636,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                       liveVoiceActive,
                       mentionRef,
                       voiceInputRef,
+                      onDictatingChange: dictation.onDictatingChange,
                       showServerComposer,
                       showTerminalComposer,
                     })}
@@ -1632,14 +1657,18 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                           },
                         }
                       : {})}
-                    onSubmit={() => {
-                      const segments = mentionRef.current?.serializeSegments();
-                      submitPrompt(
-                        segments && segments.length > 0
-                          ? segments
-                          : [{ kind: "text", content: prompt.trim() }],
-                      );
-                    }}
+                    onSubmit={() =>
+                      dictation.submitAfterDictation((afterDictation) => {
+                        const segments = mentionRef.current?.serializeSegments() ?? [];
+                        // The `prompt` fallback is not tied to the editor, so it
+                        // must not stand in for a transcript that found no speech.
+                        (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                          segments.length > 0 || afterDictation
+                            ? segments
+                            : [{ kind: "text", content: prompt.trim() }],
+                        );
+                      }, canSubmit)
+                    }
                   />
                 </div>
               </div>

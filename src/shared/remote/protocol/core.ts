@@ -80,6 +80,9 @@ export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional Crossagents visibility preferences are additive within v14. Old
 // hosts omit them; browser sync sends edits only after observing those keys.
 // Older readers strip them, and unrelated sparse patches never inject defaults.
+// Unifying Grok Build usage accounts onto canonical provider/profile IDs and
+// normalizing `settings.usage` keys stays v17 wire-compatible
+// (`USAGE_CACHE_VERSION` bumped from 20 to 21; clients retain legacy fallbacks).
 export const REMOTE_COMMAND_ID_HEADER = "x-poracode-command-id";
 
 /**

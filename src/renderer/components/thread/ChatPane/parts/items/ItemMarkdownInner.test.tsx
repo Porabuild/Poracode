@@ -728,31 +728,33 @@ describe("ItemMarkdownInner", () => {
       </AppProvider>,
     );
     const [firstToggle, secondToggle] = screen.getAllByRole("button", { name: "Wrap lines" });
-    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
-    expect(secondToggle).toHaveAttribute("aria-pressed", "true");
-    expect(firstToggle).toHaveClass("bg-default", "text-foreground");
+    // Fences scroll horizontally until the reader asks for wrapping.
+    expect(firstToggle).toHaveAttribute("aria-pressed", "false");
+    expect(secondToggle).toHaveAttribute("aria-pressed", "false");
+    expect(firstToggle).toHaveClass("text-muted");
     const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
     expect(surfaces).toHaveLength(2);
-    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
-    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+    // Short fences never scroll, so they stay out of the tab order and the
+    // landmark list; the real-browser suite covers overflowing fences.
     const [firstViewport] = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence-viewport");
+    expect(firstViewport).not.toHaveAttribute("tabindex");
+    expect(firstViewport).not.toHaveAttribute("role");
+
+    fireEvent.click(firstToggle!);
+    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
+    expect(firstToggle).toHaveAccessibleName("Wrap lines");
+    expect(firstToggle).toHaveClass("bg-default", "text-foreground");
+    expect(secondToggle).toHaveAttribute("aria-pressed", "false");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
     expect(firstViewport).not.toHaveAttribute("tabindex");
 
     fireEvent.click(firstToggle!);
     expect(firstToggle).toHaveAttribute("aria-pressed", "false");
-    expect(firstToggle).toHaveAccessibleName("Wrap lines");
     expect(firstToggle).toHaveClass("text-muted");
-    expect(secondToggle).toHaveAttribute("aria-pressed", "true");
     expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
-    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
-    expect(firstViewport).toHaveAttribute("tabindex", "0");
-    expect(firstViewport).toHaveAttribute("role", "region");
-    expect(firstViewport).toHaveAttribute("aria-label", "Scrollable code block");
-
-    fireEvent.click(firstToggle!);
-    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
-    expect(firstToggle).toHaveClass("bg-default", "text-foreground");
-    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
     expect(firstViewport).not.toHaveAttribute("tabindex");
   });
 
@@ -766,7 +768,7 @@ describe("ItemMarkdownInner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
     expect(screen.getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
       "aria-pressed",
-      "false",
+      "true",
     );
 
     rerender(
@@ -776,7 +778,7 @@ describe("ItemMarkdownInner", () => {
     );
     expect(screen.getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
       "aria-pressed",
-      "false",
+      "true",
     );
   });
 
@@ -794,20 +796,20 @@ describe("ItemMarkdownInner", () => {
     let toggles = screen.getAllByRole("button", { name: "Wrap lines" });
     expect(toggles).toHaveLength(2);
     fireEvent.click(toggles[1]!);
-    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
     const secondSurfaceBefore = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence")[1];
 
     rerender(view(`${fences}\n\n${suffix}`));
 
     toggles = screen.getAllByRole("button", { name: "Wrap lines" });
     expect(toggles).toHaveLength(2);
-    expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
-    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    expect(toggles[0]).toHaveAttribute("aria-pressed", "false");
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
     const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
     // The block regroup remounts the later fence; its choice must still hold.
     expect(surfaces[1]).not.toBe(secondSurfaceBefore);
-    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
-    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
   });
 
   it("keeps duplicate fences distinct when a trailing reference regroups the blocks", () => {
@@ -827,15 +829,15 @@ describe("ItemMarkdownInner", () => {
 
     toggles = screen.getAllByRole("button", { name: "Wrap lines" });
     expect(toggles).toHaveLength(2);
-    expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
-    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    expect(toggles[0]).toHaveAttribute("aria-pressed", "false");
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
     const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
     expect(surfaces[1]).not.toBe(secondSurfaceBefore);
-    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
-    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
   });
 
-  it("copies raw fence text while wrapping is off", async () => {
+  it("copies raw fence text while wrapping is on", async () => {
     const body = `  keep  leading spaces\n    second line\n${"x".repeat(80)}`;
     const clipboard = mockClipboardWriteText();
     try {
