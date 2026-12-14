@@ -45,6 +45,7 @@ export function GuiThreadContent(
     hideComposer?: boolean;
     initialScrollRevealDelayMs?: number;
     onInitialScrollSettled?: () => void;
+    publishStickyPrompt?: boolean;
   },
 ) {
   const runtimeDebugOpen = import.meta.env.DEV && props.runtimeDebugOpen;
@@ -101,6 +102,9 @@ export function GuiThreadContent(
                 : {})}
               {...(props.onInitialScrollSettled
                 ? { onInitialScrollSettled: props.onInitialScrollSettled }
+                : {})}
+              {...(props.publishStickyPrompt !== undefined
+                ? { publishStickyPrompt: props.publishStickyPrompt }
                 : {})}
             />
           </div>

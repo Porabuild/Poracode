@@ -4043,6 +4043,10 @@ msgstr "Haz clic en una línea para comentarla. Arrastra sobre los números de l
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Haz clic en un atajo para registrar una nueva tecla, o en ＋ para añadir otro."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "Haz clic para desplazarte al prompt"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -11930,7 +11934,7 @@ msgid "Move device to window"
 msgstr "Mover dispositivo a una ventana"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "Mover panel"
 
@@ -17416,7 +17420,7 @@ msgid "Scroll to bottom"
 msgstr "Desplazar al final"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Desplazar al prompt: {preview}"
 

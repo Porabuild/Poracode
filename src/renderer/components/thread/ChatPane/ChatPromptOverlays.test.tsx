@@ -3,8 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useChatFindStore } from "@/renderer/state/chatFindStore";
+import { useLingui } from "@lingui/react/macro";
 import type { PersistedPromptIndex } from "@/shared/ipc";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import { InlinePromptPieces } from "@/renderer/components/promptChips/PromptChips";
+import { hasChipPiece } from "@/renderer/components/promptChips/promptInlinePieces";
+import {
+  useThreadStickyPrompt,
+  useThreadStickyPromptStore,
+} from "@/renderer/state/threadStickyPromptStore";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
 import { ChatPromptOverlays } from "./ChatPromptOverlays";
 import { useVisibleRowRange } from "./useVisibleRowRange";
@@ -157,6 +164,26 @@ function OverlaysHost({
   );
 }
 
+function HeaderPromptProbe({ threadId }: { threadId: string }) {
+  const { t } = useLingui();
+  const activePrompt = useThreadStickyPrompt(threadId);
+  if (!activePrompt) return null;
+  return (
+    <button
+      type="button"
+      data-poracode-header-prompt=""
+      aria-label={t`Scroll to prompt: ${activePrompt.preview}`}
+      onClick={() => activePrompt.onScrollToPrompt()}
+    >
+      {hasChipPiece(activePrompt.pieces) ? (
+        <InlinePromptPieces pieces={activePrompt.pieces} />
+      ) : (
+        activePrompt.preview
+      )}
+    </button>
+  );
+}
+
 function renderHost(
   scroller: HTMLDivElement,
   entries: readonly ChatTimelineEntry[] = ENTRIES,
@@ -164,6 +191,7 @@ function renderHost(
 ) {
   return render(
     <AppProvider>
+      <HeaderPromptProbe threadId={THREAD_ID} />
       <OverlaysHost scroller={scroller} entries={entries} onParentRender={onParentRender} />
     </AppProvider>,
   );
@@ -208,6 +236,7 @@ describe("ChatPromptOverlays", () => {
       toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"],
     });
     useChatFindStore.setState({ activeThreadId: null });
+    useThreadStickyPromptStore.setState({ entries: {} });
     setItems([
       message("prompt-1", "user_message", "First question"),
       message("reply-1", "assistant_message", "First answer"),
@@ -220,6 +249,7 @@ describe("ChatPromptOverlays", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    useThreadStickyPromptStore.setState({ entries: {} });
     document.body.innerHTML = "";
   });
 
@@ -280,6 +310,7 @@ describe("ChatPromptOverlays", () => {
     // down by the prepended height and carry their new indexes.
     view.rerender(
       <AppProvider>
+        <HeaderPromptProbe threadId={THREAD_ID} />
         <OverlaysHost scroller={scroller} entries={prepended} onParentRender={noopParentRender} />
       </AppProvider>,
     );
@@ -316,6 +347,7 @@ describe("ChatPromptOverlays", () => {
     const onJumpToPrompt = vi.fn<(itemId: string) => void>();
     render(
       <AppProvider>
+        <HeaderPromptProbe threadId={THREAD_ID} />
         <OverlaysHost
           scroller={scroller}
           entries={entries}
@@ -356,7 +388,7 @@ describe("ChatPromptOverlays", () => {
     expect(stickyButton("Scroll to prompt: First question")).toBeVisible();
     expect(railTick("First question")).toHaveAttribute("aria-current", "true");
     scrollTo(ROW_HEIGHT);
-    expect(stickyButton("Scroll to prompt: First question")).toBeUndefined();
+    expect(stickyButton("Scroll to prompt: First question")).toBeVisible();
     expect(railTick("Second question")).toHaveAttribute("aria-current", "true");
     scrollTo(2 * ROW_HEIGHT);
     expect(stickyButton("Scroll to prompt: Second question")).toBeVisible();
@@ -421,6 +453,7 @@ describe("ChatPromptOverlays", () => {
     setEntries(tailEntries);
     view.rerender(
       <AppProvider>
+        <HeaderPromptProbe threadId={THREAD_ID} />
         <OverlaysHost scroller={scroller} entries={tailEntries} onParentRender={noopParentRender} />
       </AppProvider>,
     );
@@ -449,6 +482,7 @@ describe("ChatPromptOverlays", () => {
     setEntries(secondTurn);
     view.rerender(
       <AppProvider>
+        <HeaderPromptProbe threadId={THREAD_ID} />
         <OverlaysHost scroller={scroller} entries={secondTurn} onParentRender={noopParentRender} />
       </AppProvider>,
     );
@@ -477,6 +511,7 @@ describe("ChatPromptOverlays", () => {
     setEntries(tailEntries);
     view.rerender(
       <AppProvider>
+        <HeaderPromptProbe threadId={THREAD_ID} />
         <OverlaysHost scroller={scroller} entries={tailEntries} onParentRender={noopParentRender} />
       </AppProvider>,
     );

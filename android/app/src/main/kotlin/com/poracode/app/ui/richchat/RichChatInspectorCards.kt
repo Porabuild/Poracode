@@ -1,10 +1,10 @@
 package com.poracode.app.ui.richchat
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,17 +15,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.chat.RichContextUsage
 import com.poracode.app.model.ProjectLocation
@@ -224,13 +231,69 @@ internal fun RichChatContextWindowCard(
     }
 }
 
+internal sealed interface RichChatMediaGalleryScrollAction {
+    data object KeepPosition : RichChatMediaGalleryScrollAction
+    data class ScrollToEnd(val targetIndex: Int) : RichChatMediaGalleryScrollAction
+    data class ShiftByPrepended(val targetIndex: Int, val targetOffset: Int) : RichChatMediaGalleryScrollAction
+}
+
+internal object RichChatMediaGalleryScrollPlan {
+    fun <T> chronologicalUnique(items: List<T>): List<T> =
+        items.asReversed().distinct().asReversed()
+
+    fun resolve(
+        previousKeys: List<String>,
+        nextKeys: List<String>,
+        pinnedToEnd: Boolean,
+        firstVisibleIndex: Int,
+        firstVisibleOffset: Int,
+        anchorKey: String? = null,
+    ): RichChatMediaGalleryScrollAction {
+        if (nextKeys.isEmpty() || previousKeys == nextKeys) {
+            return RichChatMediaGalleryScrollAction.KeepPosition
+        }
+        if (pinnedToEnd) {
+            return RichChatMediaGalleryScrollAction.ScrollToEnd(nextKeys.lastIndex)
+        }
+        if (anchorKey != null) {
+            val targetIndex = nextKeys.indexOf(anchorKey)
+            return if (targetIndex < 0 || targetIndex == firstVisibleIndex) {
+                RichChatMediaGalleryScrollAction.KeepPosition
+            } else {
+                RichChatMediaGalleryScrollAction.ShiftByPrepended(targetIndex, firstVisibleOffset)
+            }
+        }
+        if (previousKeys.isNotEmpty()) {
+            val prependedCount = nextKeys.indexOf(previousKeys.first())
+            if (prependedCount > 0) {
+                return RichChatMediaGalleryScrollAction.ShiftByPrepended(
+                    targetIndex = (firstVisibleIndex + prependedCount).coerceAtMost(nextKeys.lastIndex),
+                    targetOffset = firstVisibleOffset,
+                )
+            }
+        }
+        return RichChatMediaGalleryScrollAction.KeepPosition
+    }
+}
+
+private data class MediaGalleryViewportSnapshot(
+    val scrolling: Boolean,
+    val canForward: Boolean,
+    val totalCount: Int,
+    val firstVisibleKey: String?,
+    val viewportWidth: Int,
+)
+
 /**
- * Horizontal thumbnail gallery of images present in the loaded thread history.
+ * Horizontal thumbnail gallery of images present in the loaded thread history,
+ * ordered chronologically (earliest left, latest right) and anchored to the
+ * newest end with lazy item composition.
  */
 @Composable
 internal fun RichChatMediaGalleryCard(
     images: List<RichImageSource>,
     runtime: RichChatSessionRuntime,
+    threadId: String,
     modifier: Modifier = Modifier,
 ) {
     if (images.isEmpty()) return
@@ -247,27 +310,111 @@ internal fun RichChatMediaGalleryCard(
             )
         },
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            images.take(24).forEach { source ->
-                Box(
-                    modifier = Modifier
-                        .width(124.dp)
-                        .height(84.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.background)
-                        .border(1.dp, colors.hairlineSoft, RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RichRemoteImage(
-                        source = source,
-                        runtime = runtime,
-                        modifier = Modifier.size(124.dp, 84.dp),
+        key(threadId) {
+            val imageKeys = remember(images) { lightboxPageKeys(images) }
+            val listState = rememberLazyListState(initialFirstVisibleItemIndex = images.lastIndex)
+            var pinnedToEnd by rememberSaveable { mutableStateOf(true) }
+            var anchorKey by remember { mutableStateOf<String?>(null) }
+            var previousKeys by remember { mutableStateOf(imageKeys) }
+            var openedLightbox by remember { mutableStateOf<Pair<RichImageSource, Bitmap>?>(null) }
+
+            LaunchedEffect(listState) {
+                var previousViewportWidth: Int? = null
+                snapshotFlow {
+                    MediaGalleryViewportSnapshot(
+                        scrolling = listState.isScrollInProgress,
+                        canForward = listState.canScrollForward,
+                        totalCount = listState.layoutInfo.totalItemsCount,
+                        firstVisibleKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String,
+                        viewportWidth = listState.layoutInfo.viewportSize.width,
                     )
+                }.collect { (scrolling, canForward, totalCount, firstVisibleKey, viewportWidth) ->
+                    if (firstVisibleKey != null) {
+                        anchorKey = firstVisibleKey
+                    }
+                    if (totalCount > 0 && (scrolling || !canForward)) {
+                        pinnedToEnd = !canForward
+                    }
+                    if (
+                        viewportWidth > 0 &&
+                        previousViewportWidth != null &&
+                        previousViewportWidth != viewportWidth &&
+                        pinnedToEnd &&
+                        canForward &&
+                        !scrolling &&
+                        totalCount > 0
+                    ) {
+                        listState.scrollToItem(totalCount - 1)
+                    }
+                    if (viewportWidth > 0) {
+                        previousViewportWidth = viewportWidth
+                    }
+                }
+            }
+
+            LaunchedEffect(imageKeys) {
+                val action = RichChatMediaGalleryScrollPlan.resolve(
+                    previousKeys = previousKeys,
+                    nextKeys = imageKeys,
+                    pinnedToEnd = pinnedToEnd,
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                    anchorKey = anchorKey,
+                )
+                previousKeys = imageKeys
+                when (action) {
+                    RichChatMediaGalleryScrollAction.KeepPosition -> Unit
+                    is RichChatMediaGalleryScrollAction.ScrollToEnd ->
+                        listState.scrollToItem(action.targetIndex)
+                    is RichChatMediaGalleryScrollAction.ShiftByPrepended ->
+                        listState.scrollToItem(action.targetIndex, action.targetOffset)
+                }
+            }
+
+            openedLightbox?.let { (source, previewBitmap) ->
+                val chatState by runtime.chat.state.collectAsStateWithLifecycle()
+                val hostKey = chatState.selection?.host?.key
+                val sources = remember(images, source) {
+                    if (source in images) images else listOf(source) + images
+                }
+                val initialIndex = remember(sources, source) {
+                    sources.indexOf(source).coerceAtLeast(0)
+                }
+                RichImageLightboxDialog(
+                    sources = sources,
+                    initialIndex = initialIndex,
+                    hostKey = hostKey,
+                    runtime = runtime,
+                    initialPreview = previewBitmap,
+                    onDismiss = { openedLightbox = null },
+                )
+            }
+
+            LazyRow(
+                state = listState,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(
+                    items = images,
+                    key = { index, _ -> imageKeys.getOrElse(index) { "media-$index" } },
+                ) { _, source ->
+                    Box(
+                        modifier = Modifier
+                            .width(124.dp)
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.background)
+                            .border(1.dp, colors.hairlineSoft, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RichRemoteImage(
+                            source = source,
+                            runtime = runtime,
+                            modifier = Modifier.size(124.dp, 84.dp),
+                            onOpenLightbox = { bitmap -> openedLightbox = source to bitmap },
+                        )
+                    }
                 }
             }
         }

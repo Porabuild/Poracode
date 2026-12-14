@@ -69,4 +69,102 @@ class RichChatInspectorPolicyTest {
         assertEquals(listOf("m1"), RichChatFindMatcher.matchingItemIds(items, "poracode"))
         assertEquals(emptyList<String>(), RichChatFindMatcher.matchingItemIds(items, "   "))
     }
+
+    @Test
+    fun mediaGalleryScrollPlanKeepsPinnedEndAndShiftsUnpinnedPrepends() {
+        val base = listOf("a", "b", "c")
+        assertEquals(
+            RichChatMediaGalleryScrollAction.KeepPosition,
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = base,
+                pinnedToEnd = true,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+            ),
+        )
+        assertEquals(
+            RichChatMediaGalleryScrollAction.KeepPosition,
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = emptyList(),
+                pinnedToEnd = true,
+                firstVisibleIndex = 0,
+                firstVisibleOffset = 0,
+            ),
+        )
+        assertEquals(
+            RichChatMediaGalleryScrollAction.ScrollToEnd(targetIndex = 3),
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = base + "d",
+                pinnedToEnd = true,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+            ),
+        )
+        assertEquals(
+            RichChatMediaGalleryScrollAction.KeepPosition,
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = base + "d",
+                pinnedToEnd = false,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+                anchorKey = "b",
+            ),
+        )
+        assertEquals(
+            RichChatMediaGalleryScrollAction.ShiftByPrepended(targetIndex = 3, targetOffset = 12),
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = listOf("old1", "old2") + base,
+                pinnedToEnd = false,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+            ),
+        )
+        // When Compose's keyed LazyRow already shifted firstVisibleIndex to match anchorKey,
+        // the plan must return KeepPosition instead of double-shifting.
+        assertEquals(
+            RichChatMediaGalleryScrollAction.KeepPosition,
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = listOf("old1", "old2") + base + "d",
+                pinnedToEnd = false,
+                firstVisibleIndex = 3,
+                firstVisibleOffset = 12,
+                anchorKey = "b",
+            ),
+        )
+        // When anchorKey is not yet shifted in firstVisibleIndex, align directly to anchorKey.
+        assertEquals(
+            RichChatMediaGalleryScrollAction.ShiftByPrepended(targetIndex = 3, targetOffset = 12),
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = listOf("old1", "old2") + base + "d",
+                pinnedToEnd = false,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+                anchorKey = "b",
+            ),
+        )
+        // Absent anchorKey (replaced gallery) leaves scroll position alone.
+        assertEquals(
+            RichChatMediaGalleryScrollAction.KeepPosition,
+            RichChatMediaGalleryScrollPlan.resolve(
+                previousKeys = base,
+                nextKeys = listOf("x", "y"),
+                pinnedToEnd = false,
+                firstVisibleIndex = 1,
+                firstVisibleOffset = 12,
+                anchorKey = "b",
+            ),
+        )
+        // Chronological deduplication keeps the latest occurrence of repeated items.
+        assertEquals(
+            listOf("b", "c", "a"),
+            RichChatMediaGalleryScrollPlan.chronologicalUnique(listOf("a", "b", "c", "a")),
+        )
+    }
 }

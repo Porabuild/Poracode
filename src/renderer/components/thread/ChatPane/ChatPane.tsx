@@ -79,6 +79,8 @@ interface ChatPaneProps {
   checkpointActions?: CheckpointRevertActions | undefined;
   initialScrollRevealDelayMs?: number | undefined;
   onInitialScrollSettled?: (() => void) | undefined;
+  /** False in headerless `chatOnly` panes so they never overwrite the thread header prompt. */
+  publishStickyPrompt?: boolean | undefined;
   /** Space a floating composer covers at the bottom; the list scrolls past it. */
   bottomInset?: number | undefined;
 }
@@ -674,6 +676,9 @@ export function ChatPane(props: ChatPaneProps) {
               entries={listEntries}
               scrollElement={scrollEl}
               isEnabled={isInitialScrollSettled}
+              {...(props.publishStickyPrompt !== undefined
+                ? { publishStickyPrompt: props.publishStickyPrompt }
+                : {})}
               pendingPromptId={promptJump.pendingId}
               onScrollToEntry={scrollToEntry}
               onJumpToPrompt={promptJump.jumpToPrompt}
