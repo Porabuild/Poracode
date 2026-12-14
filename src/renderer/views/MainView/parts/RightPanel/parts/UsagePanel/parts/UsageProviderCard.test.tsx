@@ -148,13 +148,15 @@ describe("UsageProviderCard", () => {
     expect(loginState.handleSignOut).toHaveBeenCalledOnce();
   });
 
-  it("uses finger-sized card actions and a touch drag handle in compact layout", () => {
+  it("uses finger-sized card actions and header drag target in compact layout", () => {
     const { container } = renderCard(true);
 
-    expect(screen.getByRole("button", { name: "Reorder Claude" })).toHaveClass(
-      "size-11",
-      "touch-none",
-    );
+    expect(screen.queryByRole("button", { name: "Reorder Claude" })).not.toBeInTheDocument();
+    const headerButton = screen
+      .getAllByRole("button", { name: "Collapse Claude" })
+      .find((button) => !button.classList.contains("button"));
+    expect(headerButton).toHaveClass("min-h-11", "cursor-grab");
+    expect(sortableHandleRef).toHaveBeenCalledWith(headerButton);
     expect(screen.getByRole("button", { name: "Refresh Claude" })).toHaveClass(
       "button--ghost",
       "size-11",
@@ -170,18 +172,25 @@ describe("UsageProviderCard", () => {
   it("keeps the dense card controls in the desktop panel", () => {
     renderCard(false);
 
-    expect(screen.getByRole("button", { name: "Reorder Claude" })).toHaveClass("size-4");
-    expect(screen.getByRole("button", { name: "Reorder Claude" })).not.toHaveClass("touch-none");
+    expect(screen.queryByRole("button", { name: "Reorder Claude" })).not.toBeInTheDocument();
+    const headerButton = screen
+      .getAllByRole("button", { name: "Collapse Claude" })
+      .find((button) => !button.classList.contains("button"));
+    expect(headerButton).toHaveClass("cursor-grab");
+    expect(headerButton).not.toHaveClass("min-h-11");
+    expect(sortableHandleRef).toHaveBeenCalledWith(headerButton);
     expect(screen.getByRole("button", { name: "Refresh Claude" })).toHaveClass(
       "button--ghost",
       "size-5",
     );
   });
 
-  it("removes and disables dragging without making static cards focusable", () => {
+  it("disables dragging without making static cards focusable", () => {
+    sortableHandleRef.mockClear();
     const { container } = renderCard(true, false);
 
     expect(screen.queryByRole("button", { name: "Reorder Claude" })).not.toBeInTheDocument();
+    expect(sortableHandleRef).not.toHaveBeenCalled();
     expect(useSortableMock).toHaveBeenLastCalledWith(expect.objectContaining({ disabled: true }));
     const surface = container.querySelector<HTMLElement>('[data-usage-provider-id="claude"]')!;
     expect(surface).not.toHaveAttribute("role", "button");
