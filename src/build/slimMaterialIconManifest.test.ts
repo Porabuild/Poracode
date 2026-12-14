@@ -24,14 +24,25 @@ describe("slim material icon manifest", () => {
     expect(JSON.stringify(slim).length).toBeLessThan(JSON.stringify(full).length * 0.7);
   });
 
-  it("keeps every table the resolver looks up", () => {
-    const resolver = readFileSync(
-      join(import.meta.dirname, "../renderer/components/common/fileIcons.ts"),
+  it.each(["common", "composer"])("keeps every table the %s resolver looks up", (folder) => {
+    const source = readFileSync(
+      join(import.meta.dirname, `../renderer/components/${folder}/fileIcons.ts`),
       "utf8",
     );
-    const used = new Set([...resolver.matchAll(/\bmanifest\.(\w+)/gu)].map((match) => match[1]));
-    expect(used.size).toBeGreaterThan(0);
-    for (const key of used) expect(MATERIAL_ICON_MANIFEST_KEYS).toContain(key);
+    const binding = /^import (\w+) from "material-icon-theme\/dist\/material-icons\.json";$/mu.exec(
+      source,
+    )?.[1];
+    expect(binding).toBeDefined();
+    const code = source
+      .split("\n")
+      .filter((line) => !/^\s*(?:\/\/|\/?\*|import )/u.test(line))
+      .join("\n");
+    const reads = [...code.matchAll(new RegExp(`\\b${binding}\\.(\\w+)`, "gu"))];
+    // Any other use (bracket access, destructuring, passing it along) could
+    // reach a table the plugin strips, so only plain property reads pass.
+    expect(code.match(new RegExp(`\\b${binding}\\b`, "gu"))).toHaveLength(reads.length);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const [, key] of reads) expect(MATERIAL_ICON_MANIFEST_KEYS).toContain(key);
   });
 
   it("leaves every other module to the default loader", () => {

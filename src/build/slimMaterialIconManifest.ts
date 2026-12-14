@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
 
-const MANIFEST_RE = /[\\/]material-icon-theme[\\/]dist[\\/]material-icons\.json$/u;
+const MANIFEST_RE = /[\\/]material-icon-theme[\\/]dist[\\/]material-icons\.json(?:\?|$)/u;
 
 /**
- * The tables `src/renderer/components/common/fileIcons.ts` reads. The theme
+ * The tables the common and composer `fileIcons.ts` resolvers read. The theme
  * also ships expanded-folder, light and high-contrast tables (about 160 KiB of
- * the 440 KiB manifest) that the resolver never uses, yet every client parsed
+ * the 440 KiB manifest) that neither resolver uses, yet every client parsed
  * them on startup because the composer resolves file icons.
  */
 export const MATERIAL_ICON_MANIFEST_KEYS = [
@@ -24,13 +24,16 @@ export function slimMaterialIconManifest(): Plugin {
   return {
     name: "poracode-slim-material-icon-manifest",
     enforce: "pre",
-    load(id) {
-      const path = id.split("?", 1)[0]!;
-      if (!MANIFEST_RE.test(path)) return null;
-      const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      return JSON.stringify(
-        Object.fromEntries(MATERIAL_ICON_MANIFEST_KEYS.map((key) => [key, manifest[key]])),
-      );
+    load: {
+      filter: { id: MANIFEST_RE },
+      handler(id) {
+        if (!MANIFEST_RE.test(id)) return null;
+        const path = id.split("?", 1)[0]!;
+        const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+        return JSON.stringify(
+          Object.fromEntries(MATERIAL_ICON_MANIFEST_KEYS.map((key) => [key, manifest[key]])),
+        );
+      },
     },
   };
 }

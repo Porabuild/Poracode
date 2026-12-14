@@ -10,6 +10,7 @@ const sentry = vi.hoisted(() => {
   return {
     captureException: vi.fn<(error: unknown) => void>(),
     getCurrentScope: vi.fn<() => typeof scope>(() => scope),
+    init: vi.fn<(options: unknown) => void>(),
     isEnabled: vi.fn<() => boolean>(() => true),
     scope,
     withScope: vi.fn<(callback: (value: typeof scope) => void) => void>((callback) =>
@@ -21,6 +22,7 @@ const sentry = vi.hoisted(() => {
 vi.mock("@sentry/electron/renderer", () => ({
   captureException: sentry.captureException,
   getCurrentScope: sentry.getCurrentScope,
+  init: sentry.init,
   isEnabled: sentry.isEnabled,
   withScope: sentry.withScope,
 }));
@@ -199,14 +201,18 @@ describe("renderer Sentry in browser builds", () => {
     vi.clearAllMocks();
     vi.stubEnv("VITE_PORACODE_BUILD_TARGET", target);
     vi.resetModules();
+    // A host that would enable Sentry, so only the build gate can refuse.
+    vi.doMock("@/renderer/bridge", () => ({ readBridge: () => ({ sentryEnabled: true }) }));
     try {
       const browserBuild = await import("./sentry");
       expect(browserBuild.initializeRendererSentry()).toBe(false);
+      expect(sentry.init).not.toHaveBeenCalled();
       browserBuild.captureRendererException(new Error("boom"));
       browserBuild.setRendererRuntimeDiagnosticContext(null);
       expect(sentry.isEnabled).not.toHaveBeenCalled();
       expect(sentry.captureException).not.toHaveBeenCalled();
     } finally {
+      vi.doUnmock("@/renderer/bridge");
       vi.unstubAllEnvs();
       vi.resetModules();
     }
