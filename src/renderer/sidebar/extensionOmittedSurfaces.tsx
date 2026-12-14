@@ -1,9 +1,10 @@
 /**
  * Stand-ins for the desktop and PWA roots, and the MainView-only panels they
- * lazy-load, that the Chrome extension build never renders. `vite.config.ts`
- * points those modules here when `PORACODE_BUILD_TARGET=extension`, so their
- * whole module graph (editor, settings, terminal, window apps, device
- * workspace, git review, xterm) stays out of the extension package.
+ * lazy-load, that the Chrome extension build never renders. The
+ * `src/build/extensionOmittedSurfaces.ts` Vite plugin points those modules here
+ * when `PORACODE_BUILD_TARGET=extension`, so their whole module graph (editor,
+ * settings, terminal, window apps, device workspace, git review, xterm) stays
+ * out of the extension package.
  *
  * The extension always takes the chat-sidebar branch in `app.tsx`
  * (`isChatSidebarSurface()` is a build-time constant there), so none of these
