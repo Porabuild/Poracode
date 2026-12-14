@@ -89,6 +89,21 @@ class PermissionModesTest {
         assertEquals(PermissionModeKind.RESTRICTED, kind("on-request", sandbox = "read-only"))
         assertEquals(PermissionModeKind.TRUSTED, kind("never", sandbox = "danger-full-access"))
         assertEquals(PermissionModeKind.RESTRICTED, kind("never", sandbox = "read-only"))
+        // An omitted sandboxModes list accepts any declared sandbox, so declared
+        // Auto/Trusted sandboxes still have to match.
+        val withoutSandboxList = JsonObject(codexLike - "sandboxModes")
+        assertEquals(
+            PermissionModeKind.TRUSTED,
+            PermissionModes.classify(withoutSandboxList, "never", null, "danger-full-access"),
+        )
+        assertEquals(
+            PermissionModeKind.RESTRICTED,
+            PermissionModes.classify(withoutSandboxList, "never", null, "read-only"),
+        )
+        assertEquals(
+            PermissionModeKind.RESTRICTED,
+            PermissionModes.classify(withoutSandboxList, "on-request", "auto_review", "read-only"),
+        )
     }
 
     @Test
