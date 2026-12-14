@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../appStore";
 import { clearLiveObservedCrossagentItems } from "./staleSubAgents";
+import {
+  resetThreadBackgroundTasksDockStore,
+  useThreadBackgroundTasksDockStore,
+} from "../threadBackgroundTasksDockStore";
 
 function currentThread(threadId: string) {
   return useAppStore.getState().threads.find((thread) => thread.id === threadId);
@@ -10,6 +14,7 @@ describe("applyProviderSwitch", () => {
   beforeEach(() => {
     vi.useRealTimers();
     localStorage.clear();
+    resetThreadBackgroundTasksDockStore();
     useAppStore.setState((state) => ({
       ...state,
       projects: [],
@@ -445,5 +450,43 @@ describe("queueThreadLaunch provider switch marker", () => {
       },
     );
     clearLiveObservedCrossagentItems();
+  });
+
+  it("records running background tasks as stopped on provider switch without duplicating on markThreadExited", () => {
+    const project = useAppStore.getState().addProject({ kind: "windows", path: "C:\\repo" });
+    const thread = useAppStore.getState().createThread({
+      projectId: project.id,
+      agentKind: "claude",
+      config: { model: "claude-opus-5" },
+      prompt: "start the task",
+      presentationMode: "gui",
+    });
+    useAppStore.setState((state) => ({
+      ...state,
+      runtimeBackgroundTasksByThread: {
+        ...state.runtimeBackgroundTasksByThread,
+        [thread.id]: [
+          { taskId: "bg-switch", kind: "command", description: "pnpm dev", startedAt: 500 },
+        ],
+      },
+    }));
+
+    useAppStore.getState().applyProviderSwitch(thread.id, {
+      agentKind: "codex",
+      config: { model: "gpt-5" },
+      presentationMode: "gui",
+    });
+
+    expect(thread.id in useAppStore.getState().runtimeBackgroundTasksByThread).toBe(false);
+    expect(
+      useThreadBackgroundTasksDockStore
+        .getState()
+        .finishedByThread[thread.id]?.map((entry) => [entry.taskId, entry.status]),
+    ).toEqual([["bg-switch", "stopped"]]);
+
+    useAppStore.getState().markThreadExited(thread.id);
+    expect(useThreadBackgroundTasksDockStore.getState().finishedByThread[thread.id]).toHaveLength(
+      1,
+    );
   });
 });

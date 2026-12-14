@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { useLingui } from "@lingui/react/macro";
 import {
   backgroundTaskOutputSchema,
@@ -7,30 +14,38 @@ import {
 } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
+import { useAppStore } from "@/renderer/state/appStore";
+import {
+  backgroundTaskActionKey,
+  cacheBackgroundTaskOutput,
+  getCachedFinishedBackgroundTaskOutput,
+  isSameLiveBackgroundTaskRun,
+  subscribeFinishedBackgroundTaskOutputCache,
+} from "@/renderer/state/threadBackgroundTasksDockStore";
 
 const OUTPUT_POLL_INTERVAL_MS = 2_000;
 const IDLE_OUTPUT_STATE: ThreadBackgroundTaskOutputState = { status: "idle" };
+
+/** Reactive snapshot of cached output attached to a finished background task row. */
+export function useCachedFinishedBackgroundTaskOutput(
+  threadId: string,
+  finishedId: string | undefined,
+): BackgroundTaskOutput | undefined {
+  return useSyncExternalStore(
+    subscribeFinishedBackgroundTaskOutputCache,
+    () =>
+      finishedId !== undefined
+        ? getCachedFinishedBackgroundTaskOutput(threadId, finishedId)
+        : undefined,
+    () => undefined,
+  );
+}
 
 export type ThreadBackgroundTaskOutputState =
   | { status: "idle" }
   | { status: "loading" }
   | ({ status: "ready"; refreshing: boolean } & BackgroundTaskOutput)
   | { status: "error"; message: string };
-
-/**
- * Opaque provider action payloads have no shared keys. Sort by key so a
- * provider re-encoding the same map with different insertion order does not
- * restart a read, and fence on the whole payload rather than any vendor field.
- */
-export function backgroundTaskActionKey(action: {
-  id: string;
-  payload: Readonly<Record<string, string>>;
-}): string {
-  const entries = Object.keys(action.payload)
-    .sort()
-    .map((key) => [key, action.payload[key]]);
-  return JSON.stringify([action.id, entries]);
-}
 
 type OutputStateBox = {
   identity: string;
@@ -94,14 +109,16 @@ export function useThreadBackgroundTaskOutput(
   const actionKey = action ? backgroundTaskActionKey(action) : "";
   const actionPayload = action?.payload;
   const baseIdentity = JSON.stringify([threadId, task.taskId, actionKey]);
+  const taskRef = useRef(task);
   const payloadRef = useRef(actionPayload);
   const pendingReadRef = useRef<PendingOutputRead | undefined>(undefined);
   const failedAttemptRef = useRef<{ baseIdentity: string; retryVersion: number } | undefined>(
     undefined,
   );
   useEffect(() => {
+    taskRef.current = task;
     payloadRef.current = actionPayload;
-  }, [actionPayload]);
+  }, [actionPayload, task]);
   const [stateBox, setStateBox] = useState<OutputStateBox>({
     identity: baseIdentity,
     value: IDLE_OUTPUT_STATE,
@@ -125,6 +142,7 @@ export function useThreadBackgroundTaskOutput(
       try {
         let pending = pendingReadRef.current;
         if (!pending || pending.baseIdentity !== baseIdentity) {
+          const readTask = taskRef.current;
           const entry: PendingOutputRead = {
             baseIdentity,
             promise: readBridge().invokeThreadSessionAction({
@@ -135,8 +153,15 @@ export function useThreadBackgroundTaskOutput(
           };
           pendingReadRef.current = entry;
           void entry.promise.then(
-            () => {
+            (resolved) => {
               if (pendingReadRef.current === entry) pendingReadRef.current = undefined;
+              const resolvedParsed = backgroundTaskOutputSchema.safeParse(resolved);
+              if (!resolvedParsed.success) return;
+              const liveTasks = useAppStore.getState().runtimeBackgroundTasksByThread[threadId];
+              const stillLive =
+                liveTasks?.some((candidate) => isSameLiveBackgroundTaskRun(readTask, candidate)) ??
+                false;
+              cacheBackgroundTaskOutput(threadId, readTask, resolvedParsed.data, { stillLive });
             },
             () => {
               if (pendingReadRef.current === entry) pendingReadRef.current = undefined;

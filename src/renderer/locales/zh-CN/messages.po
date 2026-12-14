@@ -4683,6 +4683,7 @@ msgstr "完成此终端中的提示。完成后关闭。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "completed"
 msgstr "已完成"
@@ -6767,6 +6768,10 @@ msgstr "关闭"
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 msgid "Dismiss error"
 msgstr "忽略错误"
+
+#: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
+msgid "Dismiss finished tasks"
+msgstr "忽略已完成的任务"
 
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
@@ -11847,6 +11852,14 @@ msgstr "更多, {count, plural, one {# 次} other {# 次}}"
 msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "更多, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}"
+msgstr "更多, {count, plural, one {# 项任务} other {# 项任务}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更多, {count, plural, one {# 项任务} other {# 项任务}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
 msgstr "最活跃时段"
@@ -12720,6 +12733,10 @@ msgid "No other agents installed"
 msgstr "没有安装其他代理"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "No output"
+msgstr "无输出"
+
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "No output yet"
 msgstr "暂无输出"
 
@@ -13173,6 +13190,14 @@ msgstr "更早, {count, plural, one {# 次} other {# 次}}"
 msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
 msgstr "更早, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}"
+msgstr "更早, {count, plural, one {# 项任务} other {# 项任务}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更早, {count, plural, one {# 项任务} other {# 项任务}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -13291,7 +13316,7 @@ msgstr "仅在归档或完成时"
 msgid "Only the conversation moves: this folder isn't a Git repository."
 msgstr "仅移动对话：此文件夹不是 Git 仓库。"
 
-#. placeholder {0}: i18n.number(state.totalBytes)
+#. placeholder {0}: i18n.number(totalBytes)
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "仅显示输出的末尾（{0} 字节）。"
@@ -15357,6 +15382,10 @@ msgstr "Qwen Token 套餐"
 msgid "Ralph autonomous loop"
 msgstr "Ralph 自主循环"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Ran for {elapsed}"
+msgstr "运行了 {elapsed}"
+
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Ran out"
 msgstr "已用尽"
@@ -15814,6 +15843,10 @@ msgstr "要从 OpenCode 中删除“{removingTarget}”吗？你可以稍后在�
 msgid "Remove {0}"
 msgstr "删除{0}"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "Remove {label} from panel"
+msgstr "从面板中删除{label}"
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
 msgstr "删除{pattern}"
@@ -15890,6 +15923,7 @@ msgid "Remove from group"
 msgstr "从组中删除"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "从面板上移除"
 
@@ -19149,7 +19183,12 @@ msgstr "停止语音输入"
 msgid "Stop when"
 msgstr "停止条件"
 
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+msgid "stopped"
+msgstr "已停止"
+
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Stopped"
 msgstr "已停止"
 
