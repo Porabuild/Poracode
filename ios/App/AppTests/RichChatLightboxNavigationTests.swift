@@ -22,6 +22,22 @@ final class RichChatLightboxNavigationTests: XCTestCase {
     XCTAssertEqual(RichChatLightboxNavigation.target(from: 0, offset: -1, count: 1), 0)
   }
 
+  func testPagesRunFromTheEarliestImageOnTheLeftToTheLatestOnTheRight() throws {
+    // The thread gallery is collected newest first.
+    let pages = RichChatLightboxNavigation.chronologicalPages(
+      newestFirst: ["third", "second", "first"], extras: [String]())
+    XCTAssertEqual(pages, ["first", "second", "third"])
+    // Opening the latest image lands on the last page, so Previous steps back to earlier images.
+    let latest = try XCTUnwrap(pages.firstIndex(of: "third"))
+    XCTAssertFalse(RichChatLightboxNavigation.canMove(from: latest, offset: 1, count: pages.count))
+    let previous = RichChatLightboxNavigation.target(from: latest, offset: -1, count: pages.count)
+    XCTAssertEqual(pages[previous], "second")
+    // An opened image missing from the gallery leads the pages.
+    XCTAssertEqual(
+      RichChatLightboxNavigation.chronologicalPages(newestFirst: ["second", "first"], extras: ["pending"]),
+      ["pending", "first", "second"])
+  }
+
   func testCanMoveIsFalseOnlyTowardsAnEnd() {
     XCTAssertFalse(RichChatLightboxNavigation.canMove(from: 0, offset: -1, count: 2))
     XCTAssertTrue(RichChatLightboxNavigation.canMove(from: 0, offset: 1, count: 2))

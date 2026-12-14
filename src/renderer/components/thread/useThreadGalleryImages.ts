@@ -313,5 +313,8 @@ export function openThreadGallery(
       )
     : -1;
   const index = atSrc >= 0 ? atSrc : Math.min(Math.max(0, initialIndex), gallery.length - 1);
-  openImageLightbox(gallery, index, threadId ? { liveThreadId: threadId } : undefined);
+  openImageLightbox(gallery, index, {
+    newestFirst: true,
+    ...(threadId ? { liveThreadId: threadId } : {}),
+  });
 }
