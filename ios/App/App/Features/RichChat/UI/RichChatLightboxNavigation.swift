@@ -9,6 +9,13 @@ enum RichChatLightboxNavigation {
     return min(max(index + offset, 0), count - 1)
   }
 
+  /// Pager order for a thread gallery that is collected newest first: the earliest image on the
+  /// left and the latest on the right, so Previous (and the left arrow) steps back in time, as on
+  /// the web and Android. Opened images missing from the gallery lead, as on Android.
+  static func chronologicalPages<Source>(newestFirst gallery: [Source], extras: [Source]) -> [Source] {
+    extras + gallery.reversed()
+  }
+
   /// Whether moving `offset` pages from `index` lands on a different page.
   static func canMove(from index: Int, offset: Int, count: Int) -> Bool {
     target(from: index, offset: offset, count: count) != index
