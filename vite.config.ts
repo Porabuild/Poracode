@@ -11,6 +11,7 @@ import { SUPPORTED_LOCALES } from "./src/shared/locale.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
 import { extensionCommonDiffGrammars } from "./src/build/extensionCommonDiffGrammars.ts";
 import { extensionOmittedSurfaces } from "./src/build/extensionOmittedSurfaces.ts";
+import { slimMaterialIconManifest } from "./src/build/slimMaterialIconManifest.ts";
 
 const linguiPreset = linguiTransformerBabelPreset();
 const CLIENT_SOURCE_RE = /[\\/]src[\\/]renderer[\\/].*\.[tj]sx?(?:$|\?)/;
@@ -521,6 +522,7 @@ export default defineConfig(({ command, mode }) => ({
     // so we never need a separate `lingui compile` step for the app build.
     lingui(),
     ...materialIconAssets(),
+    slimMaterialIconManifest(),
     ...(extensionOnly ? [extensionOmittedSurfaces(), extensionCommonDiffGrammars()] : []),
   ],
   worker: {
