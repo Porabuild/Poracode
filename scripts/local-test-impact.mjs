@@ -20,6 +20,7 @@
  *   `[]` means run the full TUI unit suite for implementation/unknown changes.
  * - `separateCommands`: concrete owning commands for opt-in separate lanes.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { parse as parseBabel } from "@babel/parser";
@@ -37,6 +38,11 @@ const CODE_FILE = /\.(?:ts|tsx)$/;
 const WORKER_FILE = /(?:^|\/)[^/]*(?:Worker|worker)\.ts$/;
 const PROCESS_FIXTURE = /(?:^|\/)[^/]*\.(?:processFixture|crashFixture)\.(?:ts|mjs)$/;
 const FIXTURE_PATH = /(?:^|\/)(?:__)?fixtures?(?:\/|$)/;
+// Every renderer test loads the i18n module from its setup file, and that
+// module's locale template import reaches every catalog. Handing a catalog to
+// `vitest related` therefore selects about a third of the suite; run its readers
+// and the tests that switch to that locale instead.
+const LOCALE_CATALOG = /^src\/renderer\/locales\/([^/]+)\/messages\.po$/;
 const LOCK_FILES = new Set([
   "bun.lock",
   "bun.lockb",
@@ -90,6 +96,17 @@ const KNOWN_PREFIX_CONSUMERS = [
   [
     "ios/",
     ["protocol/remote/v3/project-fixtures.test.ts", "src/shared/remote/contract/generate.test.ts"],
+  ],
+  // Catalogs load through a template import (`../locales/${locale}/messages.po`)
+  // or a path join, so neither the Vitest graph nor the raw scan sees them. These
+  // tests compile or read every locale's catalog.
+  [
+    "src/renderer/locales/",
+    [
+      "src/main/i18n/promotionMessages.generated.test.ts",
+      "src/renderer/components/crew/crewTemplates.test.ts",
+      "src/renderer/i18n/i18n.test.ts",
+    ],
   ],
 ];
 
@@ -177,6 +194,8 @@ const TOOLING_FILES = new Set([
   ".oxlintrc.type-aware.json",
   ".oxfmtrc.json",
 ]);
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 function toPosix(path) {
   return path.split(sep).join("/");
@@ -372,6 +391,9 @@ function nodeGroupConsumers(path) {
   ) {
     return ["scripts/node-version-pin.test.mjs"];
   }
+  // The generator reads every catalog through a template path.
+  if (path.startsWith("src/renderer/locales/"))
+    return ["scripts/generate-native-news-catalog.test.mjs"];
   return [];
 }
 
@@ -788,7 +810,7 @@ function hasConsumerMarker(text, index) {
 }
 
 function rootDocumentRead(text, base) {
-  const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const escaped = escapeRegExp(base);
   return new RegExp(
     `(?:(?:process\\.cwd\\(\\)|repoRoot|repositoryRoot)[^\\n]{0,80}["']${escaped}["']|["']${escaped}["'][^\\n]{0,80}(?:process\\.cwd\\(\\)|repoRoot|repositoryRoot))`,
     "u",
@@ -1124,10 +1146,23 @@ function createContext(root) {
     },
     tuiGraphIncomplete() {
       if (tuiIncomplete !== null) return tuiIncomplete;
-      tuiIncomplete = [...ensureTuiClosure().keys()].some(
-        (path) => importGraphFor(path).unresolved,
-      );
+      // A dynamic import bounded to data catalogs adds no code edge, and
+      // tuiConsumersFor already matches those catalogs against its bounds.
+      tuiIncomplete = [...ensureTuiClosure().keys()].some((path) => {
+        const graph = importGraphFor(path);
+        if (!graph.unresolved) return false;
+        if (graph.bounds === null || graph.bounds.unknown) return true;
+        return graph.bounds.bounds.some((bound) => !dataOnlyDynamicBound(bound));
+      });
       return tuiIncomplete;
+    },
+    localeTestsFor(path) {
+      const locale = LOCALE_CATALOG.exec(path)?.[1];
+      if (!locale) return [];
+      const named = new RegExp(`["'\`]${escapeRegExp(locale)}["'\`]`, "u");
+      return ensureRawIndex()
+        .root.filter((test) => /locale/iu.test(test.text) && named.test(test.text))
+        .map((test) => test.path);
     },
     rawConsumersFor(path) {
       const index = ensureRawIndex();
@@ -1151,6 +1186,72 @@ function createContext(root) {
       return tests.filter((test) => test.startsWith("scripts/"));
     },
   };
+}
+
+function poEntries(text) {
+  const entries = new Map();
+  for (const block of text.replace(/\r\n/gu, "\n").split(/\n{2,}/u)) {
+    const references = [];
+    const fields = new Map();
+    let field = null;
+    for (const line of block.split("\n")) {
+      if (line.startsWith("#:")) {
+        references.push(...line.slice(2).trim().split(/\s+/u).filter(Boolean));
+        continue;
+      }
+      if (line.startsWith("#")) continue;
+      const start = /^(msgctxt|msgid|msgid_plural|msgstr(?:\[\d+\])?)\s+(".*")$/u.exec(line);
+      if (start) {
+        field = start[1];
+        fields.set(field, start[2]);
+      } else if (field && line.startsWith('"')) {
+        fields.set(field, fields.get(field) + line);
+      }
+    }
+    if (!fields.has("msgid")) continue;
+    const key = `${fields.get("msgctxt") ?? ""}\u0004${fields.get("msgid")}`;
+    const value = [...fields].filter(([name]) => name !== "msgctxt" && name !== "msgid");
+    entries.set(key, { value: JSON.stringify(value), references });
+  }
+  return entries;
+}
+
+// Past this many sources, the catalog's own related graph is the shorter command.
+const CATALOG_SOURCE_LIMIT = 150;
+
+/**
+ * Source files referenced by the catalog entries that differ from `base`, or
+ * null to relate the catalog itself: no base, a new catalog, an unreadable base
+ * copy, or too many changed sources. A header-only edit returns [].
+ */
+function catalogEntrySources(root, path, status, base) {
+  if (!base || status !== "modified") return null;
+  const shown = spawnSync("git", ["show", `${base}:${path}`], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (shown.status !== 0) return null;
+  let after;
+  try {
+    after = fs.readFileSync(join(root, path), "utf8");
+  } catch {
+    return null;
+  }
+  const previous = poEntries(shown.stdout);
+  const current = poEntries(after);
+  const sources = new Set();
+  for (const key of new Set([...previous.keys(), ...current.keys()])) {
+    const old = previous.get(key);
+    const next = current.get(key);
+    if (old && next && old.value === next.value) continue;
+    for (const reference of [...(old?.references ?? []), ...(next?.references ?? [])]) {
+      const source = reference.replace(/:\d+$/u, "");
+      if (isExistingFile(root, source)) sources.add(source);
+    }
+  }
+  return sources.size > CATALOG_SOURCE_LIMIT ? null : [...sources].sort();
 }
 
 function parseSnapshotOwner(path) {
@@ -1181,8 +1282,10 @@ function normalizeChanges(changes, root) {
 /**
  * @param {Array<{path: string, status: "added"|"modified"|"deleted"}>} changes
  * @param {string} [root]
+ * @param {{base?: string | null}} [options] `base` is the commit the changes are
+ *   measured against; with it, catalog edits relate only their changed entries.
  */
-export function planLocalTests(changes, root = process.cwd()) {
+export function planLocalTests(changes, root = process.cwd(), { base = null } = {}) {
   const repositoryRoot = typeof root === "string" && root.length > 0 ? root : process.cwd();
   const normalized = normalizeChanges(changes, repositoryRoot);
   if (normalized.error) {
@@ -1329,7 +1432,12 @@ export function planLocalTests(changes, root = process.cwd()) {
     const worker =
       isUnitPath(path) && !isCollectedUnitTest(path) ? context.workerConsumersFor(path) : [];
     const rootConsumers = [
-      ...new Set([...(metadataOnly ? [] : raw.root), ...worker, ...groupConsumers(path)]),
+      ...new Set([
+        ...(metadataOnly ? [] : raw.root),
+        ...worker,
+        ...groupConsumers(path),
+        ...context.localeTestsFor(path),
+      ]),
     ].sort();
     const nodeConsumers = [
       ...new Set([
@@ -1427,7 +1535,10 @@ export function planLocalTests(changes, root = process.cwd()) {
         fail(`implicit asset has no known consumer: ${path}`);
         continue;
       }
-      relatedPaths.add(path);
+      const sources = LOCALE_CATALOG.test(path)
+        ? catalogEntrySources(repositoryRoot, path, change.status, base)
+        : null;
+      for (const related of sources ?? [path]) relatedPaths.add(related);
       addRootTests(rootConsumers);
       addNodeTests(nodeConsumers);
       continue;

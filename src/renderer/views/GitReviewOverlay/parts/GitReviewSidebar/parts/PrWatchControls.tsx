@@ -263,7 +263,7 @@ export function PrWatchControls(props: {
           aria-label={triggerLabel}
           title={triggerLabel}
           className={`flex items-center justify-center transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${
-            props.triggerClassName ?? "rounded p-0.5"
+            props.triggerClassName ?? "rounded-3xl p-0.5"
           } ${blocked ? "text-warning" : enabled ? "text-foreground" : "text-muted"}`}
         >
           <TriggerIcon className="size-3.5" />

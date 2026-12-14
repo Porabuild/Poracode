@@ -74,14 +74,20 @@ msgstr "{0, plural, other {#件のコメント}}"
 msgid "{0, plural, one {# draft comment} other {# draft comments}}"
 msgstr "{0, plural, other {# 件の下書きコメント}}"
 
+#. placeholder {0}: counts.failed
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# failed} other {# failed}}"
+msgstr "{0, plural, other {# 件失敗}}"
+
 #. placeholder {0}: entry.omittedFiles
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0, plural, one {# file listed without contents} other {# files listed without contents}}"
 msgstr "{0, plural, one {#個のファイルを内容なしで一覧表示} other {#個のファイルを内容なしで一覧表示}}"
 
+#. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
-#. placeholder {0}: stats.files
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrMetaLine.tsx
@@ -104,12 +110,22 @@ msgstr "{0, plural, one {# 件の MCP サーバー} other {# 件の MCP サー�
 msgid "{0, plural, one {# paired connection} other {# paired connections}}"
 msgstr "{0, plural, one {# 件のペアリング済み接続} other {# 件のペアリング済み接続}}"
 
+#. placeholder {0}: counts.passed
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# passed} other {# passed}}"
+msgstr "{0, plural, other {# 件成功}}"
+
 #. placeholder {0}: projectCounts.get(workspace.id) ?? 0
 #. placeholder {0}: selectedRows.length
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "{0, plural, one {# project} other {# projects}}"
 msgstr "{0, plural, one {#件のプロジェクト} other {#件のプロジェクト}}"
+
+#. placeholder {0}: counts.active
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{0, plural, one {# running} other {# running}}"
+msgstr "{0, plural, other {# 件実行中}}"
 
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
@@ -178,20 +194,17 @@ msgstr "{0} — ターミナル"
 msgid "{0} · Installed"
 msgstr "{0} · インストール済み"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) is already up to date."
-msgstr "{0}({envName}) はすでに最新です。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) is already up to date."
+msgstr "{agentLabel}({envName}) はすでに最新です。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) updated to v{newVersion}."
-msgstr "{0}({envName}) は v{newVersion}に更新されました。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated to v{newVersion}."
+msgstr "{agentLabel}({envName}) は v{newVersion}に更新されました。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} ({envName}) updated."
-msgstr "{0}({envName}) が更新されました。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated."
+msgstr "{agentLabel}({envName}) が更新されました。"
 
 #. placeholder {0}: ""
 #. placeholder {0}: source.title
@@ -226,6 +239,10 @@ msgstr "{0}の{time}"
 msgid "{0} authenticated."
 msgstr "{0}が認証されました。"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} authenticated."
+msgstr "{agentLabel}が認証されました。"
+
 #. placeholder {0}: selectedAgent?.capabilities.models.find((candidate) => candidate.id === model)?.label ?? model
 #: src/renderer/components/thread/ThreadDraftView.tsx
 msgid "{0} can't lead a crew. Pick another model first."
@@ -238,15 +255,13 @@ msgstr "{0} は Crew を率いられません。先に別のモデルを選ん�
 msgid "{0} copy"
 msgstr "{0} のコピー"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} credentials removed."
-msgstr "{0}資格情報が削除されました。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials removed."
+msgstr "{agentLabel}資格情報が削除されました。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} credentials saved."
-msgstr "{0}資格情報が保存されました。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials saved."
+msgstr "{agentLabel}資格情報が保存されました。"
 
 #. placeholder {0}: devices.length
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
@@ -283,10 +298,9 @@ msgstr "このプロジェクトの{0}"
 msgid "{0} is already in the list."
 msgstr "{0} はすでにリストにあります。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} is already up to date."
-msgstr "{0}はすでに最新です。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} is already up to date."
+msgstr "{agentLabel}はすでに最新です。"
 
 #. placeholder {0}: entry.judgeLabel
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
@@ -317,10 +331,9 @@ msgstr "{0} は利用できないため、{1} がリードのままです。"
 msgid "{0} limit"
 msgstr "{0}制限"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "{0} logged out."
-msgstr "{0}がログアウトしました。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} logged out."
+msgstr "{agentLabel}がログアウトしました。"
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -455,6 +468,10 @@ msgstr "{0}が v{latestRegistryVersion}に更新されました。"
 msgid "{0} updated to v{newVersion}."
 msgstr "{0}が v{newVersion}に更新されました。"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated to v{newVersion}."
+msgstr "{agentLabel}が v{newVersion}に更新されました。"
+
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
@@ -464,6 +481,10 @@ msgstr "{0}が v{newVersion}に更新されました。"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0}が更新されました。"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated."
+msgstr "{agentLabel}が更新されました。"
 
 #. placeholder {0}: summary.usedLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
@@ -490,6 +511,7 @@ msgid "{0}, old line {1}"
 msgstr "{0}, 古い行 {1}"
 
 #. placeholder {0}: tab.title
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -521,6 +543,11 @@ msgstr "{0}/{1} 件を選択済み"
 msgid "{0}% fast"
 msgstr "{0}% 高速"
 
+#. placeholder {0}: Math.round(remaining)
+#: src/renderer/components/providers/UsageWindowBars.tsx
+msgid "{0}% left"
+msgstr "残り {0}%"
+
 #. placeholder {0}: Math.floor(days / 30)
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0}mo ago"
@@ -545,6 +572,14 @@ msgstr "{agentLabel}:{statusLabel}。マウスを移動するとステータス�
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
 msgid "{agentLead} needs your input to continue."
 msgstr "{agentLead}が続行するには入力が必要です。"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{ahead} ahead"
+msgstr "{ahead} 件先行"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "{behind} behind"
+msgstr "{behind} 件遅れ"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
 msgid "{commentCount, plural, one {# comment} other {# comments}}"
@@ -608,6 +643,10 @@ msgstr "{days}日"
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{days}d ago"
 msgstr "{days}日前"
+
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "{doneCount, plural, one {# done} other {# done}}"
+msgstr "{doneCount, plural, other {完了 #}}"
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "{filterCount} filters"
@@ -728,6 +767,10 @@ msgstr "{movedCount, plural, other {# 件のプロジェクトを {target} に�
 msgid "{name}: {0}"
 msgstr "{name}: {0}"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "{openCount, plural, one {# open} other {# open}}"
+msgstr "{openCount, plural, other {未完了 #}}"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{original}\n"
 "Worktree cleanup also failed: {cleanup}"
@@ -745,6 +788,10 @@ msgstr "{0} 件中 {passed} 件が成功"
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{percent}% full"
 msgstr "{percent}% 使用"
+
+#: src/renderer/components/newsLine/useNewsLineItems.tsx
+msgid "{percent}% left"
+msgstr "残り {percent}%"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{percent}% of your threads this week used {modeLabel} mode"
@@ -913,6 +960,12 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "他 +{0} 件"
 
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
+msgid "+{hidden} more"
+msgstr "他 +{hidden} 件"
+
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> changed the base branch"
 msgstr "<0/> がベースブランチを変更しました"
@@ -1030,6 +1083,10 @@ msgstr "~/.config/devin/config.json"
 #: src/renderer/components/providers/usageFormat.ts
 msgid "≈{0}% by reset"
 msgstr "≈{0}% (リセットまでに)"
+
+#: src/renderer/components/providers/usageFormat.ts
+msgid "≈{leftByReset}% left by reset"
+msgstr "リセット時点で残り約{leftByReset}%"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "0 9 * * 1-5"
@@ -1480,6 +1537,7 @@ msgstr ".agents/skills または .poracode/skills にスキルを追加するか
 msgid "Add a source"
 msgstr "ソースを追加"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "Add a to-do…"
 msgstr "ToDoを追加…"
@@ -1656,6 +1714,7 @@ msgstr "レビューに追加"
 msgid "Add to side chat"
 msgstr "サイドチャットに追加"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "Add to-do"
 msgstr "タスクを追加"
@@ -2711,6 +2770,10 @@ msgstr "バックグラウンドタスク"
 msgid "Backspace"
 msgstr "バックスペース"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Base"
+msgstr "ベース"
+
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Base branch is ahead — branch must be updated first."
 msgstr "ベース ブランチが前にあります。ブランチを最初に更新する必要があります。"
@@ -2838,6 +2901,7 @@ msgstr "このホストで同時に実行できるターミナルシェルの数
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Branch"
@@ -2955,8 +3019,8 @@ msgstr "Poracode の隔離された組み込みブラウザーで Web サイト�
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -3396,6 +3460,7 @@ msgstr "このスレッドで変更"
 msgid "Changelog"
 msgstr "変更履歴"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -3861,6 +3926,10 @@ msgstr "Claude プロファイル設定ディレクトリ"
 msgid "Claude profile name"
 msgstr "Claude プロファイル名"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Clean"
+msgstr "変更なし"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "クリーンなワークツリー"
@@ -3940,7 +4009,6 @@ msgid "CLI"
 msgstr "CLI"
 
 #: src/renderer/components/providers/grok/index.tsx
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "CLI / ACP"
 msgstr "CLI / ACP"
 
@@ -4204,7 +4272,6 @@ msgstr "サブエージェントを閉じる"
 msgid "Close tab"
 msgstr "タブを閉じる"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "Close terminal"
 msgstr "ターミナルを閉じる"
@@ -4374,6 +4441,7 @@ msgstr "すべてのフォルダーを折りたたむ"
 msgid "Collapse background tasks"
 msgstr "バックグラウンドタスクを折りたたむ"
 
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 msgid "Collapse composer"
@@ -4399,6 +4467,10 @@ msgstr "グループを折りたたむ"
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Collapse media"
 msgstr "メディアを折りたたむ"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+msgid "Collapse terminal"
+msgstr "ターミナルを折りたたむ"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
@@ -4747,6 +4819,7 @@ msgstr "マージを確認"
 msgid "Conflict Resolver"
 msgstr "競合解決ツール"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictGroup.tsx
 msgid "Conflicts"
 msgstr "競合"
@@ -4817,7 +4890,7 @@ msgid "Connecting"
 msgstr "接続中"
 
 #: src/renderer/bootstrap.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connecting to host…"
 msgstr "ホストに接続中…"
 
@@ -4856,7 +4929,7 @@ msgid "Connection details"
 msgstr "接続の詳細"
 
 #: src/renderer/components/common/RemoteServerStatusDot.tsx
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Connection error"
 msgstr "接続エラー"
 
@@ -4913,6 +4986,7 @@ msgstr "コンテンツの背景"
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 msgid "Context"
 msgstr "コンテキスト"
 
@@ -5052,7 +5126,7 @@ msgstr "Cookie"
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
-#: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -5069,7 +5143,7 @@ msgstr "クリップボードにコピーしました"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/terminal/XTermSurface.tsx
-#: src/renderer/components/thread/ThreadDetailsDocks.tsx
+#: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Copy"
 msgstr "コピー"
@@ -5349,7 +5423,9 @@ msgstr "コミットされていない変更を新しいワークツリーにコ
 msgid "Couldn't create the project."
 msgstr "プロジェクトを作成できませんでした。"
 
+#. placeholder {0}: fetchProblem.remote
 #. placeholder {0}: props.remote
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
 msgid "Couldn't fetch from {0}"
 msgstr "{0} から取得できませんでした"
@@ -5560,6 +5636,7 @@ msgstr "プロファイルを作成"
 msgid "Create project"
 msgstr "プロジェクトの作成"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Create Pull Request"
 msgstr "プルリクエストの作成"
@@ -6349,7 +6426,7 @@ msgstr "このマシンでエージェントを検出"
 msgid "Detected"
 msgstr "検出済み"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "Detecting agents…"
 msgstr "エージェントを検出中…"
@@ -6436,6 +6513,7 @@ msgstr "デバイスワークスペース"
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Devices"
 msgstr "デバイス"
@@ -6658,10 +6736,6 @@ msgstr "請求額を切断"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Disconnected"
 msgstr "切断済み"
-
-#: src/renderer/components/thread/ThreadComposerSection.tsx
-msgid "Disconnected — send a message to reconnect"
-msgstr "切断されています — メッセージを送信して再接続してください"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Discover"
@@ -8064,6 +8138,7 @@ msgstr "ファイルはサポートされていないエンコーディングを
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
@@ -8664,6 +8739,7 @@ msgstr "拡張機能を入手"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
@@ -8837,6 +8913,7 @@ msgid "Green"
 msgstr "グリーン"
 
 #: src/renderer/components/providers/grok/manifest.ts
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build"
 msgstr "Grok Build"
 
@@ -8847,10 +8924,6 @@ msgstr "Grok Build {instanceId}"
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 msgid "Grok Build {profile}"
 msgstr "Grok Build {profile}"
-
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
-msgid "Grok Build {profile} SDK"
-msgstr "Grok Build {profile} SDK"
 
 #: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Grok Build SDK"
@@ -9750,8 +9823,8 @@ msgstr "インストール"
 msgid "Install · {engineSize} MB"
 msgstr "インストール · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#. placeholder {0}: formatAgentList( agentStatuses.filter((status) => !isRetiredPickerKind(status.kind)).map((s) => s.label), )
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 msgid "Install {0} to create a thread."
 msgstr "{0}をインストールしてスレッドを作成します。"
 
@@ -10503,6 +10576,7 @@ msgstr "インストール済みフォントを読み込む"
 msgid "Load older results"
 msgstr "以前の結果を読み込む"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesPanel.tsx
 msgid "Load saved notes"
 msgstr "保存済みのノートを読み込む"
@@ -11002,11 +11076,11 @@ msgstr "{0} を完了にする"
 msgid "Mark All Done"
 msgstr "すべて完了としてマークする"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoCheckButton.tsx
 msgid "Mark as done"
 msgstr "完了としてマークする"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoCheckButton.tsx
 msgid "Mark as not done"
 msgstr "未完了としてマークする"
 
@@ -11362,6 +11436,10 @@ msgid "Merge has conflicts:\n"
 "{files}"
 msgstr "マージには競合があります:{files}"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Merge in progress"
+msgstr "マージ中"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Merge Locally & Remove Worktree"
 msgstr "ローカルでマージしてワークツリーを削除"
@@ -11583,6 +11661,7 @@ msgstr "モード"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "Model"
@@ -11680,10 +11759,16 @@ msgstr "モニタリング"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarOverflowMenu.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivityHeatmap.tsx
 msgid "More"
 msgstr "多い"
+
+#. Collapsed disclosure label for additional settled agent runs
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgctxt "threadDockOverflow"
+msgid "More"
+msgstr "その他"
 
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
@@ -11743,6 +11828,14 @@ msgstr "16 を超えるエージェントを同時に実行できます。"
 #: src/renderer/components/providers/UsageOverflowChip.tsx
 msgid "More usage providers — open usage panel"
 msgstr "その他の使用量プロバイダー — 使用量パネルを開く"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# run} other {# runs}}"
+msgstr "その他, {count, plural, one {# 回} other {# 回}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "More, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "その他, {count, plural, one {# 回} other {# 回}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Most active hour"
@@ -12135,6 +12228,7 @@ msgstr "新しいタブ"
 msgid "New tab in group"
 msgstr "グループ内に新しいタブ"
 
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New terminal"
@@ -12146,9 +12240,9 @@ msgstr "新しいターミナル"
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesEditor.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "New thread"
 msgstr "新しいスレッド"
@@ -12603,6 +12697,10 @@ msgstr "{agent} で利用できるモデルがありません。設定でエー�
 msgid "No models found"
 msgstr "モデルが見つかりません"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "No notes yet"
+msgstr "メモはまだありません"
+
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "No online paired hosts to sync with."
 msgstr "同期できるオンラインのペアリング済みホストがありません。"
@@ -12810,7 +12908,7 @@ msgstr "このマシンからのステータス報告はまだありません。
 msgid "No summary was provided."
 msgstr "概要はありません。"
 
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "No supported agents detected"
 msgstr "サポートされているエージェントが検出されませんでした"
@@ -12822,6 +12920,10 @@ msgstr "このデバイスに対応するブラウザ プロファイルが見�
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "No tags — the entry stops influencing tag affinity."
 msgstr "タグなし — このエントリーはタグ親和性に影響しなくなります。"
+
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
+msgid "No terminals open"
+msgstr "開いているターミナルはありません"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
@@ -12873,6 +12975,7 @@ msgstr "これらのエージェントはいずれも AI 比較を実行でき�
 msgid "Not a git repository"
 msgstr "git リポジトリではありません"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/GitBadge.tsx
 msgid "Not a Git repository"
 msgstr "Git リポジトリではありません"
@@ -12940,7 +13043,12 @@ msgstr "サポートされていません"
 msgid "Not synced"
 msgstr "未同期"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
+msgid "Note"
+msgstr "メモ"
+
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -13352,6 +13460,10 @@ msgstr "ファイルを開く"
 msgid "Open folder"
 msgstr "フォルダーを開く"
 
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
+msgid "Open for this thread"
+msgstr "このスレッドで開いています"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorToolbar.tsx
 msgid "Open fullscreen"
 msgstr "全画面で開く"
@@ -13475,7 +13587,9 @@ msgstr "ピクチャーインピクチャーを開く"
 msgid "Open plan"
 msgstr "プランを開く"
 
+#. placeholder {0}: pr.number
 #. placeholder {0}: vis.prNumber
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Open PR #{0}"
 msgstr "PR #{0}を開く"
@@ -14353,6 +14467,10 @@ msgstr "人気のエディター テーマを Poracode に適合させました�
 msgid "Poracode"
 msgstr "Poracode"
 
+#: src/renderer/sidebar/ChatSidebarView.tsx
+msgid "Poracode and this extension are different versions. Update both to use browser chats."
+msgstr "Poracode とこの拡張機能のバージョンが異なります。ブラウザーチャットを使うには両方を更新してください。"
+
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Poracode and your agents run on the remote machine. SSH is used only to start the remote environment and secure its local tunnel."
 msgstr "Poracode とエージェントはリモートマシン上で実行されます。SSH はリモート環境の起動とローカルトンネルの保護にのみ使用されます。"
@@ -14850,6 +14968,7 @@ msgstr "プロジェクトが見つかりません。"
 msgid "Project notes"
 msgstr "プロジェクトノート"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesPanel.tsx
 msgid "Project Notes changed elsewhere. Your draft is still here."
 msgstr "プロジェクトノートが別の場所で変更されました。下書きは残っています。"
@@ -15033,12 +15152,8 @@ msgstr "適切なPRの説明とUI変更前後のスクリーンショットを�
 msgid "Pull"
 msgstr "プル"
 
-#. placeholder {0}: vis.behind
-#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
-msgid "Pull ({0})"
-msgstr "プル ({0})"
-
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "プル ({behind})"
 
@@ -15071,6 +15186,10 @@ msgstr "ソースからプル ({0})"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "プルリベース ({behind})"
+
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+msgid "Pull request"
+msgstr "プルリクエスト"
 
 #. placeholder {0}: pr.state
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
@@ -15120,12 +15239,8 @@ msgstr "プル中…"
 msgid "Push"
 msgstr "プッシュ"
 
-#. placeholder {0}: vis.ahead
-#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
-msgid "Push ({0})"
-msgstr "プッシュ ({0})"
-
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "プッシュ ({ahead})"
 
@@ -15195,6 +15310,11 @@ msgstr "v{0}への更新待ち"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Quit"
 msgstr "終了"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Quota display"
+msgstr "クォータ表示"
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
@@ -15575,6 +15695,10 @@ msgstr "ブラウザのページをリロード"
 msgid "Reload preview"
 msgstr "プレビューを再読み込み"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Remaining"
+msgstr "残り"
+
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote"
@@ -15584,9 +15708,9 @@ msgstr "リモート"
 msgid "Remote access"
 msgstr "リモートアクセス"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/RemoteAccessSidebarIcon.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Access"
@@ -16437,6 +16561,7 @@ msgstr "会話に戻る"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "サポートされているすべてのエージェントに届く再利用可能なガイダンス。"
 
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 msgid "Reveal in File Explorer"
@@ -16686,6 +16811,10 @@ msgstr "ロールの詳細"
 msgid "Role name"
 msgstr "役割名"
 
+#: src/renderer/components/thread/ThreadToolFilesPreview.tsx
+msgid "Root"
+msgstr "ルート"
+
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Rotate to…"
 msgstr "回転先…"
@@ -16722,9 +16851,11 @@ msgstr "このセッションのルール"
 msgid "Run"
 msgstr "実行"
 
+#. placeholder {0}: action.name
 #. placeholder {0}: props.workflow.name
 #. placeholder {0}: workflow.runId
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Run {0}"
 msgstr "{0}を実行"
@@ -16850,6 +16981,7 @@ msgid "running"
 msgstr "実行中"
 
 #: src/renderer/components/devices/DeviceListItem.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/SchedulesView/parts/scheduleRunStatus.ts
@@ -17224,7 +17356,6 @@ msgstr "プロンプトまでスクロール: {preview}"
 msgid "Scrollable code block"
 msgstr "スクロール可能なコードブロック"
 
-#: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
 msgstr "SDK"
@@ -17241,8 +17372,8 @@ msgstr "SDK 未インストール"
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
@@ -17813,9 +17944,9 @@ msgstr "このセッションの開始時に確定されます — プラグイ�
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
 #: src/renderer/views/SettingsOverlay/SettingsOverlay.tsx
 msgid "Settings"
 msgstr "設定"
@@ -17976,7 +18107,7 @@ msgstr "サイドバーにリングを表示"
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "サイドバーにプロバイダーごとのコンパクトな使用状況リングを表示します。"
 
-#: src/renderer/components/thread/ThreadComposerSection.tsx
+#: src/renderer/components/thread/parts/ThreadComposerCollapseToggle.tsx
 msgid "Show composer"
 msgstr "コンポーザーを表示"
 
@@ -18106,7 +18237,7 @@ msgstr "ランタイムデバッグパネルを表示"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -18137,6 +18268,11 @@ msgstr "スレッドのツールを表示する"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "新しいスレッドの入力欄の下に、更新情報、ヒント、コミュニティへのリンクを表示します。"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
+msgstr "使用量を消費量（0%〜100%）または残量（100%〜0%）として表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -18338,6 +18474,10 @@ msgstr "サインアウトしています。検出されたエージェントは
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Simulators and emulators on this thread’s host"
 msgstr "このスレッドのホスト上のシミュレーターとエミュレーター"
+
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
+msgid "Simulators, emulators, and devices"
+msgstr "シミュレーター、エミュレーター、デバイス"
 
 #: src/renderer/views/SchedulesView/parts/ScheduleExecutionSection.tsx
 msgid "Single pass"
@@ -18923,6 +19063,7 @@ msgid "Stop"
 msgstr "停止"
 
 #. placeholder {0}: action.name
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -19271,6 +19412,7 @@ msgstr "スレッドを切り替えても、このパネルは現在のプロジ
 msgid "Switching threads updates this panel to the focused thread's project and worktree."
 msgstr "スレッドを切り替えると、このパネルはフォーカス中のスレッドのプロジェクトとワークツリーに更新されます。"
 
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -19450,11 +19592,12 @@ msgstr "ターゲットプロバイダーに次に何をすべきかを伝えま
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
-#: src/renderer/views/MainView/parts/Sidebar/Sidebar.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -20673,7 +20816,7 @@ msgstr "このプロジェクトには対応するソースホストのリモー
 
 #: src/renderer/actions/providerSwitchActions.ts
 #: src/renderer/actions/threadLaunchActions.ts
-#: src/renderer/components/thread/ThreadDraftView.tsx
+#: src/renderer/components/thread/parts/ThreadDraftSections.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 msgid "This project's remote server is offline. Reconnect it to start a thread."
 msgstr "このプロジェクトのリモートサーバーはオフラインです。スレッドを開始するには再接続してください。"
@@ -21089,6 +21232,7 @@ msgstr "で追加"
 msgid "to save"
 msgstr "で保存"
 
+#: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "To-dos"
 msgstr "やるべきこと"
@@ -21374,6 +21518,10 @@ msgstr "UI"
 msgid "Unable to authenticate {0}."
 msgstr "{0}を認証できません。"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to authenticate {agentLabel}."
+msgstr "{agentLabel}を認証できません。"
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -21458,6 +21606,10 @@ msgstr "{0}フックをインストールできません。"
 msgid "Unable to install {0}."
 msgstr "{0}をインストールできません。"
 
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to install {agentLabel}."
+msgstr "{agentLabel}をインストールできません。"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
 msgid "Unable to load diff."
 msgstr "差分を読み込めませんでした。"
@@ -21482,10 +21634,9 @@ msgstr "保存済みパスワードを読み込めませんでした。"
 msgid "Unable to load voice models."
 msgstr "音声モデルを読み込めません。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to log out {0}."
-msgstr "{0}からログアウトできません。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to log out {agentLabel}."
+msgstr "{agentLabel}からログアウトできません。"
 
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
@@ -21575,10 +21726,9 @@ msgstr "Claude プロファイルを更新できません。"
 msgid "Unable to refresh Codex profiles."
 msgstr "Codex プロファイルを更新できません。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to remove {0} credentials."
-msgstr "{0}資格情報を削除できません。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to remove {agentLabel} credentials."
+msgstr "{agentLabel}資格情報を削除できません。"
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to remove memory entry."
@@ -21612,10 +21762,9 @@ msgstr "パスワードを表示できませんでした。"
 msgid "Unable to revoke remote session."
 msgstr "リモートセッションを取り消せませんでした。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to save {0} credentials."
-msgstr "{0}資格情報を保存できません。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to save {agentLabel} credentials."
+msgstr "{agentLabel}資格情報を保存できません。"
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Unable to save Claude {displayLabel} profile."
@@ -21641,15 +21790,13 @@ msgstr "{label}を開始できません。"
 msgid "Unable to start Tailscale."
 msgstr "Tailscale を起動できません。"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0} ({envName}): {detailText}"
-msgstr "{0}({envName}) を更新できません:{detailText}"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName}): {detailText}"
+msgstr "{agentLabel}({envName}) を更新できません:{detailText}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0} ({envName})."
-msgstr "{0}({envName}) を更新できません。"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName})."
+msgstr "{agentLabel}({envName}) を更新できません。"
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
@@ -21665,10 +21812,9 @@ msgstr "{0}フックを更新できません。"
 msgid "Unable to update {0}: {1}"
 msgstr "{0}を更新できません:{1}"
 
-#. placeholder {0}: agent.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
-msgid "Unable to update {0}: {detailText}"
-msgstr "{0}を更新できません:{detailText}"
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel}: {detailText}"
+msgstr "{agentLabel}を更新できません:{detailText}"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
@@ -22126,6 +22272,7 @@ msgstr "マージコミットによる更新"
 msgid "Update with rebase"
 msgstr "リベースで更新する"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Updated"
 msgstr "更新日時"
@@ -22480,6 +22627,7 @@ msgid "Use your Claude browser extension in Chrome, Brave, or other supported br
 msgstr "Chrome、Brave などの対応ブラウザーで Claude 拡張機能を使用します。新規または再起動したチャットに適用されます。WSL では利用できません。"
 
 #: src/renderer/components/thread/threadContextUsage.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Used"
 msgstr "使用済み"
 
@@ -22921,6 +23069,7 @@ msgstr "どのような機能を希望しますか？"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 #: src/renderer/views/WhatsNewOverlay.tsx
 msgid "What's New"

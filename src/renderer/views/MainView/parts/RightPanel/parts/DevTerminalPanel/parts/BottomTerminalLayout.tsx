@@ -1,11 +1,12 @@
-import { Columns2, Loader2, Play, Plus, Terminal, Trash2, X } from "lucide-react";
+import { ChevronDown, Columns2, Loader2, Play, Plus, Terminal, Trash2 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { TerminalSize } from "@/shared/contracts";
 import { useDevTerminalStore, type TerminalTab } from "@/renderer/state/devTerminalStore";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { ContextMenu } from "@/renderer/components/common/ContextMenu";
 import { PanelHeaderProjectName } from "@/renderer/components/layout/PanelHeaderProjectName";
 import {
-  panelHeaderIconButtonClass,
+  panelFloatingIconButtonClass,
   panelHeaderRowClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
@@ -73,9 +74,11 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--content-background)]" style={fadeStyle}>
-      <div
+      {/* The tab list is its own raised surface, inset to match the terminal's
+          padding, so it reads as a separate level beside the terminal canvas. */}
+      <ContentSurface
         ref={sidebarRef}
-        className="flex shrink-0 flex-col overflow-hidden"
+        className="my-2 ml-2 flex shrink-0 flex-col overflow-hidden"
         style={{ width: sidebarWidth, minWidth: sidebarWidth }}
       >
         {activeScopeLabel ? (
@@ -182,7 +185,7 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
             <span className="min-w-0 truncate">{t`New`}</span>
           </button>
         </div>
-      </div>
+      </ContentSurface>
 
       <div
         className="poracode-bottom-split-divider"
@@ -197,15 +200,17 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
         aria-valuenow={sidebarWidth}
       />
 
-      <div className="relative flex min-h-0 min-w-0 flex-1 p-2">
+      <div className="group/terminal relative flex min-h-0 min-w-0 flex-1 p-2">
         <button
           type="button"
-          className={`${panelHeaderIconButtonClass} absolute right-2.5 top-2.5 z-10`}
-          aria-label={t`Close terminal`}
-          title={t`Close terminal`}
+          // Flush with the terminal's right edge so no output peeks out beside
+          // it; hidden while the terminal's find bar occupies the same corner.
+          className={`${panelFloatingIconButtonClass} absolute right-2 top-2 z-10 group-has-[[data-terminal-find-bar]]/terminal:hidden`}
+          aria-label={t`Collapse terminal`}
+          title={t`Collapse terminal`}
           onClick={() => useDevTerminalStore.getState().closePanel()}
         >
-          <X className="size-3.5" />
+          <ChevronDown className="size-3.5" />
         </button>
         <div className="relative min-h-0 min-w-0 flex-1">
           <TerminalSurfaces

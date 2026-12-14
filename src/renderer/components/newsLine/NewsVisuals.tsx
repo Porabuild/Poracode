@@ -1,3 +1,5 @@
+import type { UsageDisplayMode } from "@/shared/settings";
+import { usageDisplayPercent } from "@/renderer/components/providers/usageFormat";
 import { usageToneColor } from "@/renderer/components/providers/usageTone";
 
 /** A seven-day prompt trend drawn inline with the text. Decorative: the sentence carries the numbers. */
@@ -35,17 +37,28 @@ export function NewsSparkline(props: { values: readonly number[] }) {
 }
 
 /** Compact usage bar matching the Usage panel's tone colors. Decorative: the percent is in the text. */
-export function NewsUsageMeter(props: { usedPercent: number }) {
-  const percent = Math.min(100, Math.max(0, props.usedPercent));
+export function NewsUsageMeter(props: {
+  usedPercent: number;
+  displayMode?: UsageDisplayMode | undefined;
+}) {
+  const displayMode = props.displayMode ?? "used";
+  const isFiniteUsed = Number.isFinite(props.usedPercent);
+  const fillPercent = usageDisplayPercent(props.usedPercent, displayMode);
+  const exhaustedRemaining = isFiniteUsed && displayMode === "remaining" && fillPercent <= 0;
   return (
     <span
       aria-hidden="true"
       className="mx-1.5 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--default)] align-middle"
+      {...(exhaustedRemaining
+        ? { style: { background: "color-mix(in oklab, var(--danger) 22%, var(--default))" } }
+        : {})}
     >
-      <span
-        className="block h-full rounded-full"
-        style={{ width: `${percent}%`, background: usageToneColor(percent) }}
-      />
+      {!isFiniteUsed || exhaustedRemaining ? null : (
+        <span
+          className="block h-full rounded-full"
+          style={{ width: `${fillPercent}%`, background: usageToneColor(props.usedPercent) }}
+        />
+      )}
     </span>
   );
 }

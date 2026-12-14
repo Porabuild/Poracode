@@ -463,9 +463,13 @@ pub fn run() -> bool {
                 if eof {
                     return emit(exit_frame(code, signal));
                 }
-                if let Some(hpc) = run.pseudo.0.take() {
+                // Output reaches EOF only once the pseudoconsole is closed and
+                // no descendant holds the console. ClosePseudoConsole can block
+                // until the reader drains the output, so it runs off-thread.
+                let _ = terminate_job(run.job.0, Some((pid, process_handle)));
+                if let Some(handle) = run.pseudo.0.take() {
                     thread::spawn(move || unsafe {
-                        ClosePseudoConsole(hpc);
+                        ClosePseudoConsole(handle);
                     });
                 }
             }

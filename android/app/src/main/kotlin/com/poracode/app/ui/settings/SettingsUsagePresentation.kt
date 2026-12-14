@@ -1,5 +1,6 @@
 package com.poracode.app.ui.settings
 
+import com.poracode.app.storage.UsageDisplayMode
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -20,7 +21,15 @@ internal data class SettingsUsagePace(
     val percent: Int = 0,
     val countdown: String = "",
 ) {
-    enum class Kind { ProjectedByReset, OverPace, RanOut, RanOutResetsIn, RunsOutIn, RunsOutEarly }
+    enum class Kind {
+        ProjectedByReset,
+        ProjectedLeftByReset,
+        OverPace,
+        RanOut,
+        RanOutResetsIn,
+        RunsOutIn,
+        RunsOutEarly,
+    }
 }
 
 /**
@@ -35,6 +44,18 @@ internal object SettingsUsagePresentation {
             "cursor" -> "grok" + providerId.removePrefix("cursor")
             "grok" -> providerId.substringBefore('@')
             else -> providerId
+        }
+
+    fun cards(rows: List<SettingsProviderUsageRow>): List<SettingsProviderUsageRow> =
+        rows.groupBy { providerGroupId(it.providerId) }.map { (id, accounts) ->
+            val selected = accounts.minWith(compareBy<SettingsProviderUsageRow> {
+                when (it.status) {
+                    "ok" -> 0
+                    "auth-missing", "unsupported" -> 2
+                    else -> 1
+                }
+            }.thenBy { it.providerId != id }.thenBy { '@' in it.providerId })
+            if (selected.providerId == id) selected else selected.copy(displayName = providerLabel(id))
         }
 
     fun providerLabel(providerId: String): String {
@@ -61,10 +82,10 @@ internal object SettingsUsagePresentation {
             "copilot" -> "GitHub Copilot"
             "factory" -> "Droid"
             "gemini" -> "Gemini"
-            "grok" -> "Grok Build CLI"
+            "grok" -> "Grok Build"
             "qwen" -> "Qwen"
             "opencode" -> "OpenCode"
-            "cursor" -> "Grok Build SDK"
+            "cursor" -> "Grok Build"
             "kimi" -> "Kimi"
             "zai" -> "z.ai"
             else -> providerId.split('-', '_', ':')
@@ -82,22 +103,49 @@ internal object SettingsUsagePresentation {
         }
     }
 
-    /** "75%", or "75% · 3 / 5" for request-count windows. */
-    fun windowValue(window: SettingsUsageMeter): String {
-        val percent = "${window.usedPercent.roundToInt()}%"
+    fun displayPercent(
+        usedPercent: Double,
+        mode: UsageDisplayMode = UsageDisplayMode.Used,
+    ): Double {
+        if (!usedPercent.isFinite()) return 0.0
+        val clamped = usedPercent.coerceIn(0.0, 100.0)
+        return if (mode == UsageDisplayMode.Remaining) 100.0 - clamped else clamped
+    }
+
+    private fun displayAmount(
+        used: Double,
+        limit: Double?,
+        mode: UsageDisplayMode,
+    ): Double = if (mode == UsageDisplayMode.Remaining && limit != null) {
+        (limit - used).coerceAtLeast(0.0)
+    } else {
+        used
+    }
+
+    /** "75%", or "75% · 3 / 5" for request-count windows (inverted when [mode] is Remaining). */
+    fun windowValue(
+        window: SettingsUsageMeter,
+        mode: UsageDisplayMode = UsageDisplayMode.Used,
+    ): String {
+        val percent = "${displayPercent(window.usedPercent, mode).roundToInt()}%"
         if (window.unit != "requests") return percent
         val used = window.used ?: return percent
-        val requests = window.limit?.let { "${wholeNumber(used)} / ${wholeNumber(it)}" }
-            ?: wholeNumber(used)
+        val displayed = displayAmount(used, window.limit, mode)
+        val requests = window.limit?.let { "${wholeNumber(displayed)} / ${wholeNumber(it)}" }
+            ?: wholeNumber(displayed)
         return "$percent · $requests"
     }
 
-    /** "used / limit" money for USD windows, else null. */
-    fun windowSecondaryValue(window: SettingsUsageMeter): String? {
+    /** "used / limit" money for USD windows (or "remaining / limit"), else null. */
+    fun windowSecondaryValue(
+        window: SettingsUsageMeter,
+        mode: UsageDisplayMode = UsageDisplayMode.Used,
+    ): String? {
         val used = window.used ?: return null
         if (window.unit != "usd" && window.currency == null) return null
-        val value = money(used, window.currency)
-        val limit = window.limit ?: return value
+        val limit = window.limit
+        val value = money(displayAmount(used, limit, mode), window.currency)
+        if (limit == null) return value
         return "$value / ${money(limit, window.currency)}"
     }
 
@@ -136,11 +184,22 @@ internal object SettingsUsagePresentation {
         return SettingsUsageProjection(projected, lastsToReset, runsOutAt)
     }
 
-    fun pace(window: SettingsUsageMeter, nowMillis: Long): SettingsUsagePace? {
+    fun pace(
+        window: SettingsUsageMeter,
+        nowMillis: Long,
+        mode: UsageDisplayMode = UsageDisplayMode.Used,
+    ): SettingsUsagePace? {
         val projection = projection(window, nowMillis) ?: return null
         val resetsAt = window.resetsAt ?: return null
         val tone = tone(projection.projectedPercent)
         if (projection.lastsToReset) {
+            if (mode == UsageDisplayMode.Remaining) {
+                return SettingsUsagePace(
+                    tone = tone,
+                    kind = SettingsUsagePace.Kind.ProjectedLeftByReset,
+                    percent = displayPercent(projection.projectedPercent, UsageDisplayMode.Remaining).roundToInt(),
+                )
+            }
             return SettingsUsagePace(
                 tone = tone,
                 kind = SettingsUsagePace.Kind.ProjectedByReset,

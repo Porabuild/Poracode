@@ -13,6 +13,16 @@ import type { SessionRuntime } from "./sessionTypes";
 import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import * as terminalEnv from "./threadSession/terminalEnv";
 
+// Reporting the first failed turn synchronously loads the telemetry SDK.
+// Keep the admission deadline focused on the real thread state and error event.
+vi.mock("../diagnostics/sentry", async (importActual) => {
+  const actual = await importActual<typeof import("../diagnostics/sentry")>();
+  return {
+    ...actual,
+    captureSupervisorException: vi.fn<typeof actual.captureSupervisorException>(),
+  };
+});
+
 vi.mock("../pty/execdPtySpawn", () => ({
   spawnExecdPty: vi.fn<() => unknown>(() => ({
     pid: 123,

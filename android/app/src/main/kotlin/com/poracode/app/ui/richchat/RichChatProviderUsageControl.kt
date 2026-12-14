@@ -25,9 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
@@ -44,7 +41,9 @@ import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.components.poracodeFloatingSurface
 import com.poracode.app.ui.settings.SettingsUiComposition
 import com.poracode.app.ui.settings.SettingsUiAccess
+import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.ui.settings.SettingsUsageMeterRow
+import com.poracode.app.ui.settings.drawUsageRing
 import com.poracode.app.ui.settings.localizedUsageStatus
 import com.poracode.app.ui.settings.projectAgents
 import com.poracode.app.ui.settings.SettingsUsagePresentation
@@ -62,6 +61,7 @@ internal fun RichChatProviderUsageControl(
     thread: RemoteThread?,
     agentLabel: String?,
     projectLocation: ProjectLocation? = null,
+    usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
     onOpenUsage: () -> Unit,
 ) {
     if (thread == null) return
@@ -76,6 +76,7 @@ internal fun RichChatProviderUsageControl(
         runtimeVariant = thread.config.runtimeVariant,
         providerSessionId = thread.sessionRef?.providerSessionId,
         wslDistro = thread.config.executionEnvironment?.takeIf { it.kind == "wsl" }?.distro,
+        executionEnvironmentKind = thread.config.executionEnvironment?.kind,
         location = projectLocation,
     )
     val failure = entry?.failures?.get(SettingsInformationSlot.ProviderUsage)
@@ -100,7 +101,7 @@ internal fun RichChatProviderUsageControl(
             .semantics { contentDescription = "$label $usageTitle" },
         contentAlignment = Alignment.Center,
     ) {
-        ProviderUsageRings(rings)
+        ProviderUsageRings(rings, usageDisplayMode)
     }
     if (expanded) {
         PoracodeSheet(onDismissRequest = { expanded = false }, title = label) {
@@ -115,7 +116,7 @@ internal fun RichChatProviderUsageControl(
                 } else if (row == null) {
                     Text(stringResource(R.string.settings_usage_empty), color = colors.muted)
                 } else if (row.status == "ok" && row.meters.isNotEmpty()) {
-                    row.meters.forEach { SettingsUsageMeterRow(it, System.currentTimeMillis()) }
+                    row.meters.forEach { SettingsUsageMeterRow(it, System.currentTimeMillis(), usageDisplayMode) }
                 } else {
                     Text(localizedUsageStatus(row.status), color = colors.muted)
                 }
@@ -133,22 +134,20 @@ internal fun RichChatProviderUsageControl(
 }
 
 @Composable
-private fun ProviderUsageRings(rings: RichChatUsageRings) {
-    val normal = PoracodeTheme.colors.foreground
+private fun ProviderUsageRings(
+    rings: RichChatUsageRings,
+    displayMode: UsageDisplayMode,
+) {
+    val colors = PoracodeTheme.colors
     val outerColor = usageToneColor(SettingsUsagePresentation.tone(rings.outerPercent))
     val innerColor = usageToneColor(SettingsUsagePresentation.tone(rings.innerPercent))
-    val track = normal.copy(alpha = 0.18f)
+    val track = colors.foreground.copy(alpha = 0.18f)
+    val dangerTrack = colors.danger.copy(alpha = 0.38f)
     Canvas(Modifier.fillMaxSize().padding(5.dp)) {
         val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
-        fun ring(percent: Double?, inset: Float, color: Color) {
-            val origin = Offset(inset, inset)
-            val diameter = Size(size.width - inset * 2, size.height - inset * 2)
-            drawArc(track, 0f, 360f, false, origin, diameter, style = stroke)
-            if (percent != null) {
-                drawArc(color, -90f, percent.toFloat() * 3.6f, false, origin, diameter, style = stroke)
-            }
+        drawUsageRing(rings.outerPercent, displayMode, stroke.width / 2, stroke, outerColor, track, dangerTrack)
+        if (rings.innerPercent != null) {
+            drawUsageRing(rings.innerPercent, displayMode, size.width * 0.2f, stroke, innerColor, track, dangerTrack)
         }
-        ring(rings.outerPercent, stroke.width / 2, outerColor)
-        if (rings.innerPercent != null) ring(rings.innerPercent, size.width * 0.2f, innerColor)
     }
 }

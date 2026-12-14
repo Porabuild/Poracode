@@ -471,13 +471,12 @@ fn wait_for_retirement(dir: &Dir, child: &mut Child, target: &Value, deadline: I
         thread::sleep(Duration::from_millis(10));
     }
 }
-// The writer is a duplicate of the same synchronous Windows pipe handle.
-// A blocking read while idle prevents the next control write (including
-// shutdown) from acquiring the handle. Only read when data is available.
+// Cloned synchronous pipe handles share an I/O lock. A blocking read on
+// an empty pipe can prevent the next write, including shutdown, forever.
 fn spawn_frame_reader(
     mut reader: BufReader<File>,
-    tx: mpsc::Sender<Value>,
     stop: Arc<AtomicBool>,
+    tx: mpsc::Sender<Value>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let pipe = HANDLE(reader.get_ref().as_raw_handle());
@@ -576,7 +575,7 @@ impl Service {
         } else {
             let stop = Arc::new(AtomicBool::new(false));
             self.reader_stop = Some(stop.clone());
-            self.reader = Some(spawn_frame_reader(reader, tx, stop));
+            self.reader = Some(spawn_frame_reader(reader, stop, tx));
         }
         self.pipe = Some(pipe);
         self.frames = frames;
@@ -2205,7 +2204,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     );
     send_frame(&mut stdin, "close", noisy);
     let (tx, frames) = mpsc::channel();
-    let reader = spawn_frame_reader(stdout, tx, Arc::new(AtomicBool::new(false)));
+    let reader = spawn_frame_reader(stdout, Arc::new(AtomicBool::new(false)), tx);
     let expected_output = format!("ACTIVE_OUTPUT_{emit_input}");
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut refusal = false;
@@ -3914,4 +3913,75 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
     final_service.send("shutdown", authority(2, AUTHORITY));
     assert_eq!(final_service.next()["type"], "shutdown-complete");
     assert!(final_service.wait().success());
+}
+
+/// Runs one `--pty` bridge session to its exit frame. The bridge must report
+/// the exit after the shell leaves, even while a descendant still holds the
+/// pseudoconsole, and then end on its own.
+fn pty_bridge_exit(script: &str) -> (String, Value) {
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .arg("--pty")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+    writeln!(
+        stdin,
+        "{}",
+        json!({"command": comspec, "args": ["/d", "/c", script],
+            "cwd": std::env::temp_dir(), "env": environment(), "cols": 80, "rows": 24})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let started = read_before(&mut stdout, pipe, deadline, "no started frame");
+    assert_eq!(started["type"], "started", "{started}");
+    let mut output = Vec::new();
+    let exit = loop {
+        let frame = read_before(
+            &mut stdout,
+            pipe,
+            deadline,
+            &format!(
+                "no exit frame; output: {}",
+                String::from_utf8_lossy(&output)
+            ),
+        );
+        match frame["type"].as_str() {
+            Some("data") => {
+                output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap())
+            }
+            Some("exit") => break frame,
+            _ => panic!("unexpected bridge frame {frame}"),
+        }
+    };
+    // Stdin stays open: the bridge must end after the exit frame without a
+    // close from the supervisor.
+    let status = wait_before(&mut child.0, deadline, "bridge after exit frame");
+    assert!(status.success(), "bridge exited {status}");
+    (String::from_utf8_lossy(&output).into_owned(), exit)
+}
+
+#[test]
+fn pty_bridge_reports_exit_when_the_shell_exits() {
+    let (output, exit) = pty_bridge_exit("echo bridge-out");
+    assert!(output.contains("bridge-out"), "bridge output: {output}");
+    assert_eq!(exit["exitCode"], 0, "{exit}");
+
+    let (_, exit) = pty_bridge_exit("exit 7");
+    assert_eq!(exit["exitCode"], 7, "{exit}");
+}
+
+#[test]
+fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
+    let (output, exit) = pty_bridge_exit("start /b ping -n 60 127.0.0.1 >nul & echo bridge-out");
+    assert!(output.contains("bridge-out"), "bridge output: {output}");
+    assert_eq!(exit["exitCode"], 0, "{exit}");
 }

@@ -60,8 +60,8 @@ export function CrewMemberRow(props: {
   extraTrailing?: ReactNode;
   /** Provider icon tone; defaults to "inactive" in popovers and "active" in Thread Info. */
   providerTone?: "active" | "inactive" | "working";
-  /** Show provider label alongside reasoning on the secondary line. */
-  showProviderInMeta?: boolean;
+  /** Show the subprovider beside reasoning on the secondary line instead of after the name. */
+  subProviderInMeta?: boolean;
   /** Optional host status fallback when a provider is absent from helperOptions.providers. */
   fallbackStatus?: AgentStatus | undefined;
 }) {
@@ -278,18 +278,28 @@ export function CrewMemberRow(props: {
   // The desktop row centers its controls across both text lines; the compact
   // row keeps them on its first line, stacked or not.
   const controlsRows = compact ? "row-start-1" : "row-span-2";
-  const providerLabel = resolvedProviderLabel;
+  const editedDot = props.isEdited ? (
+    <Tooltip delay={0}>
+      <Tooltip.Trigger aria-label={t`Changed for this thread`} className="flex shrink-0">
+        <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
+      </Tooltip.Trigger>
+      <Tooltip.Content placement="top">{t`Changed for this thread`}</Tooltip.Content>
+    </Tooltip>
+  ) : null;
   const nameLine = (
     <span
       data-crew-member-line="text"
       className={`truncate ${
-        subProviderLabel && !props.showProviderInMeta
+        subProviderLabel && !props.subProviderInMeta
           ? "grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)_minmax(0,1fr)] items-center gap-x-0.5"
           : "flex min-w-0 max-w-full items-center"
       } ${selectedModel ? "text-foreground" : "text-muted"}`}
     >
-      {modelButton}
-      {subProviderLabel && !props.showProviderInMeta ? (
+      <span className="flex min-w-0 max-w-full items-center gap-0.5">
+        {modelButton}
+        {editedDot}
+      </span>
+      {subProviderLabel && !props.subProviderInMeta ? (
         <span title={subProviderLabel} className="min-w-0 truncate text-[9px] leading-4 text-muted">
           {subProviderLabel}
         </span>
@@ -301,10 +311,10 @@ export function CrewMemberRow(props: {
       data-crew-member-line="meta"
       className="flex min-w-0 max-w-full items-center gap-1 truncate text-[11px] leading-tight text-muted"
     >
-      {props.showProviderInMeta ? (
-        <span className="min-w-0 truncate">
-          {providerLabel}
-          {subProviderLabel ? <span> · {subProviderLabel}</span> : null}
+      {props.subProviderInMeta && subProviderLabel ? (
+        // pl-1 matches the label triggers' px-1 so this text starts under the model name.
+        <span className="min-w-0 truncate pl-1">
+          {subProviderLabel}
           {reasoningControl ? <span> · </span> : null}
         </span>
       ) : null}
@@ -317,50 +327,36 @@ export function CrewMemberRow(props: {
     <>
       <div
         data-crew-member-row={memberLabel}
-        className={
+        className={`group grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2 py-1 pl-2 ${
           stacked
-            ? "group grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)_minmax(44px,auto)] items-center gap-x-2 py-1"
+            ? "grid-rows-[minmax(44px,auto)_minmax(44px,auto)]"
             : compact
-              ? "group grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)] items-center gap-x-2 py-1"
-              : "group grid min-h-12 grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-2 items-center gap-x-2 gap-y-1 py-1"
-        }
+              ? "grid-rows-[minmax(44px,auto)]"
+              : "min-h-12 grid-rows-2 gap-y-1"
+        }`}
       >
-        <span
-          className={`col-start-1 ${
-            compact ? "row-start-1" : "row-span-2"
-          } flex size-2 items-center justify-center`}
-        >
-          {props.isEdited ? (
-            <Tooltip delay={0}>
-              <Tooltip.Trigger aria-label={t`Changed for this thread`}>
-                <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
-              </Tooltip.Trigger>
-              <Tooltip.Content placement="top">{t`Changed for this thread`}</Tooltip.Content>
-            </Tooltip>
-          ) : null}
-        </span>
         <ProviderIcon
           kind={selection.agentKind}
           {...(resolvedProviderIcon ? { icon: resolvedProviderIcon } : {})}
           fallbackLabel={resolvedProviderLabel}
           tone={props.providerTone ?? "inactive"}
-          className={`col-start-2 size-3.5 shrink-0 ${compact ? "row-start-1" : "row-span-2"}`}
+          className={`col-start-1 size-3.5 shrink-0 ${compact ? "row-start-1" : "row-span-2"}`}
         />
         {stacked ? (
           <>
-            <span className="col-start-3 row-start-1 flex min-w-0 max-w-full items-center">
+            <span className="col-start-2 row-start-1 flex min-w-0 max-w-full items-center">
               {nameLine}
             </span>
-            <span className="col-span-2 col-start-3 row-start-2 flex min-w-0 max-w-full items-center">
+            <span className="col-span-2 col-start-2 row-start-2 flex min-w-0 max-w-full items-center">
               {reasoningLine}
             </span>
           </>
         ) : compact ? (
-          <span className="col-start-3 row-start-1 flex min-w-0 max-w-full items-center">
+          <span className="col-start-2 row-start-1 flex min-w-0 max-w-full items-center">
             {nameLine}
           </span>
         ) : (
-          <div className="col-start-3 row-span-2 grid min-w-0 grid-rows-2 gap-0">
+          <div className="col-start-2 row-span-2 grid min-w-0 grid-rows-2 gap-0">
             {nameLine}
             {reasoningLine}
           </div>
@@ -370,7 +366,7 @@ export function CrewMemberRow(props: {
             the same column whether or not the text beside them is stacked. */}
         <span
           data-crew-member-controls=""
-          className={`col-start-4 ${controlsRows} flex items-center justify-end gap-1`}
+          className={`col-start-3 ${controlsRows} flex items-center justify-end gap-1`}
         >
           {props.extraTrailing}
           {rolePill}

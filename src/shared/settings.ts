@@ -239,6 +239,9 @@ const audioSettingsSchema = z.object({
   useWebGpu: z.boolean().default(true),
 });
 
+export const usageDisplayModeSchema = z.enum(["used", "remaining"]);
+export type UsageDisplayMode = z.infer<typeof usageDisplayModeSchema>;
+
 const usageSettingsSchema = z.object({
   /** Auto-refresh provider usage on a background timer. */
   autoRefresh: z.boolean().default(true),
@@ -325,6 +328,8 @@ export const THREAD_DOCK_KINDS = [
   "goal",
   "plan",
   "agents",
+  "crossagents",
+  "workflows",
   "backgroundTasks",
   "images",
   "files",
@@ -334,6 +339,10 @@ export const THREAD_DOCK_KINDS = [
   "usage",
 ] as const;
 export type ThreadDockKind = (typeof THREAD_DOCK_KINDS)[number];
+export const SPLIT_AGENT_THREAD_DOCK_KINDS = ["crossagents", "workflows"] as const;
+const SPLIT_AGENT_THREAD_DOCK_KIND_SET: ReadonlySet<ThreadDockKind> = new Set(
+  SPLIT_AGENT_THREAD_DOCK_KINDS,
+);
 
 /**
  * Conditions under which the desktop host keeps the system or screen awake.
@@ -368,8 +377,49 @@ export function normalizeSidebarShortcutOrder(
   return normalized;
 }
 
+/**
+ * Whether `order` places the split agent docks (`crossagents`, `workflows`)
+ * outside their default slots right after `agents`. Orders where they sit
+ * contiguously after `agents` are losslessly representable in legacy V3/V4
+ * settings files by omitting those two IDs on disk.
+ */
+export function threadDocksOrderRequiresV5(order: readonly ThreadDockKind[]): boolean {
+  const normalized = normalizeThreadDocksOrder(order);
+  const agentsIndex = normalized.indexOf("agents");
+  return !(
+    agentsIndex !== -1 &&
+    normalized[agentsIndex + 1] === "crossagents" &&
+    normalized[agentsIndex + 2] === "workflows"
+  );
+}
+
+/** Drops `crossagents` and `workflows` from a normalized order for V3/V4 disk serialization. */
+export function stripSplitAgentThreadDocks(order: readonly ThreadDockKind[]): ThreadDockKind[] {
+  return normalizeThreadDocksOrder(order).filter(
+    (kind) => !SPLIT_AGENT_THREAD_DOCK_KIND_SET.has(kind),
+  );
+}
+
 export function normalizeThreadDocksOrder(order: readonly ThreadDockKind[]): ThreadDockKind[] {
   const normalized = [...new Set(order)];
+  // Compatibility: orders saved before "crossagents" and "workflows" split
+  // out of "agents" stay valid; insert them right after "agents" in default
+  // order instead of appending them at the end.
+  const agentsIndex = normalized.indexOf("agents");
+  if (!normalized.includes("crossagents") && agentsIndex !== -1) {
+    normalized.splice(agentsIndex + 1, 0, "crossagents");
+  }
+  if (!normalized.includes("workflows")) {
+    if (agentsIndex !== -1) {
+      const offset = normalized[agentsIndex + 1] === "crossagents" ? 2 : 1;
+      normalized.splice(agentsIndex + offset, 0, "workflows");
+    } else {
+      const crossagentsIndex = normalized.indexOf("crossagents");
+      if (crossagentsIndex !== -1) {
+        normalized.splice(crossagentsIndex + 1, 0, "workflows");
+      }
+    }
+  }
   // Compatibility: orders saved before the unversioned "artifacts" dock existed
   // stay valid; insert it beside the old combined "images" section instead
   // of appending it at the end. No settings version bump needed.
@@ -859,6 +909,12 @@ export const sharedSettingsSchema = z.object({
   audio: audioSettingsSchema,
   /** Provider usage tracking (auto-refresh cadence, per-provider opt-out, cost). */
   usage: usageSettingsSchema,
+  /**
+   * Device-local preference for how quota usage meters read ("used" = 0%→100%
+   * increasing, "remaining" = 100%→0% decreasing). Excluded from remote-v3 sync;
+   * additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  usageDisplayMode: usageDisplayModeSchema,
   /** Telemetry consent (product analytics + crash reports). Opt-in; see docs/TELEMETRY.md. */
   privacy: privacySettingsSchema.default(DEFAULT_TELEMETRY_CONSENT),
   /**
@@ -1058,6 +1114,7 @@ export const defaultSharedSettings: SharedSettings = {
     collapsedProviders: [],
     selectedRingGroups: {},
   },
+  usageDisplayMode: "used",
   privacy: { ...DEFAULT_TELEMETRY_CONSENT },
   hostResourceAdmission: { ...DEFAULT_HOST_RESOURCE_ADMISSION_SETTINGS },
   crossagentRoutingGuide: "",

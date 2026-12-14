@@ -73,6 +73,19 @@ describe("sharedSettingsStore", () => {
     writes.mockRestore();
   });
 
+  it("persists usageDisplayMode once and ignores an unchanged selection", () => {
+    useSharedSettings.setState({ usageDisplayMode: "used" });
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    useSharedSettings.getState().setUsageDisplayMode("remaining");
+    expect(JSON.parse(localStorage.getItem("poracode-shared-settings")!)).toMatchObject({
+      usageDisplayMode: "remaining",
+    });
+    writes.mockClear();
+    useSharedSettings.getState().setUsageDisplayMode("remaining");
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+  });
+
   it("defaults theme to dark", () => {
     expect(useSharedSettings.getState().themeMode).toBe("dark");
   });
@@ -370,6 +383,8 @@ describe("sharedSettingsStore", () => {
       "vision",
       "goal",
       "agents",
+      "crossagents",
+      "workflows",
       "images",
       "files",
       "artifacts",

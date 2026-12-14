@@ -50,7 +50,7 @@ internal class ClientCapabilityDeclaration {
         cursorSyncV2 = descriptor.capabilities?.terminalCursorSync?.versions
             ?.contains(RemoteEnvironmentDescriptor.TERMINAL_CURSOR_SYNC_V2) == true
         chunkedAttachment = descriptor.capabilities?.chunkedAttachmentUpload?.takeIf {
-            it.supportsV1()
+            it.isSupported()
         }
     }
 

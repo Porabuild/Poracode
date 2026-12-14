@@ -9,10 +9,11 @@ import {
 function moveLegacyKinds<T>(
   values: Record<string, T>,
   migrate: (kind: string, value: T, canonical: T | undefined) => T,
+  resolveTarget: (kind: string) => string | undefined = legacyGrokSdkTarget,
 ): Record<string, T> {
   const next = { ...values };
   for (const [kind, value] of Object.entries(values)) {
-    const target = legacyGrokSdkTarget(kind);
+    const target = resolveTarget(kind);
     if (!target) continue;
     next[target] = migrate(kind, value, next[target]);
     delete next[kind];
@@ -20,17 +21,58 @@ function moveLegacyKinds<T>(
   return next;
 }
 
-function canonicalOrder(values: readonly string[]): string[] {
+function legacyGrokUsageTarget(providerId: string): string | undefined {
+  const sdk = legacyGrokSdkTarget(providerId);
+  if (sdk) return sdk;
+  if (providerId.startsWith(`${GROK_AGENT_KIND}:`)) {
+    const separator = providerId.indexOf("@");
+    if (separator > 0) return providerId.slice(0, separator);
+  }
+  return undefined;
+}
+
+function canonicalOrder(
+  values: readonly string[],
+  resolveTarget: (kind: string) => string | undefined = legacyGrokSdkTarget,
+): string[] {
   const existing = new Set(values);
   return [
     ...new Set(
       values.flatMap((kind) => {
-        const target = legacyGrokSdkTarget(kind);
+        const target = resolveTarget(kind);
         // Keep an explicitly authored canonical position when both names exist.
         return target ? (existing.has(target) ? [] : [target]) : [kind];
       }),
     ),
   ];
+}
+
+const keepCurrent = <T>(_: string, legacy: T, current: T | undefined): T => current ?? legacy;
+
+function dropLegacyUsageIds(values: readonly string[]): string[] {
+  return [...new Set(values.filter((id) => legacyGrokUsageTarget(id) === undefined))];
+}
+
+function migrateUsageSettings(usage: SharedSettings["usage"]): SharedSettings["usage"] {
+  return {
+    ...usage,
+    providerOrder: canonicalOrder(usage.providerOrder, legacyGrokUsageTarget),
+    collapsedProviders: canonicalOrder(usage.collapsedProviders, legacyGrokUsageTarget),
+    // Dropping retired aliases preserves existing canonical opt-outs idempotently without
+    // disabling a unified provider just because its retired alias was disabled.
+    disabledProviders: dropLegacyUsageIds(usage.disabledProviders),
+    sidebarHiddenProviders: dropLegacyUsageIds(usage.sidebarHiddenProviders),
+    providerRefreshIntervals: moveLegacyKinds(
+      usage.providerRefreshIntervals,
+      keepCurrent,
+      legacyGrokUsageTarget,
+    ),
+    selectedRingGroups: moveLegacyKinds(
+      usage.selectedRingGroups,
+      keepCurrent,
+      legacyGrokUsageTarget,
+    ),
+  };
 }
 
 function migrateHiddenModels(
@@ -109,7 +151,6 @@ export function migrateGrokProfileSettings(settings: SharedSettings): SharedSett
     });
   }
 
-  const keepCurrent = <T>(_: string, legacy: T, current: T | undefined): T => current ?? legacy;
   const mergeEnvironmentSettings = (
     _: string,
     legacy: Record<string, string | boolean>,
@@ -135,6 +176,7 @@ export function migrateGrokProfileSettings(settings: SharedSettings): SharedSett
     crossagentHiddenModels: moveLegacyKinds(settings.crossagentHiddenModels, keepCurrent),
     disabledAgents: canonicalOrder(settings.disabledAgents),
     providerOrder: canonicalOrder(settings.providerOrder),
+    usage: migrateUsageSettings(settings.usage),
     favoriteModels: migratePicker(settings.favoriteModels),
     recentModels: migratePicker(settings.recentModels),
     machineSettings: Object.fromEntries(

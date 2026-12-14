@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HomeNewsLineView: View {
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.locale) private var locale
   @Environment(\.openURL) private var openURL
   @Environment(\.scenePhase) private var scenePhase
@@ -45,8 +46,26 @@ struct HomeNewsLineView: View {
                   }
                 }
                 if !compact, let actionLabel = current.actionLabel { Text(verbatim: actionLabel).font(.caption2.weight(.medium)).foregroundStyle(.primary) }
-                if !compact, let percent = current.usagePercent {
-                  ProgressView(value: min(100, max(0, percent)), total: 100).frame(maxWidth: 160).accessibilityHidden(true)
+                if !compact, let percent = current.usagePercent, percent.isFinite {
+                  let exhaustedRemaining = current.usageDisplayMode == .remaining && percent <= 0
+                  let fraction = exhaustedRemaining ? 0 : min(100, max(0, percent)) / 100
+                  let fillColor = SettingsUsagePresentation.tone(
+                    for: current.usageConsumedPercent ?? percent
+                  ).color(in: colorScheme)
+                  GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                      Capsule().fill(
+                        exhaustedRemaining ? Color.red.opacity(0.22) : Color.secondary.opacity(0.22)
+                      )
+                      if !exhaustedRemaining, fraction > 0 {
+                        Capsule()
+                          .fill(fillColor)
+                          .frame(width: geometry.size.width * fraction)
+                      }
+                    }
+                  }
+                  .frame(maxWidth: 160, height: 4)
+                  .accessibilityHidden(true)
                 }
               }
               .frame(maxWidth: .infinity, alignment: .leading)

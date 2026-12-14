@@ -5,6 +5,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_a19a82f62f132be5 = RemoteSchema(type: "object", required: Set(["projects", "runtimeSummariesByThread", "snapshotSeq", "threads", "updatedAt"]), properties: ["gitState": RemoteSchemas.schema_54a2e4dee77b5a5d, "gitSummariesByThread": RemoteSchemas.schema_a70493f61e4a639a, "projects": RemoteSchemas.schema_30649f0aa1eab11a, "projectsNextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "reads": RemoteSchemas.schema_4659e6d395f41e16, "runtimeSummariesByThread": RemoteSchemas.schema_fc9d6f4c2617a24d, "snapshotEpoch": RemoteSchemas.schema_8e43cad70cd70de7, "snapshotSeq": RemoteSchemas.schema_56aa0e45cbdce0d0, "threads": RemoteSchemas.schema_0e3f0faf622a804a, "threadsNextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "updatedAt": RemoteSchemas.schema_36fea325bf1aca70, "workspaces": RemoteSchemas.schema_15fcce03de60030d], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_a1f40266b6e1acfa = RemoteSchema(type: "string", literals: [.string("prepare-worktree")], unknownPolicy: .strip)
 }
 
@@ -66,10 +70,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_a467b0ed1c0ea208 = RemoteSchema(type: "object", required: Set(["kind", "minute"]), properties: ["kind": RemoteSchemas.schema_6f5933af0336650b, "minute": RemoteSchemas.schema_53f3c1938556e280], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_a499dd80f5d3f4e5 = RemoteSchema(type: "object", required: Set(["projects", "runtimeSummariesByThread", "snapshotSeq", "threads", "updatedAt"]), properties: ["gitState": RemoteSchemas.schema_54a2e4dee77b5a5d, "gitSummariesByThread": RemoteSchemas.schema_a70493f61e4a639a, "projects": RemoteSchemas.schema_cda7c3ec90658c0c, "projectsNextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "reads": RemoteSchemas.schema_4659e6d395f41e16, "runtimeSummariesByThread": RemoteSchemas.schema_fc9d6f4c2617a24d, "snapshotEpoch": RemoteSchemas.schema_8e43cad70cd70de7, "snapshotSeq": RemoteSchemas.schema_56aa0e45cbdce0d0, "threads": RemoteSchemas.schema_0e3f0faf622a804a, "threadsNextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "updatedAt": RemoteSchemas.schema_36fea325bf1aca70, "workspaces": RemoteSchemas.schema_15fcce03de60030d], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -333,10 +333,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_ad322e4a067c62f6 = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_46700bac026a5ac3, RemoteSchemas.schema_1bff421607e060fc], unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_ad589020ee828b02 = RemoteSchema(type: "object", required: Set(["type", "url"]), properties: ["ref": RemoteSchemas.schema_36fea325bf1aca70, "type": RemoteSchemas.schema_5e5498f4efcdaa16, "url": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: false, unknownPolicy: .reject)
 }
 
@@ -382,10 +378,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_af6b6f72d4304b97 = RemoteSchema(type: "string", literals: [.string("terminal-unwatch")], unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_af7cc77286e3011a = RemoteSchema(type: "object", required: Set(["chunkBytes", "maxBytes", "versions"]), properties: ["chunkBytes": RemoteSchemas.schema_f58a8b771657d037, "maxBytes": RemoteSchemas.schema_f58a8b771657d037, "versions": RemoteSchemas.schema_5f5ea22d1d79751d], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -446,4 +438,12 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_b199f691eb557bbf = RemoteSchema(type: "object", defaultValue: .object([:]), additionalSchema: RemoteSchemas.schema_34136f63df3d4c70, propertyNames: RemoteSchemas.schema_36fea325bf1aca70, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_b1c287ee97c19775 = RemoteSchema(type: "boolean", literals: [.bool(false)], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_b1ddb87a9b03649a = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_3cdb2ff0de916278, RemoteSchemas.schema_b7c373d0981a5441], unknownPolicy: .strip)
 }

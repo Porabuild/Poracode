@@ -12,7 +12,7 @@ Universal AI agent orchestrator with Electron, web/PWA, and independent native i
 - Develop the full Electron app: `bun run dev`. Launch Electron against an existing renderer server: `bun run dev:electron`. Watch and rebuild host bundles without launching Electron: `bun run dev:runtime`.
 - Get quick feedback while editing: `bun run checks` (format, lint, and types; cached). Fix lint or formatting: `bun run lint --fix`; `bun run fmt`.
 - Validate a focused change before handoff: the [verify skill's focused gate](.agents/skills/verify/SKILL.md#focused-gate-default): touched-file lint/format, nearby tests, and `bun run typecheck --force`.
-- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the local CI workflow for `finalize`.
+- Validate runtime/IPC/build changes, satisfy an all-checks request, or mark a broad PR ready: `bun run verify` (fresh format, lint, and type checks, then the full unit suite); the [verify skill](.agents/skills/verify/SKILL.md#full-gate) owns conditional gates and the local CI workflow for `finalize`.
 - Build and package the desktop app: `bun run build`, then `bun run dist`.
 
 - Local renderer builds skip hidden source maps; set `PORACODE_SOURCEMAPS=1` to generate them. Release CI generates them on the Sentry upload job.
@@ -60,6 +60,7 @@ These protect process ownership, the provider plugin model, and users' persisted
 
 - The requested change works, with no unrequested features, refactors, or docs. Tests that prove the change, and any regression test a rule above requires, are part of the change.
 - Checks ran for real: follow the [verify skill](.agents/skills/verify/SKILL.md) for the focused or full gate and conditional checks. Cached `bun run checks` is development feedback; focused handoff uses `bun run typecheck --force`, and the full gate uses `bun run verify`.
+- **Fix flaky tests.** A pass on retry still counts as a failure. Capture the first failure, reproduce it with retries disabled, fix the cause, then repeat the affected test and run its full job. Never skip, quarantine or delete the test, weaken assertions, or increase retries or timeouts to hide a failure. If unresolved, report the evidence and hold the push.
 - For shared behavior, check desktop and standalone composition paths and the affected client contracts. Verify relevant no-client, multi-client, and reconnect behavior; a renderer test alone does not prove host behavior or native-client parity. Platform-only work needs only its affected surfaces.
 - The report names what was verified and what was not. For client-side work, also name the assessed clients, which changed or inherit shared behavior, and why any need no change or remain deferred.
 - Disposable test output this run created is gone, unless the user asked to keep that session. Cited smoke reports and screenshots live in `tmp/`; the session directory under `~/.poracode-smoke` does not.
@@ -72,7 +73,8 @@ Commit or open a PR only when asked. The `commit`, `pull-request`, and `address-
 - Work tied to a GitHub issue puts the issue number first: `#123 fix(sidebar): show worktree identity while pending`, branch `123-short-slug`, PR body starting with `Closes #123`. Never invent an issue number.
 - Commit bodies explain why. Stage explicit paths. Never bypass hooks with `--no-verify`.
 - PRs target `master`, open as drafts unless the user says ready, and follow `.github/PULL_REQUEST_TEMPLATE.md`: Summary, Why, Benefits, How verified, Before / After (screenshots only when they help review a visible change), Risk & rollback.
-- **Never use GitHub CI as a test loop.** Verify locally that all affected checks pass before pushing; run OS-specific checks in a matching VM. A missing required run blocks the push. See `bun run ci:local list` and the verify skill. When CI fails, wait for the run's failures to surface, inspect all failing job logs, reproduce and fix every failure locally, verify locally that everything is green, and push one consolidated fix instead of speculative retries or repeated CI reruns.
+- **Sync with the latest base before pushing.** Fetch `origin` and merge the latest target base branch (typically `origin/master`) into the working branch before every push so the pushed branch is up to date. Resolve any conflicts and re-run affected verification if the merge brings in changes; do not rebase or force-push already-pushed commits unless asked.
+- **Never use GitHub CI as a test loop.** Run all required local checks before pushing, using a matching VM for OS-specific checks. On Windows, skip local macOS jobs without asking for a Mac runner. Report the skip and require the applicable hosted macOS checks before merge. A missing required local run blocks the push. See `bun run ci:local list` and the verify skill. When CI fails, wait for the run's failures to surface, inspect all failing job logs, reproduce and fix every failure locally, verify locally that everything is green, and push one consolidated fix instead of speculative retries or repeated CI reruns.
 
 ## Skills
 

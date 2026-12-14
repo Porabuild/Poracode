@@ -152,6 +152,11 @@ void test("resolver handles alias, extensions, barrels, workspace and builtins",
   assert.equal(resolver.resolve("node:fs", from).kind, "builtin");
   assert.equal(resolver.resolve("electron", from).kind, "external");
   assert.equal(resolver.resolve("./missing", from).reason, "unresolved-relative");
+  // Absolute alias targets use the platform form, such as a Windows drive path.
+  assert.equal(
+    resolver.resolve(join(root, "src/host/db.ts"), from).path,
+    join(root, "src/host/db.ts"),
+  );
 });
 
 void test("resolver maps .js specifiers onto .ts sources", () => {

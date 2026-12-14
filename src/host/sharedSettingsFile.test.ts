@@ -262,6 +262,7 @@ describe("sharedSettingsFile", () => {
         collapsedProviders: [],
         selectedRingGroups: {},
       },
+      usageDisplayMode: "used",
       privacy: {
         productAnalytics: false,
         crashReports: false,
@@ -340,6 +341,8 @@ describe("sharedSettingsFile", () => {
         "goal",
         "plan",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
         "images",
         "files",
@@ -444,6 +447,7 @@ describe("sharedSettingsFile", () => {
         collapsedProviders: [],
         selectedRingGroups: {},
       },
+      usageDisplayMode: "used",
       privacy: {
         productAnalytics: false,
         crashReports: false,
@@ -669,6 +673,8 @@ describe("sharedSettingsFile", () => {
         "goal",
         "plan",
         "agents",
+        "crossagents",
+        "workflows",
         "backgroundTasks",
         "images",
         "files",

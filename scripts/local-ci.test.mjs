@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { checkReports, plan } from "./local-ci.mjs";
 import { jobKey, verifySnapshot } from "./local-ci-runner.mjs";
 
 void test("PR plan carries workflow commands, all six shards, and platform conditions", () => {
   const hosted = [];
-  const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted);
+  const jobs = plan(["package.json", ".github/workflows/ci.yml"], hosted, "darwin");
   assert.deepEqual(hosted, ["server_install_qualification"]);
   const android = jobs.filter((job) => job.id.startsWith("android"));
   assert.deepEqual(
@@ -34,7 +36,7 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
   assert.equal(jobs.filter((job) => job.id === "browser_layout").length, 1);
   assert.ok(!jobs.some((job) => job.id.startsWith("ios")));
   for (const paths of [["ios/App/App.swift"], ["protocol/remote/v3/schema.json"], []]) {
-    const ios = plan(paths).filter((job) => job.id.startsWith("ios"));
+    const ios = plan(paths, [], "darwin").filter((job) => job.id.startsWith("ios"));
     assert.deepEqual(
       ios.map((job) => job.id),
       ["ios_swift_contracts"],
@@ -47,13 +49,55 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
   assert.ok(!plan(["README.md"]).some((job) => job.id === "native_e2e_foundation"));
 });
 
+void test("test shards receive their prebuilt native helpers on a clean runner", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
+  const upload = jobs.test_native_helpers.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  const download = jobs.test_shard.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.equal(download.with.name, upload.with.name);
+  const paths = upload.with.path.split(/\s+/u);
+  const shards = plan(["package.json"]).filter((job) => job.id.startsWith("test_shard-"));
+  assert.equal(shards.length, 6);
+  for (const [variable, binary] of Object.entries({
+    PORACODE_CREDSTORE_BIN: "poracode-credstore",
+    PORACODE_HOSTDB_WRITER_PROBE_BIN: "poracode-hostdb-writer-probe",
+    PORACODE_HOSTD_BIN: "poracode-hostd",
+  })) {
+    assert.ok(paths.includes("native/target/debug/" + binary), "missing artifact for " + binary);
+    for (const shard of shards) {
+      assert.equal(
+        shard.steps.at(-1).env[variable],
+        "@WORKSPACE@/" + download.with.path + "/" + binary,
+      );
+    }
+  }
+});
+
 void test("local helper matrices match the PR runner selection", () => {
   const systems = (path) =>
-    plan([path])
+    plan([path], [], "darwin")
       .filter((job) => job.id === "rust_helper")
       .map((job) => job.os);
   assert.deepEqual(systems("scripts/prepare-execd.mjs"), ["Linux"]);
   assert.deepEqual(systems("native/execd/src/main.rs"), ["Linux", "Windows", "macOS"]);
+});
+
+void test("Windows defers only macOS jobs to hosted CI", () => {
+  const paths = ["ios/App/App.swift", "native/execd/src/main.rs"];
+  const hosted = [];
+  const windows = plan(paths, hosted, "win32");
+  const linux = plan(paths, [], "linux");
+  assert.deepEqual(
+    windows,
+    linux.filter((job) => job.os !== "macOS"),
+  );
+  assert.ok(windows.some((job) => job.os === "Windows"));
+  assert.ok(windows.some((job) => job.os === "Linux"));
+  assert.ok(hosted.includes("macOS/ios_swift_contracts"));
+  assert.ok(hosted.includes("macOS/rust_helper"));
 });
 
 void test("only matching successful reports on every required OS qualify", () => {

@@ -61,6 +61,7 @@ import { useCrewMentionItems } from "@/renderer/components/crew/useCrewMentionIt
 import { storableAttachment, useAttachments } from "@/renderer/components/composer/useAttachments";
 import { ComposerVoiceInput } from "@/renderer/components/composer/ComposerVoiceInput";
 import type { VoiceInputHandle } from "@/renderer/components/composer/VoiceInputButton";
+import { useDictationSubmit } from "@/renderer/components/composer/useDictationSubmit";
 import { getComputerUseScope } from "@/renderer/components/composer/computerUseScope";
 import { useBrowserAttachInbox } from "@/renderer/state/browserAttachInbox";
 import { useBrowserAttachInboxDrain } from "./useBrowserAttachInboxDrain";
@@ -90,6 +91,8 @@ import {
   acceptDraftSubmission,
   retireFailedDraftSubmission,
   wasDraftLaunchErrorNotified,
+  hasStagedClientDraftAsset,
+  draftSubmissionUploadScope,
   type DraftSubmission,
 } from "@/renderer/actions/clientDraftSubmission";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
@@ -99,11 +102,11 @@ import {
   subscribeClientDraftSubmissions,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import {
-  activeProjectDraftLaunch,
-  isActiveProjectDraftLaunch,
-  isCurrentProjectDraftCheckpoint,
-  retainActiveProjectDraftLaunch,
-} from "@/renderer/state/composerDrafts/activeProjectDraftLaunches";
+  activeDraftSubmission,
+  isActiveDraftSubmission,
+  isCurrentDraftCheckpoint,
+  retainActiveDraftSubmission,
+} from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import { registerMountedProjectDraft } from "@/renderer/state/mountedProjectDrafts";
 
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -237,6 +240,12 @@ export function ThreadDraftComposerArea(props: {
   const providerMcpSettings = useSharedSettings((s) => s.agentSettings[props.selectedAgent.kind]);
   const mentionRef = useRef<MentionInputHandle>(null);
   const voiceInputRef = useRef<VoiceInputHandle>(null);
+  const dictation = useDictationSubmit(voiceInputRef);
+  // A send that waited for dictation runs with the draft's state at that point.
+  const submitSegmentsRef = useRef<typeof submitSegments>(null);
+  useLayoutEffect(() => {
+    submitSegmentsRef.current = submitSegments;
+  });
   const attachments = useAttachments({
     onDraftChange: () => checkpointDraft(),
     source: {
@@ -309,7 +318,7 @@ export function ThreadDraftComposerArea(props: {
     content: props.isolatedDraft
       ? props.isolatedDraft.initialContent
       : useAppStore.getState().draftContents[projectId],
-    deferred: props.isolatedDraft ? undefined : activeProjectDraftLaunch(projectId),
+    deferred: props.isolatedDraft ? undefined : activeDraftSubmission("project", projectId),
   }));
   const deferredDraftRef = useRef(initialDraft.deferred);
   const { commands: skillCommands, resolved: skillCommandsResolved } = useSkillSlashCommandState(
@@ -883,7 +892,7 @@ export function ThreadDraftComposerArea(props: {
           intent: "launch",
           configuration: launchInput,
           onCheckpoint: (id, checkpoint) => {
-            releaseActiveLaunch = retainActiveProjectDraftLaunch(id, checkpoint);
+            releaseActiveLaunch = retainActiveDraftSubmission(id, checkpoint);
           },
         });
         launchInput.threadId = submission.id;
@@ -893,13 +902,20 @@ export function ThreadDraftComposerArea(props: {
       if ("error" in captured) throw captured.error;
       if (captured.context) launchInput.clientContext = captured.context;
       if (submission) {
-        const wireSegments = await materializeDraftSegments(
-          props.project,
-          submission.segments,
-          `draft-${submission.id}`,
-          submission.isTargetCurrent,
-          { deferReadThreadAvailability: true, targetThreadId: submission.id },
-        );
+        // Staged attachments upload inside the launch, after the new thread is
+        // on screen (startThreadFromDraft keys on clientSubmissionId), so the
+        // draft never waits on a slow remote upload. Without them, resolve
+        // cross-host mentions here as before.
+        const scope = draftSubmissionUploadScope(submission.id);
+        const wireSegments = hasStagedClientDraftAsset(submission.segments)
+          ? submission.segments
+          : await materializeDraftSegments(
+              props.project,
+              submission.segments,
+              scope.attachmentThreadId,
+              submission.isTargetCurrent,
+              scope.options,
+            );
         if (wireSegments.length > 0) launchInput.segments = wireSegments;
         else delete launchInput.segments;
       }
@@ -1069,11 +1085,11 @@ export function ThreadDraftComposerArea(props: {
     }
     restoringDraftRef.current = false;
     const resume = () => {
-      if (isActiveProjectDraftLaunch(deferred.id)) return;
+      if (isActiveDraftSubmission(deferred.id)) return;
       unsubscribe();
       deferredDraftRef.current = undefined;
       // Acknowledgement removes this revision. New edits have a newer revision.
-      if (isCurrentProjectDraftCheckpoint(deferred.checkpoint)) {
+      if (isCurrentDraftCheckpoint(deferred.checkpoint)) {
         restore(deferred.checkpoint.content);
       }
     };
@@ -1209,10 +1225,7 @@ export function ThreadDraftComposerArea(props: {
     if (isDraftContentNonEmpty(content)) saveDraftContent(props.project.id, content);
     else if (
       !submittedRef.current &&
-      !(
-        deferredDraftRef.current &&
-        isCurrentProjectDraftCheckpoint(deferredDraftRef.current.checkpoint)
-      )
+      !(deferredDraftRef.current && isCurrentDraftCheckpoint(deferredDraftRef.current.checkpoint))
     ) {
       clearDraftContent(props.project.id);
     }
@@ -1300,6 +1313,18 @@ export function ThreadDraftComposerArea(props: {
     setSlashQuery(null);
     setSlashActiveIndex(0);
   }, [props.project.id, props.selectedAgent.kind]);
+
+  // Everything that blocks a launch except an empty editor; dictation can
+  // still fill the editor before the send runs.
+  const sendBlocked =
+    authRequired ||
+    Boolean(runtimeRequirement) ||
+    agentUpdating ||
+    hostUpdateRestarting ||
+    isSubmitting ||
+    attachments.isUploading ||
+    (!experimentMode && !props.config.model) ||
+    (experimentMode && experimentCandidates.length < 2);
 
   return (
     <>
@@ -1488,9 +1513,13 @@ export function ThreadDraftComposerArea(props: {
                 .trackOperation(() => attachments.addClipboardImage(file))
                 .catch((error: unknown) => toast.danger(friendlyError(error)));
             }}
-            onSubmit={(segments) => {
-              void submitSegments([...attachments.toSegments(), ...segments]);
-            }}
+            onSubmit={(segments) =>
+              dictation.submitAfterDictation((afterDictation) => {
+                const latest = mentionRef.current?.serializeSegments() ?? segments;
+                const submit = afterDictation ? submitSegmentsRef.current : submitSegments;
+                void submit?.([...attachments.toSegments(), ...latest]);
+              }, !sendBlocked)
+            }
             onInterceptKey={(e) => {
               if (
                 handleComposerControlShortcut(e, {
@@ -1526,18 +1555,11 @@ export function ThreadDraftComposerArea(props: {
         placeholder={props.placeholder ?? t`Send a message...`}
         prompt={prompt}
         submitDisabled={
-          authRequired ||
-          Boolean(runtimeRequirement) ||
-          agentUpdating ||
-          hostUpdateRestarting ||
-          isSubmitting ||
-          attachments.isUploading ||
-          (!experimentMode && !props.config.model) ||
-          !(hasContent || attachments.attachments.length > 0) ||
-          (experimentMode && experimentCandidates.length < 2)
+          sendBlocked || !(hasContent || dictation.dictating || attachments.attachments.length > 0)
         }
-        submitPending={isSubmitting}
+        submitPending={isSubmitting || dictation.pending}
         {...(!hasContent &&
+        !dictation.dictating &&
         attachments.attachments.length === 0 &&
         !experimentMode &&
         // The host reports voice-session end and error frames only to the
@@ -1596,10 +1618,18 @@ export function ThreadDraftComposerArea(props: {
               },
             }
           : {})}
-        onSubmit={() => {
-          const segments = mentionRef.current?.serializeSegments() ?? [];
-          void submitSegments([...attachments.toSegments(), ...segments], promptRef.current);
-        }}
+        onSubmit={() =>
+          dictation.submitAfterDictation((afterDictation) => {
+            const segments = mentionRef.current?.serializeSegments() ?? [];
+            const submit = afterDictation ? submitSegmentsRef.current : submitSegments;
+            void submit?.(
+              [...attachments.toSegments(), ...segments],
+              // A transcript that found no speech must not fall back to text
+              // that is not in the editor.
+              afterDictation ? "" : promptRef.current,
+            );
+          }, !sendBlocked)
+        }
         {...(() => {
           const addMenuProps: DraftComposerAddMenuProps = {
             planControl: controls.find(isPlanModeControl),
@@ -1671,6 +1701,7 @@ export function ThreadDraftComposerArea(props: {
             isDisabled: authRequired || agentUpdating || isSubmitting,
             mentionRef,
             voiceInputRef,
+            onDictatingChange: dictation.onDictatingChange,
           };
           return compactLayout
             ? {
@@ -1684,6 +1715,7 @@ export function ThreadDraftComposerArea(props: {
                     isDisabled={voiceProps.isDisabled}
                     mentionRef={voiceProps.mentionRef}
                     voiceInputRef={voiceProps.voiceInputRef}
+                    onDictatingChange={voiceProps.onDictatingChange}
                   />
                 ),
               }

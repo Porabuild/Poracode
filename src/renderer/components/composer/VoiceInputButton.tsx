@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useRef,
   useState,
@@ -32,6 +33,7 @@ import {
 } from "@/renderer/speech/hexVoice";
 import type { HexVoiceJob } from "@/shared/contracts/hexVoice";
 import { VoiceInputFeedback, type VoiceInputFailure } from "./VoiceInputFeedback";
+import { VoiceLevelBars } from "./VoiceLevelBars";
 
 type VoiceInputState = "idle" | "starting" | "recording" | "transcribing";
 
@@ -58,7 +60,16 @@ export interface VoiceInputButtonProps {
   onTranscript: (text: string) => void;
   onTranscriptPreview?: (text: string) => void;
   onTranscriptCancel?: () => void;
+  /** Reports whether dictation is recording or transcribing. */
+  onDictatingChange?: (dictating: boolean) => void;
 }
+
+/**
+ * How finishing dictation ended: the transcript went into the composer, there
+ * was nothing to add (no speech, or no dictation was running), or it failed or
+ * was cancelled and the caller should not act on the composer's contents.
+ */
+export type DictationFinishOutcome = "committed" | "empty" | "failed";
 
 function createAudioContext(): AudioContext {
   const AudioContextCtor =
@@ -98,6 +109,13 @@ export interface VoiceInputHandle {
   canToggle?: () => boolean;
   /** Whether dictation is currently recording or in flight. */
   isActive?: () => boolean;
+  /** Whether dictation is recording or transcribing, so a send must wait for it. */
+  isDictating?: () => boolean;
+  /**
+   * Stop any recording and wait until its transcript is in the composer, so a
+   * send pressed mid-dictation includes what was said.
+   */
+  finishDictation?: () => Promise<DictationFinishOutcome>;
 }
 
 export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
@@ -109,6 +127,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
       onTranscript,
       onTranscriptPreview,
       onTranscriptCancel,
+      onDictatingChange,
     } = props;
     const [downloadProgress, setDownloadProgress] = useState<VoiceTranscriptionProgress | null>(
       null,
@@ -129,11 +148,21 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
     const disposedRef = useRef(false);
     const transcriptionAbortRef = useRef<AbortController | null>(null);
     const hexSessionRef = useRef<HexVoiceSession | null>(null);
+    const transcriptionRef = useRef<Promise<DictationFinishOutcome> | null>(null);
+    // Settles waiting senders when this button unmounts: a transcription that
+    // ignores its abort signal must not keep a send pending on another thread.
+    const unmountedRef = useRef<Promise<DictationFinishOutcome>>(new Promise(() => {}));
+    const levelRef = useRef(0);
 
     useEffect(() => {
       disposedRef.current = false;
+      let settleUnmounted!: () => void;
+      unmountedRef.current = new Promise((resolve) => {
+        settleUnmounted = () => resolve("failed");
+      });
       return () => {
         disposedRef.current = true;
+        settleUnmounted();
         transcriptionAbortRef.current?.abort();
         void hexSessionRef.current?.cancel();
         hexSessionRef.current = null;
@@ -176,14 +205,37 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
       [transcriptionBackend, transcriptionLanguage, transcriptionModel],
     );
 
-    async function transcribeSamples(samples: Float32Array, options: DictationOptions) {
+    const dictating = state === "recording" || state === "transcribing";
+    const reportDictating = useEffectEvent((value: boolean) => onDictatingChange?.(value));
+    useEffect(() => {
+      if (!dictating) return;
+      reportDictating(true);
+      return () => reportDictating(false);
+    }, [dictating]);
+
+    function runTranscription(
+      samples: Float32Array,
+      options: DictationOptions,
+    ): Promise<DictationFinishOutcome> {
+      const run = transcribeSamples(samples, options);
+      transcriptionRef.current = run;
+      void run.then(() => {
+        if (transcriptionRef.current === run) transcriptionRef.current = null;
+      });
+      return run;
+    }
+
+    async function transcribeSamples(
+      samples: Float32Array,
+      options: DictationOptions,
+    ): Promise<DictationFinishOutcome> {
       if (samples.length === 0) {
         void options.hexSession?.cancel();
         toast.danger(t`No speech detected.`);
         onTranscriptCancel?.();
         setState("idle");
         setHoverOpen(false);
-        return;
+        return "empty";
       }
 
       setState("transcribing");
@@ -204,13 +256,14 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
             },
           })
         ).trim();
-        if (disposedRef.current || abort.signal.aborted) return;
+        if (disposedRef.current || abort.signal.aborted) return "failed";
         if (text) {
           onTranscript(text);
-        } else {
-          onTranscriptCancel?.();
-          toast.danger(t`No speech detected.`);
+          return "committed";
         }
+        onTranscriptCancel?.();
+        toast.danger(t`No speech detected.`);
+        return "empty";
       } catch (error) {
         if (!disposedRef.current && !abort.signal.aborted) {
           onTranscriptCancel?.();
@@ -218,6 +271,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
           if (canRetry) retryRef.current = { samples, options };
           setFailure({ message: formatVoiceError(error), canRetry });
         }
+        return "failed";
       } finally {
         transcriptionAbortRef.current = null;
         if (!disposedRef.current) {
@@ -303,7 +357,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
           capture.sampleCount += chunk.length;
           if (capture.options.backend === "hex" && remaining <= input.length) {
             capture.autoStopping = true;
-            stopRecording();
+            void stopRecording();
             return;
           }
 
@@ -313,7 +367,9 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
           }
 
           const now = performance.now();
-          if (Math.sqrt(sumSquares / input.length) >= AUTO_TRANSCRIBE_SPEECH_RMS) {
+          const rms = Math.sqrt(sumSquares / input.length);
+          levelRef.current = rms;
+          if (rms >= AUTO_TRANSCRIBE_SPEECH_RMS) {
             capture.heardSpeech = true;
             capture.lastSpeechAt = now;
           } else if (
@@ -321,9 +377,10 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
             now - capture.lastSpeechAt >= AUTO_TRANSCRIBE_PAUSE_MS
           ) {
             capture.autoStopping = true;
-            stopRecording();
+            void stopRecording();
           }
         };
+        levelRef.current = 0;
         source.connect(processor);
         processor.connect(context.destination);
         captureRef.current = {
@@ -356,11 +413,16 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
       }
     }
 
-    function stopRecording() {
+    function stopRecording(): Promise<DictationFinishOutcome> | null {
       const capture = stopAudioCapture(captureRef);
-      if (!capture) return;
+      if (!capture) return null;
       const samples = prepareVoiceAudio(capture.chunks, capture.context.sampleRate);
-      void transcribeSamples(samples, capture.options);
+      return runTranscription(samples, capture.options);
+    }
+
+    function finishDictation(): Promise<DictationFinishOutcome> {
+      const run = stopRecording() ?? transcriptionRef.current;
+      return run ? Promise.race([run, unmountedRef.current]) : Promise.resolve("empty");
     }
 
     const isRecording = state === "recording";
@@ -384,7 +446,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
         transcriptionAbortRef.current?.abort();
         onTranscriptCancel?.();
       } else if (isRecording) {
-        stopRecording();
+        void stopRecording();
       } else {
         void startRecording();
       }
@@ -398,11 +460,13 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
       toggle: togglePress,
       canToggle: !pressDisabled,
       isActive: isRecording || canCancel,
+      finishDictation,
     });
     useEffect(() => {
       handleStateRef.current.toggle = togglePress;
       handleStateRef.current.canToggle = !pressDisabled;
       handleStateRef.current.isActive = isRecording || canCancel;
+      handleStateRef.current.finishDictation = finishDictation;
     });
     useImperativeHandle(
       ref,
@@ -410,6 +474,9 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
         toggle: () => handleStateRef.current.toggle(),
         canToggle: () => handleStateRef.current.canToggle,
         isActive: () => handleStateRef.current.isActive,
+        // Read the live refs: auto-stop can start a transcription between renders.
+        isDictating: () => captureRef.current !== null || transcriptionRef.current !== null,
+        finishDictation: () => handleStateRef.current.finishDictation(),
       }),
       [],
     );
@@ -480,7 +547,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
               if (!retained || state !== "idle" || isDisabled) return;
               retryRef.current = null;
               setFailure(null);
-              void transcribeSamples(retained.samples, retained.options);
+              void runTranscription(retained.samples, retained.options);
             }}
           />
         ) : (
@@ -495,16 +562,24 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
               <Button
                 isIconOnly
                 aria-label={label}
-                className={`group poracode-composer-menu min-w-9 px-2 ${isRecording ? "text-danger" : ""}`}
+                className="group poracode-composer-menu min-w-9 px-2"
                 isDisabled={pressDisabled}
                 onPress={togglePress}
                 size="sm"
                 variant="ghost"
               >
                 {isRecording ? (
-                  <span className="poracode-voice-recording relative inline-flex items-center justify-center">
-                    <span className="poracode-voice-recording__ring" aria-hidden="true" />
-                    <Square className="poracode-voice-recording__icon relative size-3.5 fill-current" />
+                  // The level meter shows the mic is listening; hover or focus
+                  // reveals the stop action the press performs.
+                  <span className="relative inline-flex items-center justify-center">
+                    <VoiceLevelBars
+                      levelRef={levelRef}
+                      className="transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+                    />
+                    <Square
+                      aria-hidden="true"
+                      className="absolute size-3.5 fill-current opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                    />
                   </span>
                 ) : canCancel ? (
                   <span className="relative inline-flex items-center justify-center">

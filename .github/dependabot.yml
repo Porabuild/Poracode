@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Keep security updates enabled without opening routine version PRs.
+    open-pull-requests-limit: 0

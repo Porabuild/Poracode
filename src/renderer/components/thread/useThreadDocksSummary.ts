@@ -1,5 +1,13 @@
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { useProject, useThread } from "@/renderer/state/useThread";
+import { useHostAgentStatuses } from "@/renderer/hooks/useHostAgentStatuses";
+import {
+  resolveThreadContextUsageSummary,
+  type ThreadContextUsageSummary,
+} from "./threadContextUsage";
+import { getRuntimeItemPayload } from "@/renderer/state/slices/runtimeEventSlice";
+import { useShallow } from "zustand/shallow";
 import {
   selectActiveSubAgentParentItemIds,
   selectTerminalSubAgentParentItemIds,
@@ -7,6 +15,7 @@ import {
 } from "@/renderer/state/subAgentSelectors";
 import { useThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndex";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
+import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
 import {
   threadGoalDockFingerprint,
   useThreadGoalDockStore,
@@ -18,7 +27,15 @@ import {
   useThreadBackgroundTasksDockStore,
 } from "@/renderer/state/threadBackgroundTasksDockStore";
 import type { AppStoreState } from "@/renderer/state/slices/shared";
-import type { BackgroundTask } from "@/shared/contracts";
+import {
+  isWorkflowRunLive,
+  type AgentStatus,
+  type BackgroundTask,
+  type Thread,
+  type ToolCallPayload,
+} from "@/shared/contracts";
+import { isWorkflowTool } from "@/shared/toolCallClassification";
+import { deriveWorkflowRegistration } from "@/shared/toolPresentationAdapters";
 import { useFocusedThreadId } from "@/renderer/hooks/uiSelectors";
 import {
   selectThreadGoalDockItem,
@@ -28,13 +45,80 @@ import {
 import { selectThreadTodoDockState, type ThreadTodoDockState } from "./threadTodoState";
 
 const EMPTY_TASKS: readonly BackgroundTask[] = Object.freeze([]) as readonly BackgroundTask[];
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
+interface VisibleWorkflowStatus {
+  manifestWorkflowIds: readonly string[];
+  settledWithoutManifestCount: number;
+}
+
+interface VisibleWorkflowCacheEntry {
+  activeIds: readonly string[];
+  structuralVersion: number;
+  dismissed: Readonly<Record<string, true>> | undefined;
+  result: VisibleWorkflowStatus;
+}
+
+const EMPTY_WORKFLOW_STATUS: VisibleWorkflowStatus = Object.freeze({
+  manifestWorkflowIds: EMPTY_IDS,
+  settledWithoutManifestCount: 0,
+});
+const visibleWorkflowCache = new Map<string, VisibleWorkflowCacheEntry>();
+
+function selectVisibleWorkflowStatus(
+  state: AppStoreState,
+  threadId: string,
+  activeIds: readonly string[],
+  dismissed: Readonly<Record<string, true>> | undefined,
+): VisibleWorkflowStatus {
+  if (activeIds.length === 0) return EMPTY_WORKFLOW_STATUS;
+  const structuralVersion = state.runtimeStructuralVersionByThread?.[threadId] ?? 0;
+  const cached = visibleWorkflowCache.get(threadId);
+  if (
+    cached &&
+    cached.activeIds === activeIds &&
+    cached.structuralVersion === structuralVersion &&
+    cached.dismissed === dismissed
+  ) {
+    return cached.result;
+  }
+
+  const itemsById = state.runtimeItemsByIdByThread[threadId];
+  let ids: string[] | null = null;
+  let settledWithoutManifestCount = 0;
+  for (const id of activeIds) {
+    if (dismissed?.[id]) continue;
+    const item = itemsById?.[id];
+    const payload = item ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call") : undefined;
+    if (!payload || !isWorkflowTool(payload)) continue;
+    if (
+      item?.state === "completed" &&
+      payload.status !== "running" &&
+      !deriveWorkflowRegistration(payload)
+    ) {
+      settledWithoutManifestCount += 1;
+    } else {
+      (ids ??= []).push(id);
+    }
+  }
+  const result =
+    ids === null && settledWithoutManifestCount === 0
+      ? EMPTY_WORKFLOW_STATUS
+      : { manifestWorkflowIds: ids ?? EMPTY_IDS, settledWithoutManifestCount };
+  if (visibleWorkflowCache.size > 64) visibleWorkflowCache.clear();
+  visibleWorkflowCache.set(threadId, { activeIds, structuralVersion, dismissed, result });
+  return result;
+}
 
 export interface ThreadDocksSummary {
   goal: ThreadGoalDockState | null;
   plan: ThreadTodoDockState | null;
-  /** Visible (non-dismissed) agent dock rows: running plus settled Older rows. */
+  /** Visible (non-dismissed) agent dock rows: running plus settled rows. */
   agentCount: number;
-  /** Visible (non-dismissed) still-running agent rows — composer placement stays active-only. */
+  /**
+   * Visible (non-dismissed) still-running agent rows — composer strip and
+   * composer bubbles stay active-only.
+   */
   activeAgentCount: number;
   backgroundTaskCount: number;
 }
@@ -132,11 +216,39 @@ export function useThreadDocksSummary(
   const dismissed = useThreadSubAgentDockStore((s) => s.dismissedByThread[threadId]);
   const visibleAgentCount = (ids: readonly string[]) =>
     dismissed ? ids.filter((id) => !dismissed[id]).length : ids.length;
-  const activeAgentCount = visibleAgentCount(activeIds);
-  // The right-panel Agents dock keeps settled runs under its "Older"
-  // disclosure, so its count covers active plus terminal rows; composer
-  // consumers use activeAgentCount to stay live-only.
-  const agentCount = activeAgentCount + visibleAgentCount(terminalIds);
+  const visibleActiveCount = visibleAgentCount(activeIds);
+  // A Workflow tool call finishes on the parent SDK stream at launch while its
+  // manifest keeps updating on disk, and ActiveSubAgentRow keeps the row for
+  // 1.5s after completion (or never auto-dismisses when the right panel stays
+  // closed). Drop settled workflows from activeAgentCount immediately so the
+  // composer bubble and relaunch guard stay strictly active-only.
+  const manifestWorkflowIds = useAppStore(
+    useShallow(
+      (s) => selectVisibleWorkflowStatus(s, threadId, activeIds, dismissed).manifestWorkflowIds,
+    ),
+  );
+  const settledWithoutManifestCount = useAppStore(
+    (s) =>
+      selectVisibleWorkflowStatus(s, threadId, activeIds, dismissed).settledWithoutManifestCount,
+  );
+  const finishedWorkflowCount = useWorkflowRunStore((s) => {
+    if (manifestWorkflowIds.length === 0) return 0;
+    let count = 0;
+    for (const id of manifestWorkflowIds) {
+      const run = s.byItemId[id]?.run;
+      if (run && !isWorkflowRunLive(run)) count += 1;
+    }
+    return count;
+  });
+  const activeAgentCount = Math.max(
+    0,
+    visibleActiveCount - settledWithoutManifestCount - finishedWorkflowCount,
+  );
+  // The right-panel Agents dock shows settled runs (up to 4 inline when idle,
+  // with overflow or active-time runs under its collapsed disclosure), so its
+  // count covers active plus terminal rows; composer consumers use
+  // activeAgentCount to stay live-only.
+  const agentCount = visibleActiveCount + visibleAgentCount(terminalIds);
   const backgroundTaskCount = useVisibleThreadBackgroundTasks(threadId).length;
   return { goal, plan, agentCount, activeAgentCount, backgroundTaskCount };
 }
@@ -145,6 +257,29 @@ export function useThreadDocksSummary(
 export function useVisibleThreadTodoDockState(threadId: string): ThreadTodoDockState | null {
   const retired = useThreadTodoDockStore((s) => s.byThreadId[threadId]?.retiredSourceItemId);
   return useAppStore((s) => selectVisibleThreadTodoDockState(s, threadId, retired));
+}
+
+/** Thread, host agent status, and resolved context usage summary without git subscriptions. */
+export function useThreadContextSummary(threadId: string): {
+  thread: Thread | undefined;
+  agentStatus: AgentStatus | undefined;
+  summary: ThreadContextUsageSummary | undefined;
+} {
+  const thread = useThread(threadId);
+  const project = useProject(thread?.projectId);
+  const hostAgentStatuses = useHostAgentStatuses(
+    thread?.remoteServerId ?? project?.remoteServerId,
+    project?.location,
+  );
+  const reportedUsage = useAppStore((state) => state.runtimeContextByThread[threadId]);
+  if (!thread) return { thread: undefined, agentStatus: undefined, summary: undefined };
+  const agentStatus = hostAgentStatuses.find((status) => status.kind === thread.agentKind);
+  const summary = resolveThreadContextUsageSummary({
+    thread,
+    agentStatus,
+    reportedUsage,
+  });
+  return { thread, agentStatus, summary };
 }
 
 /**

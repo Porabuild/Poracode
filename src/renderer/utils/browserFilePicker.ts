@@ -74,20 +74,24 @@ export async function pickClientDraftFiles(): Promise<string[] | null> {
   return importClientDraftFiles(files);
 }
 
-/** Imports picked or dropped files into client draft storage and returns their asset references. */
+/**
+ * Stages picked or dropped files in client draft storage and returns their
+ * reserved asset references immediately. The device write continues in the
+ * background: composers show each reference as uploading until
+ * `pendingClientDraftAssetSave(path)` settles, so a large file never blocks the
+ * UI. A file over the attachment limit rejects before anything is staged.
+ */
 export async function importClientDraftFiles(files: readonly File[]): Promise<string[]> {
-  const { stageClientDraftAsset } =
-    await import("@/renderer/state/composerDrafts/clientDraftDatabase");
-  const { clientDraftPersistenceError, isClientDraftAttachmentTooLarge } =
-    await import("@/renderer/state/composerDrafts/persistenceError");
-  return Promise.all(
-    files.map(async (file) => {
-      const asset = stageClientDraftAsset(file, file.name);
-      await asset.saved.catch((error: unknown) => {
-        if (isClientDraftAttachmentTooLarge(error)) throw error;
-        throw clientDraftPersistenceError(error);
-      });
-      return asset.path;
-    }),
-  );
+  const [
+    { stageClientDraftAsset },
+    { clientDraftAttachmentTooLargeError },
+    { MAX_CLIENT_DRAFT_ATTACHMENT_BYTES },
+  ] = await Promise.all([
+    import("@/renderer/state/composerDrafts/clientDraftDatabase"),
+    import("@/renderer/state/composerDrafts/persistenceError"),
+    import("@/shared/clientDraftAssets"),
+  ]);
+  const oversized = files.find((file) => file.size > MAX_CLIENT_DRAFT_ATTACHMENT_BYTES);
+  if (oversized) throw clientDraftAttachmentTooLargeError(oversized.name);
+  return files.map((file) => stageClientDraftAsset(file, file.name).path);
 }

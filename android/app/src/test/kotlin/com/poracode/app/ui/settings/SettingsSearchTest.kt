@@ -33,4 +33,17 @@ class SettingsSearchTest {
         val notes = SettingsSearchIndex.search("changelog", environmentsAvailable = false) { "" }
         assertTrue(notes.any { it.target == SettingsSearchTarget.Route(SettingsRoute.ReleaseNotes) })
     }
+
+    @Test
+    fun findsUsageForQuotaDisplayAndRemainingQueries() {
+        for (query in listOf("Quota display", "remaining")) {
+            val hits = SettingsSearchIndex.search(query, environmentsAvailable = true) { id ->
+                when (id) {
+                    R.string.settings_usage_title -> "Usage"
+                    else -> ""
+                }
+            }
+            assertTrue(hits.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Usage) })
+        }
+    }
 }

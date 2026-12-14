@@ -38,7 +38,7 @@ function FileRow(props: {
   if (!entry) return null;
   return (
     <div
-      className={`flex w-full items-center gap-1 rounded pr-1 ${ctx.touch ? "min-h-10" : ""} ${
+      className={`flex w-full items-center gap-1 rounded-3xl pr-1 ${ctx.touch ? "min-h-10" : ""} ${
         active ? "bg-[var(--row-active)]" : "hover:bg-[var(--row-hover)]"
       }`}
       style={{ paddingLeft: depth * INDENT_PX }}
@@ -100,7 +100,7 @@ function Rows(props: { nodes: readonly TreeNode[]; depth: number; ctx: TreeConte
               type="button"
               aria-expanded={!closed}
               title={node.path}
-              className={`flex w-full cursor-default items-center gap-1 rounded pr-1 text-left text-xs text-muted hover:bg-[var(--row-hover)] hover:text-foreground ${
+              className={`flex w-full cursor-default items-center gap-1 rounded-3xl pr-1 text-left text-xs text-muted hover:bg-[var(--row-hover)] hover:text-foreground ${
                 ctx.touch ? "min-h-10 py-2" : "py-1"
               }`}
               style={{ paddingLeft: depth * INDENT_PX }}

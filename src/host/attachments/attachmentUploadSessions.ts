@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   MAX_CHUNKED_ATTACHMENT_BYTES,
+  MAX_PARALLEL_ATTACHMENT_CHUNKS,
 } from "@/shared/attachmentUpload";
 import { bindManagedHost } from "@/host/managedHost";
 import { retainThreadAttachmentDirectory } from "./attachmentStorageState";
@@ -36,6 +37,7 @@ export class AttachmentUploadSessionError extends Error {
 export interface AttachmentUploadCreateResult {
   readonly uploadId: string;
   readonly chunkBytes: number;
+  readonly maxParallelChunks?: number;
 }
 
 export interface AttachmentUploadAppendResult {
@@ -45,6 +47,7 @@ export interface AttachmentUploadAppendResult {
 
 interface UploadOperationResult {
   readonly expiredUploadIds?: readonly string[];
+  readonly retiring?: boolean;
 }
 
 /** Thin JS lifetime adapter around the managed host's native upload sessions. */
@@ -56,7 +59,10 @@ export class AttachmentUploadSessions {
   private readonly idleTtlMs: number;
   private readonly maxBytes: number;
   private readonly chunkBytes: number;
+  private readonly maxParallelChunks: number;
   private readonly releases = new Map<string, () => void>();
+  private readonly inFlightAppends = new Map<string, number>();
+  private readonly retiredUploads = new Set<string>();
   private readonly pendingCreates = new Set<Promise<string | null>>();
   private disposePromise: Promise<void> | null = null;
 
@@ -74,6 +80,8 @@ export class AttachmentUploadSessions {
     maxBytes?: number;
     /** Test injection. Production is capped at 4 MiB. */
     chunkBytes?: number;
+    /** Test injection. Production uses {@link MAX_PARALLEL_ATTACHMENT_CHUNKS}. */
+    maxParallelChunks?: number;
   }) {
     this.attachmentsDir = options.attachmentsDir;
     this.scopeKey = options.scopeKey ?? randomUUID();
@@ -85,6 +93,13 @@ export class AttachmentUploadSessions {
     this.chunkBytes = Math.min(
       options.chunkBytes ?? ATTACHMENT_UPLOAD_CHUNK_BYTES,
       ATTACHMENT_UPLOAD_CHUNK_BYTES,
+    );
+    this.maxParallelChunks = Math.max(
+      1,
+      Math.min(
+        options.maxParallelChunks ?? MAX_PARALLEL_ATTACHMENT_CHUNKS,
+        MAX_PARALLEL_ATTACHMENT_CHUNKS,
+      ),
     );
   }
 
@@ -115,6 +130,7 @@ export class AttachmentUploadSessions {
         size: input.size,
         maxBytes: this.maxBytes,
         chunkBytes: this.chunkBytes,
+        maxParallelChunks: this.maxParallelChunks,
         idleTtlMs: this.idleTtlMs,
         nowMs: this.now(),
       });
@@ -124,7 +140,11 @@ export class AttachmentUploadSessions {
         !created.uploadId ||
         !Number.isSafeInteger(created.chunkBytes) ||
         created.chunkBytes < 1 ||
-        created.chunkBytes > this.chunkBytes
+        created.chunkBytes > this.chunkBytes ||
+        (created.maxParallelChunks !== undefined &&
+          (!Number.isSafeInteger(created.maxParallelChunks) ||
+            created.maxParallelChunks < 1 ||
+            created.maxParallelChunks > this.maxParallelChunks))
       ) {
         throw new Error("Native attachment upload returned an invalid create result.");
       }
@@ -140,11 +160,19 @@ export class AttachmentUploadSessions {
     }
   }
 
+  /**
+   * Writes one chunk. Chunks are addressed by `offset`, which must be a
+   * multiple of the chunk size; they may arrive in any order and up to
+   * `maxParallelChunks` writes run at once. A chunk that is already stored is
+   * acknowledged without rewriting. The response that completes the last
+   * missing chunk (and only that one) carries the finalized `path`.
+   */
   async append(
     uploadId: string,
     offset: number,
     data: Uint8Array,
   ): Promise<AttachmentUploadAppendResult> {
+    this.inFlightAppends.set(uploadId, (this.inFlightAppends.get(uploadId) ?? 0) + 1);
     try {
       const result = await this.invokeNative<AttachmentUploadAppendResult>("host.upload.append", {
         scopeKey: this.scopeKey,
@@ -167,8 +195,20 @@ export class AttachmentUploadSessions {
       }
       return result;
     } catch (error) {
-      if (isUploadNotFound(error)) this.releaseUpload(uploadId);
+      if (isUploadNotFound(error) && !this.retiredUploads.has(uploadId)) {
+        this.releaseUpload(uploadId);
+      }
       throw error;
+    } finally {
+      const remaining = (this.inFlightAppends.get(uploadId) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.inFlightAppends.delete(uploadId);
+        if (this.retiredUploads.delete(uploadId)) {
+          this.releaseUpload(uploadId);
+        }
+      } else {
+        this.inFlightAppends.set(uploadId, remaining);
+      }
     }
   }
 
@@ -224,7 +264,11 @@ export class AttachmentUploadSessions {
         attachmentsDir: this.attachmentsDir,
         uploadId,
       });
-      this.releaseUpload(uploadId);
+      if (result.retiring || (this.inFlightAppends.get(uploadId) ?? 0) > 0) {
+        this.retiredUploads.add(uploadId);
+      } else {
+        this.releaseUpload(uploadId);
+      }
     } catch (error) {
       if (isUploadNotFound(error)) this.releaseUpload(uploadId);
       throw error;
@@ -248,7 +292,10 @@ export class AttachmentUploadSessions {
         attachmentsDir: this.attachmentsDir,
         uploadIds,
       });
-      for (const uploadId of uploadIds) this.releaseUpload(uploadId);
+      for (const uploadId of uploadIds) {
+        this.retiredUploads.delete(uploadId);
+        this.releaseUpload(uploadId);
+      }
     })();
     this.disposePromise = operation;
     try {
@@ -320,8 +367,10 @@ function isNativeUploadErrorReply(value: unknown): value is NativeUploadErrorRep
 
 function stripExpiredMetadata<T>(value: T): T {
   if (!value || typeof value !== "object" || !("expiredUploadIds" in value)) return value;
-  const { expiredUploadIds: _expiredUploadIds, ...publicValue } =
-    value as unknown as Record<string, unknown>;
+  const { expiredUploadIds: _expiredUploadIds, ...publicValue } = value as unknown as Record<
+    string,
+    unknown
+  >;
   return publicValue as T;
 }
 

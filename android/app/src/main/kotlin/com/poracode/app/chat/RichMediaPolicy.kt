@@ -182,7 +182,7 @@ object RichAttachmentPolicy {
      * chunked attachment upload version 1 is supported.
      */
     fun limitFor(capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?): Long {
-        val advertised = capability?.takeIf { it.supportsV1() }?.maxBytes ?: return MAX_BODY_BYTES
+        val advertised = capability?.takeIf { it.isSupported() }?.maxBytes ?: return MAX_BODY_BYTES
         return maxOf(MAX_BODY_BYTES, advertised)
     }
 
@@ -192,7 +192,7 @@ object RichAttachmentPolicy {
         size: Long,
         capability: RemoteEnvironmentDescriptor.ChunkedAttachmentUpload?,
     ): Boolean {
-        if (size <= MAX_BODY_BYTES || capability?.supportsV1() != true) return false
+        if (size <= MAX_BODY_BYTES || capability?.isSupported() != true) return false
         return evaluate(name, size, limitFor(capability)).accepted
     }
 

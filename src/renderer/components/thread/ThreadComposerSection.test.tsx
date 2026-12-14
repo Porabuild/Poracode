@@ -5,6 +5,7 @@ import {
   readClientDraftAsset,
   listClientSubmissions,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import * as clientDraftDatabase from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { keyDownAt } from "@/renderer/testUtils/keyboard";
 import {
   composerDraftStorage,
@@ -29,6 +30,7 @@ import type {
   CanonicalContentBlock,
   GitStatusResult,
   Thread,
+  WorkflowRun,
 } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
 import "@/renderer/components/providers/bootstrap";
@@ -45,6 +47,8 @@ import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
+import { useThreadLiveWorkflowStore } from "@/renderer/state/threadLiveWorkflowStore";
+import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useThreadFollowUpQueueStore } from "@/renderer/state/threadFollowUpQueueStore";
@@ -70,6 +74,7 @@ import type { ThreadErrorDockState } from "./threadErrorState";
 import { registerTerminalInputQueue, TerminalInputQueue } from "../terminal/terminalInputQueue";
 
 const bridgeMock = vi.hoisted(() => ({
+  windowKind: "main" as "main" | "thread",
   isRemoteSession: vi.fn<() => boolean>(() => false),
   isCompactClientSurface: vi.fn<() => boolean>(() => false),
   saveClipboardImage: vi
@@ -84,6 +89,9 @@ const bridgeMock = vi.hoisted(() => ({
     .fn<() => Promise<{ windows: AgentStatus[]; wsl: AgentStatus[] }>>()
     .mockResolvedValue({ windows: [], wsl: [] }),
   getProviderUsage: vi.fn<() => Promise<undefined>>().mockResolvedValue(undefined),
+  workflowGetRun: vi
+    .fn<() => Promise<{ run: WorkflowRun | null }>>()
+    .mockResolvedValue({ run: null }),
 }));
 
 const runtimeActions = vi.hoisted(() => ({
@@ -136,6 +144,51 @@ vi.mock("@/renderer/actions/agentLoginActions", () => ({
   runAgentLoginCommand: loginActions.runAgentLoginCommand,
 }));
 
+// Stands in for the lazy voice button: exposes the imperative handle and lets a
+// test start dictation and choose when its transcript lands.
+const fakeDictation = vi.hoisted(() => ({
+  active: false,
+  finish: null as null | ((outcome: "committed" | "empty" | "failed") => void),
+}));
+vi.mock("../composer/ComposerVoiceInput", () => ({
+  ComposerVoiceInput: (props: {
+    show: boolean;
+    mentionRef: { current: { commitVoiceTranscript(text: string): void } | null };
+    voiceInputRef?: { current: unknown };
+    onDictatingChange?: (dictating: boolean) => void;
+  }) => {
+    if (!props.show) return null;
+    if (props.voiceInputRef) {
+      props.voiceInputRef.current = {
+        toggle: () => true,
+        isDictating: () => fakeDictation.active,
+        finishDictation: () =>
+          new Promise((resolve) => {
+            fakeDictation.finish = (outcome) => {
+              if (outcome === "committed") {
+                props.mentionRef.current?.commitVoiceTranscript("dictated words");
+              }
+              fakeDictation.active = false;
+              props.onDictatingChange?.(false);
+              resolve(outcome);
+            };
+          }),
+      };
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          fakeDictation.active = true;
+          props.onDictatingChange?.(true);
+        }}
+      >
+        start-dictation
+      </button>
+    );
+  },
+}));
+
 vi.mock("../composer/ComposerAddMenu", () => ({
   ComposerAddMenu: (props: unknown) => {
     composerAddMenuSpy(props);
@@ -147,6 +200,7 @@ vi.mock("../../bridge", () => ({
   isRemoteSession: bridgeMock.isRemoteSession,
   isCompactClientSurface: bridgeMock.isCompactClientSurface,
   readBridge: () => ({
+    windowKind: bridgeMock.windowKind,
     pickFiles: vi.fn<() => Promise<string[] | undefined>>().mockResolvedValue(undefined),
     saveClipboardImage: bridgeMock.saveClipboardImage,
     clearPendingSteer: bridgeMock.clearPendingSteer,
@@ -157,6 +211,7 @@ vi.mock("../../bridge", () => ({
     writeTerminal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     refreshAgentStatuses: bridgeMock.refreshAgentStatuses,
     getProviderUsage: bridgeMock.getProviderUsage,
+    workflowGetRun: bridgeMock.workflowGetRun,
   }),
 }));
 
@@ -354,6 +409,23 @@ function pasteImageFile(editor: HTMLElement, file: File) {
     },
   });
   fireEvent(editor, event);
+}
+
+function setCompactLayout(compact: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      media: query,
+      matches: compact && query === "(max-width: 767px)",
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => true,
+    })),
+  );
+  initializeAdaptiveLayout();
 }
 
 describe("ThreadComposerSection", () => {
@@ -1457,11 +1529,9 @@ describe("ThreadComposerSection", () => {
     );
     expect(screen.getByRole("textbox")).toHaveAttribute(
       "aria-placeholder",
-      state.status === "idle"
+      state.status === "idle" || state.resumable
         ? `Ask ${codexGuiStatus.label} anything about this workspace`
-        : state.resumable
-          ? "Disconnected — send a message to reconnect"
-          : "",
+        : "",
     );
     expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
     expect(runtimeActions.submitThreadInput).not.toHaveBeenCalled();
@@ -2031,6 +2101,39 @@ describe("ThreadComposerSection", () => {
       expect(onSubmitInput).toHaveBeenCalledWith("Ship it", [{ kind: "text", content: "Ship it" }]);
       expect(dock).not.toHaveAttribute("data-expanded");
     });
+  });
+
+  it("keeps send enabled while dictating and sends once the transcript lands", async () => {
+    fakeDictation.active = false;
+    const { onSubmitInput } = renderComposer();
+    const send = screen.getByRole("button", { name: "send" });
+    expect(send).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "start-dictation" }));
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    fireEvent.click(send);
+    expect(onSubmitInput).not.toHaveBeenCalled();
+
+    await act(async () => fakeDictation.finish?.("committed"));
+    await waitFor(() =>
+      expect(onSubmitInput).toHaveBeenCalledExactlyOnceWith("dictated words", [
+        { kind: "text", content: "dictated words" },
+      ]),
+    );
+  });
+
+  it("drops a pending send when the dictated transcript fails", async () => {
+    fakeDictation.active = false;
+    const { onSubmitInput } = renderComposer();
+    const input = screen.getByRole("textbox");
+    typeComposerText(input, "typed before");
+    fireEvent.click(screen.getByRole("button", { name: "start-dictation" }));
+    fireEvent.click(screen.getByRole("button", { name: "send" }));
+
+    await act(async () => fakeDictation.finish?.("failed"));
+    expect(onSubmitInput).not.toHaveBeenCalled();
+    expect(input).toHaveTextContent("typed before");
   });
 
   it("submits on unmodified Enter on the desktop PWA composer", async () => {
@@ -3559,6 +3662,113 @@ describe("ThreadComposerSection", () => {
     },
   );
 
+  // Sends, then leaves the thread and returns while delivery is still pending.
+  async function sendThenReturnMidDelivery(remount: boolean) {
+    let settle!: (error?: Error) => void;
+    const onSubmitInput = vi.fn<(prompt: string, segments?: unknown) => Promise<void>>(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settle = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    const view = renderComposer({ onSubmitInput });
+    typeComposerText(screen.getByRole("textbox"), "follow up");
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalled());
+    const listed = vi.spyOn(clientDraftDatabase, "listClientSubmissionsForDraft");
+    if (remount) {
+      view.unmount();
+      renderComposer({ thread: secondGuiThread, onSubmitInput }).unmount();
+      renderComposer({ onSubmitInput });
+    } else {
+      view.rerender(composerElement({ thread: secondGuiThread, onSubmitInput }));
+      view.rerender(composerElement({ thread: guiThread, onSubmitInput }));
+    }
+    await waitFor(() => expect(listed).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(listed.mock.results.map((result) => result.value));
+    });
+    listed.mockRestore();
+    return { settle: (error?: Error) => act(async () => settle(error)), rerender: view.rerender };
+  }
+
+  it.each([false, true])(
+    "neither restores nor offers to recover a send in flight on return, then stays empty once accepted (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Restore a copy" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+
+      await settle();
+      await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+      await waitFor(() =>
+        expect(useAppStore.getState().threadDraftContents[guiThread.id]).toBeUndefined(),
+      );
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+      expect(toastDangerSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "puts a send that fails after returning back into the composer without a recovery notice (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+      expect(screen.getByRole("textbox").textContent).toBe("");
+
+      await settle(new Error("send failed"));
+      await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+      await waitFor(() => expect(screen.getByRole("textbox")).toHaveTextContent("follow up"));
+      await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Discard saved copy" })).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps an unconfirmed send out of the composer after returning and offers a copy (remount: %s)",
+    async (remount) => {
+      const { settle } = await sendThenReturnMidDelivery(remount);
+
+      await settle(new RemoteClientError("Uncertain", 409, "command_outcome_uncertain"));
+      expect(await screen.findByRole("button", { name: "Restore a copy" })).toBeVisible();
+      expect(screen.getByRole("textbox").textContent).toBe("");
+      expect(await listClientSubmissions()).toEqual([
+        expect.objectContaining({ state: "uncertain" }),
+      ]);
+    },
+  );
+
+  it("does not restore a send that fails after leaving its thread again into the other thread", async () => {
+    const { settle, rerender } = await sendThenReturnMidDelivery(false);
+    rerender(composerElement({ thread: secondGuiThread }));
+
+    await settle(new Error("send failed"));
+    await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+    await waitFor(async () => expect(await listClientSubmissions()).toEqual([]));
+    expect(screen.getByRole("textbox").textContent).toBe("");
+    expect(useAppStore.getState().threadDraftContents[guiThread.id]?.segments).toEqual([
+      { kind: "text", content: "follow up" },
+    ]);
+
+    rerender(composerElement({ thread: guiThread }));
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveTextContent("follow up"));
+  });
+
+  it("keeps text typed while waiting for a send and leaves the failed send recoverable", async () => {
+    const { settle } = await sendThenReturnMidDelivery(false);
+    typeComposerText(screen.getByRole("textbox"), "typed meanwhile");
+    // The earlier send still owns this composer, so a second one cannot start.
+    expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "true");
+
+    await settle(new Error("send failed"));
+    await waitFor(() => expect(toastDangerSpy).toHaveBeenCalledWith("send failed"));
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveTextContent("typed meanwhile");
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("follow up");
+  });
+
   it.each([
     { isComposing: true, keyCode: 13 },
     { isComposing: false, keyCode: 229 },
@@ -3645,7 +3855,7 @@ describe("ThreadComposerSection", () => {
       expect(editor).not.toHaveAttribute("aria-describedby");
       expect(editor).toHaveAttribute(
         "aria-placeholder",
-        "Disconnected — send a message to reconnect",
+        `Ask ${codexGuiStatus.label} anything about this workspace`,
       );
       expect(
         screen.queryByText("This thread cannot be resumed. Start a new thread to continue."),
@@ -3691,20 +3901,7 @@ describe("ThreadComposerSection", () => {
   ])(
     "keeps one inactive explanation visible without changing the draft: %j",
     async ({ compact, hasDraft }) => {
-      vi.stubGlobal(
-        "matchMedia",
-        vi.fn((query: string) => ({
-          media: query,
-          matches: compact && query === "(max-width: 767px)",
-          onchange: null,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          dispatchEvent: () => true,
-        })),
-      );
-      initializeAdaptiveLayout();
+      setCompactLayout(compact);
       const thread = {
         ...guiThread,
         status: "inactive" as const,
@@ -4617,6 +4814,104 @@ describe("ThreadComposerSection", () => {
         expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
       }
     });
+
+    it.each(["right", "composer", "compact"] as const)(
+      "polls live workflows, drops active bubble on completion, and auto-dismisses (%s)",
+      async (mode) => {
+        const workflowItemId = `wf-live-tracker-${mode}`;
+        const previousWorkflowRuns = useWorkflowRunStore.getState().byItemId;
+        const previousWindowKind = bridgeMock.windowKind;
+        useThreadSubAgentDockStore.getState().reset(guiThread.id);
+        useThreadLiveWorkflowStore.setState({ liveThreadIds: new Set() });
+        bridgeMock.workflowGetRun.mockReset();
+
+        if (mode === "composer") bridgeMock.windowKind = "thread";
+        setCompactLayout(mode === "compact");
+
+        let resolveRun: ((value: { run: WorkflowRun }) => void) | null = null;
+        bridgeMock.workflowGetRun.mockImplementationOnce(
+          () =>
+            new Promise<{ run: WorkflowRun }>((resolve) => {
+              resolveRun = resolve;
+            }),
+        );
+
+        useAppStore.setState({
+          runtimeOpenTurnByThread: { [guiThread.id]: false },
+          runtimeItemIdsByThread: { [guiThread.id]: [workflowItemId] },
+          runtimeItemsByIdByThread: {
+            [guiThread.id]: {
+              [workflowItemId]: {
+                id: workflowItemId,
+                type: "tool_call",
+                state: "completed",
+                observedLive: true,
+                payload: {
+                  name: "Workflow",
+                  status: "success",
+                  workflow: {
+                    summary: "Track live workflow",
+                    runId: workflowItemId,
+                    transcriptDir: `/session/subagents/workflows/${workflowItemId}`,
+                  },
+                },
+                streams: {},
+              },
+            },
+          },
+          runtimeStructuralVersionByThread: { [guiThread.id]: 1 },
+        });
+
+        try {
+          const { unmount } = renderComposer();
+          await waitFor(() => expect(bridgeMock.workflowGetRun).toHaveBeenCalledTimes(1));
+
+          // While manifest poll is in flight, Stop response is available (and agents bubble in right mode).
+          expect(screen.getByRole("button", { name: "Stop response" })).toBeInTheDocument();
+          const bubble = screen.queryByRole("button", { name: /^(Show|Hide) Agents$/ });
+          expect(bubble?.textContent).toBe(mode === "right" ? "1" : undefined);
+
+          vi.useFakeTimers();
+          await act(async () => {
+            resolveRun?.({
+              run: {
+                runId: workflowItemId,
+                status: "completed",
+                phases: [],
+                unphasedAgents: [],
+                agentCount: 1,
+              },
+            });
+            await Promise.resolve();
+          });
+
+          // Terminal manifest clears Stop and removes the agents bubble immediately, before 1.5s dismiss.
+          expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+          expect(screen.queryByRole("button", { name: /^(Show|Hide) Agents$/ })).toBeNull();
+          expect(
+            useThreadSubAgentDockStore.getState().dismissedByThread[guiThread.id]?.[workflowItemId],
+          ).toBeUndefined();
+
+          // ThreadLiveWorkflowTracker stays mounted in all 3 modes (even when composer dock unmounts)
+          // and fires auto-dismiss at 1500ms.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+          });
+          expect(
+            useThreadSubAgentDockStore.getState().dismissedByThread[guiThread.id]?.[workflowItemId],
+          ).toBe(true);
+          unmount();
+        } finally {
+          vi.useRealTimers();
+          bridgeMock.windowKind = previousWindowKind;
+          bridgeMock.workflowGetRun.mockResolvedValue({ run: null });
+          useWorkflowRunStore.setState({ byItemId: previousWorkflowRuns });
+          useThreadLiveWorkflowStore.setState({ liveThreadIds: new Set() });
+          useThreadSubAgentDockStore.setState({ dismissedByThread: {} });
+          resetAdaptiveLayoutForTest();
+        }
+      },
+    );
   });
 
   it.each(["different thread", "return to the same thread", "next turn"] as const)(

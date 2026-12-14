@@ -1,5 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { Tooltip } from "@heroui/react";
@@ -15,11 +15,9 @@ import {
   formatCreditBalance,
   formatWindowValue,
   hasDisplayableCredits,
-  sharedWindowResetLabel,
   usageStatusText,
 } from "@/renderer/components/providers/usageFormat";
 import { usageToneColor } from "@/renderer/components/providers/usageTone";
-import { usesSharedWindowReset } from "@/renderer/components/providers/usageProviders";
 
 /** Derived display state shared by the usage panel cards and settings provider cards. */
 export function summarizeUsageSnapshot(
@@ -89,6 +87,7 @@ export function WindowChips(props: {
   credits?: UsageSnapshot["credits"];
 }) {
   const { t } = useLingui();
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
       {props.windows.map((w) => (
@@ -99,7 +98,7 @@ export function WindowChips(props: {
             style={{ backgroundColor: usageToneColor(w.usedPercent) }}
           />
           <span className="text-muted">{usageWindowDisplayLabel(w)}</span>
-          <span className="tabular-nums text-foreground">{formatWindowValue(w)}</span>
+          <span className="tabular-nums text-foreground">{formatWindowValue(w, displayMode)}</span>
         </span>
       ))}
       {props.credits ? (
@@ -156,7 +155,7 @@ export function UsageProviderCardView(props: {
     index,
     type: "usage-provider-order",
     accept: ["usage-provider-order"],
-    group: "usage-provider-order",
+    group: draggable ? "usage-provider-order" : "usage-provider-static",
     data: { id },
     disabled: !draggable,
   });
@@ -166,16 +165,11 @@ export function UsageProviderCardView(props: {
     snapshot,
     showEstimatedCost,
   );
-  // Mount-time clock for the reset label (same pattern as UsageWindowBars):
-  // impure reads can't run during render, and the card re-renders on snapshot
-  // updates anyway.
-  const [now] = useState(() => Date.now());
-  const sharedReset = usesSharedWindowReset(id) ? sharedWindowResetLabel(snapshot, now) : undefined;
   const Chevron = collapsed ? ChevronRight : ChevronDown;
 
   return (
     <ContentSurface
-      ref={ref}
+      {...(draggable ? { ref } : {})}
       data-usage-provider-id={id}
       className={isDragging ? "opacity-40" : ""}
     >
@@ -191,7 +185,7 @@ export function UsageProviderCardView(props: {
             ref={handleRef}
             type="button"
             aria-label={t`Reorder ${label}`}
-            className={`flex shrink-0 cursor-grab items-center justify-center text-muted/40 transition-colors hover:text-foreground active:cursor-grabbing ${
+            className={`flex shrink-0 cursor-grab items-center justify-center rounded-sm text-muted/40 outline-none transition-colors hover:text-foreground focus-visible:focus-ring active:cursor-grabbing ${
               compact ? "size-11 touch-none" : "size-4"
             }`}
           >
@@ -216,16 +210,6 @@ export function UsageProviderCardView(props: {
                     ? { account: snapshot.authenticatedAs }
                     : {})}
                 />
-              ) : null}
-              {sharedReset ? (
-                <>
-                  {snapshot?.plan || (snapshot?.authenticatedAs && !props.showAccount) ? (
-                    <span className="shrink-0 text-xs text-muted/60" aria-hidden>
-                      ·
-                    </span>
-                  ) : null}
-                  <span className="shrink-0 text-xs tabular-nums text-muted">{sharedReset}</span>
-                </>
               ) : null}
             </span>
             {props.showAccount && snapshot?.authenticatedAs ? (
@@ -288,12 +272,7 @@ export function UsageProviderCardView(props: {
         <div className="space-y-2 px-3 pt-0.5 pb-2.5">
           {hasUsage && snapshot ? (
             <>
-              {snapshot.windows.length > 0 ? (
-                <UsageWindowBars
-                  windows={snapshot.windows}
-                  showReset={!usesSharedWindowReset(id)}
-                />
-              ) : null}
+              {snapshot.windows.length > 0 ? <UsageWindowBars windows={snapshot.windows} /> : null}
               {credits ? (
                 <UsageCreditsRow credits={credits} showSeparator={snapshot.windows.length > 0} />
               ) : null}

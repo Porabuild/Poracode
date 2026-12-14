@@ -28,7 +28,7 @@ import {
   decodeSettingsDocument,
   parseSettingsDocument,
   preserveUnknownSettingsValues,
-  settingsDocumentVersionFor,
+  rawSettingsDocumentForDisk,
   type SettingsDocument,
   SettingsDocumentError,
 } from "./settingsDocument";
@@ -113,13 +113,7 @@ export class SettingsAuthority {
         ? decodeSettingsDocument({})
         : parseSettingsDocument(persistedContents);
     options.lease.assertActive(generation);
-    return new SettingsAuthority(
-      options,
-      document,
-      persistedContents,
-      managedHost,
-      currentOwner,
-    );
+    return new SettingsAuthority(options, document, persistedContents, managedHost, currentOwner);
   }
 
   readSettings(): SharedSettings {
@@ -239,8 +233,9 @@ export class SettingsAuthority {
       );
       const revisions = affectedSettingsRevisions(next.settings, subjects, this.document.settings);
       await this.assertWritable();
-      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = settingsDocumentVersionFor(next.settings);
-      const nextContents = `${JSON.stringify(next.raw, null, 2)}\n`;
+      const diskDocument = rawSettingsDocumentForDisk(next);
+      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = diskDocument[SETTINGS_DOCUMENT_VERSION_KEY];
+      const nextContents = `${JSON.stringify(diskDocument, null, 2)}\n`;
       await persistSettingsDocument(this.settingsPath, nextContents, {
         assertActive: () => this.assertWritable(),
         expectedContents: this.persistedContents,

@@ -50,6 +50,8 @@ import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   CHUNKED_ATTACHMENT_UPLOAD_VERSION,
   MAX_CHUNKED_ATTACHMENT_BYTES,
+  MAX_PARALLEL_ATTACHMENT_CHUNKS,
+  PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION,
 } from "@/shared/attachmentUpload";
 import { TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS } from "./terminalCursorSync";
 import { type Thread } from "@/shared/contracts";
@@ -183,9 +185,13 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       ...(ctx.options.attachments?.uploads
         ? {
             chunkedAttachmentUpload: {
-              versions: [CHUNKED_ATTACHMENT_UPLOAD_VERSION],
+              versions: [
+                CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+                PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION,
+              ],
               maxBytes: MAX_CHUNKED_ATTACHMENT_BYTES,
               chunkBytes: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+              maxParallelChunks: MAX_PARALLEL_ATTACHMENT_CHUNKS,
             },
           }
         : {}),

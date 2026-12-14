@@ -97,14 +97,24 @@ function expectVisibleToolbar(container: HTMLElement, index = 0) {
   const toolbarRect = toolbar.getBoundingClientRect();
   const viewportRect = viewport.getBoundingClientRect();
   const style = getComputedStyle(toolbar);
-  expect(style.position).toBe("static");
+  expect(style.position).toBe("absolute");
   expect(style.visibility).toBe("visible");
   expect(style.opacity).toBe("1");
+  // Opaque, so code scrolled beneath the controls cannot show through.
+  expect(readCssRgba(style.backgroundColor)[3]).toBe(255);
   expect(toolbarRect.width).toBeGreaterThan(0);
   expect(toolbarRect.height).toBeGreaterThan(0);
-  // In flow above the body, so scrolling the body cannot cover the controls.
-  expect(toolbarRect.bottom).toBeLessThanOrEqual(viewportRect.top + 0.5);
+  // No reserved header row: the body starts at the card's top edge and the
+  // controls float over its top-right corner, inside the card.
+  expect(Math.abs(viewportRect.top - surfaceRect.top)).toBeLessThanOrEqual(1.5);
+  expect(toolbarRect.top).toBeGreaterThanOrEqual(surfaceRect.top - 0.5);
+  expect(toolbarRect.top - surfaceRect.top).toBeLessThanOrEqual(1.5);
+  expect(toolbarRect.top).toBeLessThan(viewportRect.bottom);
+  expect(toolbarRect.bottom).toBeLessThanOrEqual(viewportRect.bottom + 0.5);
+  // Flush with the card's right edge (inside its 1px hairline), so scrolled
+  // code cannot peek out between the controls and the edge.
   expect(toolbarRect.right).toBeLessThanOrEqual(surfaceRect.right + 0.5);
+  expect(surfaceRect.right - toolbarRect.right).toBeLessThanOrEqual(1.5);
   // Right-aligned: the copy control ends at the toolbar's right edge.
   expect(copy.getBoundingClientRect().right).toBeLessThanOrEqual(toolbarRect.right + 0.5);
   expect(toolbarRect.right - copy.getBoundingClientRect().right).toBeLessThan(12);
@@ -136,8 +146,10 @@ function expectWrappedFence(container: HTMLElement, index = 0) {
   expect(lineBoxCount(pre), "wrapped line boxes").toBeGreaterThan(3);
 }
 
-function expectUnwrappedFence(container: HTMLElement, index = 0) {
+async function expectUnwrappedFence(container: HTMLElement, index = 0) {
   const { host, surface, viewport, toggle, pre } = fenceParts(container, index);
+  // The overflowing body becomes a focusable region once it is measured.
+  await vi.waitFor(() => expect(viewport.getAttribute("tabindex")).toBe("0"));
   expect(toggle.getAttribute("aria-label")).toBe("Wrap lines");
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   expect(toggle.classList.contains("bg-default")).toBe(false);
@@ -163,22 +175,26 @@ function expectUnwrappedFence(container: HTMLElement, index = 0) {
 it.each([
   { name: "text", info: "text" },
   { name: "bare", info: "" },
-])("wraps a $name fence without overflowing its shared surface", async ({ info }) => {
+])("wraps a $name fence on request without overflowing its shared surface", async ({ info }) => {
   await setViewport(390);
   await document.fonts.ready;
   const container = renderFence(`Before.\n\n\`\`\`${info}\n${BODY}\n\`\`\`\n\nAfter.`);
 
   expect(container.querySelectorAll(".lc-chat-code-fence")).toHaveLength(1);
+  await expectUnwrappedFence(container);
+  fireEvent.click(fenceParts(container).toggle);
   expectWrappedFence(container);
 });
 
-it("wraps a highlighted markdown fence without overflowing its shared surface", async () => {
+it("wraps a highlighted markdown fence on request without overflowing its shared surface", async () => {
   await setViewport(390);
   await document.fonts.ready;
   const container = renderFence(FENCE);
   await expectHighlightedFence(container);
 
   expect(container.querySelectorAll(".lc-chat-code-fence")).toHaveLength(1);
+  await expectUnwrappedFence(container);
+  fireEvent.click(fenceParts(container).toggle);
   expectWrappedFence(container);
 }, 30_000);
 
@@ -188,7 +204,7 @@ it.each([
   { name: "unknown", info: "not-a-language" },
   { name: "highlighted markdown", info: "markdown", highlighted: true },
 ])(
-  "unwraps a $name fence into its own scrolling viewport",
+  "scrolls a $name fence in its own viewport by default",
   async ({ info, highlighted }) => {
     await setViewport(390);
     await document.fonts.ready;
@@ -196,9 +212,7 @@ it.each([
     if (highlighted) await expectHighlightedFence(container);
 
     const { host, viewport, toggle, pre } = fenceParts(container);
-    expectWrappedFence(container);
-    fireEvent.click(toggle);
-    expectUnwrappedFence(container);
+    await expectUnwrappedFence(container);
     expect(pre.textContent).toContain("  indented start");
     expect(pre.textContent).toContain("    deeper indent");
 
@@ -213,6 +227,9 @@ it.each([
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(viewport.scrollLeft).toBe(0);
     expectWrappedFence(container);
+
+    fireEvent.click(toggle);
+    await expectUnwrappedFence(container);
   },
   30_000,
 );
@@ -227,27 +244,24 @@ it("keeps sibling fences independent and resets scroll when wrapping again", asy
 
   const first = fenceParts(container, 0);
   const second = fenceParts(container, 1);
-  expectWrappedFence(container, 0);
-  expectWrappedFence(container, 1);
+  await expectUnwrappedFence(container, 0);
+  await expectUnwrappedFence(container, 1);
+
+  second.viewport.scrollLeft = 80;
+  await vi.waitFor(() => expect(second.viewport.scrollLeft).toBeGreaterThan(0));
 
   fireEvent.click(first.toggle);
-  expectUnwrappedFence(container, 0);
-  expectWrappedFence(container, 1);
-
-  first.viewport.scrollLeft = 80;
-  await vi.waitFor(() => expect(first.viewport.scrollLeft).toBeGreaterThan(0));
+  expectWrappedFence(container, 0);
+  await expectUnwrappedFence(container, 1);
+  expect(second.toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(second.viewport.scrollLeft).toBeGreaterThan(0);
+  expect(first.viewport.scrollLeft).toBe(0);
 
   fireEvent.click(second.toggle);
-  expectUnwrappedFence(container, 1);
-  expect(first.toggle.getAttribute("aria-pressed")).toBe("false");
-  expect(first.viewport.scrollLeft).toBeGreaterThan(0);
+  expect(second.toggle.getAttribute("aria-pressed")).toBe("true");
   expect(second.viewport.scrollLeft).toBe(0);
-
-  fireEvent.click(first.toggle);
-  expect(first.toggle.getAttribute("aria-pressed")).toBe("true");
-  expect(first.viewport.scrollLeft).toBe(0);
   expectWrappedFence(container, 0);
-  expectUnwrappedFence(container, 1);
+  expectWrappedFence(container, 1);
 }, 30_000);
 
 it("toggles wrapping from the keyboard", async () => {
@@ -260,9 +274,9 @@ it("toggles wrapping from the keyboard", async () => {
   toggle.focus();
   expect(document.activeElement).toBe(toggle);
   await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
-  await userEvent.keyboard(" ");
   await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+  await userEvent.keyboard(" ");
+  await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
 });
 
 it("natively scrolls an unwrapped fence right then left from its focusable region", async () => {
@@ -272,8 +286,7 @@ it("natively scrolls an unwrapped fence right then left from its focusable regio
   const { viewport, toggle } = fenceParts(container);
   const { userEvent } = await browserInput();
 
-  fireEvent.click(toggle);
-  expectUnwrappedFence(container);
+  await expectUnwrappedFence(container);
   viewport.focus();
   expect(document.activeElement).toBe(viewport);
   expect(viewport.scrollLeft).toBe(0);
@@ -307,7 +320,7 @@ it("natively scrolls an unwrapped fence right then left from its focusable regio
   expect(viewport.scrollLeft).toBe(0);
 });
 
-it.each([390, 900])("keeps the controls visible above the body at %ipx", async (width) => {
+it.each([390, 900])("keeps the controls visible over the body at %ipx", async (width) => {
   await setViewport(width);
   await document.fonts.ready;
   const container = renderFence(`\`\`\`text\n${BODY}\n\`\`\``);
@@ -315,7 +328,63 @@ it.each([390, 900])("keeps the controls visible above the body at %ipx", async (
   expect(container.querySelector(".lc-chat-code-fence-toolbar")).not.toBeNull();
   expectVisibleToolbar(container);
   fireEvent.click(fenceParts(container).toggle);
-  expectUnwrappedFence(container);
+  expectWrappedFence(container);
+  expectVisibleToolbar(container);
+});
+
+function expectNoCodeUnderToolbar(container: HTMLElement) {
+  const { toolbar, pre } = fenceParts(container);
+  const toolbarRect = toolbar.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(pre);
+  const besideToolbar = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 && rect.top < toolbarRect.bottom - 1,
+  );
+  expect(besideToolbar.length).toBeGreaterThan(0);
+  for (const rect of besideToolbar) {
+    expect(rect.right).toBeLessThanOrEqual(toolbarRect.left + 0.5);
+  }
+}
+
+it.each([
+  { name: "plain", info: "text" },
+  { name: "highlighted", info: "markdown", highlighted: true },
+])(
+  "keeps a long first line of a $name fence reachable beside the controls",
+  async ({ info, highlighted }) => {
+    await setViewport(390);
+    await document.fonts.ready;
+    const container = renderFence(`\`\`\`${info}\n${LONG_TOKEN}\nshort\n\`\`\``);
+    if (highlighted) await expectHighlightedFence(container);
+    const { viewport, toggle } = fenceParts(container);
+
+    // Unwrapped: scrolled fully right, the line's end clears the controls.
+    await expectUnwrappedFence(container);
+    viewport.scrollLeft = viewport.scrollWidth;
+    await vi.waitFor(() => expect(viewport.scrollLeft).toBeGreaterThan(0));
+    expectNoCodeUnderToolbar(container);
+
+    // Wrapped: lines beside the controls wrap before reaching them.
+    fireEvent.click(toggle);
+    expectWrappedFence(container);
+    expectNoCodeUnderToolbar(container);
+  },
+  30_000,
+);
+
+it("holds the overlaid controls inside a one-line fence", async () => {
+  await setViewport(390);
+  await document.fonts.ready;
+  const container = renderFence("```text\nls\n```");
+
+  const { toolbar, viewport } = fenceParts(container);
+  // Nothing to scroll: no tab stop and no region landmark.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(viewport.hasAttribute("tabindex")).toBe(false);
+  expect(viewport.getAttribute("role")).toBeNull();
+  expect(viewport.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+    toolbar.getBoundingClientRect().height,
+  );
   expectVisibleToolbar(container);
 });
 
@@ -337,10 +406,14 @@ it("clamps only the highlighted body in a custom dark palette with a #707070 pan
   const headingColor = colorHex(getComputedStyle(heading).color);
 
   // The raw palette panel is the regression: it cannot carry the fixed
-  // syntax colors. Only the code body is clamped; the card and its toolbar
-  // keep the authored fill, and the actual heading token stays readable.
+  // syntax colors. Only the code body (and the controls floating over it) is
+  // clamped; the card keeps the authored fill, and the actual heading token
+  // stays readable.
   expect(surfaceBackground).toBe("#707070");
   expect(bodyBackground).not.toBe("#707070");
+  expect(colorHex(getComputedStyle(fenceParts(container).toolbar).backgroundColor)).toBe(
+    bodyBackground,
+  );
   expect(contrastRatio(headingColor, "#707070")).toBeLessThan(4.5);
   expect(contrastRatio(headingColor, bodyBackground)).toBeGreaterThanOrEqual(4.5);
 
@@ -410,6 +483,8 @@ it("keeps plain fences and controls on a white custom dark panel", async () => {
   expect(colorHex(getComputedStyle(plain.surface).backgroundColor)).toBe("#ffffff");
   expect(readCssRgba(getComputedStyle(plain.viewport).backgroundColor)[3]).toBe(0);
   expect(colorHex(getComputedStyle(plain.pre).color)).toBe("#000000");
+  expect(colorHex(getComputedStyle(plain.toolbar).backgroundColor)).toBe("#ffffff");
+  fireEvent.click(plain.toggle);
   expect(colorHex(getComputedStyle(plain.toggle).color)).toBe("#000000");
 
   // Only the highlighted body leaves the authored white panel.
@@ -417,6 +492,7 @@ it("keeps plain fences and controls on a white custom dark panel", async () => {
   expect(colorHex(getComputedStyle(highlighted.surface).backgroundColor)).toBe("#ffffff");
   const bodyBackground = colorHex(getComputedStyle(highlighted.viewport).backgroundColor);
   expect(bodyBackground).not.toBe("#ffffff");
+  expect(colorHex(getComputedStyle(highlighted.toolbar).backgroundColor)).toBe(bodyBackground);
   const heading = Array.from(highlighted.viewport.querySelectorAll<HTMLElement>("span")).find(
     (span) => span.childElementCount === 0 && span.textContent?.includes("Heading"),
   );

@@ -443,7 +443,20 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
             <div
               className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} flex min-h-8 w-full max-w-[920px] items-center gap-2 py-1`}
             >
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                {projectName || isWsl ? (
+                  <>
+                    <ThreadHeaderProject
+                      projectId={thread.projectId}
+                      surface={windowSurface ? "window" : "main"}
+                      {...(projectName ? { projectName } : {})}
+                      {...(isWsl ? { isWsl: true } : {})}
+                    />
+                    <span aria-hidden="true" className="select-none text-xs text-muted/35">
+                      /
+                    </span>
+                  </>
+                ) : null}
                 <PaneDragActivator
                   key={paneDraggable ? "drag" : "static"}
                   handleRef={paneDraggable ? dragHandleRef : undefined}
@@ -527,11 +540,27 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                     </Tooltip>
                   )}
                 </PaneDragActivator>
-                <ThreadHeaderProject
-                  projectId={thread.projectId}
-                  {...(projectName ? { projectName } : {})}
-                  {...(isWsl ? { isWsl: true } : {})}
-                />
+                {showThreadActionsMenu ? (
+                  <ThreadHeaderActions
+                    key={thread.id}
+                    thread={thread}
+                    surface={windowSurface ? "window" : "main"}
+                    onRename={() => setRenaming(true)}
+                    {...(onMarkDone ? { onMarkDone } : {})}
+                    canContinueInProvider={onContinueInProvider !== undefined}
+                    {...(onContinueInProvider
+                      ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
+                      : {})}
+                    {...(import.meta.env.DEV && !usesTerminalPresentation
+                      ? {
+                          runtimeDebug: {
+                            isOpen: runtimeDebugOpen,
+                            onToggle: () => setRuntimeDebugOpen((open) => !open),
+                          },
+                        }
+                      : {})}
+                  />
+                ) : null}
                 <div
                   data-poracode-thread-header-controls=""
                   className="ml-auto flex shrink-0 items-center"
@@ -549,27 +578,6 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                     onContinueInProvider={() => setContinueDialogOpen(true)}
                     onMoveToMachine={() => useThreadTransferStore.getState().request(thread.id)}
                   />
-                  {showThreadActionsMenu ? (
-                    <ThreadHeaderActions
-                      key={thread.id}
-                      thread={thread}
-                      surface={windowSurface ? "window" : "main"}
-                      onRename={() => setRenaming(true)}
-                      {...(onMarkDone ? { onMarkDone } : {})}
-                      canContinueInProvider={onContinueInProvider !== undefined}
-                      {...(onContinueInProvider
-                        ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
-                        : {})}
-                      {...(import.meta.env.DEV && !usesTerminalPresentation
-                        ? {
-                            runtimeDebug: {
-                              isOpen: runtimeDebugOpen,
-                              onToggle: () => setRuntimeDebugOpen((open) => !open),
-                            },
-                          }
-                        : {})}
-                    />
-                  ) : null}
                   {windowSurface ? (
                     <ThreadInfoButton threadId={thread.id} surface="window" />
                   ) : awaitingWorktree ? (

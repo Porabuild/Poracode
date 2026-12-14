@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
-import { Activity, Bot, ListChecks } from "lucide-react";
+import { Activity, ListChecks } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import type { ThreadDockKind, ThreadDocksPlacement } from "@/shared/settings";
+import {
+  normalizeThreadDocksOrder,
+  type ThreadDockKind,
+  type ThreadDocksPlacement,
+} from "@/shared/settings";
 import { toggleThreadDocksPanel } from "@/renderer/actions/panelActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
@@ -13,6 +17,7 @@ import { ThreadGoalStatusIcon } from "./ThreadGoalStatusIcon";
 import { ThreadArtifactsBubble } from "./ThreadArtifactsBubble";
 import { ThreadImagesBubble } from "./ThreadImagesBubble";
 import { useGoalElapsedSeconds } from "./threadGoalTiming";
+import { useRightPanelAgentKindCounts } from "./ChatPane/parts/items/ActiveSubAgentTile";
 import {
   useThreadBackgroundTasks,
   useVisibleThreadBackgroundTasks,
@@ -35,11 +40,31 @@ export function ThreadDockBubbles({
 }) {
   const { t } = useLingui();
   const panelShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
-  const order = useSharedSettings((s) => s.threadDocksOrder);
   // The bubbles are one group for one panel: while the Docks tab is showing,
   // every bubble is pressed and clicking any of them hides the panel, so the
   // "Hide <dock>" name always describes what the click does.
   const isActive = (_kind: ThreadDockKind) => panelShowing;
+  const order = normalizeThreadDocksOrder(useSharedSettings((s) => s.threadDocksOrder));
+  const agentKindCounts = useRightPanelAgentKindCounts(threadId);
+  const agentBubbleAnchor: ThreadDockKind =
+    order.find(
+      (kind) =>
+        (kind === "agents" && agentKindCounts.subagent > 0) ||
+        (kind === "crossagents" && agentKindCounts.crossagent > 0) ||
+        (kind === "workflows" && agentKindCounts.workflow > 0),
+    ) ?? "agents";
+  const agentBubble =
+    summary.activeAgentCount > 0 ? (
+      <DockBubble
+        key="agents"
+        kind="agents"
+        label={t`Agents`}
+        active={isActive("agents")}
+        icon={<WorkingAgentsBubbleIcon />}
+      >
+        <span className="[font-variant-numeric:tabular-nums]">{summary.activeAgentCount}</span>
+      </DockBubble>
+    ) : null;
 
   const bubbles: Record<ThreadDockKind, ReactNode> = {
     vision: null,
@@ -60,18 +85,9 @@ export function ThreadDockBubbles({
         </span>
       </DockBubble>
     ) : null,
-    agents:
-      summary.agentCount > 0 ? (
-        <DockBubble
-          key="agents"
-          kind="agents"
-          label={t`Agents`}
-          active={isActive("agents")}
-          icon={<Bot className="size-3.5 shrink-0 text-muted" />}
-        >
-          <span className="[font-variant-numeric:tabular-nums]">{summary.agentCount}</span>
-        </DockBubble>
-      ) : null,
+    agents: agentBubbleAnchor === "agents" ? agentBubble : null,
+    crossagents: agentBubbleAnchor === "crossagents" ? agentBubble : null,
+    workflows: agentBubbleAnchor === "workflows" ? agentBubble : null,
     backgroundTasks: (
       <ThreadBackgroundTasksBubble
         key="backgroundTasks"
@@ -144,6 +160,49 @@ function GoalBubble({ state, active }: { state: ThreadGoalDockState; active: boo
         <span className="[font-variant-numeric:tabular-nums]">{formatElapsed(elapsedSeconds)}</span>
       ) : null}
     </DockBubble>
+  );
+}
+
+const BOT_SVG_PROPS = {
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+} as const;
+
+/**
+ * Crisp 14px Lucide Bot composed onto separate SVG boxes for animated parts so
+ * eye blinks and the transceiver antenna pulse run on GPU compositor layers
+ * without rotating strokes or painting a hazy backdrop halo.
+ */
+function WorkingAgentsBubbleIcon() {
+  return (
+    <span
+      className="poracode-agents-working-icon relative inline-flex size-3.5 shrink-0 items-center justify-center text-foreground"
+      aria-hidden="true"
+    >
+      <svg {...BOT_SVG_PROPS} className="size-3.5">
+        <rect width="16" height="12" x="4" y="8" rx="2" />
+        <path d="M2 14h2" />
+        <path d="M20 14h2" />
+      </svg>
+      <svg
+        {...BOT_SVG_PROPS}
+        className="poracode-agents-working-icon__eyes pointer-events-none absolute inset-0 size-3.5"
+      >
+        <path d="M9 13v2" />
+        <path d="M15 13v2" />
+      </svg>
+      <svg
+        {...BOT_SVG_PROPS}
+        className="poracode-agents-working-icon__antenna pointer-events-none absolute inset-0 size-3.5"
+      >
+        <path d="M12 8V4H8" />
+        <circle cx="8" cy="4" r="1.4" fill="currentColor" stroke="none" />
+      </svg>
+    </span>
   );
 }
 

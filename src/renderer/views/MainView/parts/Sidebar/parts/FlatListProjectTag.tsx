@@ -1,6 +1,6 @@
 import { memo } from "react";
 import type { Project } from "@/shared/contracts";
-import { ProjectIcon } from "@/renderer/components/common/ProjectIcon";
+import { ProjectAvatar } from "@/renderer/components/common/ProjectIcon";
 import { TuxIcon } from "@/renderer/components/common/TuxIcon";
 import {
   ProjectRemoteServerChip,
@@ -24,8 +24,8 @@ function FlatListProjectTagInner(props: {
       className={`${stacked ? "min-w-0 flex-1" : "ml-auto max-w-[9rem] shrink-0 pl-1"} flex items-center gap-1 text-[10px] leading-4 text-muted/70`}
     >
       {/* Sized to the tag, not the 16px menu default, so a
-          custom icon reads as part of the 10px label. */}
-      <ProjectIcon project={project} className="size-3 text-muted/70" />
+          discovered icon or monogram reads as part of the 10px label. */}
+      <ProjectAvatar project={project} className="size-3" textClassName="text-[8px]" />
       <span className="truncate">{project.name}</span>
       <ProjectRemoteServerChip info={remote} size="xs" />
       {/* Mirrors the grouped header's trailing WSL marker. */}

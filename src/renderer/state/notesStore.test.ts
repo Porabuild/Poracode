@@ -241,4 +241,30 @@ describe("notesStore loading", () => {
 
     await vi.waitFor(() => expect(toast.danger).toHaveBeenCalledWith("load failed"));
   });
+
+  it("leaves an unloaded project unloaded without a toast when a passive load fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    bridge.dbGetProjectNotes.mockRejectedValueOnce(new Error("load failed"));
+
+    useNotesStore.getState().refresh(PID, false, { quiet: true });
+
+    await vi.waitFor(() => expect(useNotesStore.getState().byProject[PID]).toBeUndefined());
+    expect(consoleError).toHaveBeenCalledWith(
+      "[notes] failed to load project notes",
+      expect.any(Error),
+    );
+    expect(toast.danger).not.toHaveBeenCalled();
+
+    // A later explicit open can retry loading from the bridge.
+    bridge.dbGetProjectNotes.mockResolvedValueOnce({
+      projectId: PID,
+      doc: null,
+      todos: [{ id: "t1", text: "Saved", done: false, createdAt: "2026-01-01T00:00:00.000Z" }],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    useNotesStore.getState().refresh(PID);
+    await vi.waitFor(() => expect(useNotesStore.getState().byProject[PID]?.status).toBe("ready"));
+    expect(useNotesStore.getState().byProject[PID]?.todos).toHaveLength(1);
+    consoleError.mockRestore();
+  });
 });

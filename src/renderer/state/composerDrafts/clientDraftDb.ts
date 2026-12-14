@@ -10,6 +10,14 @@ const DATABASE_VERSION = 1;
  */
 export const CLIENT_DRAFT_FORMAT_VERSION = 1;
 const DEADLINE_MS = 10_000;
+/** Extra transaction time per MiB of Blob payload, so a progressing large write is never aborted. */
+const WRITE_DEADLINE_PER_MIB_MS = 4_000;
+const MIB = 1024 * 1024;
+
+/** Deadline for a transaction that writes `bytes` of Blob payload: the base deadline plus a size allowance. */
+export function writeDeadlineMs(bytes: number): number {
+  return DEADLINE_MS + Math.ceil(Math.max(0, bytes) / MIB) * WRITE_DEADLINE_PER_MIB_MS;
+}
 let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -63,6 +71,8 @@ export async function transact<T>(
   stores: string[],
   mode: IDBTransactionMode,
   run: (transaction: IDBTransaction, result: (value: T) => void) => void,
+  /** Whole-transaction deadline; the database-open deadline is unaffected. */
+  deadlineMs: number = DEADLINE_MS,
 ): Promise<T> {
   const db = await openDatabase();
   return new Promise<T>((resolve, reject) => {
@@ -75,7 +85,7 @@ export async function transact<T>(
         /* already completed */
       }
       reject(new Error("Client draft storage timed out."));
-    }, DEADLINE_MS);
+    }, deadlineMs);
     tx.oncomplete = () => {
       clearTimeout(timer);
       resolve(value);

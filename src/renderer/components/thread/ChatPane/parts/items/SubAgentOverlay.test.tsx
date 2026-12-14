@@ -23,6 +23,7 @@ import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { SubAgentContent, SubAgentHeaderText, SubAgentOpenController } from "./SubAgentOverlay";
 import { ActiveSubAgentRow, ActiveSubAgentTile } from "./ActiveSubAgentTile";
+import { partitionOlderAgentRows } from "../../../ThreadDockUI";
 import { byTextContent } from "@/renderer/testUtils/text";
 import { registerProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { CodexStatusIcon } from "@/renderer/components/providers/codex/CodexStatusIcon";
@@ -73,7 +74,13 @@ vi.mock("@legendapp/list/react", async () => {
         }),
         scrollToEnd: mockScrollToEnd,
       }));
-      React.useLayoutEffect(() => onLoadRef.current?.(), []);
+      React.useLayoutEffect(() => {
+        Object.defineProperty(scrollRef.current, "clientHeight", {
+          configurable: true,
+          value: 200,
+        });
+        onLoadRef.current?.();
+      }, []);
       return (
         <div
           ref={scrollRef}
@@ -575,10 +582,9 @@ describe("SubAgentContent", () => {
       expect(icon).toHaveClass(`poracode-provider-icon--${tone}`);
       const slot = icon?.closest('[role="img"]');
       expect(slot).toHaveAttribute("aria-label", label);
-      // CrewMemberRow leading geometry: 8px spacer, then the 14px icon slot.
+      // CrewMemberRow leading geometry: the 14px icon slot, no spacer.
       expect(slot).toHaveClass("size-3.5");
-      expect(slot?.previousElementSibling).toHaveClass("w-2");
-      expect(slot?.parentElement).toHaveClass("inline-flex");
+      expect(slot?.previousElementSibling).toBeNull();
       expect(view.container.querySelector(".poracode-pixel-loader")).toBeNull();
     },
   );
@@ -623,7 +629,7 @@ describe("SubAgentContent", () => {
         ? view.container.querySelector('svg[aria-label="completed"]')
         : view.container.querySelector(".poracode-pixel-loader")?.parentElement;
       expect(slot).toHaveClass("size-3.5");
-      expect(slot?.previousElementSibling).toHaveClass("w-2");
+      expect(slot?.previousElementSibling).toBeNull();
     },
   );
 
@@ -651,7 +657,7 @@ describe("SubAgentContent", () => {
     useAgentStatusesStore.setState({ agentStatuses: [] });
 
     // No alignWithCrewRows: a plain right-panel Crossagents row keeps the
-    // legacy loader leading — no provider icon, no 8px spacer, no rich name.
+    // legacy loader leading — no provider icon, no rich name.
     const view = render(
       <ActiveSubAgentRow threadId={threadId} itemId={crossagent.id} placement="right" />,
     );
@@ -1158,14 +1164,18 @@ describe("SubAgentContent", () => {
     expect(screen.queryByText("Codex · GPT-5.5 · High")).not.toBeInTheDocument();
   });
 
-  function makeSettledSubAgentItem(id: string, description: string): RuntimeChatItem {
+  function makeSettledSubAgentItem(
+    id: string,
+    description: string,
+    failed = false,
+  ): RuntimeChatItem {
     return {
       id,
       type: "tool_call",
       state: "completed",
       payload: {
         name: "Task",
-        status: "success",
+        status: failed ? "error" : "success",
         args: { description, subagent_type: "Explore" },
       } satisfies ToolCallPayload,
       streams: {},
@@ -1210,7 +1220,7 @@ describe("SubAgentContent", () => {
     };
   }
 
-  it("keeps settled runs under a collapsed Older disclosure in the right panel", () => {
+  it("shows a settled run inline when idle and keeps settled runs under collapsed Older while active", () => {
     const threadId = "thread-1";
     const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
     seedRuntimeItems(threadId, [settled]);
@@ -1222,9 +1232,19 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // No active rows: the section still renders for its Older disclosure,
-    // but the settled row stays hidden until the user expands it.
+    // No active rows and <= 4 settled runs: visible immediately inline with no disclosure.
     expect(screen.getByText("Subagents")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
+    const inlineRow = screen.getByRole("button", {
+      name: "Audit the dock · Explore · completed",
+    });
+    expect(inlineRow).toBeInTheDocument();
+
+    // Once a live run arrives, settled runs fold behind the collapsed Older disclosure.
+    act(() => {
+      seedRuntimeItems(threadId, [settled, makeLiveSubAgentItem("sub:live", "Live task")]);
+    });
+
     const older = screen.getByRole("button", { name: /Older/ });
     expect(older).toHaveAttribute("aria-expanded", "false");
     // The controlled list only mounts while expanded, so the disclosure
@@ -1244,11 +1264,300 @@ describe("SubAgentContent", () => {
     expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe(settled.id);
   });
 
+  it("shows up to 4 most recent settled runs inline when idle and folds the rest under More", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:1", "First run"),
+      makeSettledSubAgentItem("sub:2", "Second run"),
+      makeSettledSubAgentItem("sub:3", "Third run"),
+      makeSettledSubAgentItem("sub:4", "Fourth run"),
+      makeSettledSubAgentItem("sub:5", "Fifth run"),
+      makeSettledSubAgentItem("sub:6", "Sixth run"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    const { container } = render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    // Header badge reflects all 6 settled runs.
+    expect(screen.getByRole("button", { name: "Subagents" })).toHaveTextContent("6");
+
+    // 4 newest runs are visible inline (newest-first).
+    const inlineButtons = [...container.querySelectorAll("ul button.poracode-subagent-dock-row")];
+    expect(inlineButtons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Sixth run · Explore · completed",
+      "Fifth run · Explore · completed",
+      "Fourth run · Explore · completed",
+      "Third run · Explore · completed",
+    ]);
+    expect(screen.queryByText("Second run")).not.toBeInTheDocument();
+    expect(screen.queryByText("First run")).not.toBeInTheDocument();
+
+    const more = screen.getByRole("button", { name: "More, 2 runs" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).not.toHaveAttribute("aria-controls");
+    expect(screen.queryByRole("button", { name: /Older/ })).not.toBeInTheDocument();
+
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    const contentId = more.getAttribute("aria-controls");
+    expect(contentId).toBeTruthy();
+    expect(document.getElementById(contentId!)).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Second run · Explore · completed" }),
+    ).toBeInTheDocument();
+    const firstRow = screen.getByRole("button", { name: "First run · Explore · completed" });
+    fireEvent.click(firstRow);
+    expect(usePanelStore.getState().subAgentPanelContext?.parentItemId).toBe("sub:1");
+  });
+
+  it("shows all 4 settled runs inline with no disclosure when exactly 4 exist", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:1", "First run"),
+      makeSettledSubAgentItem("sub:2", "Second run"),
+      makeSettledSubAgentItem("sub:3", "Third run"),
+      makeSettledSubAgentItem("sub:4", "Fourth run"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByText("Fourth run")).toBeInTheDocument();
+    expect(screen.getByText("Third run")).toBeInTheDocument();
+    expect(screen.getByText("Second run")).toBeInTheDocument();
+    expect(screen.getByText("First run")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
+  });
+
+  it("scopes the idle More failure whisper strictly to the hidden slice", () => {
+    const threadId = "thread-1";
+
+    // Only an inline run failed; hidden older runs succeeded -> no failure whisper on More.
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:1", "First ok"),
+      makeSettledSubAgentItem("sub:2", "Second ok"),
+      makeSettledSubAgentItem("sub:3", "Third ok"),
+      makeSettledSubAgentItem("sub:4", "Fourth ok"),
+      makeSettledSubAgentItem("sub:5", "Fifth failed", true),
+      makeSettledSubAgentItem("sub:6", "Sixth ok"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const moreNoWhisper = screen.getByRole("button", { name: "More, 2 runs" });
+    expect(moreNoWhisper.querySelector("span[class*='text-danger']")).toBeNull();
+
+    // Both an inline run and 1 hidden run failed -> whisper announces 1 failed (hidden only).
+    act(() => {
+      seedRuntimeItems(threadId, [
+        makeSettledSubAgentItem("sub:1", "First ok"),
+        makeSettledSubAgentItem("sub:2", "Second failed", true),
+        makeSettledSubAgentItem("sub:3", "Third ok"),
+        makeSettledSubAgentItem("sub:4", "Fourth ok"),
+        makeSettledSubAgentItem("sub:5", "Fifth failed", true),
+        makeSettledSubAgentItem("sub:6", "Sixth ok"),
+      ]);
+    });
+
+    const moreWithWhisper = screen.getByRole("button", { name: "More, 2 runs, 1 failed" });
+    const whisper = moreWithWhisper.querySelector("span[class*='text-danger']");
+    expect(whisper).not.toBeNull();
+    expect(whisper).toHaveTextContent("1");
+  });
+
+  it("promotes the 5th settled run inline when a top-4 run is dismissed", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:1", "Oldest fifth"),
+      makeSettledSubAgentItem("sub:2", "Fourth run"),
+      makeSettledSubAgentItem("sub:3", "Third run"),
+      makeSettledSubAgentItem("sub:4", "Second run"),
+      makeSettledSubAgentItem("sub:5", "Newest run"),
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    expect(screen.queryByText("Oldest fifth")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 1 run" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Newest run from panel" }));
+
+    expect(screen.queryByText("Newest run")).not.toBeInTheDocument();
+    expect(screen.getByText("Oldest fifth")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
+  });
+
+  it("folds inline settled runs under Older when a live run starts and resurfaces 4 newest on completion", () => {
+    const threadId = "thread-1";
+    const base = [
+      makeSettledSubAgentItem("sub:1", "First run"),
+      makeSettledSubAgentItem("sub:2", "Second run"),
+      makeSettledSubAgentItem("sub:3", "Third run"),
+      makeSettledSubAgentItem("sub:4", "Fourth run"),
+      makeSettledSubAgentItem("sub:5", "Fifth run"),
+    ];
+    seedRuntimeItems(threadId, base);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+
+    render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    // Expand More while idle so we verify switching to active ("older") resets to collapsed.
+    fireEvent.click(screen.getByRole("button", { name: "More, 1 run" }));
+    expect(screen.getByText("First run")).toBeInTheDocument();
+
+    // Start a live run: all 5 settled runs collapse behind Older.
+    act(() => {
+      seedRuntimeItems(threadId, [...base, makeLiveSubAgentItem("sub:6", "Live task")]);
+    });
+
+    expect(screen.getByText("Live task")).toBeInTheDocument();
+    expect(screen.queryByText("Fifth run")).not.toBeInTheDocument();
+    expect(screen.queryByText("First run")).not.toBeInTheDocument();
+    const older = screen.getByRole("button", { name: "Older, 5 runs" });
+    expect(older).toHaveAttribute("aria-expanded", "false");
+
+    // Complete the live run: newest 4 resurface inline and oldest 2 fold under collapsed More.
+    act(() => {
+      seedRuntimeItems(threadId, [...base, makeSettledSubAgentItem("sub:6", "Sixth run")]);
+    });
+
+    expect(screen.getByText("Sixth run")).toBeInTheDocument();
+    expect(screen.getByText("Fifth run")).toBeInTheDocument();
+    expect(screen.getByText("Fourth run")).toBeInTheDocument();
+    expect(screen.getByText("Third run")).toBeInTheDocument();
+    expect(screen.queryByText("Second run")).not.toBeInTheDocument();
+    expect(screen.queryByText("First run")).not.toBeInTheDocument();
+    const more = screen.getByRole("button", { name: "More, 2 runs" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("partitions settled agent rows consistently across idle and active states", () => {
+    expect(partitionOlderAgentRows(false, [], [])).toEqual({
+      inlineIds: [],
+      hiddenIds: [],
+      hiddenFailedCount: 0,
+      disclosureVariant: "more",
+    });
+    expect(partitionOlderAgentRows(false, ["a"], [true])).toEqual({
+      inlineIds: ["a"],
+      hiddenIds: [],
+      hiddenFailedCount: 0,
+      disclosureVariant: "more",
+    });
+    expect(
+      partitionOlderAgentRows(false, ["a", "b", "c", "d"], [true, false, true, false]),
+    ).toEqual({
+      inlineIds: ["a", "b", "c", "d"],
+      hiddenIds: [],
+      hiddenFailedCount: 0,
+      disclosureVariant: "more",
+    });
+    expect(
+      partitionOlderAgentRows(
+        false,
+        ["a", "b", "c", "d", "e", "f"],
+        [true, false, false, false, false, true],
+      ),
+    ).toEqual({
+      inlineIds: ["a", "b", "c", "d"],
+      hiddenIds: ["e", "f"],
+      hiddenFailedCount: 1,
+      disclosureVariant: "more",
+    });
+    expect(partitionOlderAgentRows(true, ["a", "b"], [true, false])).toEqual({
+      inlineIds: [],
+      hiddenIds: ["a", "b"],
+      hiddenFailedCount: 1,
+      disclosureVariant: "older",
+    });
+  });
+
+  it("shows the collapsed failure whisper on an older-only card header and hides it when expanded", () => {
+    const threadId = "thread-1";
+    seedRuntimeItems(threadId, [
+      makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
+      {
+        id: "sub:settled-2",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          args: { description: "Fix flaky test", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+      {
+        id: "sub:settled-3",
+        type: "tool_call",
+        state: "completed",
+        payload: {
+          name: "Task",
+          status: "error",
+          subAgentStatus: "cancelled",
+          args: { description: "Paused migration", subagent_type: "Explore" },
+        } satisfies ToolCallPayload,
+        streams: {},
+      },
+    ]);
+    useThreadSubAgentDockStore.getState().reset(threadId);
+    const { container } = render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId={threadId} placement="right" />
+      </AppProvider>,
+    );
+
+    const header = screen.getByRole("button", { name: "Subagents" });
+    fireEvent.click(header);
+    // Icon + visible count stay compact while the sr-only text contributes
+    // "1 failed" to the header's accessible description.
+    const whisper = header.querySelector("span[class*='text-danger']");
+    expect(whisper).not.toBeNull();
+    expect(whisper?.querySelector("span[aria-hidden='true']")).toHaveTextContent("1");
+    expect(header).toHaveAccessibleDescription(/1 failed/);
+
+    fireEvent.click(header);
+    expect(header.querySelector("span[class*='text-danger']")).toBeNull();
+
+    // Variant-A glyph mapping on the settled rows: failed keeps full danger,
+    // cancelled drops to the soft glyph tone.
+    expect(container.querySelector('svg[aria-label="failed"]')).toHaveClass("text-danger");
+    expect(container.querySelector('svg[aria-label="cancelled"]')?.getAttribute("class")).toContain(
+      "dock-settled-glyph-soft",
+    );
+    expect(container.querySelector('svg[aria-label="completed"]')?.getAttribute("class")).toContain(
+      "dock-settled-glyph",
+    );
+  });
+
   it("dismisses Older rows individually", () => {
     const threadId = "thread-1";
     seedRuntimeItems(threadId, [
       makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
       makeSettledSubAgentItem("sub:settled-2", "Review the diff"),
+      makeLiveSubAgentItem("sub:live", "Live task"),
     ]);
     useThreadSubAgentDockStore.getState().reset(threadId);
 
@@ -1309,6 +1618,7 @@ describe("SubAgentContent", () => {
         } satisfies ToolCallPayload,
         streams: {},
       },
+      makeLiveSubAgentItem("sub:live", "Live task"),
     ]);
     useThreadSubAgentDockStore.getState().reset(threadId);
     const { container } = render(
@@ -1344,6 +1654,7 @@ describe("SubAgentContent", () => {
     seedRuntimeItems(threadId, [
       makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
       makeSettledSubAgentItem("sub:settled-2", "Review the diff"),
+      makeLiveSubAgentItem("sub:live", "Live task"),
     ]);
     useThreadSubAgentDockStore.getState().reset(threadId);
     render(
@@ -1359,17 +1670,7 @@ describe("SubAgentContent", () => {
   it("keeps settled runs out of the composer strip", () => {
     const threadId = "thread-1";
     seedRuntimeItems(threadId, [
-      {
-        id: "sub:live",
-        type: "tool_call",
-        state: "started",
-        payload: {
-          name: "Task",
-          status: "running",
-          args: { description: "Live task", subagent_type: "Explore" },
-        } satisfies ToolCallPayload,
-        streams: {},
-      },
+      makeLiveSubAgentItem("sub:live", "Live task"),
       makeSettledSubAgentItem("sub:settled-1", "Audit the dock"),
     ]);
     useThreadSubAgentDockStore.getState().reset(threadId);
@@ -1412,12 +1713,11 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // Indexed-only rows join each kind's Older disclosure — the crossagent
-    // landing under Crossagents proves kind classification reads the merged
-    // view, and the row itself resolves through the same index fallback.
+    // Active section keeps indexed-only rows under Older, while an idle section
+    // surfaces up to 4 directly inline without an Older disclosure.
     const olderButtons = screen.getAllByRole("button", { name: /Older/ });
-    expect(olderButtons).toHaveLength(2);
-    for (const older of olderButtons) fireEvent.click(older);
+    expect(olderButtons).toHaveLength(1);
+    fireEvent.click(olderButtons[0]!);
 
     expect(
       screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
@@ -1522,9 +1822,8 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    const olderButtons = screen.getAllByRole("button", { name: /Older/ });
-    expect(olderButtons).toHaveLength(2);
-    for (const older of olderButtons) fireEvent.click(older);
+    // <= 4 settled rows per idle section render directly inline without an Older/More button.
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
 
     // Terminal rows carry their status in the accessible name and a distinct
     // leading glyph: soft check for completed, danger alert for failed, soft
@@ -1598,7 +1897,7 @@ describe("SubAgentContent", () => {
     expect(useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[indexed.id]).toBe(indexed);
   });
 
-  it("opens an in-window Older row without paging history", () => {
+  it("opens an in-window settled row without paging history", () => {
     const threadId = "thread-1";
     const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
     seedRuntimeItems(threadId, [settled]);
@@ -1609,7 +1908,7 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Audit the dock · Explore · completed" }));
 
     expect(loadOlderThreadRuntimeItemsMock).not.toHaveBeenCalled();
@@ -1898,7 +2197,6 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
 
     // ACP persists a paused run as tool status "success"; subAgentStatus must
     // win over that fallback so the row is not mislabeled completed.

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Tooltip } from "@heroui/react";
-import { Check, Copy, FolderGit2, GitBranch } from "lucide-react";
+import { FolderGit2, GitBranch } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { getProjectFsPath } from "@/shared/wsl";
 import { useProject, useThread } from "@/renderer/state/useThread";
@@ -36,40 +36,7 @@ import {
   ThreadDockHeader,
   ThreadDockSection,
 } from "./ThreadDockUI";
-
-function CopyValueButton({ value }: { value: string }) {
-  const { t } = useLingui();
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => () => window.clearTimeout(timerRef.current), []);
-
-  return (
-    <button
-      type="button"
-      aria-label={copied ? t`Copied` : t`Copy`}
-      title={copied ? t`Copied` : t`Copy`}
-      onClick={() => {
-        const clipboard = navigator.clipboard;
-        if (!clipboard?.writeText) return;
-        void Promise.resolve(clipboard.writeText(value))
-          .then(() => {
-            setCopied(true);
-            window.clearTimeout(timerRef.current);
-            timerRef.current = window.setTimeout(() => setCopied(false), 1500);
-          })
-          .catch(() => {});
-      }}
-      className={`inline-flex h-5 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-muted/70 transition-[width,opacity,margin] duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ml-1 focus-visible:w-5 focus-visible:opacity-100 ${
-        copied
-          ? "ml-1 w-5 opacity-100 text-foreground"
-          : "w-0 opacity-0 group-hover/row:ml-1 group-hover/row:w-5 group-hover/row:opacity-100"
-      }`}
-    >
-      {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-    </button>
-  );
-}
+import { CopyValueButton } from "./CopyValueButton";
 
 export type ThreadWorkspaceInfoRow = {
   label: string;
@@ -228,6 +195,7 @@ export function useThreadAgentUsage(threadId: string) {
 export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useThreadAgentUsage> }) {
   const { t } = useLingui();
   const [collapsed, setCollapsed] = useState(true);
+  const displayMode = useSharedSettings((state) => state.usageDisplayMode);
   if (!usage?.reported) return null;
   const { remoteServerId, reported, showCost, credits, label, host, selectedRingGroup } = usage;
   const hasWindows = reported.windows.length > 0;
@@ -241,11 +209,14 @@ export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useTh
       : undefined;
   const ringPercentSummary =
     ringWindows.length > 0
-      ? ringWindows.map((window) => formatWindowValue(window)).join(" · ")
+      ? ringWindows.map((window) => formatWindowValue(window, displayMode)).join(" · ")
       : undefined;
   const windowSummaryText = hasWindows
     ? reported.windows
-        .map((window) => `${usageWindowDisplayLabel(window)} ${formatWindowValue(window)}`)
+        .map(
+          (window) =>
+            `${usageWindowDisplayLabel(window)} ${formatWindowValue(window, displayMode)}`,
+        )
         .join(" · ")
     : undefined;
   const nonWindowSummary =

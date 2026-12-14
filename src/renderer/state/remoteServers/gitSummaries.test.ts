@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { GitStatusResult, Project, Thread } from "@/shared/contracts";
+import { emptyGitStateSnapshot } from "@/shared/gitState";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
-import { syncRemoteGitSummaries } from "./gitSummaries";
+import { clearRemoteGitState, syncRemoteGitStateSnapshot } from "./gitState";
+import { clearRemoteGitSummaries, syncRemoteGitSummaries } from "./gitSummaries";
 
 const project: Project = {
   id: "remote-project",
@@ -52,6 +54,7 @@ describe("syncRemoteGitSummaries", () => {
   beforeEach(() => {
     useAppStore.setState({ projects: [project], threads: [thread] });
     useGitStore.setState({ statuses: {}, worktreeStatuses: {} });
+    clearRemoteGitSummaries();
   });
 
   it("applies a newer host summary without discarding cached detailed files", () => {
@@ -249,5 +252,78 @@ describe("syncRemoteGitSummaries", () => {
       totalInsertions: 6,
       totalDeletions: 1,
     });
+  });
+
+  it("does not let a re-sent unchanged summary overwrite a newer direct status read", () => {
+    const staleSummary = {
+      isRepo: true,
+      branch: "feature/test",
+      totalInsertions: 21,
+      totalDeletions: 32,
+      ahead: 0,
+      behind: 0,
+      pr: null,
+    };
+    syncRemoteGitSummaries("desktop-1", { "thread-1": staleSummary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]).toMatchObject({
+      totalInsertions: 21,
+      totalDeletions: 32,
+    });
+
+    // The panel reads the worktree directly after a commit cleaned it.
+    useGitStore.getState().setWorktreeStatus(thread.worktreePath!, status({ detail: "full" }));
+
+    // A later broadcast or catalog page re-sends the same host summary.
+    syncRemoteGitSummaries("desktop-1", { "thread-1": staleSummary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]).toMatchObject({
+      detail: "full",
+      totalInsertions: 0,
+      totalDeletions: 0,
+    });
+
+    // A summary that actually changed is still applied.
+    syncRemoteGitSummaries("desktop-1", {
+      "thread-1": { ...staleSummary, totalInsertions: 3, totalDeletions: 1 },
+    });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]).toMatchObject({
+      totalInsertions: 3,
+      totalDeletions: 1,
+    });
+  });
+
+  it("re-applies an unchanged summary when the store lost the status or the connection reset", () => {
+    const summary = {
+      isRepo: true,
+      branch: "feature/test",
+      totalInsertions: 5,
+      totalDeletions: 2,
+      ahead: 0,
+      behind: 0,
+      pr: null,
+    };
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    useGitStore.getState().clearWorktreeStatus(thread.worktreePath!);
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.totalInsertions).toBe(5);
+
+    useGitStore.getState().setWorktreeStatus(thread.worktreePath!, status({ detail: "full" }));
+    clearRemoteGitState("desktop-1");
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.totalInsertions).toBe(5);
+
+    // Host restart signaled by a new snapshot epoch also resets applied summaries.
+    syncRemoteGitStateSnapshot("desktop-1", emptyGitStateSnapshot(), "epoch-1");
+    useGitStore.getState().setWorktreeStatus(thread.worktreePath!, status({ detail: "full" }));
+    syncRemoteGitStateSnapshot("desktop-1", emptyGitStateSnapshot(), "epoch-2");
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.totalInsertions).toBe(5);
+
+    // Removing a thread prunes its remembered summary so re-adding it re-applies cleanly.
+    useAppStore.setState({ projects: [project], threads: [] });
+    syncRemoteGitSummaries("desktop-1", {});
+    useAppStore.setState({ projects: [project], threads: [thread] });
+    useGitStore.getState().setWorktreeStatus(thread.worktreePath!, status({ detail: "full" }));
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    expect(useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.totalInsertions).toBe(5);
   });
 });

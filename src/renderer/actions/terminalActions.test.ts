@@ -23,6 +23,7 @@ vi.mock("@/renderer/bridge", () => ({
 
 import {
   closeGlobalTerminalTab,
+  openNewTerminalTab,
   openTerminal,
   runProjectAction,
   stopProjectAction,
@@ -358,5 +359,36 @@ describe("runProjectAction", () => {
     await vi.waitFor(() => {
       expect(useDevTerminalStore.getState().runningTabs[tab.id]).toBe(true);
     });
+  });
+});
+
+describe("openNewTerminalTab", () => {
+  beforeEach(() => {
+    resetDevTerminalStore();
+    useAppStore.setState({ projects: [project] });
+    useSharedSettings.setState({ terminalPosition: "right" });
+    usePanelStore.setState({ rightPanelTab: "files", rightPanelSplit: null });
+  });
+
+  it("shows the scope's panel on its first tab without adding a second one", () => {
+    openNewTerminalTab(project.id, "C:\\repo\\wt-a");
+
+    const { tabs, activeTabId } = useDevTerminalStore.getState();
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toMatchObject({ projectId: project.id, worktreePath: "C:\\repo\\wt-a" });
+    expect(activeTabId).toBe(tabs[0]!.id);
+    expect(usePanelStore.getState().rightPanelTab).toBe("terminal");
+  });
+
+  it("adds and activates a new tab when the scope already has one", () => {
+    openNewTerminalTab(project.id);
+    const first = useDevTerminalStore.getState().tabs[0]!;
+    openNewTerminalTab(project.id);
+
+    const { tabs, activeTabId } = useDevTerminalStore.getState();
+    expect(tabs).toHaveLength(2);
+    expect(tabs[1]).toMatchObject({ projectId: project.id, title: project.name });
+    expect(tabs[1]!.id).not.toBe(first.id);
+    expect(activeTabId).toBe(tabs[1]!.id);
   });
 });

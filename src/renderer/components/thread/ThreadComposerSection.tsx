@@ -1,8 +1,14 @@
 import {
   isClientDraftAsset,
   retainClientDraftAsset,
+  settleClientDraftAssetSaves,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { DraftRecoveryNotice } from "@/renderer/components/composer/DraftRecoveryNotice";
+import {
+  activeDraftSubmission,
+  isCurrentDraftCheckpoint,
+  whenDraftSubmissionSettles,
+} from "@/renderer/state/composerDrafts/activeDraftSubmissions";
 import { composerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
 import { ThreadRuntimeInstallDock } from "./ThreadRuntimeInstallDock";
 import { mergeDraftContent } from "@/renderer/state/projectReferences";
@@ -58,6 +64,7 @@ import { useThreadMentionItems } from "../composer/useThreadMentionItems";
 import { useCrewMentionItems } from "../crew/useCrewMentionItems";
 import { attachmentsFromPaths, useAttachments } from "../composer/useAttachments";
 import type { VoiceInputHandle } from "../composer/VoiceInputButton";
+import { useDictationSubmit } from "../composer/useDictationSubmit";
 import { isCompactClientSurface, isRemoteSession, readBridge } from "@/renderer/bridge";
 import { hostRunsOnThisMachine } from "@/renderer/state/hostLocality";
 import { useAttachmentImageAuthority } from "@/renderer/components/thread/threadImageAuthority";
@@ -76,10 +83,11 @@ import {
 import { useComposerUiStore } from "@/renderer/state/composerUiStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
+import { isDraftContentNonEmpty, type DraftContent } from "@/renderer/state/slices/types";
 import { useThread } from "@/renderer/state/useThread";
 import { useThreadDocksSummary } from "./useThreadDocksSummary";
 import { ThreadComposer } from "./ThreadComposer";
+import { ThreadLiveWorkflowTracker } from "./ChatPane/parts/items/ActiveSubAgentTile";
 import { useThreadInterrupt } from "./useThreadInterrupt";
 import { useThreadHasBackgroundActivity } from "@/renderer/hooks/uiSelectors";
 import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
@@ -195,6 +203,13 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const showVoiceInputButton = voiceInputEnabled;
   const mentionRef = useRef<MentionInputHandle>(null);
   const voiceInputRef = useRef<VoiceInputHandle>(null);
+  const dictation = useDictationSubmit(voiceInputRef);
+  // A send that waited for dictation runs with the composer's state at that
+  // point (thread status, pending approval), not the state when it was pressed.
+  const submitPromptRef = useRef<typeof submitPrompt>(null);
+  useLayoutEffect(() => {
+    submitPromptRef.current = submitPrompt;
+  });
   const liveVoiceActive = useLiveVoice((state) => state.phase !== "idle");
   const threadVoiceStatus = useLiveVoice((state) =>
     state.threadId !== thread.id || state.phase === "idle"
@@ -251,6 +266,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   // still shown; otherwise park the files in that thread's saved draft so they
   // never leak into the thread the user switched to.
   function attachPickedFiles(originThreadId: string, paths: string[]) {
+    // Client imports resolve with reserved references while the device write
+    // continues; keep the thread's import guard held until those writes settle.
+    if (paths.some(isClientDraftAsset))
+      void trackThreadAttachmentImport(originThreadId, settleClientDraftAssetSaves(paths));
     if (composerMountedRef.current && composerSessionRef.current.threadId === originThreadId) {
       attachments.addFiles(paths);
       return;
@@ -261,6 +280,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   }
   const preparedThreadIdRef = useRef<string | null>(null);
   const restoredThreadIdRef = useRef<string | null>(null);
+  const deferredSubmissionRef = useRef<ReturnType<typeof activeDraftSubmission>>(undefined);
   useBrowserAttachInboxDrain(thread.id, attachments.addPicked);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const commandListId = useId();
@@ -753,6 +773,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     canSubmit &&
     !isThreadTurnActive(thread.status) &&
     !hasContent &&
+    !dictation.dictating &&
     attachments.attachments.length === 0 &&
     !threadVoiceActive;
   const followUpBehavior = useSharedSettings((s) => s.followUpBehavior);
@@ -1042,11 +1063,43 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
       setSlashActiveIndex(0);
       setContextDockOpen(false);
       setComposerCollapsed(compactLayout || collapseTerminalComposerSetting);
+      deferredSubmissionRef.current = undefined;
     }
     if (restoredThreadIdRef.current === thread.id || !editorMounted) return;
+    // A send from an earlier visit may still be in flight. Its retained draft
+    // is the message being delivered, so wait for the outcome before restoring.
+    const inFlight = activeDraftSubmission("thread", thread.id);
+    if (inFlight) {
+      deferredSubmissionRef.current = inFlight;
+      submittedRef.current = true;
+      setIsSubmitting(true);
+      restoredThreadIdRef.current = thread.id;
+      return;
+    }
+    restoreThreadDraft(useAppStore.getState().threadDraftContents[thread.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset/restore is keyed to the active thread and editor mount; attachment/editor methods are read from this render
+  }, [editorMounted, thread.id]);
+
+  useEffect(() => {
+    const deferred = deferredSubmissionRef.current;
+    if (!editorMounted || deferred?.checkpoint.ownerId !== thread.id) return;
+    return whenDraftSubmissionSettles(deferred.id, (record) => {
+      if (deferredSubmissionRef.current !== deferred) return;
+      deferredSubmissionRef.current = undefined;
+      submittedRef.current = false;
+      setIsSubmitting(false);
+      // Delivery retires the checkpoint and later edits replace it. Like the
+      // composer that sent it, keep an unconfirmed outcome out of the editor.
+      if (isCurrentDraftCheckpoint(deferred.checkpoint) && (!record || record.state === "failed"))
+        restoreThreadDraft(deferred.checkpoint.content);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed to the active thread and editor mount; the deferred ref and restore helper are read from this render
+  }, [editorMounted, thread.id]);
+
+  function restoreThreadDraft(saved: DraftContent | undefined) {
     // Restoring text synchronously calls onTextChange. Keep checkpoints
     // disarmed until both text and attachments have been restored.
-    const saved = useAppStore.getState().threadDraftContents[thread.id];
+    restoredThreadIdRef.current = null;
     if (saved && saved.segments.length > 0) {
       mentionRef.current?.restoreFromSegments(saved.segments);
       latestSegmentsRef.current = saved.segments;
@@ -1056,8 +1109,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     }
     restoredThreadIdRef.current = thread.id;
     checkpointDraft();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset/restore is keyed to the active thread and editor mount; attachment/editor methods are read from this render
-  }, [editorMounted, thread.id]);
+  }
 
   useEffect(() => {
     const composer = mentionRef.current;
@@ -1382,18 +1434,16 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             ? t`Deny and tell the agent what to do differently…`
                             : resumeUnavailableMessage
                               ? ""
-                              : thread.status === "inactive" && canRecoverGuiInput && !isConnecting
-                                ? t`Disconnected — send a message to reconnect`
-                                : threadVoiceStatus === "connecting"
-                                  ? t`Connecting voice…`
-                                  : threadVoiceStatus === "muted"
-                                    ? t`Microphone muted — type a message`
-                                    : threadVoiceStatus === "listening"
-                                      ? t`Listening — speak or type a message`
-                                      : isServerControlled
-                                        ? (props.composerPlaceholder ??
-                                          t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
-                                        : t`Send a message...`
+                              : threadVoiceStatus === "connecting"
+                                ? t`Connecting voice…`
+                                : threadVoiceStatus === "muted"
+                                  ? t`Microphone muted — type a message`
+                                  : threadVoiceStatus === "listening"
+                                    ? t`Listening — speak or type a message`
+                                    : isServerControlled
+                                      ? (props.composerPlaceholder ??
+                                        t`Ask ${effectiveAgentStatus?.label ?? agentFallbackLabel} anything about this workspace`)
+                                      : t`Send a message...`
                         }
                         projectLocation={projectLocation}
                         submitOnEnter={props.submitOnEnter ?? !compactLayout}
@@ -1414,7 +1464,15 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                           latestSegmentsRef.current = mentionRef.current?.serializeSegments() ?? [];
                           checkpointDraft();
                         }}
-                        onSubmit={submitPrompt}
+                        onSubmit={(segments) =>
+                          dictation.submitAfterDictation(
+                            (afterDictation) =>
+                              (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                                mentionRef.current?.serializeSegments() ?? segments,
+                              ),
+                            canSubmit,
+                          )
+                        }
                         onPasteImage={(file: File) => {
                           void attachments
                             .addClipboardImage(file)
@@ -1425,9 +1483,13 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return true;
                             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
                               e.preventDefault();
-                              submitPrompt(
-                                mentionRef.current?.serializeSegments() ?? [],
-                                followUpBehavior === "queue" ? "steer" : "queue",
+                              dictation.submitAfterDictation(
+                                (afterDictation) =>
+                                  (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                                    mentionRef.current?.serializeSegments() ?? [],
+                                    followUpBehavior === "queue" ? "steer" : "queue",
+                                  ),
+                                canSubmit,
                               );
                               return true;
                             }
@@ -1492,8 +1554,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     promptDisabled={!(showServerComposer || showTerminalComposer)}
                     stopPending={isInterrupting}
                     submitDisabled={
-                      !(hasContent || attachments.attachments.length > 0) || !canSubmit
+                      !(hasContent || dictation.dictating || attachments.attachments.length > 0) ||
+                      !canSubmit
                     }
+                    submitPending={dictation.pending}
                     submitLabel={
                       usesPendingSteerPath ||
                       (!usesTerminalPresentation && activeRuntimeRequest !== undefined)
@@ -1510,6 +1574,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     }
                     {...(!threadVoiceActive &&
                     !hasContent &&
+                    !dictation.dictating &&
                     attachments.attachments.length === 0 &&
                     // The host reports voice-session end and error frames only to
                     // the co-located desktop, so a session on another host (or in a
@@ -1571,6 +1636,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                       liveVoiceActive,
                       mentionRef,
                       voiceInputRef,
+                      onDictatingChange: dictation.onDictatingChange,
                       showServerComposer,
                       showTerminalComposer,
                     })}
@@ -1591,14 +1657,18 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                           },
                         }
                       : {})}
-                    onSubmit={() => {
-                      const segments = mentionRef.current?.serializeSegments();
-                      submitPrompt(
-                        segments && segments.length > 0
-                          ? segments
-                          : [{ kind: "text", content: prompt.trim() }],
-                      );
-                    }}
+                    onSubmit={() =>
+                      dictation.submitAfterDictation((afterDictation) => {
+                        const segments = mentionRef.current?.serializeSegments() ?? [];
+                        // The `prompt` fallback is not tied to the editor, so it
+                        // must not stand in for a transcript that found no speech.
+                        (afterDictation ? submitPromptRef.current : submitPrompt)?.(
+                          segments.length > 0 || afterDictation
+                            ? segments
+                            : [{ kind: "text", content: prompt.trim() }],
+                        );
+                      }, canSubmit)
+                    }
                   />
                 </div>
               </div>
@@ -1611,6 +1681,9 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             />
           ) : null}
         </div>
+      ) : null}
+      {canShowRuntimeChrome ? (
+        <ThreadLiveWorkflowTracker threadId={thread.id} projectLocation={projectLocation} />
       ) : null}
       {leadHandoff.confirmDialog}
     </>

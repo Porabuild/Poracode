@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installSidebarAutoConnect, takeOverSidebarConnection } from "./autoConnect";
+import { RemoteClientError } from "@/shared/remote/client";
+import {
+  installSidebarAutoConnect,
+  SIDEBAR_VERSION_MISMATCH,
+  takeOverSidebarConnection,
+} from "./autoConnect";
 
 const fixture = vi.hoisted(() => ({
   online: false,
@@ -137,6 +142,29 @@ describe("sidebar automatic connection", () => {
     fixture.online = false;
     sendMessage.mockResolvedValue(null);
     await vi.advanceTimersByTimeAsync(4000);
+    expect(onStatus).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reports a different remote protocol distinctly and retries it rarely", async () => {
+    const sendMessage = vi.fn<() => Promise<unknown>>().mockResolvedValue(bootstrap);
+    vi.stubGlobal("chrome", { runtime: { sendMessage } });
+    fixture.pairServer.mockRejectedValue(
+      new RemoteClientError("incompatible", 409, "protocol_version_mismatch"),
+    );
+    const onStatus = vi.fn<(error: unknown | null) => void>();
+    stop = installSidebarAutoConnect(onStatus);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStatus).toHaveBeenLastCalledWith(SIDEBAR_VERSION_MISMATCH);
+    expect(fixture.pairServer).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(56_000);
+    expect(fixture.pairServer).toHaveBeenCalledOnce();
+
+    fixture.pairServer.mockImplementation(async () => {
+      fixture.online = true;
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fixture.pairServer).toHaveBeenCalledTimes(2);
     expect(onStatus).toHaveBeenLastCalledWith(null);
   });
 

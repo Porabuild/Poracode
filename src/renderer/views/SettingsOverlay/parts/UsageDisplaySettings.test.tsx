@@ -11,6 +11,24 @@ vi.mock("@/renderer/components/common", () => ({
       {props.children}
     </button>
   ),
+  Select: (props: {
+    "aria-label": string;
+    options: { id: string; label: string }[];
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <select
+      aria-label={props["aria-label"]}
+      value={props.value}
+      onChange={(event) => props.onChange(event.target.value)}
+    >
+      {props.options.map((option) => (
+        <option key={option.id} value={option.id}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
   ToggleSwitch: (props: {
     "aria-label": string;
     isSelected: boolean;
@@ -40,6 +58,7 @@ beforeEach(() =>
         config: { configDir: "/tmp/owner-profile-fixture" },
       },
     },
+    usageDisplayMode: "used",
     usage: {
       ...state.usage,
       showInSidebar: true,
@@ -56,19 +75,24 @@ describe("usage display preferences", () => {
   it("restores searchable toggles and provider sidebar visibility without credential/collection controls", () => {
     const policy = useSharedSettings.getState().usage;
     render(<UsageDisplaySettings showHostNote />);
+    expect(document.querySelector('[data-settings-anchor="usage.displayMode"]')).toBeTruthy();
     expect(document.querySelector('[data-settings-anchor="usage.showInSidebar"]')).toBeTruthy();
     expect(document.querySelector('[data-settings-anchor="usage.sidebarVisibility"]')).toBeTruthy();
     expect(document.querySelector('[data-settings-anchor="usage.showEstimatedCost"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: /circle in sidebar/ })).toBeNull();
 
+    fireEvent.change(screen.getByRole("combobox", { name: "Quota display" }), {
+      target: { value: "remaining" },
+    });
     fireEvent.click(screen.getByRole("checkbox", { name: "Show circles in sidebar" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Show estimated cost" }));
 
     const visibilityButton = screen.getByRole("button", { name: "Visible in sidebar" });
-    expect(visibilityButton.textContent).toBe("18 / 18");
+    expect(visibilityButton.textContent).toBe("17 / 17");
     fireEvent.click(visibilityButton);
     fireEvent.click(screen.getByRole("option", { name: "Claude Owner" }));
 
+    expect(useSharedSettings.getState().usageDisplayMode).toBe("remaining");
     expect(useSharedSettings.getState().usage).toMatchObject({
       showInSidebar: false,
       showEstimatedCost: true,
@@ -88,12 +112,12 @@ describe("usage display preferences", () => {
     fireEvent.click(visibilityButton);
 
     fireEvent.click(screen.getByRole("button", { name: "Hide all" }));
-    expect(useSharedSettings.getState().usage.sidebarHiddenProviders.length).toBe(18);
-    expect(visibilityButton.textContent).toBe("0 / 18");
+    expect(useSharedSettings.getState().usage.sidebarHiddenProviders.length).toBe(17);
+    expect(visibilityButton.textContent).toBe("0 / 17");
 
     fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(useSharedSettings.getState().usage.sidebarHiddenProviders).toEqual([]);
-    expect(visibilityButton.textContent).toBe("18 / 18");
+    expect(visibilityButton.textContent).toBe("17 / 17");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Search providers" }), {
       target: { value: "Owner" },

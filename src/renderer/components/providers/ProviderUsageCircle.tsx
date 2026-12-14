@@ -1,5 +1,8 @@
 import type { UsageWindow } from "@poracode/agents-usage/types";
+import type { UsageDisplayMode } from "@/shared/settings";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ProviderIcon } from "./ProviderIcon";
+import { usageDisplayPercent } from "./usageFormat";
 import { pickUsageRings } from "./usageProviders";
 import { usageToneColor } from "./usageTone";
 
@@ -18,11 +21,13 @@ import { usageToneColor } from "./usageTone";
  * ThreadContextIndicator.
  */
 
-function Ring(props: { window: UsageWindow; radius: number }) {
-  const { window, radius } = props;
+function Ring(props: { window: UsageWindow; radius: number; displayMode: UsageDisplayMode }) {
+  const { window, radius, displayMode } = props;
   const circumference = 2 * Math.PI * radius;
-  const pct = Math.max(0, Math.min(100, window.usedPercent));
+  const isFiniteUsed = Number.isFinite(window.usedPercent);
+  const pct = usageDisplayPercent(window.usedPercent, displayMode);
   const progress = (pct / 100) * circumference;
+  const exhaustedRemaining = isFiniteUsed && displayMode === "remaining" && pct <= 0;
   return (
     <>
       <circle
@@ -30,20 +35,26 @@ function Ring(props: { window: UsageWindow; radius: number }) {
         cy="12"
         r={radius}
         fill="none"
-        stroke="color-mix(in oklab, var(--foreground) 18%, transparent)"
+        stroke={
+          exhaustedRemaining
+            ? "color-mix(in oklab, var(--danger) 38%, transparent)"
+            : "color-mix(in oklab, var(--foreground) 18%, transparent)"
+        }
         strokeWidth="1.75"
       />
-      <circle
-        cx="12"
-        cy="12"
-        r={radius}
-        fill="none"
-        stroke={usageToneColor(window.usedPercent)}
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeDasharray={`${progress} ${circumference}`}
-        transform="rotate(-90 12 12)"
-      />
+      {!isFiniteUsed || exhaustedRemaining ? null : (
+        <circle
+          cx="12"
+          cy="12"
+          r={radius}
+          fill="none"
+          stroke={usageToneColor(window.usedPercent)}
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeDasharray={`${progress} ${circumference}`}
+          transform="rotate(-90 12 12)"
+        />
+      )}
     </>
   );
 }
@@ -58,6 +69,7 @@ export function ProviderUsageCircle(props: {
   ringGroup?: string | undefined;
 }) {
   const { kind, windows, size = 28, showProviderIcon = true, ringGroup } = props;
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   const { outer, inner } = pickUsageRings(kind, windows, ringGroup);
   const outerRadius = 11;
   const innerRadius = 7.5;
@@ -75,7 +87,7 @@ export function ProviderUsageCircle(props: {
         aria-hidden="true"
       >
         {outer ? (
-          <Ring window={outer} radius={outerRadius} />
+          <Ring window={outer} radius={outerRadius} displayMode={displayMode} />
         ) : (
           <circle
             cx="12"
@@ -86,7 +98,7 @@ export function ProviderUsageCircle(props: {
             strokeWidth="1.75"
           />
         )}
-        {inner ? <Ring window={inner} radius={innerRadius} /> : null}
+        {inner ? <Ring window={inner} radius={innerRadius} displayMode={displayMode} /> : null}
       </svg>
       {showProviderIcon ? (
         <ProviderIcon kind={kind} fallbackLabel={kind} className="size-2.5" />

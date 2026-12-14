@@ -35,8 +35,13 @@ function streamHarness() {
     signals,
     heartbeat: () => activity?.(),
     push(event: V2Event) {
-      if (deliver) deliver(event);
-      else queued.push(event);
+      if (deliver) {
+        const send = deliver;
+        deliver = undefined;
+        send(event);
+      } else {
+        queued.push(event);
+      }
     },
   };
 }
@@ -160,5 +165,86 @@ it("admits the stream when one session's recovery fails", async () => {
   } finally {
     stopGood();
     stopBad();
+  }
+});
+
+it("fans out experimental.job.updated events to matching and descendant-accepting subscribers", async () => {
+  const { client, push } = streamHarness();
+  const ownerEvents: V2Event[] = [];
+  const otherEvents: V2Event[] = [];
+  const descendantEvents: V2Event[] = [];
+  const stopOwner = subscribeOpenCodeServerEvents({
+    client,
+    subscription: {
+      sessionId: () => "ses_owner",
+      onEvent: (entry) => ownerEvents.push(entry),
+    },
+  });
+  const stopOther = subscribeOpenCodeServerEvents({
+    client,
+    subscription: {
+      sessionId: () => "ses_other",
+      onEvent: (entry) => otherEvents.push(entry),
+    },
+  });
+  const stopDescendant = subscribeOpenCodeServerEvents({
+    client,
+    subscription: {
+      sessionId: () => "ses_parent",
+      acceptsEvent: (entry) =>
+        entry.type === "experimental.job.updated" && entry.data.info.id === "sh_desc",
+      onEvent: (entry) => descendantEvents.push(entry),
+    },
+  });
+  try {
+    push({ type: "server.connected" } as V2Event);
+    await waitForOpenCodeServerEvents(client);
+
+    const ownerJob = {
+      id: "evt-job-owner",
+      created: 2,
+      type: "experimental.job.updated",
+      data: {
+        info: {
+          kind: "shell",
+          id: "sh_owner",
+          sessionID: "ses_owner",
+          status: "running",
+          time: { started: 10 },
+          shellID: "sh_owner",
+          command: "sleep 1",
+        },
+      },
+    } as unknown as V2Event;
+    const descendantJob = {
+      id: "evt-job-desc",
+      created: 3,
+      type: "experimental.job.updated",
+      data: {
+        info: {
+          kind: "shell",
+          id: "sh_desc",
+          sessionID: "ses_child",
+          status: "running",
+          time: { started: 20 },
+          shellID: "sh_desc",
+          command: "sleep 2",
+        },
+      },
+    } as unknown as V2Event;
+
+    push(ownerJob);
+    push(descendantJob);
+    await vi.waitFor(() => {
+      expect(ownerEvents).toHaveLength(1);
+      expect(descendantEvents).toHaveLength(1);
+    });
+    expect(ownerEvents[0]).toEqual(ownerJob);
+    expect(descendantEvents[0]).toEqual(descendantJob);
+    expect(otherEvents).toEqual([]);
+  } finally {
+    stopOwner();
+    stopOther();
+    stopDescendant();
   }
 });

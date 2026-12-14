@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { projectSchema } from "./contracts";
 import {
   formatFileProjectIcon,
   formatLucideProjectIcon,
+  isValidProjectIconDataUrl,
+  MAX_PROJECT_ICON_DATA_URL_BYTES,
   parseProjectIcon,
+  PROJECT_ICON_NONE,
   projectSupportsFileIcons,
   resolveProjectIconPath,
 } from "./projectIcon";
+import { projectMonogramInitial, projectMonogramVariant } from "./projectMonogram";
 
 describe("parseProjectIcon", () => {
   it("an undefined icon value", () => {
@@ -203,5 +208,47 @@ describe("formatLucideProjectIcon", () => {
       name: "folder-git",
       color: "blue",
     });
+  });
+});
+
+describe("none icon opt-out, data URL validation & wire compatibility", () => {
+  it("parses the explicit none opt-out token", () => {
+    expect(parseProjectIcon(PROJECT_ICON_NONE)).toEqual({ kind: "none" });
+  });
+
+  it("validates safe bounded image data URLs and rejects unsafe or oversized strings", () => {
+    expect(isValidProjectIconDataUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+    expect(isValidProjectIconDataUrl("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")).toBe(true);
+    expect(isValidProjectIconDataUrl("javascript:alert(1)")).toBe(false);
+    expect(isValidProjectIconDataUrl("https://example.com/icon.png")).toBe(false);
+    expect(
+      isValidProjectIconDataUrl(
+        `data:image/png;base64,${"A".repeat(MAX_PROJECT_ICON_DATA_URL_BYTES)}`,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps Project schema backward-compatible with pre-upgrade payloads lacking iconDataUrl", () => {
+    const legacyPayload = {
+      id: "proj-legacy",
+      name: "Legacy",
+      location: { kind: "posix" as const, path: "/repo" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const parsed = projectSchema.parse(legacyPayload);
+    expect(parsed.iconDataUrl).toBeUndefined();
+    const withDataUrl = projectSchema.parse({
+      ...legacyPayload,
+      iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+    expect(withDataUrl.iconDataUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
+  });
+
+  it("derives deterministic tinted monogram initial and palette variant", () => {
+    expect(projectMonogramInitial("Pora.code")).toBe("P");
+    expect(projectMonogramInitial("  api-gateway")).toBe("A");
+    expect(projectMonogramInitial("")).toBe("?");
+    expect(projectMonogramVariant("proj-1")).toBe(projectMonogramVariant("proj-1"));
+    expect(projectMonogramVariant("")).toBe("gray");
   });
 });

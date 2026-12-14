@@ -4,9 +4,12 @@ import { describe, expect, it } from "vitest";
 import type { UsageSnapshot, UsageWindow } from "@poracode/agents-usage";
 import {
   formatCreditBalance,
+  formatPaceSummary,
+  formatWindowPace,
   formatWindowSecondaryValue,
   formatWindowValue,
   hasDisplayableCredits,
+  usageDisplayPercent,
   usageStatusText,
 } from "./usageFormat";
 
@@ -190,5 +193,124 @@ describe("hasDisplayableCredits mixed quotas", () => {
       usedPercent,
     }));
     expect(hasDisplayableCredits(credits, windows)).toEqual(expected);
+  });
+});
+
+describe("usageDisplayMode remaining formatting", () => {
+  it("computes remaining display percent clamped to [0, 100]", () => {
+    expect(usageDisplayPercent(0, "used")).toBe(0);
+    expect(usageDisplayPercent(21, "used")).toBe(21);
+    expect(usageDisplayPercent(0, "remaining")).toBe(100);
+    expect(usageDisplayPercent(21, "remaining")).toBe(79);
+    expect(usageDisplayPercent(100, "remaining")).toBe(0);
+    expect(usageDisplayPercent(120, "remaining")).toBe(0);
+    expect(usageDisplayPercent(-5, "remaining")).toBe(100);
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(usageDisplayPercent(nonFinite, "used")).toBe(0);
+      expect(usageDisplayPercent(nonFinite, "remaining")).toBe(0);
+      expect(
+        formatWindowValue({ id: "session", label: "Session", usedPercent: nonFinite }, "used"),
+      ).toBe("0%");
+      expect(
+        formatWindowValue({ id: "session", label: "Session", usedPercent: nonFinite }, "remaining"),
+      ).toBe("0%");
+    }
+  });
+
+  it("formats remaining window primary and secondary values when limit is known", () => {
+    expect(formatWindowValue({ id: "weekly", label: "Weekly", usedPercent: 21 }, "remaining")).toBe(
+      "79%",
+    );
+    expect(
+      formatWindowValue(
+        {
+          id: "monthly",
+          label: "Requests",
+          unit: "requests",
+          usedPercent: 25,
+          used: 250,
+          limit: 1000,
+        },
+        "remaining",
+      ),
+    ).toBe("75% · 750 / 1,000");
+    expect(
+      formatWindowValue(
+        { id: "monthly", label: "Requests", unit: "requests", usedPercent: 25, used: 250 },
+        "remaining",
+      ),
+    ).toBe("75% · 250");
+    expect(
+      formatWindowSecondaryValue(
+        {
+          id: "extra-usage",
+          label: "Extra usage",
+          usedPercent: 20,
+          unit: "usd",
+          currency: "USD",
+          used: 200,
+          limit: 1000,
+        },
+        "remaining",
+      ),
+    ).toBe("$800.00 / $1,000.00");
+    expect(
+      formatWindowSecondaryValue(
+        {
+          id: "monthly",
+          label: "Credits",
+          unit: "credits",
+          usedPercent: 25,
+          used: 1500,
+          limit: 6000,
+        },
+        "remaining",
+      ),
+    ).toBe("4,500 / 6,000");
+    expect(
+      formatWindowSecondaryValue(
+        {
+          id: "monthly",
+          label: "Usage",
+          usedPercent: 15,
+          unit: "usd",
+          currency: "USD",
+          used: 3.08,
+        },
+        "remaining",
+      ),
+    ).toBe("$3.08");
+  });
+
+  it("formats pace summary for remaining mode when lasting to reset and keeps run-out warnings", () => {
+    const now = 1_700_000_000_000;
+    const resetsAt = now + 3.5 * 86_400_000;
+    const lastingPace = formatWindowPace(
+      { id: "weekly", label: "Weekly", usedPercent: 20, resetsAt },
+      now,
+      "remaining",
+    );
+    expect(lastingPace?.text).toBe("≈60% left by reset");
+
+    const usedLastingPace = formatWindowPace(
+      { id: "weekly", label: "Weekly", usedPercent: 20, resetsAt },
+      now,
+      "used",
+    );
+    expect(usedLastingPace?.text).toBe("≈40% by reset");
+
+    const exhaustedPace = formatPaceSummary(
+      {
+        elapsedFraction: 0.5,
+        projectedPercent: 140,
+        paceDelta: 20,
+        lastsToReset: false,
+        runsOutAt: now + 600_000,
+      },
+      resetsAt,
+      now,
+      "remaining",
+    );
+    expect(exhaustedPace.text).toBe("Runs out in 10m");
   });
 });

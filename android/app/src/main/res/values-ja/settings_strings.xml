@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">上限に達しました</string>
     <string name="settings_usage_unsupported">未対応</string>
     <string name="settings_usage_meter_description">%1$s の使用状況、%2$s</string>
+    <string name="settings_usage_display_mode">クォータ表示</string>
+    <string name="settings_usage_display_mode_description" formatted="false">使用量を消費量（0%〜100%）または残量（100%〜0%）として表示します。</string>
+    <string name="settings_usage_display_mode_used">使用済み</string>
+    <string name="settings_usage_display_mode_remaining">残り</string>
     <string name="settings_usage_pace_projected">≈%1$d%% (リセットまでに)</string>
+    <string name="settings_usage_pace_projected_left">リセット時点で残り約%1$d%%</string>
     <string name="settings_usage_pace_over">オーバーペース — 早めに力尽きてしまう</string>
     <string name="settings_usage_pace_ran_out">使い切りました</string>
     <string name="settings_usage_pace_ran_out_resets">使い切りました · %1$s後にリセット</string>

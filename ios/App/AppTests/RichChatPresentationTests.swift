@@ -944,22 +944,68 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertNil(fallback.snapshot)
   }
 
-  func testGrokThreadUsesSdkBillingOrExactWslProfile() throws {
+  func testGrokThreadUsesUnifiedSnapshotAndFallsBackToLegacySdkOrWslProfile() throws {
+    let base = providerUsageSnapshot("grok", percent: 62)
+    let work = providerUsageSnapshot("grok:work", percent: 29)
+    let unified = SettingsProviderUsage(snapshots: [base, work], fromCache: false)
+    let wslEnv = try JSONDecoder().decode(RemoteExecutionEnvironment.self, from: Data(#"{"kind":"wsl","distro":"Team Linux"}"#.utf8))
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: unified,
+        runtimeVariant: "sdk", environment: wslEnv
+      ).snapshot?.providerId,
+      work.providerId
+    )
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: unified,
+        runtimeVariant: "acp", environment: wslEnv
+      ).snapshot?.providerId,
+      work.providerId
+    )
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "grok", agentInstanceID: nil, label: nil, usage: unified
+      ).snapshot?.providerId,
+      base.providerId
+    )
+
     let native = providerUsageSnapshot("grok:work@native", percent: 18)
     let wsl = providerUsageSnapshot("grok:work@wsl:Team%20Linux", percent: 42)
     let sdk = providerUsageSnapshot("cursor:work", percent: 76)
-    let usage = SettingsProviderUsage(snapshots: [native, wsl, sdk], fromCache: false)
-    let environment = try JSONDecoder().decode(RemoteExecutionEnvironment.self, from: Data(#"{"kind":"wsl","distro":"Team Linux"}"#.utf8))
+    let legacy = SettingsProviderUsage(snapshots: [native, wsl, sdk], fromCache: false)
     let cli = RichChatProviderUsagePresentation.resolve(
-      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage,
-      runtimeVariant: "acp", environment: environment)
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: legacy,
+      runtimeVariant: "acp", environment: wslEnv)
     XCTAssertEqual(cli.snapshot?.providerId, wsl.providerId)
     let fromHistory = RichChatProviderUsagePresentation.resolve(
-      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage,
-      runtimeVariant: "acp", providerSessionID: "sdk:old", environment: environment)
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: legacy,
+      runtimeVariant: "acp", providerSessionID: "sdk:old", environment: wslEnv)
     XCTAssertEqual(fromHistory.snapshot?.providerId, sdk.providerId)
     XCTAssertNil(RichChatProviderUsagePresentation.resolve(
-      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage).snapshot)
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: legacy).snapshot)
+
+    let windowsEnv = RemoteExecutionEnvironment(kind: "windows", distro: "")
+    let wslLocation = ProjectLocation.wsl(distro: "Team Linux", linuxPath: "/work", uncPath: "\\\\wsl$\\Team Linux\\work")
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: legacy,
+        runtimeVariant: "acp", environment: windowsEnv, location: wslLocation
+      ).snapshot?.providerId,
+      native.providerId
+    )
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "cursor", agentInstanceID: nil, label: nil, usage: unified
+      ).snapshot?.providerId,
+      base.providerId
+    )
+    XCTAssertEqual(
+      RichChatProviderUsagePresentation.resolve(
+        agentKind: "cursor:work", agentInstanceID: "work", label: nil, usage: legacy
+      ).snapshot?.providerId,
+      sdk.providerId
+    )
   }
 
   func testPreviousProviderUsageResponseKeepsUnknownRingsAndDetailedWindows() throws {
@@ -996,11 +1042,11 @@ final class RichChatPresentationTests: XCTestCase {
     }
   }
 
-  func testCursorUsageRingsShowTheSharedWeeklyPool() {
-    for providerID in ["cursor", "cursor:work"] {
+  func testGrokUsageRingsShowTheSharedWeeklyPool() {
+    for providerID in ["grok", "grok:work", "cursor", "cursor:work"] {
       let presentation = RichChatProviderUsagePresentation(
         providerID: providerID,
-        label: "Cursor",
+        label: "Grok Build",
         snapshot: providerUsageSnapshot(providerID, percent: 9),
         ringLayout: SettingsUsageRingLayout(outerWindowId: "weekly")
       )

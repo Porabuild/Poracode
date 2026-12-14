@@ -7,7 +7,15 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { AttachmentUploadSessions } from "@/host/attachments/attachmentUploadSessions";
 import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
-import { dbFindProjectByLocation, dbGetProject, dbGetThreads, dbUpdateProject } from "@/host/db";
+import {
+  dbFindProjectByLocation,
+  dbGetProject,
+  dbGetProjects,
+  dbGetThreads,
+  dbUpdateProject,
+  onProjectThreadDataChanged,
+} from "@/host/db";
+import { ProjectIconRefreshCoordinator } from "@/host/projectIcons/projectIconCache";
 import { resolveWorktreePlacement } from "@/shared/worktree";
 import { callDatabaseRpc } from "@/host/db/databaseRpc";
 import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
@@ -120,11 +128,11 @@ export async function composeHeadlessRemoteHost(
     : await resolveRemoteAccessPort({
         host,
         isAvailable: async (candidate, address) => {
-          const invoke = invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir);
-          const result = await invoke<{ available: boolean }>(
-            "host.listener.probePort",
-            { host: address, port: candidate },
-          );
+          const invoke = (invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir));
+          const result = await invoke<{ available: boolean }>("host.listener.probePort", {
+            host: address,
+            port: candidate,
+          });
           return result.available;
         },
         ...(explicitPort !== undefined
@@ -220,6 +228,8 @@ export async function composeHeadlessRemoteHost(
   let localStarting: Promise<void> | null = null;
   let localReady = false;
   let disposal: Promise<void> | null = null;
+  let stopProjectIconWatch: (() => void) | null = null;
+  let projectIconRefresher: ProjectIconRefreshCoordinator | null = null;
   const assertRunning = () => {
     options.signal?.throwIfAborted();
     if (stopping) throw new Error("Headless host is shutting down.");
@@ -296,6 +306,12 @@ export async function composeHeadlessRemoteHost(
             { cause: failures[0] },
           );
         }
+      },
+      async () => {
+        stopProjectIconWatch?.();
+        stopProjectIconWatch = null;
+        await projectIconRefresher?.dispose();
+        projectIconRefresher = null;
       },
       () => durableServices?.dispose(),
       // Drains queued authority commits before the lease is released.
@@ -529,6 +545,16 @@ export async function composeHeadlessRemoteHost(
       // the embedding callback actually consumes the full list.
       serverRef?.publishCatalogChanged();
     };
+    if (!process.env.VITEST) {
+      projectIconRefresher = new ProjectIconRefreshCoordinator({
+        getProjects: () => dbGetProjects(),
+        onUpdated: publishHeadlessProjectsChanged,
+      });
+      stopProjectIconWatch = onProjectThreadDataChanged(() => {
+        projectIconRefresher?.schedule();
+      });
+      projectIconRefresher.schedule();
+    }
     // One settings authority for the owned root: every settings writer commits through it.
     options.signal?.throwIfAborted();
     runtime.lease.assertActive();
@@ -997,7 +1023,8 @@ export async function composeHeadlessRemoteHost(
           tlsFingerprint: fingerprint,
         },
         {
-          invoke: (op, params) => (invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir))(op, params),
+          invoke: (op, params) =>
+            (invokeManagedHost ??= bindManagedHost(runtime.paths.baseDir))(op, params),
           onError: (error) => options.reportError?.(error),
         },
       );

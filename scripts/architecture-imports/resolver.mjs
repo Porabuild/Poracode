@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   GRAPH_EXTENSIONS,
   NON_SOURCE_PATTERN,
@@ -137,7 +137,8 @@ export function createResolver(options) {
           ? { ...base, kind: "file", path: target }
           : { ...base, kind: "unresolved", reason: "unresolved-root-relative" };
       }
-      if (bare.startsWith(".") || bare.startsWith("/")) {
+      // isAbsolute also accepts Windows drive paths, such as an absolute alias target.
+      if (bare.startsWith(".") || isAbsolute(bare)) {
         const target = resolveFileCandidate(resolve(dirname(fromFile), bare));
         return target
           ? { ...base, kind: "file", path: target }

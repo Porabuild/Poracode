@@ -227,6 +227,7 @@ const PROJECT_FIELDS: &[&str] = &[
     "remoteId",
     "name",
     "icon",
+    "iconDataUrl",
     "location",
     "lastDraftConfig",
     "scripts",

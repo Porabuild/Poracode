@@ -5,6 +5,7 @@ import {
 } from "@poracode/agents-usage/formatters";
 import type { UsageProjection } from "@poracode/agents-usage/formatters";
 import type { UsageCredits, UsageSnapshot, UsageWindow } from "@poracode/agents-usage/types";
+import type { UsageDisplayMode } from "@/shared/settings";
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
 import { usageToneColor } from "./usageTone";
@@ -64,19 +65,35 @@ export function hasDisplayableCredits(
   );
 }
 
+/** Convert a 0-100 used percentage into the active display mode's percentage. */
+export function usageDisplayPercent(usedPercent: number, mode: UsageDisplayMode = "used"): number {
+  if (!Number.isFinite(usedPercent)) return 0;
+  const clamped = Math.max(0, Math.min(100, usedPercent));
+  return mode === "remaining" ? 100 - clamped : clamped;
+}
+
+function usageDisplayAmount(
+  used: number,
+  limit: number | undefined,
+  mode: UsageDisplayMode,
+): number {
+  return mode === "remaining" && limit !== undefined ? Math.max(0, limit - used) : used;
+}
+
 /**
- * Primary right-hand value for a usage window: utilization percent. Request
- * windows also fold the count into the primary string. Dollar amounts live in
- * {@link formatWindowSecondaryValue} so surfaces can render them as smaller
- * muted text next to the percent.
+ * Primary right-hand value for a usage window: utilization (or remaining)
+ * percent. Request windows also fold the count into the primary string.
+ * Dollar amounts live in {@link formatWindowSecondaryValue} so surfaces can
+ * render them as smaller muted text next to the percent.
  */
-export function formatWindowValue(w: UsageWindow): string {
-  const pct = `${Math.round(w.usedPercent)}%`;
+export function formatWindowValue(w: UsageWindow, mode: UsageDisplayMode = "used"): string {
+  const pct = `${Math.round(usageDisplayPercent(w.usedPercent, mode))}%`;
   if (w.unit === "requests" && w.used !== undefined) {
+    const count = usageDisplayAmount(w.used, w.limit, mode);
     const requests =
       w.limit !== undefined
-        ? `${formatCount(w.used)} / ${formatCount(w.limit)}`
-        : formatCount(w.used);
+        ? `${formatCount(count)} / ${formatCount(w.limit)}`
+        : formatCount(count);
     return `${pct} · ${requests}`;
   }
   return pct;
@@ -87,16 +104,20 @@ export function formatWindowValue(w: UsageWindow): string {
  * percent (USD windows, percent windows that also report currency amounts,
  * and credit-count windows such as Qoder/Grok that report used + limit).
  */
-export function formatWindowSecondaryValue(w: UsageWindow): string | undefined {
+export function formatWindowSecondaryValue(
+  w: UsageWindow,
+  mode: UsageDisplayMode = "used",
+): string | undefined {
   if (w.used === undefined) return undefined;
+  const amount = usageDisplayAmount(w.used, w.limit, mode);
   if (w.unit === "usd" || w.currency) {
-    const used = formatMoney(w.used, w.currency);
-    if (!used) return undefined;
-    return w.limit !== undefined ? `${used} / ${formatMoney(w.limit, w.currency)}` : used;
+    const formatted = formatMoney(amount, w.currency);
+    if (!formatted) return undefined;
+    return w.limit !== undefined ? `${formatted} / ${formatMoney(w.limit, w.currency)}` : formatted;
   }
   if (w.unit === "credits") {
-    const used = formatCount(w.used);
-    return w.limit !== undefined ? `${used} / ${formatCount(w.limit)}` : used;
+    const formatted = formatCount(amount);
+    return w.limit !== undefined ? `${formatted} / ${formatCount(w.limit)}` : formatted;
   }
   return undefined;
 }
@@ -116,9 +137,14 @@ export function formatPaceSummary(
   projection: UsageProjection,
   resetsAt: number,
   now: number,
+  mode: UsageDisplayMode = "used",
 ): { text: string; toneColor: string } {
   const toneColor = usageToneColor(projection.projectedPercent);
   if (projection.lastsToReset) {
+    if (mode === "remaining") {
+      const leftByReset = Math.round(usageDisplayPercent(projection.projectedPercent, "remaining"));
+      return { text: i18n._(msg`≈${leftByReset}% left by reset`), toneColor };
+    }
     return { text: i18n._(msg`≈${Math.round(projection.projectedPercent)}% by reset`), toneColor };
   }
   const { runsOutAt } = projection;
@@ -151,10 +177,11 @@ export function formatPaceSummary(
 export function formatWindowPace(
   w: UsageWindow,
   now: number,
+  mode: UsageDisplayMode = "used",
 ): { text: string; toneColor: string } | undefined {
   const projection = projectWindowUsage(w, now);
   if (!projection || w.resetsAt === undefined) return undefined;
-  return formatPaceSummary(projection, w.resetsAt, now);
+  return formatPaceSummary(projection, w.resetsAt, now, mode);
 }
 
 /**

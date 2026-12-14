@@ -60,7 +60,8 @@ import { providerUsageResponse } from "./usageRingPresentation";
 // fingerprint gained a v1 CLI namespace, so only Muse rows retire (see usageProfiles.ts).
 // Grok Build SDK uses a versioned key fingerprint to invalidate old Cursor rows
 // without expiring unrelated providers. Owners are validated before cache publication.
-const USAGE_CACHE_VERSION = 20;
+// v21 unifies Grok Build SDK and CLI/ACP usage under canonical grok / grok:<profile> ids, discarding retired cursor / cursor:<profile> and scoped grok:<profile>@* rows.
+const USAGE_CACHE_VERSION = 21;
 // Ring layouts are response-only and recomputed from current descriptors and
 // settings; they do not require cache invalidation.
 /** The full default provider set, from the package catalog (single source of truth). */
@@ -396,6 +397,8 @@ export class UsageService {
     for (const snapshot of snapshots) {
       if (profileCollectors.has(snapshot.providerId)) {
         const collector = this.profileCollectors().get(snapshot.providerId);
+        const expected = expectedIdentities.get(snapshot.providerId);
+        const rotated = profileCollectors.get(snapshot.providerId)?.rotatedCacheIdentity?.();
         // Optional enrichment can await unrelated providers. Re-read account
         // custody after it, with no further await between admission and commit.
         if (
@@ -403,15 +406,15 @@ export class UsageService {
           !(await this.profileCacheIdentities.accepts(
             snapshot.providerId,
             collector,
-            expectedIdentities.get(snapshot.providerId),
+            expected,
+            rotated,
           ))
         )
           continue;
         // The credential read can resolve alongside reconciliation. Keep the
         // retained fingerprint and registry check synchronous with insertion.
         if (
-          this.profileCacheIdentities.get(snapshot.providerId) !==
-            expectedIdentities.get(snapshot.providerId) ||
+          this.profileCacheIdentities.get(snapshot.providerId) !== (rotated ?? expected) ||
           !this.profileCollectors().has(snapshot.providerId)
         )
           continue;

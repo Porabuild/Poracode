@@ -146,9 +146,8 @@ export async function handleUpgrade(
     if (!target.security.allowed) {
       throw new RemoteHttpError("host_not_allowed", "Request is not allowed for this server.", 403);
     }
-    // Browser WebSockets are opened directly by renderer/PWA clients rather
-    // than through the HTTP proxy path. Keep HTTP CORS as the ticket-minting
-    // gate and treat the short-lived, one-use ticket as the WS capability.
+    // Native upgrade admission enforces Origin and Host policies before
+    // consuming the short-lived, one-use WebSocket ticket.
     const decision = target.socket;
     if (!decision)
       throw new RemoteHttpError("invalid_websocket_ticket", "Invalid WebSocket ticket.", 401);

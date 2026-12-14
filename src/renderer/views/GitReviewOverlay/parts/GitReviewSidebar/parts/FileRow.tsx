@@ -21,6 +21,7 @@ import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { useGitReviewRowPadX } from "../gitReviewPadXContext";
 import { useGitTouch } from "../gitTouchContext";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
+import { revertChanges } from "./revertChanges";
 
 const COMPOSER_FILE_DRAG_TYPE = "application/poracode-composer-file";
 
@@ -93,22 +94,15 @@ export function FileRow(props: {
     }
   }
 
-  async function handleRevert() {
-    await readBridge().gitRevert({
-      projectLocation: project.location,
-      filePath: path,
-    });
-    const status = await readBridge()
-      .getGitStatus({ projectLocation: project.location })
-      .catch(() => undefined);
-    if (status) {
-      const store = useGitStore.getState();
-      if (isWorktree) store.setWorktreeStatus(storeKey, status);
-      else store.setStatus(storeKey, status);
-    } else {
-      onRefresh();
-    }
+  function handleRevert() {
     setRevertOpen(false);
+    void revertChanges({
+      projectLocation: project.location,
+      storeKey,
+      isWorktree,
+      filePath: path,
+      onRefresh,
+    });
   }
 
   function handleOpenInEditor() {
@@ -123,7 +117,7 @@ export function FileRow(props: {
       <button
         type="button"
         draggable={!touch}
-        className={`group flex w-full cursor-default items-center gap-1.5 rounded text-left transition-colors ${rowPadX} ${
+        className={`group flex w-full cursor-default items-center gap-1.5 rounded-3xl text-left transition-colors ${rowPadX} ${
           touch ? "min-h-[2.75rem] py-2 text-sm" : "py-1 text-xs"
         } ${
           isSelected
@@ -173,7 +167,7 @@ export function FileRow(props: {
               <div
                 role="button"
                 tabIndex={0}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                 title={t`Open in editor`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -188,7 +182,7 @@ export function FileRow(props: {
               <div
                 role="button"
                 tabIndex={0}
-                className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                 title={file.staged ? t`Unstage` : t`Stage`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -204,7 +198,7 @@ export function FileRow(props: {
                 <div
                   role="button"
                   tabIndex={0}
-                  className="rounded p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
+                  className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
                   title={t`Revert changes`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -232,7 +226,7 @@ export function FileRow(props: {
             </Trans>
           }
           confirmLabel={t`Revert`}
-          onConfirm={() => void handleRevert()}
+          onConfirm={handleRevert}
           onClose={() => setRevertOpen(false)}
         />
       )}

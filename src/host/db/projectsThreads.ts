@@ -4,6 +4,10 @@ import { threadSchema } from "@/shared/contracts/thread";
 import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
 import { projectIdentityKey } from "@/shared/projectIdentity";
 import { getAsyncDatabaseWrites } from "./asyncWrites";
+import {
+  attachCachedProjectIconFromMemory,
+  attachCachedProjectIconsFromMemory,
+} from "@/host/projectIcons/projectIconCache";
 import { notifyProjectThreadDataChanged } from "./projectThreadChanges";
 
 // ── Public query functions (called from IPC handlers) ───────────────
@@ -15,10 +19,12 @@ function activity() {
 }
 
 export function dbGetProjects(): Project[] {
-  return activity().projects();
+  return attachCachedProjectIconsFromMemory(activity().projects());
 }
+
 export function dbGetProject(id: string): Project | null {
-  return activity().project(id);
+  const project = activity().project(id);
+  return project ? attachCachedProjectIconFromMemory(project) : null;
 }
 export function dbFindProjectByLocation(
   location: ProjectLocation,
@@ -29,7 +35,7 @@ export function dbFindProjectByLocation(
   return dbGetProjects().find((project) => projectIdentityKey(project, options) === key) ?? null;
 }
 
-export function dbGetThreads(view: "activity"): ActivityThread[] {
+export function dbGetThreads(_view: "activity"): ActivityThread[] {
   return activity().threads();
 }
 
@@ -128,7 +134,7 @@ export interface DbThreadListPageQuery {
  * `(sort_order ASC, id ASC)` — the id tiebreaker makes the cursor stable, and
  * the SQL never materializes rows past the page.
  */
-export function dbGetThread(threadId: string, view: "activity"): ActivityThread | null {
+export function dbGetThread(threadId: string, _view: "activity"): ActivityThread | null {
   return activity().thread(threadId);
 }
 

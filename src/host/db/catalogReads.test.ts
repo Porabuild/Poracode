@@ -30,6 +30,7 @@ import {
   dbReadCatalogProjectPhase1 as dbReadNativeCatalogProjectPhase1,
   dbReadCatalogProjectSummaries as dbReadNativeCatalogProjectSummaries,
 } from "./catalogReads";
+import { PROJECT_ICON_CACHE_KEY } from "@/host/projectIcons/projectIconCache";
 import {
   dbReadCatalogProjectPhase1,
   dbReadCatalogProjectPhase2,
@@ -172,8 +173,30 @@ describe.skipIf(!sqliteAvailable)("catalogReads (real sqlite)", () => {
     expect(await dbReadNativeCatalogProjectPhase1({ mode: "inventory", limit: 1 })).toEqual(
       dbReadCatalogProjectPhase1({ mode: "inventory", limit: 1 }),
     );
-    expect(await dbReadNativeCatalogProjectPhase1({ mode: "page", limit: 5 })).toEqual(
-      dbReadCatalogProjectPhase1({ mode: "page", limit: 5 }),
+    const phase1BeforeIcon = await dbReadNativeCatalogProjectPhase1({ mode: "page", limit: 5 });
+    expect(phase1BeforeIcon).toEqual(dbReadCatalogProjectPhase1({ mode: "page", limit: 5 }));
+    const cachedIconUrl = "data:image/png;base64,AAAA";
+    getSqlite()
+      .prepare("INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)")
+      .run(
+        PROJECT_ICON_CACHE_KEY,
+        JSON.stringify({
+          version: 1,
+          entries: {
+            "project-1": {
+              key: "/tmp/project-1|auto",
+              dataUrl: cachedIconUrl,
+              discoveryVersion: 1,
+            },
+          },
+        }),
+      );
+    const phase1WithIcon = await dbReadNativeCatalogProjectPhase1({ mode: "page", limit: 5 });
+    const beforeP1 = phase1BeforeIcon.rows.find((row) => row.id === "project-1")!;
+    const afterP1 = phase1WithIcon.rows.find((row) => row.id === "project-1")!;
+    expect(afterP1.boundWireBytes).toBe(beforeP1.boundWireBytes + cachedIconUrl.length + 24);
+    expect(phase1WithIcon.rows.find((row) => row.id === "project-2")).toEqual(
+      phase1BeforeIcon.rows.find((row) => row.id === "project-2"),
     );
     await expect(
       dbReadNativeCatalogProjectPhase1({ mode: "inventory", limit: 1, cursor: "invalid" }),

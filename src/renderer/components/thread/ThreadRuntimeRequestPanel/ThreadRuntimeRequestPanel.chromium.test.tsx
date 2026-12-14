@@ -279,14 +279,23 @@ it.each(["dark", "light"] as const)(
       const continueBtn = view.getByRole("button", { name: "Continue" });
       const firstOption = view.getByRole("option", { name: /OpenCode TUI/ });
 
-      // Check disabled Continue + Decline rest/hover across every preset.
-      expect(continueBtn.hasAttribute("disabled")).toBe(true);
-      for (const { id } of APP_THEME_PRESETS) {
+      // Presets change colors only, so the pointer stays on the same element
+      // and `:hover` holds while the presets switch. Hover once per state and
+      // check every preset inside it: a real hover per preset spent the whole
+      // test timeout on pointer round trips on slower runners.
+      const composerColors = (id: string) => {
         applyAppTheme(html, mode, id);
         const composerBgCss = getComputedStyle(shell).backgroundColor;
-        const composerHex = hexOf(composerBgCss);
+        return { composerBgCss, composerHex: hexOf(composerBgCss) };
+      };
 
-        // Disabled Continue still reads as a filled button over the composer.
+      // Disabled Continue still reads as a filled button over the composer,
+      // and Decline is transparent at rest.
+      expect(continueBtn.hasAttribute("disabled")).toBe(true);
+      await page.elementLocator(parking).hover();
+      const restDeclineColors = new Map<string, string>();
+      for (const { id } of APP_THEME_PRESETS) {
+        const { composerBgCss, composerHex } = composerColors(id);
         const disabledStyle = getComputedStyle(continueBtn);
         const disabledBgHex = compositedHex(
           disabledStyle.backgroundColor,
@@ -297,14 +306,15 @@ it.each(["dark", "light"] as const)(
           contrastRatio(disabledBgHex, composerHex),
           `${id}/${mode} disabled Continue vs composer`,
         ).toBeGreaterThanOrEqual(1.11);
-
-        // Decline is transparent at rest and clearly highlights on hover.
-        await page.elementLocator(parking).hover();
         const restDeclineStyle = getComputedStyle(decline);
         expect(readCssRgba(restDeclineStyle.backgroundColor)[3]).toBe(0);
-        const restDeclineColor = hexOf(restDeclineStyle.color);
+        restDeclineColors.set(id, hexOf(restDeclineStyle.color));
+      }
 
-        await page.elementLocator(decline).hover();
+      // Decline clearly highlights on hover.
+      await page.elementLocator(decline).hover();
+      for (const { id } of APP_THEME_PRESETS) {
+        const { composerBgCss, composerHex } = composerColors(id);
         const hoveredDeclineStyle = getComputedStyle(decline);
         const hoveredDeclineBg = compositedHex(hoveredDeclineStyle.backgroundColor, composerBgCss);
         expect(
@@ -314,7 +324,7 @@ it.each(["dark", "light"] as const)(
         expect(
           hexOf(hoveredDeclineStyle.color),
           `${id}/${mode} hovered Decline text brightens`,
-        ).not.toBe(restDeclineColor);
+        ).not.toBe(restDeclineColors.get(id));
       }
 
       // Select an option to enable Continue and verify enabled rest + hover contrast.
@@ -322,12 +332,9 @@ it.each(["dark", "light"] as const)(
       fireEvent.click(firstOption);
       expect(continueBtn.hasAttribute("disabled")).toBe(false);
 
+      const restContinueBgs = new Map<string, string>();
       for (const { id } of APP_THEME_PRESETS) {
-        applyAppTheme(html, mode, id);
-        const composerBgCss = getComputedStyle(shell).backgroundColor;
-        const composerHex = hexOf(composerBgCss);
-
-        await page.elementLocator(parking).hover();
+        const { composerBgCss, composerHex } = composerColors(id);
         const restStyle = getComputedStyle(continueBtn);
         const restBgHex = compositedHex(restStyle.backgroundColor, composerBgCss);
         expect(
@@ -338,14 +345,18 @@ it.each(["dark", "light"] as const)(
           contrastRatio(hexOf(restStyle.color), restBgHex),
           `${id}/${mode} enabled Continue label contrast`,
         ).toBeGreaterThanOrEqual(4.5);
+        restContinueBgs.set(id, restBgHex);
+      }
 
-        await page.elementLocator(continueBtn).hover();
+      await page.elementLocator(continueBtn).hover();
+      for (const { id } of APP_THEME_PRESETS) {
+        const { composerBgCss, composerHex } = composerColors(id);
         const hoverStyle = getComputedStyle(continueBtn);
         const hoverBgHex = compositedHex(hoverStyle.backgroundColor, composerBgCss);
         expect(
           contrastRatio(hoverBgHex, composerHex),
           `${id}/${mode} hovered Continue steps further than rest`,
-        ).toBeGreaterThan(contrastRatio(restBgHex, composerHex));
+        ).toBeGreaterThan(contrastRatio(restContinueBgs.get(id)!, composerHex));
       }
     } finally {
       applyAppTheme(html, mode, "default");

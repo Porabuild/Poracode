@@ -1,6 +1,7 @@
 //! Point reads on the profile owner's connection.
 use super::{
-    PROJECT_COLUMNS, THREAD_COLUMNS, project_value, read_project_row, read_thread_row, thread_value,
+    PROJECT_COLUMNS, THREAD_COLUMNS, project_value_with_icon_cache, read_project_icon_cache_entries,
+    read_project_row, read_thread_row, thread_value,
 };
 use crate::writer::{OpResult, failed, req_str, sql_failed};
 use rusqlite::{Connection, OptionalExtension};
@@ -28,7 +29,11 @@ pub(crate) fn project(conn: &Connection, params: &Value) -> OpResult<Value> {
         .query_row([id], read_project_row)
         .optional()
         .map_err(sql_failed)?;
-    row.map_or(Ok(Value::Null), project_value)
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let icon_cache = read_project_icon_cache_entries(conn);
+    project_value_with_icon_cache(row, Some(&icon_cache))
 }
 
 /// Capture only registered roots. A file request must never hydrate every

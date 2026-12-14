@@ -8,16 +8,16 @@ import {
   Trash2,
   WrapText,
 } from "lucide-react";
-import { toast, Tooltip } from "@heroui/react";
+import { Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { Project, ProjectLocation, GitStatusResult } from "@/shared/contracts";
-import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useIsPanelTabVisible } from "@/renderer/state/panelDockSelectors";
 import { refreshGitProject, refreshSinglePr } from "@/renderer/state/gitRefresh";
+import { switchBranchOptimistically } from "../switchBranch";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { BranchSelector } from "@/renderer/components/common";
 import {
@@ -170,29 +170,13 @@ export function GitReviewPanel(props: {
   }
 
   function handleSwitchBranch(branch: string, createNew: boolean) {
-    readBridge()
-      .gitSwitchBranch({
-        projectLocation: effectiveLocation,
-        branch,
-        createNew,
-      })
-      .then((result) => {
-        const store = useGitStore.getState();
-        const status = store.statuses[project.id];
-        if (status) {
-          store.setStatus(project.id, {
-            ...status,
-            branch: result.branch,
-            tracking: result.tracking,
-            ahead: result.ahead,
-            behind: result.behind,
-          });
-        }
-      })
-      .catch((err: unknown) => {
-        console.error("[git] switch branch failed", err);
-        toast.danger(friendlyError(err));
-      });
+    switchBranchOptimistically({
+      projectId: project.id,
+      statusKey,
+      projectLocation: effectiveLocation,
+      branch,
+      createNew,
+    });
   }
 
   const sidebar = (

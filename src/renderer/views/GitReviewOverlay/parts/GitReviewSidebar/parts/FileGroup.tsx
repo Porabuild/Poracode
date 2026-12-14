@@ -14,6 +14,7 @@ import { useGitReviewRowPadX } from "../gitReviewPadXContext";
 import { useGitTouch } from "../gitTouchContext";
 import { FileRow } from "./FileRow";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
+import { revertChanges } from "./revertChanges";
 import { VirtualizedFileRows } from "./VirtualizedFileRows";
 
 export function FileGroup(props: {
@@ -92,27 +93,21 @@ export function FileGroup(props: {
       );
   }
 
-  async function handleRevertAll() {
-    await readBridge().gitRevertAll({ projectLocation: project.location });
-    const status = await readBridge()
-      .getGitStatus({ projectLocation: project.location })
-      .catch(() => undefined);
-    if (status) {
-      const store = useGitStore.getState();
-      if (isWorktree) store.setWorktreeStatus(storeKey, status);
-      else store.setStatus(storeKey, status);
-    } else {
-      onRefresh();
-    }
+  function handleRevertAll() {
     setRevertAllOpen(false);
+    void revertChanges({ projectLocation: project.location, storeKey, isWorktree, onRefresh });
   }
 
   const sorted = files.toSorted(compareFilesByDirThenName);
 
   return (
     <div>
+      {/* min-h-7 reserves the height of the hover action buttons, so revealing
+          them never shifts the rows below. */}
       <div
-        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${rowPadX}`}
+        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${
+          touch ? "" : "min-h-7"
+        } ${rowPadX}`}
         {...longPressHandlers}
       >
         <button
@@ -195,7 +190,7 @@ export function FileGroup(props: {
                 <Button slot="close" variant="tertiary">
                   <Trans>Cancel</Trans>
                 </Button>
-                <Button variant="danger" onPress={() => void handleRevertAll()}>
+                <Button variant="danger" onPress={handleRevertAll}>
                   <Trans>Revert all</Trans>
                 </Button>
               </AlertDialog.Footer>

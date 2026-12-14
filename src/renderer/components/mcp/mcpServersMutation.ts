@@ -32,6 +32,12 @@ export interface McpServersSink {
   servers: McpServer[];
   loadServers?: () => Promise<McpServer[]>;
   saveServers: (servers: McpServer[], previous: McpServer[]) => Promise<void>;
+  /**
+   * Shows an edit of the displayed list immediately, before any host round trip,
+   * and returns a settle callback: call with `false` (or no args) to undo it on
+   * failure, or `true` once the host confirms it. `saveServers` stays the commit.
+   */
+  applyOptimistic?: (edit: (servers: McpServer[]) => McpServer[]) => (committed?: boolean) => void;
 }
 
 /** The source's current list — authoritative when it exposes a fresh read. */
@@ -52,15 +58,27 @@ export async function updateServerRow(
   serverId: string,
   update: (server: McpServer) => McpServer,
 ): Promise<void> {
-  const current = await readCurrentServers(sink);
-  let found = false;
-  const next = current.map((item) => {
-    if (item.id !== serverId) return item;
-    found = true;
-    return update(item);
-  });
-  if (!found) return;
-  await sink.saveServers(next, current);
+  const settle = sink.applyOptimistic?.((servers) =>
+    servers.map((item) => (item.id === serverId ? update(item) : item)),
+  );
+  try {
+    const current = await readCurrentServers(sink);
+    let found = false;
+    const next = current.map((item) => {
+      if (item.id !== serverId) return item;
+      found = true;
+      return update(item);
+    });
+    if (!found) {
+      settle?.(false);
+      return;
+    }
+    await sink.saveServers(next, current);
+    settle?.(true);
+  } catch (error) {
+    settle?.(false);
+    throw error;
+  }
 }
 
 /**
@@ -77,18 +95,70 @@ export async function removeServerRow(sink: McpServersSink, serverId: string): P
   );
 }
 
+const sharedMcpOverlays = new Map<symbol, (servers: McpServer[]) => McpServer[]>();
+let sharedMcpAuthoritativeBase: McpServer[] | null = null;
+let sharedMcpLastPainted: McpServer[] | null = null;
+
+function applySharedMcpOverlays(base: McpServer[]): McpServer[] {
+  let next = base;
+  for (const edit of sharedMcpOverlays.values()) next = edit(next);
+  return next;
+}
+
 /** Global MCP changes are explicit edits. The managed desktop host checks the
  * list that the editor saw and commits only if its revision is still current. */
 export function sharedSettingsServerPersistence(): Required<
-  Pick<McpServersSink, "loadServers" | "saveServers">
+  Pick<McpServersSink, "loadServers" | "saveServers" | "applyOptimistic">
 > {
   return {
+    applyOptimistic: (edit) => {
+      const storeList = useSharedSettings.getState().mcpServers;
+      if (sharedMcpOverlays.size === 0 || storeList !== sharedMcpLastPainted) {
+        sharedMcpAuthoritativeBase = storeList;
+      }
+      const key = Symbol();
+      sharedMcpOverlays.set(key, edit);
+      const painted = applySharedMcpOverlays(sharedMcpAuthoritativeBase!);
+      sharedMcpLastPainted = painted;
+      useSharedSettings.setState({ mcpServers: painted });
+      return (committed = false) => {
+        if (!sharedMcpOverlays.delete(key)) return;
+        const base = sharedMcpAuthoritativeBase;
+        if (committed) {
+          if (sharedMcpOverlays.size === 0) {
+            sharedMcpAuthoritativeBase = null;
+            sharedMcpLastPainted = null;
+          }
+          return;
+        }
+        // Spare a newer authoritative list that replaced our optimistic paint.
+        if (useSharedSettings.getState().mcpServers !== sharedMcpLastPainted || !base) {
+          if (sharedMcpOverlays.size === 0) {
+            sharedMcpAuthoritativeBase = null;
+            sharedMcpLastPainted = null;
+          }
+          return;
+        }
+        const next = sharedMcpOverlays.size > 0 ? applySharedMcpOverlays(base) : base;
+        sharedMcpLastPainted = sharedMcpOverlays.size > 0 ? next : null;
+        if (sharedMcpOverlays.size === 0) sharedMcpAuthoritativeBase = null;
+        useSharedSettings.setState({ mcpServers: next });
+      };
+    },
     loadServers: async () => {
       await whenSharedSettingsHydrated();
       if (hasAnyClientBridge() && !isRemoteSession()) {
         return (await readBridge().getSharedSettings()).mcpServers;
       }
-      return useSharedSettings.getState().mcpServers;
+      const storeList = useSharedSettings.getState().mcpServers;
+      if (
+        sharedMcpOverlays.size > 0 &&
+        storeList === sharedMcpLastPainted &&
+        sharedMcpAuthoritativeBase
+      ) {
+        return sharedMcpAuthoritativeBase;
+      }
+      return storeList;
     },
     saveServers: async (servers, previous) => {
       await whenSharedSettingsHydrated();
@@ -119,11 +189,16 @@ export function sharedSettingsServerPersistence(): Required<
         if (result.status === "conflict") {
           throw new Error(i18n._(msg`Provider settings changed. Reload before saving.`));
         }
-        useSharedSettings.setState({ mcpServers: servers });
+        sharedMcpAuthoritativeBase = servers;
+        const next = sharedMcpOverlays.size > 0 ? applySharedMcpOverlays(servers) : servers;
+        sharedMcpLastPainted = sharedMcpOverlays.size > 0 ? next : null;
+        useSharedSettings.setState({ mcpServers: next });
         return;
       }
       useSharedSettings.getState().setMcpServers(servers);
+      sharedMcpLastPainted = useSharedSettings.getState().mcpServers;
       await flushSharedSettings();
+      sharedMcpAuthoritativeBase = servers;
     },
   };
 }

@@ -61,7 +61,7 @@ import {
   ThreadDockList,
   ThreadDockOlderRows,
   ThreadDockSection,
-  ThreadDockSortableScope,
+  partitionOlderAgentRows,
 } from "../../../ThreadDockUI";
 import { CrewDockSection } from "../../../CrewDockSection";
 import { parseWorkflowInfo } from "./workflowDisplay";
@@ -88,7 +88,7 @@ type TerminalAgentKind = Exclude<ActiveAgentKind, "workflow">;
 /**
  * Visible (non-dismissed) settled agent rows with their dock kind. Scans the
  * merged runtime view — hydrated window plus the loaded history index — so
- * sessions older than the window still surface under "Older".
+ * sessions older than the window still surface in the right-panel dock.
  */
 function useVisibleTerminalAgents(threadId: string): {
   visibleIds: readonly string[];
@@ -145,12 +145,27 @@ function useVisibleActiveAgents(threadId: string): {
   return { visibleIds, kinds };
 }
 
+function countAgentKinds(
+  ...kindLists: readonly (readonly ActiveAgentKind[])[]
+): Record<ActiveAgentKind, number> {
+  const counts: Record<ActiveAgentKind, number> = { subagent: 0, crossagent: 0, workflow: 0 };
+  for (const list of kindLists) {
+    for (const kind of list) counts[kind] += 1;
+  }
+  return counts;
+}
+
 /** Per-kind counts of the visible active agents — drives the mobile info chips. */
 export function useActiveAgentKindCounts(threadId: string): Record<ActiveAgentKind, number> {
   const { kinds } = useVisibleActiveAgents(threadId);
-  const counts: Record<ActiveAgentKind, number> = { subagent: 0, crossagent: 0, workflow: 0 };
-  for (const kind of kinds) counts[kind] += 1;
-  return counts;
+  return countAgentKinds(kinds);
+}
+
+/** Per-kind counts of visible active and settled agent rows in the right-panel docks. */
+export function useRightPanelAgentKindCounts(threadId: string): Record<ActiveAgentKind, number> {
+  const { kinds: activeKinds } = useVisibleActiveAgents(threadId);
+  const { kinds: olderKinds } = useVisibleTerminalAgents(threadId);
+  return countAgentKinds(activeKinds, olderKinds);
 }
 
 interface ActiveSubAgentTileProps {
@@ -158,7 +173,6 @@ interface ActiveSubAgentTileProps {
   projectLocation?: ProjectLocation;
   crewBinding?: ThreadCrewBinding;
   thread?: Thread;
-  registrationOnly?: boolean;
   /** Restrict to these dock kinds (default: all). */
   kinds?: readonly ActiveAgentKind[];
   /** Where the sections render; drives section chrome and the placement toggle. */
@@ -172,7 +186,6 @@ export function ActiveSubAgentTile({
   projectLocation,
   crewBinding,
   thread,
-  registrationOnly = false,
   kinds: kindFilter,
   placement = "composer",
   showPlacementToggle = false,
@@ -187,18 +200,6 @@ export function ActiveSubAgentTile({
   const olderKinds = placement === "right" ? terminalAgents.kinds : EMPTY_VISIBLE_KINDS;
   const olderFailed = placement === "right" ? terminalAgents.failed : EMPTY_VISIBLE_FAILED;
   if (visibleIds.length === 0 && olderIds.length === 0 && !showCrewDock) return null;
-
-  if (registrationOnly) {
-    return visibleIds.map((id) => (
-      <ActiveSubAgentRow
-        key={id}
-        threadId={threadId}
-        itemId={id}
-        registrationOnly
-        {...(projectLocation ? { projectLocation } : {})}
-      />
-    ));
-  }
 
   const sectionOrder = showCrewDock
     ? (["crossagent", "subagent", "workflow"] as const)
@@ -215,55 +216,49 @@ export function ActiveSubAgentTile({
     <>
       {sectionKinds.map((kind, index) => {
         const sectionIds = visibleIds.filter((_, itemIndex) => kinds[itemIndex] === kind);
-        const sectionOlderIds = olderIds.filter((_, itemIndex) => olderKinds[itemIndex] === kind);
-        const sectionOlderFailedCount = olderFailed.reduce(
-          (count, failed, itemIndex) =>
-            olderKinds[itemIndex] === kind && failed ? count + 1 : count,
-          0,
-        );
-        const section =
-          kind === "crossagent" && showCrewDock && thread && crewBinding ? (
-            <CrewDockSection
-              key={kind}
-              threadId={threadId}
-              thread={thread}
-              binding={crewBinding}
-              runIds={sectionIds}
-              {...(sectionOlderIds.length > 0 ? { olderRunIds: sectionOlderIds } : {})}
-              olderFailedCount={sectionOlderFailedCount}
-              showPlacementToggle={showPlacementToggle && index === 0}
-              renderRun={(id, taskOnly) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement="right"
-                  taskOnly={taskOnly}
-                  alignWithCrewRows
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              )}
-            />
-          ) : (
-            <ActiveAgentSection
-              key={kind}
-              kind={kind}
-              threadId={threadId}
-              ids={sectionIds}
-              olderIds={sectionOlderIds}
-              olderFailedCount={sectionOlderFailedCount}
-              {...(crewBinding ? { crewBinding } : {})}
-              placement={placement}
-              showPlacementToggle={showPlacementToggle && index === 0}
-              {...(projectLocation ? { projectLocation } : {})}
-            />
-          );
-        return index > 0 ? (
-          <ThreadDockSortableScope key={kind} sortable={false}>
-            {section}
-          </ThreadDockSortableScope>
+        const sectionOlderIds: string[] = [];
+        const sectionOlderFailed: boolean[] = [];
+        olderIds.forEach((id, itemIndex) => {
+          if (olderKinds[itemIndex] !== kind) return;
+          sectionOlderIds.push(id);
+          sectionOlderFailed.push(olderFailed[itemIndex] ?? false);
+        });
+        return kind === "crossagent" && showCrewDock && thread && crewBinding ? (
+          <CrewDockSection
+            key={kind}
+            threadId={threadId}
+            thread={thread}
+            binding={crewBinding}
+            runIds={sectionIds}
+            {...(sectionOlderIds.length > 0
+              ? { olderRunIds: sectionOlderIds, olderRunFailed: sectionOlderFailed }
+              : {})}
+            showPlacementToggle={showPlacementToggle && index === 0}
+            renderRun={(id, taskOnly) => (
+              <ActiveSubAgentRow
+                key={id}
+                threadId={threadId}
+                itemId={id}
+                placement="right"
+                taskOnly={taskOnly}
+                alignWithCrewRows
+                {...(projectLocation ? { projectLocation } : {})}
+              />
+            )}
+          />
         ) : (
-          section
+          <ActiveAgentSection
+            key={`${threadId}:${kind}`}
+            kind={kind}
+            threadId={threadId}
+            ids={sectionIds}
+            olderIds={sectionOlderIds}
+            olderFailed={sectionOlderFailed}
+            {...(crewBinding ? { crewBinding } : {})}
+            placement={placement}
+            showPlacementToggle={showPlacementToggle && index === 0}
+            {...(projectLocation ? { projectLocation } : {})}
+          />
         );
       })}
     </>
@@ -275,7 +270,7 @@ function ActiveAgentSection({
   threadId,
   ids,
   olderIds,
-  olderFailedCount,
+  olderFailed,
   crewBinding,
   placement,
   showPlacementToggle,
@@ -284,18 +279,25 @@ function ActiveAgentSection({
   kind: "subagent" | "crossagent" | "workflow";
   threadId: string;
   ids: readonly string[];
-  /** Settled runs kept under the collapsed "Older" disclosure (right panel). */
+  /** Settled runs kept in the right-panel dock (up to 4 inline when idle). */
   olderIds: readonly string[];
-  /** Failed settled runs within `olderIds`, resolved by the merged-view selection. */
-  olderFailedCount: number;
+  /** Parallel to `olderIds`: whether each settled run failed, resolved by the merged view. */
+  olderFailed: readonly boolean[];
   crewBinding?: ThreadCrewBinding;
   placement: ThreadDocksPlacement;
   showPlacementToggle: boolean;
   projectLocation?: ProjectLocation;
 }) {
   const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(false);
   const isRightCard = placement === "right";
+  const hasActive = ids.length > 0;
+  const isOlderOnly = isRightCard && !hasActive && olderIds.length > 0;
+  const [collapsed, setCollapsed] = useState(false);
+  const [prevHasActive, setPrevHasActive] = useState(hasActive);
+  if (hasActive !== prevHasActive) {
+    setPrevHasActive(hasActive);
+    if (hasActive) setCollapsed(false);
+  }
   const isCollapsed = isRightCard && collapsed;
   const completedCount = useAppStore(
     (s) =>
@@ -314,14 +316,33 @@ function ActiveAgentSection({
           ? (crewBinding.name ?? t`Crew`)
           : t`Crossagents`
         : t`Subagents`;
+  const {
+    inlineIds: inlineOlderIds,
+    hiddenIds: hiddenOlderIds,
+    hiddenFailedCount,
+    disclosureVariant,
+  } = partitionOlderAgentRows(ids.length > 0, olderIds, olderFailed);
+  const visibleListIds = ids.length > 0 ? ids : inlineOlderIds;
   // The fraction tracks live rows only; with nothing active the badge falls
   // back to the settled-row count so an Older-only section still shows a total.
-  const countContent =
-    ids.length > 0 ? (
-      <AnimatedFraction value={completedCount} total={ids.length} />
-    ) : (
-      olderIds.length
-    );
+  const countContent = hasActive ? (
+    <AnimatedFraction value={completedCount} total={ids.length} />
+  ) : (
+    olderIds.length
+  );
+  const olderFailedCount = olderFailed.filter(Boolean).length;
+  const showHeaderFailureWhisper = isOlderOnly && isCollapsed && olderFailedCount > 0;
+
+  const renderRow = (id: string) => (
+    <ActiveSubAgentRow
+      key={id}
+      threadId={threadId}
+      itemId={id}
+      placement={placement}
+      {...(crewBinding ? { crewBinding } : {})}
+      {...(projectLocation ? { projectLocation } : {})}
+    />
+  );
 
   return (
     <ThreadDockSection placement={placement} collapsed={isCollapsed}>
@@ -344,79 +365,61 @@ function ActiveAgentSection({
           </>
         }
       >
-        {isRightCard ? <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge> : null}
+        {isRightCard ? (
+          showHeaderFailureWhisper ? (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-danger/70">
+                <CircleAlert aria-hidden className="size-3" />
+                <span aria-hidden="true" className="tabular-nums">
+                  {olderFailedCount}
+                </span>
+                <span className="sr-only">{t`${String(olderFailedCount)} failed`}</span>
+              </span>
+              <ThreadDockCountBadge className="ml-0">{countContent}</ThreadDockCountBadge>
+            </span>
+          ) : (
+            <ThreadDockCountBadge>{countContent}</ThreadDockCountBadge>
+          )
+        ) : null}
       </ThreadDockHeader>
-      {!isCollapsed ? (
-        <>
-          {ids.length > 0 ? (
-            <ThreadDockList placement={placement} collapsed={false} gap="1">
-              {ids.map((id) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement={placement}
-                  {...(crewBinding ? { crewBinding } : {})}
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              ))}
-            </ThreadDockList>
+      {!isCollapsed && visibleListIds.length > 0 ? (
+        <ThreadDockList placement={placement} collapsed={false} gap={hasActive ? "1" : "0.5"}>
+          {visibleListIds.map(renderRow)}
+          {hiddenOlderIds.length > 0 ? (
+            <li className="list-none pt-1">
+              <ThreadDockOlderRows
+                key={disclosureVariant}
+                variant={disclosureVariant}
+                count={hiddenOlderIds.length}
+                failedCount={hiddenFailedCount}
+              >
+                {hiddenOlderIds.map(renderRow)}
+              </ThreadDockOlderRows>
+            </li>
           ) : null}
-          {olderIds.length > 0 ? (
-            <ThreadDockOlderRows count={olderIds.length} failedCount={olderFailedCount}>
-              {olderIds.map((id) => (
-                <ActiveSubAgentRow
-                  key={id}
-                  threadId={threadId}
-                  itemId={id}
-                  placement={placement}
-                  {...(crewBinding ? { crewBinding } : {})}
-                  {...(projectLocation ? { projectLocation } : {})}
-                />
-              ))}
-            </ThreadDockOlderRows>
-          ) : null}
-        </>
+        </ThreadDockList>
       ) : null}
     </ThreadDockSection>
   );
 }
 
-export function ActiveSubAgentRow({
+function useWorkflowTrackerEffects({
   threadId,
   itemId,
+  item,
+  payload,
   projectLocation,
-  registrationOnly = false,
-  placement = "composer",
-  taskOnly = false,
-  alignWithCrewRows = false,
-  crewBinding,
 }: {
   threadId: string;
   itemId: string;
-  projectLocation?: ProjectLocation;
-  registrationOnly?: boolean;
-  placement?: ThreadDocksPlacement;
-  /** Selection metadata is already shown by the containing crew member. */
-  taskOnly?: boolean;
-  /**
-   * Opt into the crew dock's aligned leading slot — an 8px spacer, then the
-   * delegated provider's icon — so "Other agents" runs line up with crew
-   * member rows. Only the CrewDockSection renderRun path sets this; plain
-   * right-panel Crossagents sections keep the legacy status glyph.
-   */
-  alignWithCrewRows?: boolean;
-  crewBinding?: ThreadCrewBinding;
+  item: ReturnType<typeof useThreadRuntimeItem>;
+  payload: ToolCallPayload | undefined;
+  projectLocation: ProjectLocation | undefined;
 }) {
-  const { t, i18n } = useLingui();
-  const item = useThreadRuntimeItem(threadId, itemId);
-  const childCount = useAppStore(getChildItemIdsStoreSelector(threadId, itemId)).length;
-  const openSubAgent = useAppStore((s) => s.openSubAgent);
   const dismiss = useThreadSubAgentDockStore((s) => s.dismiss);
   const registerLiveWorkflow = useThreadLiveWorkflowStore((s) => s.register);
   const markWorkflowTerminal = useThreadLiveWorkflowStore((s) => s.markTerminal);
 
-  const payload = item ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call") : undefined;
   const workflow = payload && isWorkflowTool(payload) ? parseWorkflowInfo(payload) : null;
   const workflowRunResult = useWorkflowRun(
     workflow?.manifestPath ? itemId : null,
@@ -445,12 +448,13 @@ export function ActiveSubAgentRow({
   // Auto-dismiss workflows once their manifest reports a terminal status. We
   // intentionally leave the row visible for one render cycle so the user
   // sees the final stats before the dock collapses.
+  const hasWorkflow = workflow !== null;
   useEffect(() => {
-    if (!workflow) return;
+    if (!hasWorkflow) return;
     if (!workflowIsTerminal) return;
     const timer = setTimeout(() => dismiss(threadId, itemId), 1500);
     return () => clearTimeout(timer);
-  }, [workflow, workflowIsTerminal, dismiss, threadId, itemId]);
+  }, [hasWorkflow, workflowIsTerminal, dismiss, threadId, itemId]);
 
   // Publish this workflow's liveness to the thread-level tracker so the sidebar
   // row and chat header keep showing the working spinner after the foreground
@@ -488,9 +492,50 @@ export function ActiveSubAgentRow({
     markWorkflowTerminal,
   ]);
 
+  return { workflow, workflowRun, workflowIsLive };
+}
+
+export function ActiveSubAgentRow({
+  threadId,
+  itemId,
+  projectLocation,
+  placement = "composer",
+  taskOnly = false,
+  alignWithCrewRows = false,
+  crewBinding,
+}: {
+  threadId: string;
+  itemId: string;
+  projectLocation?: ProjectLocation;
+  placement?: ThreadDocksPlacement;
+  /** Selection metadata is already shown by the containing crew member. */
+  taskOnly?: boolean;
+  /**
+   * Opt into the crew dock's aligned leading slot — the delegated provider's icon — so "Other agents" runs line up with crew
+   * member rows. Only the CrewDockSection renderRun path sets this; plain
+   * right-panel Crossagents sections keep the legacy status glyph.
+   */
+  alignWithCrewRows?: boolean;
+  crewBinding?: ThreadCrewBinding;
+}) {
+  const { t, i18n } = useLingui();
+  const item = useThreadRuntimeItem(threadId, itemId);
+  const childCount = useAppStore(getChildItemIdsStoreSelector(threadId, itemId)).length;
+  const openSubAgent = useAppStore((s) => s.openSubAgent);
+  const dismiss = useThreadSubAgentDockStore((s) => s.dismiss);
+
+  const payload = item ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call") : undefined;
+  const { workflow, workflowRun, workflowIsLive } = useWorkflowTrackerEffects({
+    threadId,
+    itemId,
+    item,
+    payload,
+    projectLocation,
+  });
+
   const isRunning = item?.state !== "completed" || payload?.status === "running" || workflowIsLive;
   // Crew-dock "Other agents" rows reuse the crew member row's leading geometry —
-  // an 8px spacer, then the 14px icon slot — so runs align with crew rows
+  // the 14px icon slot after the row's 8px inset — so runs align with crew rows
   // instead of sitting under a fake indent. Only those opted-in rows resolve
   // the delegated provider's host status; every other row passes no location,
   // which keeps the hook unconditional while returning no statuses.
@@ -500,7 +545,7 @@ export function ActiveSubAgentRow({
     projectLocation?.remoteServerId,
     crewRowLeading ? projectLocation : undefined,
   );
-  if (registrationOnly || !item || !payload?.name) return null;
+  if (!item || !payload?.name) return null;
   const isFollowUp = isCrossagentTool(payload) && payload.isSubAgentResume === true;
 
   // The dock groups rows under kind headers (Subagents/Crossagents), so the
@@ -615,10 +660,10 @@ export function ActiveSubAgentRow({
       ? undefined
       : providerStatus?.icon;
 
-  // Settled rows only reach the dock through the "Older" disclosure (active
-  // ids never include completed items), so extending the composed name to
-  // them cannot change any active row's accessible name. Workflow rows keep
-  // their transient auto-dismiss rendering untouched.
+  // Settled rows only appear in the right-panel dock (active ids never
+  // include completed items), so extending the composed name to them cannot
+  // change any active row's accessible name. Workflow rows keep their
+  // transient auto-dismiss rendering untouched.
   const settledRowAriaLabel = isDone && !workflow;
 
   // Status-distinct leading glyph shared by the legacy slot and the
@@ -709,28 +754,21 @@ export function ActiveSubAgentRow({
       actionTitle={t`Remove from panel`}
       onAction={() => dismiss(threadId, itemId)}
     >
-      {crewRowLeading ? (
-        // One flex item so the row's gap-2/px-2 reproduce CrewMemberRow's
-        // 8px + 8px + 14px leading tracks exactly (text lands on the same x).
-        <span className="inline-flex shrink-0 items-center">
-          <span aria-hidden="true" className="w-2" />
-          {payload.crossagentProvider ? (
-            <span
-              role="img"
-              aria-label={iconStatusLabel}
-              className="inline-flex size-3.5 items-center justify-center"
-            >
-              <ProviderIcon
-                kind={payload.crossagentProvider}
-                tone={iconStatusTone}
-                className="size-3.5 shrink-0"
-                {...(providerIconSrc ? { icon: providerIconSrc } : {})}
-                {...(providerStatus ? { fallbackLabel: providerStatus.label } : {})}
-              />
-            </span>
-          ) : (
-            statusGlyph
-          )}
+      {crewRowLeading && payload.crossagentProvider ? (
+        // The row's px-2/gap-2 reproduce CrewMemberRow's 8px inset + 14px icon
+        // + 8px gap exactly, so the text lands on the same x.
+        <span
+          role="img"
+          aria-label={iconStatusLabel}
+          className="inline-flex size-3.5 shrink-0 items-center justify-center"
+        >
+          <ProviderIcon
+            kind={payload.crossagentProvider}
+            tone={iconStatusTone}
+            className="size-3.5 shrink-0"
+            {...(providerIconSrc ? { icon: providerIconSrc } : {})}
+            {...(providerStatus ? { fallbackLabel: providerStatus.label } : {})}
+          />
         </span>
       ) : (
         statusGlyph
@@ -790,11 +828,39 @@ export function ActiveSubAgentRow({
   );
 }
 
-export function ThreadLiveWorkflowTracker(props: {
+function WorkflowTrackerRow({
+  threadId,
+  itemId,
+  projectLocation,
+}: {
+  threadId: string;
+  itemId: string;
+  projectLocation: ProjectLocation;
+}) {
+  const item = useThreadRuntimeItem(threadId, itemId);
+  const payload = item ? getRuntimeItemPayload<ToolCallPayload>(item, "tool_call") : undefined;
+  useWorkflowTrackerEffects({ threadId, itemId, item, payload, projectLocation });
+  return null;
+}
+
+export function ThreadLiveWorkflowTracker({
+  threadId,
+  projectLocation,
+}: {
   threadId: string;
   projectLocation: ProjectLocation;
 }) {
-  return <ActiveSubAgentTile {...props} registrationOnly />;
+  const { visibleIds, kinds } = useVisibleActiveAgents(threadId);
+  return visibleIds.map((id, index) =>
+    kinds[index] === "workflow" ? (
+      <WorkflowTrackerRow
+        key={id}
+        threadId={threadId}
+        itemId={id}
+        projectLocation={projectLocation}
+      />
+    ) : null,
+  );
 }
 
 function WorkflowDockStats({ run }: { run: WorkflowRun }) {

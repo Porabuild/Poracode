@@ -4,6 +4,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { UsageCostLine } from "./UsageCostLine";
 import { PaceLine } from "./UsageWindowBars";
 import {
@@ -11,9 +12,8 @@ import {
   formatWindowPace,
   formatWindowSecondaryValue,
   formatWindowValue,
-  sharedWindowResetLabel,
 } from "./usageFormat";
-import { isClaudeUsageProvider, usesSharedWindowReset } from "./usageProviders";
+import { isClaudeUsageProvider } from "./usageProviders";
 
 function statusText(
   providerId: string,
@@ -47,31 +47,25 @@ export function UsageTooltipBody(props: {
 }) {
   const { id, label, snapshot, swappable } = props;
   const { t } = useLingui();
+  const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   // Snapshot once per mount: the reset/pace labels below are relative to this
   // render's clock rather than an impure render-time read. The tooltip content
   // remounts on every open, so the clock stays fresh per hover.
   const [now] = useState(() => Date.now());
   const message = statusText(id, snapshot);
-  const sharedReset = usesSharedWindowReset(id) ? sharedWindowResetLabel(snapshot, now) : undefined;
   return (
     <div className="min-w-[140px] space-y-1">
       <div className="flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{label}</span>
-        {snapshot?.plan || sharedReset ? (
-          <span className="text-[10px] text-muted">
-            {[snapshot?.plan, sharedReset].filter(Boolean).join(" · ")}
-          </span>
-        ) : null}
+        {snapshot?.plan ? <span className="text-[10px] text-muted">{snapshot.plan}</span> : null}
       </div>
       {snapshot?.status === "ok" && snapshot.windows.length > 0 ? (
         <div className="space-y-0.5">
           {snapshot.windows.map((w) => {
             const reset =
-              !usesSharedWindowReset(id) && w.resetsAt !== undefined
-                ? formatResetCountdown(w.resetsAt, now)
-                : undefined;
-            const secondary = formatWindowSecondaryValue(w);
-            const pace = formatWindowPace(w, now);
+              w.resetsAt !== undefined ? formatResetCountdown(w.resetsAt, now) : undefined;
+            const secondary = formatWindowSecondaryValue(w, displayMode);
+            const pace = formatWindowPace(w, now, displayMode);
             return (
               <div key={w.id}>
                 <div className="flex items-center justify-between gap-3 whitespace-nowrap">
@@ -82,7 +76,7 @@ export function UsageTooltipBody(props: {
                         {[reset, secondary].filter(Boolean).join(" · ")} ·
                       </span>
                     ) : null}
-                    {formatWindowValue(w)}
+                    {formatWindowValue(w, displayMode)}
                   </span>
                 </div>
                 {pace ? <PaceLine pace={pace} className="text-[10px]" /> : null}

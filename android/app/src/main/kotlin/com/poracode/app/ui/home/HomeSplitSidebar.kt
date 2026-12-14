@@ -38,6 +38,7 @@ import com.poracode.app.ui.components.BrandWordmark
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.ErrorStateView
 import com.poracode.app.ui.components.LoadingStateView
+import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeTonalIconButton
 import com.poracode.app.ui.settings.SettingsUiComposition
@@ -75,6 +76,7 @@ internal fun HomeSplitSidebar(
     onManageWorkspaces: () -> Unit,
     settingsComposition: SettingsUiComposition,
     agentLabels: Map<String, String>,
+    usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
     draftKeys: Set<String>,
     expandedWorktrees: Set<String>,
     onToggleWorktree: (String) -> Unit,
@@ -269,6 +271,7 @@ internal fun HomeSplitSidebar(
             HomeSidebarUsageRail(
                 composition = settingsComposition,
                 expectedConnectionId = selectedConnectionId,
+                usageDisplayMode = usageDisplayMode,
                 onOpenUsage = onOpenUsage,
             )
             HomeWorkspacePicker(

@@ -61,6 +61,7 @@ import { remarkAutolinkProjectPaths } from "./remarkAutolinkProjectPaths";
 import { parsePathRefUrl } from "./markdownPathRefs";
 import { isOrdinaryPlainProse } from "./ordinaryPlainProse";
 import { MarkdownCodeFenceWrapSurface, useMarkdownCodeFenceWrap } from "./markdownCodeFenceWrap";
+import { useHorizontalOverflow } from "./useHorizontalOverflow";
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
 type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
@@ -378,7 +379,7 @@ const MD_COMPONENTS: StreamdownComponents = {
 const inlineCodeChipClass =
   "rounded border-0 bg-foreground/10 px-[0.35em] py-[0.1em] font-mono text-[0.875em] leading-none align-baseline text-foreground [overflow-wrap:anywhere]";
 const chatCodeFenceClass =
-  "lc-chat-code-fence not-prose my-2 min-w-0 max-w-full overflow-hidden font-mono text-[0.875em] leading-snug text-foreground";
+  "lc-chat-code-fence not-prose relative my-2 min-w-0 max-w-full overflow-hidden font-mono text-[0.875em] leading-snug text-foreground";
 const transformMarkdownUrl: UrlTransform = (url, key, node) =>
   (key === "src" && node.tagName === "img" && url.startsWith("poracode-local://")) ||
   ((key === "src" || key === "href") &&
@@ -500,37 +501,41 @@ function allowLocalImageProtocol(plugin: RehypePlugins[number]): RehypePlugins[n
 
 /**
  * A streaming fence keeps its choice while its source grows. A different card
- * that happens to reuse the same ordinal must start wrapped again.
+ * that happens to reuse the same ordinal must start unwrapped again.
  */
 function isSameCodeFence(chosen: string, text: string): boolean {
   return chosen === text || text.startsWith(chosen) || chosen.startsWith(text);
 }
 
 /**
- * Wraps a fenced code block with an always-visible, in-flow wrap/copy toolbar
- * above the scrolling body. Kept outside `CodeBlock` so command-output
- * viewports (which reuse `CodeBlock`) are not affected. The scroll viewport
- * sits inside the surface and outside the toolbar, so an unwrapped block
- * scrolls horizontally without moving its controls or the page.
+ * Wraps a fenced code block with an always-visible wrap/copy toolbar pinned
+ * over the top-right corner of the body, so the card reserves no header row.
+ * Kept outside `CodeBlock` so command-output viewports (which reuse
+ * `CodeBlock`) are not affected. Lines scroll horizontally by default; the
+ * scroll viewport sits under the toolbar, so scrolling never moves the
+ * controls or the page.
  */
 function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNode }) {
   const { t } = useLingui();
   const wrapState = useMarkdownCodeFenceWrap();
-  const [wrapped, setWrapped] = useState(true);
+  const [wrapped, setWrapped] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const restoredRef = useRef(false);
+  // Only a body that actually scrolls is a focusable region; short unwrapped
+  // fences stay out of the tab order and the landmark list.
+  const scrollable = useHorizontalOverflow(viewportRef, !wrapped && text.length > 0);
   // A regrouped block remounts its fences. Restore each choice before paint by
-  // matching the fence's rendered ordinal; the default all-wrapped case skips
-  // the lookup entirely.
+  // matching the fence's rendered ordinal; the default all-unwrapped case
+  // skips the lookup entirely.
   useLayoutEffect(() => {
-    if (restoredRef.current || !wrapState || wrapState.unwrapped.size === 0 || text.length === 0)
+    if (restoredRef.current || !wrapState || wrapState.wrapped.size === 0 || text.length === 0)
       return;
     const ordinal = wrapState.ordinalFor(surfaceRef.current);
     if (ordinal === null) return;
     restoredRef.current = true;
-    const chosen = wrapState.unwrapped.get(ordinal);
-    if (chosen !== undefined && isSameCodeFence(chosen, text)) setWrapped(false);
+    const chosen = wrapState.wrapped.get(ordinal);
+    if (chosen !== undefined && isSameCodeFence(chosen, text)) setWrapped(true);
   }, [wrapState, text]);
   if (text.length === 0) return <>{children}</>;
   const toggleWrapped = () => {
@@ -538,8 +543,8 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
     if (wrapState) {
       const ordinal = wrapState.ordinalFor(surfaceRef.current);
       if (ordinal !== null) {
-        if (nextWrapped) wrapState.unwrapped.delete(ordinal);
-        else wrapState.unwrapped.set(ordinal, text);
+        if (nextWrapped) wrapState.wrapped.set(ordinal, text);
+        else wrapState.wrapped.delete(ordinal);
       }
     }
     if (nextWrapped && viewportRef.current) viewportRef.current.scrollLeft = 0;
@@ -551,7 +556,7 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
       className={chatCodeFenceClass}
       data-wrap={wrapped ? "true" : "false"}
     >
-      <div className="lc-chat-code-fence-toolbar flex items-center justify-end px-[0.5em] pt-[0.375em] pb-[0.25em]">
+      <div className="lc-chat-code-fence-toolbar absolute top-0 right-0 z-[1] flex items-center rounded-bl-md p-[0.25em]">
         <Tooltip delay={300}>
           <Tooltip.Trigger tabIndex={-1} role="none">
             <Button
@@ -583,7 +588,7 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
       <div
         ref={viewportRef}
         className="lc-chat-code-fence-viewport focus-visible:outline-1 focus-visible:outline-offset-[-1px] focus-visible:outline-focus"
-        {...(wrapped
+        {...(!scrollable
           ? {}
           : {
               tabIndex: 0,

@@ -5,27 +5,40 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ACTIVE_UPLOADS: usize = 16;
+const MAX_PARALLEL_CHUNKS: usize = 4;
 const DEFAULT_CHUNK_BYTES: usize = MAX_CHUNK_BYTES;
 const DEFAULT_IDLE_TTL_MS: u64 = 15 * 60 * 1000;
 
+#[cfg(test)]
+type WriteHook = Arc<dyn Fn(&str, u64) -> io::Result<()> + Send + Sync>;
+
 #[derive(Default)]
 pub struct Uploads {
-    state: Arc<Mutex<State>>,
+    shared: Arc<UploadsShared>,
+}
+
+#[derive(Default)]
+struct UploadsShared {
+    state: Mutex<State>,
+    changed: Condvar,
 }
 
 #[derive(Default)]
 struct State {
     sessions: HashMap<(String, String), Session>,
+    retiring: HashMap<(String, String), RetiringSession>,
     pending_creates: HashMap<String, usize>,
+    #[cfg(test)]
+    write_hook: Option<WriteHook>,
 }
 
 struct Session {
@@ -33,11 +46,25 @@ struct Session {
     thread_dir: PathBuf,
     part_path: PathBuf,
     size: u64,
+    chunk_bytes: usize,
+    chunk_count: usize,
+    max_parallel_chunks: usize,
     received: u64,
+    received_chunks: HashSet<usize>,
+    in_flight_chunks: HashSet<usize>,
+    file: Option<Arc<File>>,
     name: String,
     last_activity_ms: u64,
-    writing: bool,
-    cancel_after_write: bool,
+    finalizing: bool,
+    retiring: bool,
+}
+
+struct RetiringSession {
+    attachments_root: PathBuf,
+    thread_dir: PathBuf,
+    part_path: PathBuf,
+    file: Option<Arc<File>>,
+    in_flight_chunks: HashSet<usize>,
 }
 
 impl Uploads {
@@ -128,9 +155,9 @@ impl Uploads {
         now: u64,
         ttl: u64,
     ) -> Result<HostReply, String> {
-        let key_scope = scope.clone();
-        let state = self.state.clone();
-        let expired = sweep_scope(&state, &key_scope, now, ttl);
+        let key_scope = scope;
+        let shared = Arc::clone(&self.shared);
+        let expired = sweep_scope(&shared, &key_scope, now, ttl);
         let Some(thread_id) = params["threadId"]
             .as_str()
             .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 1024)
@@ -187,13 +214,28 @@ impl Uploads {
                 failure("invalid_attachment", 400, "Invalid attachment chunk size."),
             ));
         }
+        let Ok(chunk_count) = usize::try_from(size.div_ceil(chunk_bytes as u64)) else {
+            return Ok(expired_reply(
+                expired,
+                failure("attachment_too_large", 413, "The attachment is too large."),
+            ));
+        };
+        let max_parallel_chunks = params["maxParallelChunks"]
+            .as_u64()
+            .unwrap_or(MAX_PARALLEL_CHUNKS as u64)
+            .clamp(1, MAX_PARALLEL_CHUNKS as u64) as usize;
         let allowed = {
-            let mut state = lock(&state);
+            let mut state = lock(&shared.state);
             let active = state
                 .sessions
                 .keys()
                 .filter(|(s, _)| s == &key_scope)
                 .count()
+                + state
+                    .retiring
+                    .keys()
+                    .filter(|(s, _)| s == &key_scope)
+                    .count()
                 + state.pending_creates.get(&key_scope).copied().unwrap_or(0);
             let allowed = active < MAX_ACTIVE_UPLOADS;
             if allowed {
@@ -214,22 +256,22 @@ impl Uploads {
         let thread_id = thread_id.to_owned();
         let name = name.to_owned();
         Ok(HostReply::Read(Box::new(move || {
-            cleanup_expired(&expired);
-            let expired_ids = expired.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+            let expired_ids: Vec<String> = expired.iter().map(|(id, _)| id.clone()).collect();
+            cleanup_expired(expired);
 
-            let result = (|| -> io::Result<(String, PathBuf, PathBuf)> {
+            let result = (|| -> io::Result<(String, PathBuf, PathBuf, File)> {
                 let (root_real, thread_real) = ensure_thread_dir(&attachments, &thread_id)?;
-                remove_stale_parts(&thread_real, now, ttl, &state)?;
+                remove_stale_parts(&thread_real, now, ttl, &shared.state)?;
                 let upload_id = uuid::Uuid::new_v4().to_string();
                 let part_path = thread_real.join(format!(".upload-{upload_id}.part"));
-                create_part_file(&part_path)?;
-                Ok((upload_id, part_path, root_real))
+                let file = create_part_file(&part_path)?;
+                Ok((upload_id, part_path, root_real, file))
             })();
 
-            let mut state = lock(&state);
+            let mut state = lock(&shared.state);
             decrement(&mut state.pending_creates, &key_scope);
             match result {
-                Ok((upload_id, part_path, attachments_root)) => {
+                Ok((upload_id, part_path, attachments_root, file)) => {
                     let thread_dir = part_path.parent().unwrap_or(&attachments).to_owned();
                     state.sessions.insert(
                         (key_scope.clone(), upload_id.clone()),
@@ -238,15 +280,25 @@ impl Uploads {
                             thread_dir,
                             part_path,
                             size,
+                            chunk_bytes,
+                            chunk_count,
+                            max_parallel_chunks,
                             received: 0,
+                            received_chunks: HashSet::new(),
+                            in_flight_chunks: HashSet::new(),
+                            file: Some(Arc::new(file)),
                             name,
                             last_activity_ms: now,
-                            writing: false,
-                            cancel_after_write: false,
+                            finalizing: false,
+                            retiring: false,
                         },
                     );
                     Ok(with_expired(
-                        json!({"uploadId":upload_id,"chunkBytes":chunk_bytes}),
+                        json!({
+                            "uploadId": upload_id,
+                            "chunkBytes": chunk_bytes,
+                            "maxParallelChunks": max_parallel_chunks,
+                        }),
                         expired_ids,
                     ))
                 }
@@ -272,8 +324,8 @@ impl Uploads {
         now: u64,
         ttl: u64,
     ) -> Result<HostReply, String> {
-        let shared_state = self.state.clone();
-        let expired = sweep_scope(&shared_state, &scope, now, ttl);
+        let shared = Arc::clone(&self.shared);
+        let expired = sweep_scope(&shared, &scope, now, ttl);
         let Some(upload_id) = params["uploadId"]
             .as_str()
             .filter(|s| uuid::Uuid::parse_str(s).is_ok())
@@ -313,10 +365,10 @@ impl Uploads {
             ));
         }
         let upload_id = upload_id.to_owned();
-        let key_scope = scope.clone();
+        let key_scope = scope;
         Ok(HostReply::Read(Box::new(move || {
-            cleanup_expired(&expired);
-            let expired_ids = expired.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+            let expired_ids: Vec<String> = expired.iter().map(|(id, _)| id.clone()).collect();
+            cleanup_expired(expired);
             let Some(data) = STANDARD.decode(&encoded).ok() else {
                 return Ok(with_expired(
                     failure(
@@ -344,8 +396,14 @@ impl Uploads {
                 ));
             }
             let key = (key_scope.clone(), upload_id.clone());
-            let (attachments_root, path, size, received, thread_dir) = {
-                let mut state = lock(&shared_state);
+            #[cfg(test)]
+            let write_hook: Option<WriteHook>;
+            let (attachments_root, path, thread_dir, file, index) = {
+                let mut state = lock(&shared.state);
+                #[cfg(test)]
+                {
+                    write_hook = state.write_hook.clone();
+                }
                 let Some(session) = state.sessions.get_mut(&key) else {
                     return Ok(with_expired(
                         failure(
@@ -356,30 +414,58 @@ impl Uploads {
                         expired_ids,
                     ));
                 };
-                if session.writing {
+                if session.retiring {
                     return Ok(with_expired(
                         failure(
-                            "attachment_upload_offset_mismatch",
-                            409,
-                            "An attachment chunk is already in progress.",
+                            "attachment_upload_not_found",
+                            404,
+                            "The attachment upload was not found.",
                         ),
                         expired_ids,
                     ));
                 }
-                if offset != session.received {
+                if data.len() > session.chunk_bytes {
                     return Ok(with_expired(
                         failure(
-                            "attachment_upload_offset_mismatch",
-                            409,
-                            "The attachment chunk offset does not match the bytes already received.",
+                            "attachment_too_large",
+                            413,
+                            "The attachment is too large.",
                         ),
                         expired_ids,
                     ));
                 }
-                if offset
-                    .checked_add(data.len() as u64)
-                    .is_none_or(|end| end > session.size)
-                {
+                if offset % (session.chunk_bytes as u64) != 0 || offset >= session.size {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_offset_mismatch",
+                            409,
+                            "The attachment chunk offset is not a chunk boundary inside the declared size.",
+                        ),
+                        expired_ids,
+                    ));
+                }
+                let Ok(index) = usize::try_from(offset / (session.chunk_bytes as u64)) else {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_offset_mismatch",
+                            409,
+                            "The attachment chunk offset is not a chunk boundary inside the declared size.",
+                        ),
+                        expired_ids,
+                    ));
+                };
+                if index >= session.chunk_count {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_offset_mismatch",
+                            409,
+                            "The attachment chunk offset is not a chunk boundary inside the declared size.",
+                        ),
+                        expired_ids,
+                    ));
+                }
+                let expected = (session.chunk_bytes as u64).min(session.size - offset) as usize;
+                if data.len() > expected {
                     return Ok(with_expired(
                         failure(
                             "attachment_too_large",
@@ -389,25 +475,158 @@ impl Uploads {
                         expired_ids,
                     ));
                 }
-                session.writing = true;
+                if data.len() < expected {
+                    return Ok(with_expired(
+                        failure(
+                            "invalid_attachment",
+                            400,
+                            "The attachment chunk is shorter than its position requires.",
+                        ),
+                        expired_ids,
+                    ));
+                }
                 session.last_activity_ms = now;
+                if session.received_chunks.contains(&index) {
+                    return Ok(with_expired(
+                        json!({"received": session.received}),
+                        expired_ids,
+                    ));
+                }
+                if session.finalizing {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_offset_mismatch",
+                            409,
+                            "The attachment upload is being finalized.",
+                        ),
+                        expired_ids,
+                    ));
+                }
+                if session.in_flight_chunks.contains(&index) {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_offset_mismatch",
+                            409,
+                            "An attachment chunk is already in progress.",
+                        ),
+                        expired_ids,
+                    ));
+                }
+                if session.in_flight_chunks.len() >= session.max_parallel_chunks {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_busy",
+                            429,
+                            "Too many attachment chunks are being written for this upload.",
+                        ),
+                        expired_ids,
+                    ));
+                }
+                let Some(file) = session.file.clone() else {
+                    return Ok(with_expired(
+                        failure(
+                            "attachment_upload_not_found",
+                            404,
+                            "The attachment upload was not found.",
+                        ),
+                        expired_ids,
+                    ));
+                };
+                session.in_flight_chunks.insert(index);
                 (
                     session.attachments_root.clone(),
                     session.part_path.clone(),
-                    session.size,
-                    session.received,
                     session.thread_dir.clone(),
+                    file,
+                    index,
                 )
             };
 
-            let written = write_chunk(&attachments_root, &thread_dir, &path, received, &data);
-            let mut state = lock(&shared_state);
-            if state
-                .sessions
-                .get(&key)
-                .is_some_and(|session| session.cancel_after_write)
+            let write_result = {
+                #[cfg(test)]
+                let hooked = match write_hook {
+                    Some(hook) => hook(&upload_id, offset),
+                    None => Ok(()),
+                };
+                #[cfg(not(test))]
+                let hooked: io::Result<()> = Ok(());
+                hooked.and_then(|()| {
+                    validate_open_part_file(&attachments_root, &thread_dir, &path, &file)?;
+                    write_chunk_at(&file, offset, &data)
+                })
+            };
+            drop(file);
+
+            let mut state = lock(&shared.state);
+            if let Some(retiring) = state.retiring.get_mut(&key) {
+                retiring.in_flight_chunks.remove(&index);
+                if retiring.in_flight_chunks.is_empty()
+                    && let Some(mut finished) = state.retiring.remove(&key)
+                {
+                    drop(finished.file.take());
+                    shared.changed.notify_all();
+                    drop(state);
+                    let _ = remove_contained_file(
+                        &finished.attachments_root,
+                        &finished.thread_dir,
+                        &finished.part_path,
+                    );
+                } else {
+                    shared.changed.notify_all();
+                }
+                return Ok(with_expired(
+                    failure(
+                        "attachment_upload_not_found",
+                        404,
+                        "The attachment upload was not found.",
+                    ),
+                    expired_ids,
+                ));
+            }
+
+            let Some(session) = state.sessions.get_mut(&key) else {
+                shared.changed.notify_all();
+                drop(state);
+                let _ = remove_contained_file(&attachments_root, &thread_dir, &path);
+                return Ok(with_expired(
+                    failure(
+                        "attachment_upload_not_found",
+                        404,
+                        "The attachment upload was not found.",
+                    ),
+                    expired_ids,
+                ));
+            };
+            session.in_flight_chunks.remove(&index);
+
+            if write_result.is_err() {
+                shared.changed.notify_all();
+                return Ok(with_expired(
+                    failure(
+                        "attachment_storage_error",
+                        500,
+                        "Unable to write the attachment chunk.",
+                    ),
+                    expired_ids,
+                ));
+            }
+
+            session.last_activity_ms = now;
+            session.received_chunks.insert(index);
+            session.received += data.len() as u64;
+            if session.received_chunks.len() < session.chunk_count
+                || !session.in_flight_chunks.is_empty()
             {
-                state.sessions.remove(&key);
+                shared.changed.notify_all();
+                return Ok(with_expired(
+                    json!({"received": session.received}),
+                    expired_ids,
+                ));
+            }
+            if session.retiring {
+                let mut removed = state.sessions.remove(&key);
+                drop(removed.as_mut().and_then(|s| s.file.take()));
+                shared.changed.notify_all();
                 drop(state);
                 let _ = remove_contained_file(&attachments_root, &thread_dir, &path);
                 return Ok(with_expired(
@@ -419,81 +638,47 @@ impl Uploads {
                     expired_ids,
                 ));
             }
-            let Some(session) = state.sessions.get_mut(&key) else {
-                let _ = remove_contained_file(&attachments_root, &thread_dir, &path);
-                return Ok(with_expired(
-                    failure(
-                        "attachment_upload_not_found",
-                        404,
-                        "The attachment upload was not found.",
-                    ),
-                    expired_ids,
-                ));
-            };
-            if let Err(_error) = written {
-                session.writing = false;
-                return Ok(with_expired(
-                    failure(
-                        "attachment_storage_error",
-                        500,
-                        "Unable to write the attachment chunk.",
-                    ),
-                    expired_ids,
-                ));
-            }
-            session.received = received + data.len() as u64;
-            session.last_activity_ms = now;
-            if session.received < size {
-                session.writing = false;
-                return Ok(with_expired(
-                    json!({"received":session.received}),
-                    expired_ids,
-                ));
-            }
+
+            session.finalizing = true;
+            let last_file = session.file.take();
             let name = session.name.clone();
             let expected = session.received;
-            let path_copy = path.clone();
-            let thread_copy = thread_dir.clone();
+            let size = session.size;
+            let path_copy = session.part_path.clone();
+            let thread_copy = session.thread_dir.clone();
+            let root_copy = session.attachments_root.clone();
             drop(state);
-            let final_path = match claim_name(&attachments_root, &thread_copy, &path_copy, &name) {
-                Ok(path) => path,
+
+            let finalized = (|| -> io::Result<PathBuf> {
+                if let Some(handle) = last_file {
+                    handle.set_len(size)?;
+                    drop(handle);
+                }
+                claim_name(&root_copy, &thread_copy, &path_copy, &name)
+            })();
+
+            let mut state = lock(&shared.state);
+            state.sessions.remove(&key);
+            shared.changed.notify_all();
+            drop(state);
+
+            match finalized {
+                Ok(final_path) => Ok(with_expired(
+                    json!({"received": expected, "path": final_path.to_string_lossy()}),
+                    expired_ids,
+                )),
                 Err(_error) => {
-                    let mut state = lock(&shared_state);
-                    state.sessions.remove(&key);
-                    drop(state);
-                    let _ = remove_contained_file(&attachments_root, &thread_copy, &path_copy);
-                    return Ok(with_expired(
+                    let _ = remove_contained_file(&root_copy, &thread_copy, &path_copy);
+                    Ok(with_expired(
                         failure(
                             "attachment_storage_error",
                             500,
                             "Unable to finalize the attachment upload.",
                         ),
                         expired_ids,
-                    ));
+                    ))
                 }
-            };
-            let mut state = lock(&shared_state);
-            let cancelled = state
-                .sessions
-                .get(&key)
-                .is_some_and(|session| session.cancel_after_write);
-            state.sessions.remove(&key);
-            drop(state);
-            if cancelled {
-                let _ = remove_contained_file(&attachments_root, &thread_copy, &final_path);
-                return Ok(with_expired(
-                    failure(
-                        "attachment_upload_not_found",
-                        404,
-                        "The attachment upload was not found.",
-                    ),
-                    expired_ids,
-                ));
             }
-            Ok(with_expired(
-                json!({"received":expected,"path":final_path.to_string_lossy()}),
-                expired_ids,
-            ))
         })))
     }
 
@@ -509,10 +694,14 @@ impl Uploads {
             )));
         };
         let key = (scope, upload_id.to_owned());
-        let state = self.state.clone();
+        let shared = Arc::clone(&self.shared);
         Ok(HostReply::Read(Box::new(move || {
-            let session = {
-                let mut state = lock(&state);
+            enum CancelAction {
+                Done(Value),
+                Remove(Session),
+            }
+            let action = {
+                let mut state = lock(&shared.state);
                 let Some(session) = state.sessions.get(&key) else {
                     return Ok(failure(
                         "attachment_upload_not_found",
@@ -520,29 +709,51 @@ impl Uploads {
                         "The attachment upload was not found.",
                     ));
                 };
-                if session.writing {
+                if session.finalizing {
                     return Ok(failure(
                         "attachment_upload_offset_mismatch",
                         409,
-                        "An attachment chunk is already in progress.",
+                        "The attachment upload is being finalized.",
                     ));
                 }
-                let Some(session) = state.sessions.remove(&key) else {
+                let Some(mut session) = state.sessions.remove(&key) else {
                     return Ok(failure(
                         "attachment_upload_not_found",
                         404,
                         "The attachment upload was not found.",
                     ));
                 };
-                session
+                if session.in_flight_chunks.is_empty() {
+                    drop(session.file.take());
+                    shared.changed.notify_all();
+                    CancelAction::Remove(session)
+                } else {
+                    state.retiring.insert(
+                        key,
+                        RetiringSession {
+                            attachments_root: session.attachments_root,
+                            thread_dir: session.thread_dir,
+                            part_path: session.part_path,
+                            file: session.file.take(),
+                            in_flight_chunks: session.in_flight_chunks,
+                        },
+                    );
+                    shared.changed.notify_all();
+                    CancelAction::Done(json!({"cancelled": true, "retiring": true}))
+                }
             };
-            remove_contained_file(
-                &session.attachments_root,
-                &session.thread_dir,
-                &session.part_path,
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(json!({"cancelled":true}))
+            match action {
+                CancelAction::Done(value) => Ok(value),
+                CancelAction::Remove(session) => {
+                    remove_contained_file(
+                        &session.attachments_root,
+                        &session.thread_dir,
+                        &session.part_path,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    Ok(json!({"cancelled": true}))
+                }
+            }
         })))
     }
 
@@ -554,10 +765,10 @@ impl Uploads {
                 .map(str::to_owned)
                 .collect()
         });
-        let state = self.state.clone();
+        let shared = Arc::clone(&self.shared);
         Ok(HostReply::Read(Box::new(move || {
-            let sessions = {
-                let mut state = lock(&state);
+            let immediate = {
+                let mut state = lock(&shared.state);
                 let keys: Vec<_> = state
                     .sessions
                     .iter()
@@ -566,31 +777,68 @@ impl Uploads {
                     })
                     .map(|(key, _)| key.clone())
                     .collect();
-                let mut sessions = Vec::new();
+                let mut immediate = Vec::new();
                 for key in keys {
-                    let writing = state
+                    let (finalizing, has_in_flight) = state
                         .sessions
                         .get(&key)
-                        .is_some_and(|session| session.writing);
-                    if writing {
-                        if let Some(session) = state.sessions.get_mut(&key) {
-                            session.cancel_after_write = true;
+                        .map_or((false, false), |s| (s.finalizing, !s.in_flight_chunks.is_empty()));
+                    if finalizing {
+                        continue;
+                    }
+                    if has_in_flight {
+                        if let Some(mut session) = state.sessions.remove(&key) {
+                            state.retiring.insert(
+                                key,
+                                RetiringSession {
+                                    attachments_root: session.attachments_root,
+                                    thread_dir: session.thread_dir,
+                                    part_path: session.part_path,
+                                    file: session.file.take(),
+                                    in_flight_chunks: session.in_flight_chunks,
+                                },
+                            );
                         }
-                    } else if let Some(session) = state.sessions.remove(&key) {
-                        sessions.push(session);
+                    } else if let Some(mut session) = state.sessions.remove(&key) {
+                        drop(session.file.take());
+                        immediate.push(session);
                     }
                 }
-                sessions
+                shared.changed.notify_all();
+                immediate
             };
-            for session in sessions {
-                remove_contained_file(
+
+            let mut cleanup_error: Option<String> = None;
+            for session in immediate {
+                if let Err(error) = remove_contained_file(
                     &session.attachments_root,
                     &session.thread_dir,
                     &session.part_path,
-                )
-                .map_err(|error| error.to_string())?;
+                ) && cleanup_error.is_none()
+                {
+                    cleanup_error = Some(error.to_string());
+                }
             }
-            Ok(json!({"disposed":true}))
+
+            let mut state = lock(&shared.state);
+            while state.retiring.keys().any(|(s, id)| {
+                s == &scope && selected.as_ref().is_none_or(|ids| ids.contains(id))
+            }) || state.sessions.iter().any(|((s, id), session)| {
+                s == &scope
+                    && session.finalizing
+                    && selected.as_ref().is_none_or(|ids| ids.contains(id))
+            }) {
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+            drop(state);
+
+            if let Some(error) = cleanup_error {
+                return Err(error);
+            }
+            Ok(json!({"disposed": true}))
         })))
     }
 }
@@ -606,18 +854,20 @@ fn with_expired(mut value: Value, expired: Vec<String>) -> Value {
     value
 }
 
-fn expired_reply(expired: Vec<(String, Session)>, value: Value) -> HostReply {
+fn expired_reply(mut expired: Vec<(String, Session)>, value: Value) -> HostReply {
     HostReply::Read(Box::new(move || {
-        cleanup_expired(&expired);
-        Ok(with_expired(
-            value,
-            expired.into_iter().map(|(id, _)| id).collect(),
-        ))
+        let ids: Vec<String> = expired.iter().map(|(id, _)| id.clone()).collect();
+        for (_, session) in &mut expired {
+            drop(session.file.take());
+        }
+        cleanup_expired(expired);
+        Ok(with_expired(value, ids))
     }))
 }
 
-fn cleanup_expired(expired: &[(String, Session)]) {
-    for (_, session) in expired {
+fn cleanup_expired(mut expired: Vec<(String, Session)>) {
+    for (_, mut session) in expired.drain(..) {
+        drop(session.file.take());
         let _ = remove_contained_file(
             &session.attachments_root,
             &session.thread_dir,
@@ -627,29 +877,35 @@ fn cleanup_expired(expired: &[(String, Session)]) {
 }
 
 fn sweep_scope(
-    state: &Arc<Mutex<State>>,
+    shared: &Arc<UploadsShared>,
     scope: &str,
     now: u64,
     ttl: u64,
 ) -> Vec<(String, Session)> {
-    let mut state = lock(state);
+    let mut state = lock(&shared.state);
     let expired: Vec<_> = state
         .sessions
         .iter()
         .filter(|((candidate, _), session)| {
             candidate == scope
-                && !session.writing
+                && session.in_flight_chunks.is_empty()
+                && !session.finalizing
                 && now.saturating_sub(session.last_activity_ms) > ttl
         })
         .map(|(key, _)| key.clone())
         .collect();
     expired
         .into_iter()
-        .filter_map(|key| state.sessions.remove(&key).map(|session| (key.1, session)))
+        .filter_map(|key| {
+            state.sessions.remove(&key).map(|mut session| {
+                drop(session.file.take());
+                (key.1, session)
+            })
+        })
         .collect()
 }
 
-fn lock(state: &Arc<Mutex<State>>) -> std::sync::MutexGuard<'_, State> {
+fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -704,7 +960,7 @@ fn ensure_thread_dir(attachments: &Path, thread_id: &str) -> io::Result<(PathBuf
 
 fn create_part_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -757,21 +1013,66 @@ fn sanitized_name(input: &str) -> (String, String, String) {
     (name, stem, extension)
 }
 
-fn write_chunk(
+fn write_chunk_at(file: &File, offset: u64, data: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(data, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut written = 0usize;
+        while written < data.len() {
+            let count = file.seek_write(&data[written..], offset + written as u64)?;
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "Attachment chunk write made no progress",
+                ));
+            }
+            written += count;
+        }
+        Ok(())
+    }
+}
+
+fn validate_open_part_file(
     root: &Path,
     thread_dir: &Path,
     path: &Path,
-    offset: u64,
-    data: &[u8],
+    file: &File,
 ) -> io::Result<()> {
-    let mut file = open_part_for_write(root, thread_dir, path)?;
-    if file.metadata()?.len() != offset {
-        return Err(io::Error::other("Attachment upload part length changed"));
+    validate_contained_file(root, thread_dir, path)?;
+    let opened = file.metadata()?;
+    let current_meta = fs::symlink_metadata(path)?;
+    if !opened.is_file() || current_meta.file_type().is_symlink() || !current_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Invalid attachment upload part",
+        ));
     }
-    file.seek(SeekFrom::Start(offset))?;
-    if let Err(error) = file.write_all(data) {
-        let _ = file.set_len(offset);
-        return Err(error);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != current_meta.dev()
+            || opened.ino() != current_meta.ino()
+            || opened.nlink() != 1
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Attachment upload part changed after open",
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if crate::windows_file::from_file(file)? != crate::windows_file::at_path(path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Invalid attachment upload reparse point",
+            ));
+        }
     }
     Ok(())
 }
@@ -893,13 +1194,17 @@ fn remove_stale_parts(
     thread_dir: &Path,
     now: u64,
     ttl: u64,
-    state: &Arc<Mutex<State>>,
+    state: &Mutex<State>,
 ) -> io::Result<()> {
-    let active: HashSet<PathBuf> = lock(state)
-        .sessions
-        .values()
-        .map(|session| session.part_path.clone())
-        .collect();
+    let active: HashSet<PathBuf> = {
+        let state = lock(state);
+        state
+            .sessions
+            .values()
+            .map(|session| session.part_path.clone())
+            .chain(state.retiring.values().map(|session| session.part_path.clone()))
+            .collect()
+    };
     for entry in fs::read_dir(thread_dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -1099,6 +1404,387 @@ mod tests {
         let result = read_reply(reply).map_err(io::Error::other)?;
         assert_eq!(result["error"]["status"], 500);
         assert_eq!(fs::read_dir(&outside)?.count(), 0);
+        Ok(())
+    }
+
+    fn run_dispatch(
+        uploads: &mut Uploads,
+        root: &Path,
+        op: &str,
+        params: Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let reply = uploads.dispatch(root, op, &params).map_err(io::Error::other)?;
+        read_reply(reply).map_err(|err| Box::new(io::Error::other(err)) as Box<dyn std::error::Error>)
+    }
+
+    #[test]
+    fn parallel_chunks_finalize_out_of_order_and_handle_duplicates_and_busy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let attachments = root.join("attachments");
+        let attachments_str = attachments.to_string_lossy().to_string();
+        let scope = uuid::Uuid::new_v4().to_string();
+        let mut uploads = Uploads::default();
+
+        // Install a write barrier so chunks at offsets 0, 4, 8, 12 overlap concurrently.
+        let gate_state = Arc::new((Mutex::new((HashSet::<u64>::new(), false)), Condvar::new()));
+        let gate_for_hook = Arc::clone(&gate_state);
+        {
+            let mut state = lock(&uploads.shared.state);
+            state.write_hook = Some(Arc::new(move |_id, offset| {
+                let (mtx, cv) = &*gate_for_hook;
+                let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+                guard.0.insert(offset);
+                cv.notify_all();
+                while !guard.1 {
+                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                Ok(())
+            }));
+        }
+
+        let created = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.create",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "threadId": "thread-par",
+                "name": "par.bin",
+                "size": 10,
+                "maxBytes": 64,
+                "chunkBytes": 4,
+                "maxParallelChunks": 2,
+                "nowMs": 1000
+            }),
+        )?;
+        assert_eq!(created["maxParallelChunks"], 2);
+        let upload_id = created["uploadId"]
+            .as_str()
+            .ok_or("missing uploadId")?
+            .to_owned();
+
+        // Capture a Weak handle to verify the single open File handle stays singular and drops before finalize.
+        let weak_file = {
+            let state = lock(&uploads.shared.state);
+            let session = state
+                .sessions
+                .get(&(scope.clone(), upload_id.clone()))
+                .ok_or("missing session")?;
+            let arc = session.file.as_ref().ok_or("missing file")?;
+            assert_eq!(Arc::strong_count(arc), 1);
+            Arc::downgrade(arc)
+        };
+
+        // Launch two concurrent writes (offsets 8 and 0) up to maxParallelChunks = 2.
+        let r_a = uploads.dispatch(
+            root,
+            "host.upload.append",
+            &json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 8,
+                "dataBase64": STANDARD.encode([8u8, 9]),
+                "chunkBytes": 4,
+                "nowMs": 1001
+            }),
+        ).map_err(io::Error::other)?;
+        let r_b = uploads.dispatch(
+            root,
+            "host.upload.append",
+            &json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 0,
+                "dataBase64": STANDARD.encode([0u8, 1, 2, 3]),
+                "chunkBytes": 4,
+                "nowMs": 1001
+            }),
+        ).map_err(io::Error::other)?;
+
+        let t_a = std::thread::spawn(move || read_reply(r_a));
+        let t_b = std::thread::spawn(move || read_reply(r_b));
+
+        {
+            let (mtx, cv) = &*gate_state;
+            let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.0.len() < 2 {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        // Duplicate of an in-flight chunk -> 409 attachment_upload_offset_mismatch.
+        let dup_in_flight = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.append",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 0,
+                "dataBase64": STANDARD.encode([99u8, 99, 99, 99]),
+                "chunkBytes": 4,
+                "nowMs": 1002
+            }),
+        )?;
+        assert_eq!(dup_in_flight["error"]["status"], 409);
+        assert_eq!(dup_in_flight["error"]["code"], "attachment_upload_offset_mismatch");
+
+        // Third distinct chunk beyond maxParallelChunks = 2 -> 429 attachment_upload_busy.
+        let busy = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.append",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 4,
+                "dataBase64": STANDARD.encode([4u8, 5, 6, 7]),
+                "chunkBytes": 4,
+                "nowMs": 1002
+            }),
+        )?;
+        assert_eq!(busy["error"]["status"], 429);
+        assert_eq!(busy["error"]["code"], "attachment_upload_busy");
+
+        // Release barrier so chunks 8 and 0 finish.
+        {
+            let (mtx, cv) = &*gate_state;
+            let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = true;
+            cv.notify_all();
+        }
+        let res_a = t_a.join().map_err(|_| io::Error::other("join a"))?.map_err(io::Error::other)?;
+        let res_b = t_b.join().map_err(|_| io::Error::other("join b"))?.map_err(io::Error::other)?;
+        assert!(res_a.get("path").is_none());
+        assert!(res_b.get("path").is_none());
+        assert_eq!(res_a["received"].as_u64().unwrap_or(0) + res_b["received"].as_u64().unwrap_or(0), 2 + 6);
+
+        // Idempotent duplicate of already-stored chunk 0 returns running total without rewriting.
+        let dup_stored = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.append",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 0,
+                "dataBase64": STANDARD.encode([42u8, 42, 42, 42]),
+                "chunkBytes": 4,
+                "nowMs": 1003
+            }),
+        )?;
+        assert_eq!(dup_stored["received"], 6);
+        assert!(dup_stored.get("path").is_none());
+
+        // Last chunk (offset 4) completes and finalizes; weak handle drops completely.
+        let finished = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.append",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 4,
+                "dataBase64": STANDARD.encode([4u8, 5, 6, 7]),
+                "chunkBytes": 4,
+                "nowMs": 1004
+            }),
+        )?;
+        assert_eq!(finished["received"], 10);
+        let final_path = finished["path"].as_str().ok_or("missing path")?;
+        assert!(weak_file.upgrade().is_none(), "single File handle must close on finalize");
+        assert_eq!(fs::read(final_path)?, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_while_writing_counts_against_cap_closes_handle_and_cleans_part()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let attachments = root.join("attachments");
+        let attachments_str = attachments.to_string_lossy().to_string();
+        let scope = uuid::Uuid::new_v4().to_string();
+        let mut uploads = Uploads::default();
+
+        let gate_state = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_hook = Arc::clone(&gate_state);
+        {
+            let mut state = lock(&uploads.shared.state);
+            state.write_hook = Some(Arc::new(move |_id, _offset| {
+                let (mtx, cv) = &*gate_for_hook;
+                let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+                guard.0 = true;
+                cv.notify_all();
+                while !guard.1 {
+                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                Ok(())
+            }));
+        }
+
+        let created = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.create",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "threadId": "thread-cancel",
+                "name": "cancel.bin",
+                "size": 8,
+                "maxBytes": 64,
+                "chunkBytes": 4,
+                "nowMs": 1000
+            }),
+        )?;
+        let upload_id = created["uploadId"]
+            .as_str()
+            .ok_or("missing uploadId")?
+            .to_owned();
+        let part_path = attachments
+            .join(thread_dir_name("thread-cancel"))
+            .join(format!(".upload-{upload_id}.part"));
+
+        let weak_file = {
+            let state = lock(&uploads.shared.state);
+            let session = state
+                .sessions
+                .get(&(scope.clone(), upload_id.clone()))
+                .ok_or("missing session")?;
+            Arc::downgrade(session.file.as_ref().ok_or("missing file")?)
+        };
+
+        let append_reply = uploads
+            .dispatch(
+                root,
+                "host.upload.append",
+                &json!({
+                    "scopeKey": scope,
+                    "attachmentsDir": attachments_str,
+                    "uploadId": upload_id,
+                    "offset": 0,
+                    "dataBase64": STANDARD.encode([1u8, 2, 3, 4]),
+                    "chunkBytes": 4,
+                    "nowMs": 1001
+                }),
+            )
+            .map_err(io::Error::other)?;
+        let writer = std::thread::spawn(move || read_reply(append_reply));
+
+        {
+            let (mtx, cv) = &*gate_state;
+            let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+            while !guard.0 {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        let cancelled = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.cancel",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id
+            }),
+        )?;
+        assert_eq!(cancelled["cancelled"], true);
+        assert_eq!(cancelled["retiring"], true);
+        assert!(part_path.exists());
+
+        // Subsequent append & cancel return 404 immediately, while retiring counts against MAX_ACTIVE_UPLOADS.
+        let after = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.append",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "uploadId": upload_id,
+                "offset": 4,
+                "dataBase64": STANDARD.encode([5u8, 6, 7, 8]),
+                "chunkBytes": 4,
+                "nowMs": 1002
+            }),
+        )?;
+        assert_eq!(after["error"]["status"], 404);
+
+        for idx in 0..(MAX_ACTIVE_UPLOADS - 1) {
+            let extra = run_dispatch(
+                &mut uploads,
+                root,
+                "host.upload.create",
+                json!({
+                    "scopeKey": scope,
+                    "attachmentsDir": attachments_str,
+                    "threadId": "thread-cancel",
+                    "name": format!("f-{idx}.bin"),
+                    "size": 4,
+                    "maxBytes": 64,
+                    "chunkBytes": 4,
+                    "nowMs": 1003
+                }),
+            )?;
+            assert!(extra["uploadId"].as_str().is_some());
+        }
+        let overflow = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.create",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "threadId": "thread-cancel",
+                "name": "overflow.bin",
+                "size": 4,
+                "maxBytes": 64,
+                "chunkBytes": 4,
+                "nowMs": 1004
+            }),
+        )?;
+        assert_eq!(overflow["error"]["status"], 429);
+        assert_eq!(overflow["error"]["code"], "attachment_upload_limit");
+
+        // Release in-flight write: writer receives 404, File handle drops, and .part is removed.
+        {
+            let (mtx, cv) = &*gate_state;
+            let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = true;
+            cv.notify_all();
+        }
+        let in_flight_res = writer.join().map_err(|_| io::Error::other("join writer"))?.map_err(io::Error::other)?;
+        assert_eq!(in_flight_res["error"]["status"], 404);
+        assert!(weak_file.upgrade().is_none(), "File handle must drop once retiring write ends");
+        assert!(!part_path.exists());
+
+        // Slot freed so creating another upload now succeeds.
+        let freed = run_dispatch(
+            &mut uploads,
+            root,
+            "host.upload.create",
+            json!({
+                "scopeKey": scope,
+                "attachmentsDir": attachments_str,
+                "threadId": "thread-cancel",
+                "name": "freed.bin",
+                "size": 4,
+                "maxBytes": 64,
+                "chunkBytes": 4,
+                "nowMs": 1005
+            }),
+        )?;
+        assert!(freed["uploadId"].as_str().is_some());
         Ok(())
     }
 }

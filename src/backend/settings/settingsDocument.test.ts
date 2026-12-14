@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { defaultSharedSettings } from "@/shared/settings";
 import {
   SETTINGS_DOCUMENT_BASE_VERSION,
+  SETTINGS_DOCUMENT_CREWS_VERSION,
   SETTINGS_DOCUMENT_VERSION,
   SETTINGS_DOCUMENT_VERSION_KEY,
   SettingsDocumentError,
   decodeSettingsDocument,
+  rawSettingsDocumentForDisk,
   settingsDocumentVersionFor,
 } from "./settingsDocument";
 
@@ -68,7 +70,7 @@ describe("settings document migration", () => {
       sidebarShortcutOrder: saved.sidebarShortcutOrder,
       sidebarHiddenShortcuts: saved.sidebarHiddenShortcuts,
     });
-    expect(() => decodeSettingsDocument({ $poracodeSettingsVersion: 5 })).toThrow(
+    expect(() => decodeSettingsDocument({ $poracodeSettingsVersion: 6 })).toThrow(
       SettingsDocumentError,
     );
   });
@@ -94,6 +96,20 @@ describe("settings document migration", () => {
     ).toBe('Saved "Mono"');
     for (const terminalFontFamily of [null, 123, "bad\nname", "x".repeat(257)]) {
       expect(() => decodeSettingsDocument({ terminalFontFamily })).toThrow(SettingsDocumentError);
+    }
+  });
+
+  it("defaults usageDisplayMode in legacy documents, round-trips remaining, and rejects invalid values", () => {
+    for (const version of [{}, { $poracodeSettingsVersion: 1 }]) {
+      expect(
+        decodeSettingsDocument({ ...version, themeMode: "dark" }).settings.usageDisplayMode,
+      ).toBe("used");
+    }
+    expect(
+      decodeSettingsDocument({ usageDisplayMode: "remaining" }).settings.usageDisplayMode,
+    ).toBe("remaining");
+    for (const usageDisplayMode of [null, 123, "invalid"]) {
+      expect(() => decodeSettingsDocument({ usageDisplayMode })).toThrow(SettingsDocumentError);
     }
   });
 
@@ -326,7 +342,7 @@ describe("settings document migration", () => {
   });
 });
 
-describe("settings document version for saved crews", () => {
+describe("settings document versions", () => {
   const selection = { agentKind: "codex", model: "gpt-5.5" };
   const role = (index: number, parallel?: number) => ({
     id: `role-${index}`,
@@ -359,13 +375,17 @@ describe("settings document version for saved crews", () => {
     "parallel 5": [crew(0, [role(0, 5)])],
   };
 
-  it("accepts a v4 document and refuses v5 as unsupported", () => {
+  it("accepts a v4 or v5 document and refuses v6 as unsupported", () => {
     expect(decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 4 }).settings.crews).toEqual(
       [],
     );
-    expect(SETTINGS_DOCUMENT_VERSION).toBe(4);
+    expect(decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 5 }).settings.crews).toEqual(
+      [],
+    );
+    expect(SETTINGS_DOCUMENT_VERSION).toBe(5);
+    expect(SETTINGS_DOCUMENT_CREWS_VERSION).toBe(4);
     expect(SETTINGS_DOCUMENT_BASE_VERSION).toBe(3);
-    expect(() => decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 5 })).toThrow(
+    expect(() => decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 6 })).toThrow(
       expect.objectContaining({ kind: "unsupported" }),
     );
   });
@@ -411,5 +431,77 @@ describe("settings document version for saved crews", () => {
     });
     expect(document.settings.crews).toHaveLength(24);
     expect(settingsDocumentVersionFor(document.settings)).toBe(3);
+  });
+
+  it("keeps legacy 11-kind threadDocksOrder at v3/v4 on disk and stamps v5 only for custom split placement", () => {
+    const legacy11Order = [
+      "vision",
+      "goal",
+      "plan",
+      "agents",
+      "backgroundTasks",
+      "images",
+      "files",
+      "artifacts",
+      "info",
+      "context",
+      "usage",
+    ];
+    const v3Doc = decodeSettingsDocument({
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+      threadDocksOrder: legacy11Order,
+    });
+    expect(v3Doc.settings.threadDocksOrder).toEqual([
+      "vision",
+      "goal",
+      "plan",
+      "agents",
+      "crossagents",
+      "workflows",
+      "backgroundTasks",
+      "images",
+      "files",
+      "artifacts",
+      "info",
+      "context",
+      "usage",
+    ]);
+    expect(settingsDocumentVersionFor(v3Doc.settings)).toBe(3);
+    const v3Disk = rawSettingsDocumentForDisk(v3Doc);
+    expect(v3Disk[SETTINGS_DOCUMENT_VERSION_KEY]).toBe(3);
+    expect(v3Disk.threadDocksOrder).toEqual(legacy11Order);
+
+    const v4Doc = decodeSettingsDocument({
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 4,
+      crews: overLimitLists["25 crews"],
+      threadDocksOrder: legacy11Order,
+    });
+    expect(settingsDocumentVersionFor(v4Doc.settings)).toBe(4);
+    expect(rawSettingsDocumentForDisk(v4Doc)[SETTINGS_DOCUMENT_VERSION_KEY]).toBe(4);
+    expect(rawSettingsDocumentForDisk(v4Doc).threadDocksOrder).toEqual(legacy11Order);
+
+    const customOrder = [
+      "crossagents",
+      "vision",
+      "goal",
+      "plan",
+      "agents",
+      "workflows",
+      "backgroundTasks",
+      "images",
+      "files",
+      "artifacts",
+      "info",
+      "context",
+      "usage",
+    ];
+    const v5Doc = decodeSettingsDocument({
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 5,
+      threadDocksOrder: customOrder,
+    });
+    expect(settingsDocumentVersionFor(v5Doc.settings)).toBe(5);
+    const v5Disk = rawSettingsDocumentForDisk(v5Doc);
+    expect(v5Disk[SETTINGS_DOCUMENT_VERSION_KEY]).toBe(5);
+    expect(v5Disk.threadDocksOrder).toEqual(customOrder);
   });
 });

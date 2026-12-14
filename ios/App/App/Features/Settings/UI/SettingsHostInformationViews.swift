@@ -16,6 +16,7 @@ struct SettingsUsageView: View {
 
   @AppStorage(SettingsUsageDisplayPreferences.storageKey, store: .standard)
   private var storedDisplay = Data()
+  @Environment(\.settingsSearchField) private var searchField
   @Environment(\.settingsUsageSidebarFocus) private var sidebarFocus
   @State private var appliedFocus: SettingsUsageSidebarFocus?
   @State private var expandedSidebarProvider: String?
@@ -59,6 +60,7 @@ struct SettingsUsageView: View {
         guard !Task.isCancelled, availableFocus == focus else { return }
         scroll.scrollTo(focus.providerID, anchor: .center)
       }
+      .task(id: searchField) { await scroll.scrollToSetting(searchField) }
     }
   }
 
@@ -71,8 +73,19 @@ struct SettingsUsageView: View {
 
   private var usageList: some View {
     List {
-      Toggle(SettingsUIStrings.cost, isOn: estimatedCostBinding)
-        .poracodeSwitchStyle()
+      Section(SettingsUIStrings.usageDisplayMode) {
+        Picker(SettingsUIStrings.usageDisplayMode, selection: displayModeBinding) {
+          Text(SettingsUIStrings.usageDisplayUsed).tag(SettingsUsageDisplayMode.used)
+          Text(SettingsUIStrings.usageDisplayRemaining).tag(SettingsUsageDisplayMode.remaining)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .settingsSearchAnchor(.usageDisplayMode)
+      }
+      Section {
+        Toggle(SettingsUIStrings.cost, isOn: estimatedCostBinding)
+          .poracodeSwitchStyle()
+      }
       if let usage {
         quotaRows(usage)
       } else {
@@ -154,7 +167,7 @@ struct SettingsUsageView: View {
       .id(snapshot.providerId)
     }
     .onMove { offsets, destination in
-      var visible = snapshots.map(\.providerId)
+      var visible = snapshots.map { SettingsUsagePresentation.providerGroupID($0.providerId) }
       visible.move(fromOffsets: offsets, toOffset: destination)
       let visibleSet = Set(visible)
       updateDisplay {
@@ -169,6 +182,13 @@ struct SettingsUsageView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
     }
+  }
+
+  private var displayModeBinding: Binding<SettingsUsageDisplayMode> {
+    Binding(
+      get: { display.usageDisplayMode },
+      set: { value in updateDisplay { $0.usageDisplayMode = value } }
+    )
   }
 
   private var estimatedCostBinding: Binding<Bool> {
@@ -236,7 +256,7 @@ struct SettingsUsageProviderSection: View {
             .opacity(0.78)
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 2) {
-            Text(SettingsUsagePresentation.providerLabel(snapshot.providerId))
+            Text(SettingsUsagePresentation.providerLabel(SettingsUsagePresentation.providerGroupID(snapshot.providerId)))
               .font(.body.weight(.medium))
             if let account = snapshot.authenticatedAs {
               Text(account)

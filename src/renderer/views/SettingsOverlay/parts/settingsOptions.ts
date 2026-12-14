@@ -2,7 +2,11 @@ import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import type { SelectOption } from "@/renderer/components/common";
-import { KEEP_AWAKE_CONDITIONS, type KeepAwakeCondition } from "@/shared/settings";
+import {
+  KEEP_AWAKE_CONDITIONS,
+  type KeepAwakeCondition,
+  type UsageDisplayMode,
+} from "@/shared/settings";
 
 /**
  * Settings dropdown options. Labels are lazy `msg` descriptors (module-level
@@ -109,6 +113,11 @@ export const fontSizeOptions = Array.from({ length: 13 }, (_, i) => ({
   id: String(i + 8),
   label: `${i + 8}px`,
 })) as readonly SelectOption[];
+
+export const usageDisplayModeOptions = [
+  { id: "used", label: msg`Used` },
+  { id: "remaining", label: msg`Remaining` },
+] as const satisfies readonly (LocalizedOption & { id: UsageDisplayMode })[];
 
 /**
  * Resolve a list of `msg`-descriptor options to plain `{ id, label }` strings

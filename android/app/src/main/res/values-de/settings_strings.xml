@@ -65,7 +65,12 @@
     <string name="settings_usage_quota_reached">Kontingent erreicht</string>
     <string name="settings_usage_unsupported">Nicht unterstützt</string>
     <string name="settings_usage_meter_description">Nutzung von %1$s: %2$s</string>
+    <string name="settings_usage_display_mode">Kontingentanzeige</string>
+    <string name="settings_usage_display_mode_description" formatted="false">Nutzung als verbrauchte Menge (0 % bis 100 %) oder verbleibende Menge (100 % bis 0 %) anzeigen.</string>
+    <string name="settings_usage_display_mode_used">Verbraucht</string>
+    <string name="settings_usage_display_mode_remaining">Verbleibend</string>
     <string name="settings_usage_pace_projected">≈%1$d%% bis zum Reset</string>
+    <string name="settings_usage_pace_projected_left">≈%1$d%% übrig bis Reset</string>
     <string name="settings_usage_pace_over">Zu schnelles Tempo – läuft früh aus</string>
     <string name="settings_usage_pace_ran_out">Aufgebraucht</string>
     <string name="settings_usage_pace_ran_out_resets">Aufgebraucht · wird in %1$s zurückgesetzt</string>
