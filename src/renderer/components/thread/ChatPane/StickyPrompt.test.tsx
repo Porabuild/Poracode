@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useChatFindStore } from "@/renderer/state/chatFindStore";
+import { useThreadStickyPromptStore } from "@/renderer/state/threadStickyPromptStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
 import { StickyPrompt } from "./StickyPrompt";
@@ -33,11 +34,11 @@ function message(id: string, type: "user_message" | "assistant_message", text: s
  * A scroller whose rows are stacked ROW_HEIGHT apart. Moving `scrollTop` shifts
  * every row's client rect the way a real scroll would.
  */
-function createScroller() {
+function createScroller(entries: readonly ChatTimelineEntry[] = ENTRIES) {
   const scroller = document.createElement("div");
   let scrollTop = 0;
   scroller.getBoundingClientRect = () => new DOMRect(0, 0, 400, 2 * ROW_HEIGHT);
-  ENTRIES.forEach((entry, index) => {
+  entries.forEach((entry, index) => {
     const row = document.createElement("div");
     row.dataset.chatVirtualRow = "true";
     row.dataset.index = String(index);
@@ -88,15 +89,25 @@ function renderStickyPrompt(
 }
 
 /** Supplies the shared range the overlays measure in production. */
-function StickyPromptWithRange(props: Omit<Parameters<typeof StickyPrompt>[0], "visibleRange">) {
-  const visibleRange = useVisibleRowRange(props.scrollElement, props.entries);
-  return <StickyPrompt {...props} visibleRange={visibleRange} />;
+function StickyPromptWithRange({
+  scrollElement,
+  ...rest
+}: Omit<Parameters<typeof StickyPrompt>[0], "visibleRange"> & {
+  scrollElement: HTMLDivElement | null;
+}) {
+  const visibleRange = useVisibleRowRange(scrollElement, rest.entries);
+  return <StickyPrompt {...rest} visibleRange={visibleRange} />;
+}
+
+function publishedPrompt(threadId = THREAD_ID) {
+  return useThreadStickyPromptStore.getState().entries[threadId]?.prompt ?? null;
 }
 
 describe("StickyPrompt", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     useChatFindStore.setState({ activeThreadId: null });
+    useThreadStickyPromptStore.setState({ entries: {} });
     useAppStore.setState({
       runtimeItemsByIdByThread: {
         [THREAD_ID]: {
@@ -113,35 +124,73 @@ describe("StickyPrompt", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    useThreadStickyPromptStore.setState({ entries: {} });
     document.body.innerHTML = "";
   });
 
-  it("stays hidden while the prompt for the visible content is on screen", () => {
+  it("renders no floating transcript overlay, keeps the prior prompt across a later prompt, and clears only back at the top", () => {
     const { scroller, scrollTo } = createScroller();
     renderStickyPrompt(scroller);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(publishedPrompt()).toBeNull();
+
     scrollTo(2 * ROW_HEIGHT - 12);
-    expect(screen.getByRole("button", { name: "Scroll to prompt: First question" })).toBeVisible();
-    scrollTo(2 * ROW_HEIGHT);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-1",
+      preview: "First question",
+      promptNumber: 1,
+      totalPrompts: 2,
+    });
+
+    // Crossing prompt-2 at the top of the viewport must keep prompt-1 instead
+    // of flashing null/thread title between prompts.
+    scrollTo(2 * ROW_HEIGHT);
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-1",
+      preview: "First question",
+      promptNumber: 1,
+      totalPrompts: 2,
+    });
+
+    scrollTo(3 * ROW_HEIGHT);
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-2",
+      preview: "Second question",
+      promptNumber: 2,
+      totalPrompts: 2,
+    });
+
+    scrollTo(0);
+    expect(publishedPrompt()).toBeNull();
   });
 
-  it("shows the prompt the visible content answers once it scrolls away", () => {
+  it("publishes the scrolled-past prompt with its index and scrolls to it when invoked", () => {
     const { scroller, scrollTo } = createScroller();
     const { onScrollToEntry } = renderStickyPrompt(scroller);
 
     scrollTo(ROW_HEIGHT);
-    expect(screen.getByRole("button", { name: "Scroll to prompt: First question" })).toBeVisible();
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-1",
+      preview: "First question",
+      promptNumber: 1,
+      totalPrompts: 2,
+    });
 
     scrollTo(3 * ROW_HEIGHT);
-    const button = screen.getByRole("button", { name: "Scroll to prompt: Second question" });
-    expect(button).toHaveTextContent("Second question");
+    const second = publishedPrompt();
+    expect(second).toMatchObject({
+      itemId: "prompt-2",
+      preview: "Second question",
+      promptNumber: 2,
+      totalPrompts: 2,
+    });
 
-    fireEvent.click(button);
+    second!.onScrollToPrompt();
     expect(onScrollToEntry).toHaveBeenCalledWith(2);
   });
 
-  it("shows a skill in the prompt as the chip the message uses, keeping the readable name", () => {
+  it("publishes inline skill chips so the header renders the prompt chip", () => {
     useAppStore.setState({
       runtimeItemsByIdByThread: {
         [THREAD_ID]: {
@@ -168,151 +217,138 @@ describe("StickyPrompt", () => {
     renderStickyPrompt(scroller);
     scrollTo(ROW_HEIGHT);
 
-    const button = screen.getByRole("button", { name: "Scroll to prompt: $finalize the release" });
-    const chip = button.querySelector(".poracode-slash-chip");
-    expect(chip).toHaveAttribute("data-skill-name", "finalize");
-    expect(chip?.querySelector(".poracode-slash-chip__name")).toHaveTextContent("finalize");
-    expect(button).toHaveTextContent("finalize the release");
+    const published = publishedPrompt();
+    expect(published?.preview).toBe("$finalize the release");
+    expect(published?.pieces).toMatchObject([
+      { kind: "chip", chip: { kind: "skill", name: "finalize" } },
+      { kind: "text", text: " the release" },
+    ]);
   });
 
-  it("keeps an 8px gap as the next prompt pushes the previous sticky prompt out", () => {
-    const { scroller, scrollTo } = createScroller();
-    renderStickyPrompt(scroller);
-    scrollTo(ROW_HEIGHT);
-    const button = screen.getByRole("button", { name: "Scroll to prompt: First question" });
-    const bar = button.parentElement!;
-    const wrapper = bar.parentElement!;
-    wrapper.style.paddingTop = "8px";
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 28 });
+  it("omits prompt ordinals when the thread has only one prompt", () => {
+    const singleTurnEntries = ENTRIES.slice(0, 2);
+    const { scroller, scrollTo } = createScroller(singleTurnEntries);
+    renderStickyPrompt(scroller, { entries: singleTurnEntries });
 
-    scrollTo(2 * ROW_HEIGHT - 50);
-    expect(bar.style.transform).toBe("translateY(0px)");
-    scrollTo(2 * ROW_HEIGHT - 40);
-    expect(bar.style.transform).toBe("translateY(-4px)");
-    scrollTo(2 * ROW_HEIGHT - 20);
-    expect(bar.style.transform).toBe("translateY(-24px)");
-    scrollTo(2 * ROW_HEIGHT);
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    scrollTo(3 * ROW_HEIGHT);
-    expect(screen.getByRole("button", { name: "Scroll to prompt: Second question" })).toBeVisible();
-  });
-
-  it("updates the handoff when row layout changes without scrolling", () => {
-    let notifyResize: () => void = () => undefined;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(callback: ResizeObserverCallback) {
-          notifyResize = () => callback([], this);
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const { scroller, scrollTo } = createScroller();
-    renderStickyPrompt(scroller);
     scrollTo(ROW_HEIGHT);
-    const bar = screen.getByRole("button", {
-      name: "Scroll to prompt: First question",
-    }).parentElement!;
-    bar.parentElement!.style.paddingTop = "8px";
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 28 });
-    const nextPrompt = scroller.querySelector<HTMLElement>(
-      '[data-item-id="prompt-2"] [data-user-message]',
-    )!;
-    let nextTop = 20;
-    nextPrompt.getBoundingClientRect = () => new DOMRect(0, nextTop, 400, ROW_HEIGHT);
-    scrollTo(2 * ROW_HEIGHT - 20);
-    expect(bar.style.transform).toBe("translateY(-24px)");
-    nextTop = 60;
-    act(() => {
-      notifyResize();
-      vi.runAllTimers();
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-1",
+      preview: "First question",
+      promptNumber: null,
+      totalPrompts: null,
     });
-    expect(bar.style.transform).toBe("translateY(0px)");
   });
 
-  it("reuses prompt nodes while scrolling through unchanged rows", () => {
-    const { scroller, scrollTo } = createScroller();
-    renderStickyPrompt(scroller);
-    scrollTo(ROW_HEIGHT);
-    const queryRows = vi.spyOn(scroller, "querySelectorAll");
-    try {
-      scrollTo(ROW_HEIGHT + 10);
-      scrollTo(ROW_HEIGHT + 20);
-      scrollTo(ROW_HEIGHT + 30);
-      // The shared visible-range hook still measures once per scroll. The
-      // sticky handoff no longer discovers the same rows a second time.
-      expect(queryRows).toHaveBeenCalledTimes(3);
-    } finally {
-      queryRows.mockRestore();
-    }
-  });
-
-  it("rediscovers replaced and removed prompts before positioning the handoff", async () => {
-    const { scroller, scrollTo } = createScroller();
-    renderStickyPrompt(scroller);
-    scrollTo(ROW_HEIGHT);
-    const bar = screen.getByRole("button", {
-      name: "Scroll to prompt: First question",
-    }).parentElement!;
-    bar.parentElement!.style.paddingTop = "8px";
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 28 });
-    const row = scroller.querySelector<HTMLElement>('[data-item-id="prompt-2"]')!;
-    const replacement = document.createElement("div");
-    replacement.dataset.userMessage = "true";
-    replacement.getBoundingClientRect = () => new DOMRect(0, 20, 400, ROW_HEIGHT);
-    await act(async () => {
-      row.replaceChildren(replacement);
-      await Promise.resolve();
-      vi.runAllTimers();
-    });
-    expect(bar.style.transform).toBe("translateY(-24px)");
-    await act(async () => {
-      row.remove();
-      await Promise.resolve();
-      vi.runAllTimers();
-    });
-    expect(bar.style.transform).toBe("translateY(0px)");
-  });
-
-  it("does not rediscover rows when streamed markup changes inside an existing row", async () => {
-    const { scroller, scrollTo } = createScroller();
-    renderStickyPrompt(scroller);
-    scrollTo(ROW_HEIGHT);
-    const row = scroller.querySelector<HTMLElement>('[data-item-id="reply-1"]')!;
-    const queryRows = vi.spyOn(scroller, "querySelectorAll");
-    try {
-      for (let index = 0; index < 5; index += 1) {
-        await act(async () => {
-          const paragraph = document.createElement("p");
-          paragraph.textContent = `Streamed paragraph ${index}`;
-          row.replaceChildren(paragraph);
-          await Promise.resolve();
-          vi.runAllTimers();
-        });
-      }
-      expect(queryRows).not.toHaveBeenCalled();
-    } finally {
-      queryRows.mockRestore();
-    }
-  });
-
-  it("hides while Find in chat is open for the thread", () => {
+  it("clears while Find in chat is open for the thread and restores when closed", () => {
     const { scroller, scrollTo } = createScroller();
     renderStickyPrompt(scroller);
     scrollTo(3 * ROW_HEIGHT);
-    expect(screen.getByRole("button")).toBeInTheDocument();
+    expect(publishedPrompt()?.itemId).toBe("prompt-2");
 
     act(() => useChatFindStore.setState({ activeThreadId: THREAD_ID }));
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(publishedPrompt()).toBeNull();
+
+    act(() => useChatFindStore.setState({ activeThreadId: null }));
+    expect(publishedPrompt()?.itemId).toBe("prompt-2");
   });
 
-  it("stays hidden until the transcript finishes its initial scroll", () => {
+  it("stays unpublished until the transcript finishes its initial scroll", () => {
     const { scroller, scrollTo } = createScroller();
     renderStickyPrompt(scroller, { isEnabled: false });
     scrollTo(3 * ROW_HEIGHT);
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(publishedPrompt()).toBeNull();
+  });
+
+  it("clears its store entry on unmount without clobbering a newer owner", () => {
+    const { scroller, scrollTo } = createScroller();
+    const { unmount } = renderStickyPrompt(scroller);
+    scrollTo(ROW_HEIGHT);
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+
+    unmount();
+    expect(publishedPrompt()).toBeNull();
+
+    const newerOwner = Symbol("newer-pane");
+    const newerPrompt = {
+      itemId: "prompt-2",
+      preview: "Newer pane prompt",
+      pieces: [],
+      promptNumber: 2,
+      totalPrompts: 2,
+      onScrollToPrompt: vi.fn<() => void>(),
+    };
+    const second = createScroller();
+    const { unmount: unmountSecond } = renderStickyPrompt(second.scroller);
+    second.scrollTo(ROW_HEIGHT);
+    useThreadStickyPromptStore.getState().setPrompt(THREAD_ID, newerOwner, newerPrompt);
+    unmountSecond();
+    expect(publishedPrompt()).toBe(newerPrompt);
+  });
+
+  it("preserves onScrollToPrompt when rerendered cleanly from one thread to another", () => {
+    const scroller1 = createScroller();
+    const entries2: ChatTimelineEntry[] = [
+      { kind: "item", id: "t2-prompt-1" },
+      { kind: "item", id: "t2-reply-1" },
+    ];
+    useAppStore.setState((state) => ({
+      runtimeItemsByIdByThread: {
+        ...state.runtimeItemsByIdByThread,
+        "thread-2": {
+          "t2-prompt-1": message("t2-prompt-1", "user_message", "Thread two prompt"),
+          "t2-reply-1": message("t2-reply-1", "assistant_message", "Thread two reply"),
+        },
+      },
+    }));
+    const onScrollToEntry = vi.fn<(index: number) => void>();
+    const { rerender } = renderStickyPrompt(scroller1.scroller, {
+      threadId: THREAD_ID,
+      entries: ENTRIES,
+      onScrollToEntry,
+    });
+    scroller1.scrollTo(ROW_HEIGHT);
+    expect(publishedPrompt(THREAD_ID)?.itemId).toBe("prompt-1");
+
+    const scroller2 = createScroller(entries2);
+    rerender(
+      <AppProvider>
+        <StickyPromptWithRange
+          threadId="thread-2"
+          entries={entries2}
+          scrollElement={scroller2.scroller}
+          isEnabled
+          onScrollToEntry={onScrollToEntry}
+          onJumpToPrompt={vi.fn<(itemId: string) => void>()}
+        />
+      </AppProvider>,
+    );
+    scroller2.scrollTo(ROW_HEIGHT);
+
+    const published2 = publishedPrompt("thread-2");
+    expect(published2?.itemId).toBe("t2-prompt-1");
+    expect(publishedPrompt(THREAD_ID)).toBeNull();
+    published2!.onScrollToPrompt();
+    expect(onScrollToEntry).toHaveBeenCalledWith(0);
+  });
+
+  it("does not publish or clear another owner's prompt when publishStickyPrompt is false", () => {
+    const headerOwner = Symbol("header-pane");
+    const headerPrompt = {
+      itemId: "header-p1",
+      preview: "Main pane prompt",
+      pieces: [],
+      promptNumber: 1,
+      totalPrompts: 2,
+      onScrollToPrompt: vi.fn<() => void>(),
+    };
+    useThreadStickyPromptStore.getState().setPrompt(THREAD_ID, headerOwner, headerPrompt);
+
+    const { scroller, scrollTo } = createScroller();
+    const { unmount } = renderStickyPrompt(scroller, { publishStickyPrompt: false });
+    scrollTo(ROW_HEIGHT);
+    expect(publishedPrompt()).toBe(headerPrompt);
+
+    unmount();
+    expect(publishedPrompt()).toBe(headerPrompt);
   });
 });

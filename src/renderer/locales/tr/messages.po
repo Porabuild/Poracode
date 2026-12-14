@@ -4038,6 +4038,10 @@ msgstr "Yorum yapmak için bir satıra tıklayın. Aralık seçmek için satır 
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Yeni bir tuş kaydetmek için bir kısayola tıklayın veya başka bir tane eklemek için ＋ simgesine tıklayın."
 
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Click to scroll to prompt"
+msgstr "İsteme kaydırmak için tıklayın"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -11925,7 +11929,7 @@ msgid "Move device to window"
 msgstr "Cihazı ayrı pencereye taşı"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Move pane"
 msgstr "Bölmeyi taşı"
 
@@ -17403,7 +17407,7 @@ msgid "Scroll to bottom"
 msgstr "Aşağıya doğru kaydır"
 
 #: src/renderer/components/thread/ChatPane/ChatPromptRail.tsx
-#: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "İsteme kaydır: {preview}"
 

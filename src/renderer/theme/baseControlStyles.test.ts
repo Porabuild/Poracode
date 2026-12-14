@@ -439,4 +439,13 @@ describe("base control styles", () => {
       ruleFor(":is(html[data-compact-layout], .m-sheet) .poracode-model-menu-header"),
     ).toContain("color: var(--muted)");
   });
+
+  it("hides header swap outgoing ghosts under prefers-reduced-motion", () => {
+    const start = styles.lastIndexOf("@media (prefers-reduced-motion: reduce)");
+    if (start < 0) throw new Error("Missing prefers-reduced-motion media block");
+    const reducedMotionBlock = styles.slice(start);
+    expect(reducedMotionBlock).toMatch(
+      /\.poracode-header-swap-out-up,\s*\.poracode-header-swap-out-down\s*\{\s*display:\s*none;/,
+    );
+  });
 });
