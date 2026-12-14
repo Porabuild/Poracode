@@ -41,7 +41,7 @@ import { readRetainedStreamTail } from "@/renderer/state/slices/runtimeStreamRet
 import { iconForCommandIntent } from "./CommandExecution";
 import { formatDiffSummaryLabel, formatKindVerb } from "./FileChange";
 import { ToolCallRowOpenContext, useToolCallRowOpenSignal } from "./toolCallRowOpenContext";
-import { ToolCallSections, type ToolCallSection } from "./ToolCallSections";
+import { buildToolCallSections, ToolCallSections, type ToolCallSection } from "./ToolCallSections";
 import { ToolCallGroupSummary } from "./ToolCallGroupSummary";
 import { useToolCallWindowShift } from "./useToolCallWindowShift";
 import { ToolCallEnterRow, useRememberToolCallItems } from "./toolCallEntrance";
@@ -712,7 +712,10 @@ function getInlineRow(
 function getToolCallRow(item: RuntimeChatItem, isExpanded: boolean): InlineRow | null {
   const payload = getToolLikePayload(item);
   if (!payload?.name) return null;
-  const display = deriveToolDisplay(payload);
+  const display = deriveToolDisplay(
+    payload,
+    item.type === "mcp_tool_call" ? { isMcpItem: true } : undefined,
+  );
   const diffPart = isEditLikeToolPayload(payload) ? extractAcpDiffResultPart(payload) : undefined;
   const diffText = diffPart?.text || undefined;
   const lazyReadPath = pickLazyReadPath(payload);
@@ -734,10 +737,7 @@ function getToolCallRow(item: RuntimeChatItem, isExpanded: boolean): InlineRow |
     readText.length > 0;
   const sections: ToolCallSection[] =
     isExpanded && hasDetails && !diffText && !lazyReadPath && readText.length === 0
-      ? [
-          { label: "args", part: extractAcpArgsPart(payload) },
-          { label: "result", part: extractAcpResultPart(payload) },
-        ]
+      ? buildToolCallSections(payload, item.type)
       : [];
   const isRunning = item.state !== "completed";
   const isError = payload.status === "error";

@@ -18,7 +18,8 @@ class RichActivityCategoriesFixtureTest {
         val names = mapOf(
             RichItemTypes.IMAGE_VIEW to "view", RichItemTypes.WEB_SEARCH to "search",
             RichItemTypes.FILE_CHANGE to "edit", RichItemTypes.COMMAND_EXECUTION to "command",
-            RichItemTypes.MCP_TOOL_CALL to "mcp", RichItemTypes.TOOL_CALL to "tool", RichItemTypes.REASONING to "thought",
+            RichItemTypes.MCP_TOOL_CALL to "mcp", RichItemTypes.PLAN to "plan",
+            RichItemTypes.TOOL_CALL to "tool", RichItemTypes.REASONING to "thought",
         )
         for (value in fixture.getValue("cases").jsonArray) {
             val row = value.jsonObject

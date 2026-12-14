@@ -42,4 +42,10 @@
         <item quantity="many">%d MCP</item>
         <item quantity="other">%d MCP</item>
     </plurals>
+    <plurals name="rich_chat_activity_plan">
+        <item quantity="one">%1$d plan</item>
+        <item quantity="few">%1$d plany</item>
+        <item quantity="many">%1$d planów</item>
+        <item quantity="other">%1$d planu</item>
+    </plurals>
 </resources>

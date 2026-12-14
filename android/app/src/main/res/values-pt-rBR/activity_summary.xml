@@ -35,4 +35,9 @@
         <item quantity="many">%d MCPs</item>
         <item quantity="other">%d MCPs</item>
     </plurals>
+    <plurals name="rich_chat_activity_plan">
+        <item quantity="one">%1$d plano</item>
+        <item quantity="other">%1$d planos</item>
+        <item quantity="many">%1$d planos</item>
+    </plurals>
 </resources>

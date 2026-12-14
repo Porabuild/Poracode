@@ -1042,6 +1042,24 @@ final class RichChatPresentationTests: XCTestCase {
     }
   }
 
+  func testCanonicalPlanCategoryIconAndLocalizedLabels() {
+    for name in ["plan_handoff", "plan_review", "EnterPlanMode", "enter_plan_mode", "ExitPlanMode", "exit_plan_mode"] {
+      let item = RichRuntimeItem(
+        id: "plan-\(name)",
+        type: "tool_call",
+        state: .completed,
+        payload: .object(["name": .string(name), "kind": .string("other")]),
+        streams: [:],
+        parentItemID: nil
+      )
+      XCTAssertEqual(RichChatActivityGroupSummary.category(for: item), .plan, name)
+    }
+    XCTAssertEqual(RichChatIcon.Kind(category: .plan), .plan)
+    XCTAssertEqual(RichChatIcon.Kind.plan.rawValue, "ChatPlan")
+    XCTAssertFalse(RichChatStrings.activityCategoryCount(.plan, 1).isEmpty)
+    XCTAssertFalse(RichChatStrings.activityCategoryCount(.plan, 2).isEmpty)
+  }
+
   func testGrokUsageRingsShowTheSharedWeeklyPool() {
     for providerID in ["grok", "grok:work", "cursor", "cursor:work"] {
       let presentation = RichChatProviderUsagePresentation(

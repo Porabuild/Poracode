@@ -29,6 +29,7 @@ export {
   isContextCompactionToolCall,
 } from "@/renderer/components/thread/ChatPane/parts/items/contextCompactionToolCall";
 export { isPlanProposalToolCall } from "@/renderer/components/thread/ChatPane/parts/items/planProposalToolCall";
+export { extractPlanToolBody } from "@/shared/planToolPresentation";
 export {
   getReasoningInlinePreview,
   getReasoningLastLine,

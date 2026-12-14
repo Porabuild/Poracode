@@ -7,6 +7,24 @@ export interface McpInfo {
 
 const CROSSAGENT_SPAWN_TOOL_NAMES = new Set(["spawn_agent", "run_agent"]);
 
+const PLAN_TOOL_NAMES = new Set([
+  "plan_handoff",
+  "plan_review",
+  "EnterPlanMode",
+  "enter_plan_mode",
+  "ExitPlanMode",
+  "exit_plan_mode",
+]);
+
+export function isPlanToolName(name: string | undefined): boolean {
+  return typeof name === "string" && PLAN_TOOL_NAMES.has(name.trim());
+}
+
+export function isPlanToolPayload(payload: ToolCallPayload | undefined): boolean {
+  if (!payload || parseMcpName(payload) || isDelegatedAgentTool(payload)) return false;
+  return isPlanToolName(payload.name);
+}
+
 export function parseMcpName(payload: ToolCallPayload): McpInfo | null {
   const m1 = /^mcp__(.+?)__(.+)$/.exec(payload.name);
   if (m1) return { server: m1[1]!, tool: m1[2]! };

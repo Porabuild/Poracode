@@ -342,6 +342,17 @@ final class RichChatMessageActionsTests: XCTestCase {
         RichVisibleTimelineNode(item: item("edit-1", "file_change"), children: []),
         RichVisibleTimelineNode(item: item("command-1", "command_execution"), children: []),
         RichVisibleTimelineNode(item: item("mcp-1", "mcp_tool_call"), children: []),
+        RichVisibleTimelineNode(
+          item: RichRuntimeItem(
+            id: "plan-1",
+            type: "tool_call",
+            state: .completed,
+            payload: .object(["name": .string("plan_handoff"), "kind": .string("other")]),
+            streams: [:],
+            parentItemID: nil
+          ),
+          children: []
+        ),
         RichVisibleTimelineNode(item: item("tool-1", "tool_call"), children: []),
         RichVisibleTimelineNode(item: item("thought-1", RichItemType.reasoning), children: []),
       ]
