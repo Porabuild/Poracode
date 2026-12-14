@@ -4485,6 +4485,11 @@ msgstr "Recolher dock de tarefas"
 msgid "Collapse warning"
 msgstr "Recolher aviso"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Emblemas de projeto coloridos"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Combinar com {name} ({machines})"
@@ -22577,6 +22582,11 @@ msgstr "Usar sessão detectada?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Usar a conta principal do Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Usar cores distintas nos emblemas de letra padrão dos projetos em vez de blocos neutros."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

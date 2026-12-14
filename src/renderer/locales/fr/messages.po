@@ -4485,6 +4485,11 @@ msgstr "Réduire le dock des tâches"
 msgid "Collapse warning"
 msgstr "Réduire l'avertissement"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Badges de projet colorés"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Combiner avec {name} ({machines})"
@@ -22576,6 +22581,11 @@ msgstr "Utiliser la session détectée ?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Utiliser le compte principal de Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Utiliser des couleurs distinctes pour les badges de lettre par défaut des projets au lieu de vignettes neutres."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

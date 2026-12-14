@@ -261,6 +261,16 @@ describe("theme presets", () => {
         const accentSoftFill = mixHex(accent, surface, 0.15);
         const defaultFill = mixHex(fg, surface, mode === "light" ? 0.18 : 0.14);
 
+        // Neutral project monogram tiles blend 9% --foreground onto the row
+        // or control backdrop; keep --foreground legible across every surface.
+        const sidebarBackdrop = v["--sidebar-panel-background"]!;
+        const sidebarActiveBg =
+          mode === "light" ? mixHex(fg, sidebarBackdrop, 0.11) : v["--sidebar-row-active"]!;
+        const neutralBadgeContent = mixHex(fg, content, 0.09);
+        const neutralBadgePanel = mixHex(fg, panel, 0.09);
+        const neutralBadgeSidebarActive = mixHex(fg, sidebarActiveBg, 0.09);
+        const neutralBadgeButton = mixHex(fg, buttonBgPanel, 0.09);
+
         const checks: [string, string, string, number][] = [
           ["success/content", sem.success, content, UI_BOUNDARY_FLOOR],
           ["warning/content", sem.warning, content, UI_BOUNDARY_FLOOR],
@@ -282,6 +292,10 @@ describe("theme presets", () => {
           ["badge text/bg content", fg, badgeBgContent, BG_FLOOR],
           ["badge text/bg panel", fg, badgeBgPanel, BG_FLOOR],
           ["badge text/hover panel", fg, badgeHoverPanel, BG_FLOOR],
+          ["neutral monogram/content", fg, neutralBadgeContent, BG_FLOOR],
+          ["neutral monogram/panel", fg, neutralBadgePanel, BG_FLOOR],
+          ["neutral monogram/sidebar-active", fg, neutralBadgeSidebarActive, BG_FLOOR],
+          ["neutral monogram/button", fg, neutralBadgeButton, BG_FLOOR],
           ["soft-accent label/accent-soft", softLabel, accentSoftFill, UI_BOUNDARY_FLOOR],
           ["soft-accent label/default", softLabel, defaultFill, UI_BOUNDARY_FLOOR],
         ];

@@ -4485,6 +4485,11 @@ msgstr "Contraer panel de tareas"
 msgid "Collapse warning"
 msgstr "Contraer advertencia"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Insignias de proyecto con color"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Combinar con {name} ({machines})"
@@ -22577,6 +22582,11 @@ msgstr "¿Usar la sesión detectada?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Usar la cuenta principal de Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Usar colores distintos para las insignias de letra predeterminadas de cada proyecto en lugar de recuadros neutros."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

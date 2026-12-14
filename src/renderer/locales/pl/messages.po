@@ -4485,6 +4485,11 @@ msgstr "Zwiń dok zadań do wykonania"
 msgid "Collapse warning"
 msgstr "Zwiń ostrzeżenie"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Kolorowe plakietki projektów"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Połącz z {name} ({machines})"
@@ -22577,6 +22582,11 @@ msgstr "Użyć wykrytej sesji?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Użyj głównego konta Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Używaj różnych kolorów dla domyślnych plakietek z literą projektu zamiast neutralnych kafelków."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

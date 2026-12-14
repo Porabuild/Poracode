@@ -113,6 +113,22 @@ describe("settings document migration", () => {
     }
   });
 
+  it("defaults colorfulProjectBadges in legacy documents, round-trips true at V3, and rejects invalid values", () => {
+    for (const version of [{}, { $poracodeSettingsVersion: 1 }]) {
+      expect(
+        decodeSettingsDocument({ ...version, themeMode: "dark" }).settings.colorfulProjectBadges,
+      ).toBe(false);
+    }
+    const enabled = decodeSettingsDocument({ colorfulProjectBadges: true });
+    expect(enabled.settings.colorfulProjectBadges).toBe(true);
+    expect(settingsDocumentVersionFor(enabled.settings)).toBe(SETTINGS_DOCUMENT_BASE_VERSION);
+    for (const colorfulProjectBadges of [null, 123, "true"]) {
+      expect(() => decodeSettingsDocument({ colorfulProjectBadges })).toThrow(
+        SettingsDocumentError,
+      );
+    }
+  });
+
   it("keeps defaultless utility selections absent in legacy documents and preserves present tuples", () => {
     const fields = [
       "commitGenSelection",

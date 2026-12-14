@@ -4485,6 +4485,11 @@ msgstr "Thu gọn thanh việc cần làm"
 msgid "Collapse warning"
 msgstr "Thu gọn cảnh báo"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Colorful project badges"
+msgstr "Huy hiệu dự án nhiều màu"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Gộp với {name} ({machines})"
@@ -22577,6 +22582,11 @@ msgstr "Sử dụng phiên được phát hiện?"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Use Devin's main account"
 msgstr "Dùng tài khoản chính của Devin"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Use distinct colors for default project letter badges instead of neutral tiles."
+msgstr "Dùng màu sắc riêng cho huy hiệu chữ cái mặc định của dự án thay cho ô trung tính."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"

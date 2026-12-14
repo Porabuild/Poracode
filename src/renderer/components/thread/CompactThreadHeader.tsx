@@ -211,11 +211,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="m-topbar__title">{thread.title}</span>
               <span className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-muted/70">
-                <ProjectAvatar
-                  project={props.project}
-                  className="size-3.5"
-                  textClassName="text-[8px]"
-                />
+                <ProjectAvatar project={props.project} size="xs" />
                 <span className="truncate">{props.project.name}</span>
                 <ProjectRemoteServerChip info={remote} size="xs" />
               </span>
