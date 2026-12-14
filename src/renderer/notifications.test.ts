@@ -82,6 +82,7 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => ({
   },
 }));
 
+import { getToastBodyPress } from "@/renderer/components/ui/toastContent";
 import { showUserNotification } from "./notifications";
 import type { UserNotification } from "@/shared/threadNotification";
 
@@ -151,17 +152,67 @@ describe("showUserNotification", () => {
     toastMock.warning.mockClear();
   });
 
-  it("shows an in-app toast for a host-owned notification when focused", () => {
+  it("shows a compact in-app toast for a host-owned notification when focused", () => {
     showUserNotification(notification());
 
-    expect(toastMock.success).toHaveBeenCalledWith("Repo", {
+    expect(toastMock.success).toHaveBeenCalledWith("Thread", {
       actionProps: {
         children: "Open",
         onPress: expect.any(Function),
         variant: "secondary",
       },
-      description: "Thread\nFinished · Waiting for your input",
-      onPress: expect.any(Function),
+      description: "Finished · Repo",
+      timeout: 6000,
+    });
+    const options = toastMock.success.mock.calls[0]?.[1] as { actionProps?: unknown };
+    const bodyPress = getToastBodyPress(options.actionProps);
+    expect(bodyPress).toEqual(expect.any(Function));
+    bodyPress?.();
+    expect(openThreadMock).toHaveBeenCalledWith("thread-1", {
+      focusComposer: true,
+      switchWorkspace: true,
+    });
+  });
+
+  it("falls back to projectName when threadTitle is empty", () => {
+    showUserNotification(
+      notification({
+        category: "needsAttention",
+        status: "needs_approval",
+        threadTitle: "   ",
+      }),
+    );
+
+    expect(toastMock.warning).toHaveBeenCalledWith("Repo", {
+      actionProps: {
+        children: "Open",
+        onPress: expect.any(Function),
+        variant: "secondary",
+      },
+      description: "Needs approval",
+      timeout: 6000,
+    });
+    const options = toastMock.warning.mock.calls[0]?.[1] as { actionProps?: unknown };
+    expect(getToastBodyPress(options.actionProps)).toEqual(expect.any(Function));
+  });
+
+  it("falls back to statusLabel as title when both threadTitle and projectName are blank", () => {
+    showUserNotification(
+      notification({
+        category: "done",
+        status: "finished",
+        projectName: " ",
+        threadTitle: "",
+      }),
+    );
+
+    expect(toastMock.success).toHaveBeenCalledWith("Finished", {
+      actionProps: {
+        children: "Open",
+        onPress: expect.any(Function),
+        variant: "secondary",
+      },
+      description: undefined,
       timeout: 6000,
     });
   });
@@ -192,10 +243,10 @@ describe("showUserNotification", () => {
 
     const [, options] = toastMock.success.mock.calls[0]! as [
       string,
-      { actionProps: { onPress(): void }; onPress(): void },
+      { actionProps: { onPress(): void } },
     ];
     options.actionProps.onPress();
-    options.onPress();
+    getToastBodyPress(options.actionProps)?.();
 
     expect(openThreadWindowMock).toHaveBeenCalledTimes(2);
     expect(openThreadWindowMock).toHaveBeenCalledWith(thread);

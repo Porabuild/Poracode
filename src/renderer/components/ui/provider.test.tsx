@@ -37,7 +37,9 @@ vi.mock("@/renderer/clientRuntime", () => ({
   isBrowserClientRuntime: () => runtime.browser,
 }));
 
+import { TOAST_WIDTH } from "./AppToastProvider";
 import { AppProvider } from "./provider";
+import { withCopyToastAction, withToastBodyPress } from "./toastContent";
 
 function setMatchMedia(prefersDark: boolean) {
   Object.defineProperty(window, "matchMedia", {
@@ -116,7 +118,7 @@ describe("AppProvider", () => {
     });
   });
 
-  it("uses a bounded responsive toast width", async () => {
+  it("uses a bounded compact toast width", async () => {
     render(
       <AppProvider>
         <span />
@@ -131,9 +133,249 @@ describe("AppProvider", () => {
       const region = document.querySelector('[data-slot="toast-region"]');
       expect(region).toHaveClass("lc-toast-region");
       expect(region).toHaveStyle({
-        "--toast-width": "min(32rem, calc(100vw - 2rem))",
+        "--toast-width": TOAST_WIDTH,
+      });
+      expect(document.querySelector('[data-slot="toast"]')).not.toHaveClass("w-full");
+    });
+  });
+
+  it("renders pressable thread notifications with valid ARIA structure and clickable hit area", async () => {
+    const onPress = vi.fn<() => void>();
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    act(() => {
+      toast.success("Redesign notifications", {
+        description: "Finished · poracode",
+        actionProps: withToastBodyPress(
+          { children: "Open", onPress, variant: "secondary" },
+          onPress,
+        ),
+        timeout: 0,
       });
     });
+
+    const firstToastElement = await screen
+      .findByText("Redesign notifications")
+      .then((el) => el.closest('[data-slot="toast"]'));
+    expect(firstToastElement).not.toBeNull();
+    expect(firstToastElement).not.toHaveClass("w-full");
+    expect(firstToastElement!.querySelector(".lc-toast__body--inline")).not.toBeNull();
+    expect(firstToastElement!.querySelector("button button")).toBeNull();
+    const toastContent = firstToastElement!.querySelector('[data-slot="toast-content"]');
+    expect(toastContent).not.toBeNull();
+    expect(toastContent!.closest("button")).toBeNull();
+
+    fireEvent.click(firstToastElement!.querySelector(".lc-toast__hit")!);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByText("Redesign notifications")).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      toast.success("Second notification", {
+        description: "Finished · poracode",
+        actionProps: withToastBodyPress(
+          { children: "Open", onPress, variant: "secondary" },
+          onPress,
+        ),
+        timeout: 0,
+      });
+    });
+
+    await screen.findByText("Second notification");
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(onPress).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.queryByText("Second notification")).not.toBeInTheDocument();
+    });
+
+    const bodyOnlyPress = vi.fn<() => void>();
+    act(() => {
+      toast.success("Body press without visible action button", {
+        description: "Finished · poracode",
+        actionProps: withToastBodyPress({ children: "   " }, bodyOnlyPress),
+        timeout: 0,
+      });
+    });
+
+    const thirdToast = await screen
+      .findByText("Body press without visible action button")
+      .then((el) => el.closest('[data-slot="toast"]'));
+    expect(thirdToast).not.toBeNull();
+    expect(thirdToast!.querySelector('[data-slot="toast-action-button"]')).toBeNull();
+    const thirdHit = thirdToast!.querySelector<HTMLButtonElement>(".lc-toast__hit")!;
+    expect(thirdHit).toHaveAttribute("aria-label", "Body press without visible action button");
+    fireEvent.click(thirdHit);
+    expect(bodyOnlyPress).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Body press without visible action button"),
+      ).not.toBeInTheDocument();
+    });
+
+    const nodeTitlePress = vi.fn<() => void>();
+    act(() => {
+      toast.success(<span>Custom node title</span>, {
+        description: "Finished · poracode",
+        actionProps: withToastBodyPress({}, nodeTitlePress),
+        timeout: 0,
+      });
+    });
+
+    const customNodeTitle = await screen.findByText("Custom node title");
+    const customNodeToast = customNodeTitle.closest('[data-slot="toast"]')!;
+    const customHit = customNodeToast.querySelector<HTMLButtonElement>(".lc-toast__hit")!;
+    expect(customHit).toHaveAccessibleName("Custom node title");
+    fireEvent.click(customHit);
+    expect(nodeTitlePress).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByText("Custom node title")).not.toBeInTheDocument();
+    });
+
+    const blankPress = vi.fn<() => void>();
+    act(() => {
+      toast.success("   ", {
+        description: "Finished · poracode",
+        actionProps: withToastBodyPress({}, blankPress),
+        timeout: 0,
+      });
+    });
+
+    const fallbackHit = await waitFor(() => {
+      const hit = document.querySelector<HTMLButtonElement>(".lc-toast__hit");
+      expect(hit).not.toBeNull();
+      return hit!;
+    });
+    expect(fallbackHit).toHaveAccessibleName("Open");
+    fireEvent.click(fallbackHit);
+    expect(blankPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses a toast when its close button is clicked", async () => {
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    act(() => {
+      toast("Close me", { timeout: 0 });
+    });
+
+    const toastElement = await screen
+      .findByText("Close me")
+      .then((el) => el.closest('[data-slot="toast"]'));
+    expect(toastElement).not.toBeNull();
+    const closeButton = toastElement!.querySelector<HTMLButtonElement>('[data-slot="toast-close"]');
+    expect(closeButton).not.toBeNull();
+
+    fireEvent.click(closeButton!);
+    await waitFor(() => {
+      expect(screen.queryByText("Close me")).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders a spinner inside the indicator when isLoading is true", async () => {
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    act(() => {
+      toast.info("Connecting to host…", { isLoading: true, timeout: 0 });
+    });
+
+    const indicator = await screen
+      .findByText("Connecting to host…")
+      .then((el) =>
+        el.closest('[data-slot="toast"]')?.querySelector('[data-slot="toast-indicator"]'),
+      );
+    expect(indicator).not.toBeNull();
+    expect(indicator!.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  });
+
+  it("places localized copy actions in header controls, outside toast-content, without auto-closing", async () => {
+    const onCopy = vi.fn<() => void>();
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    act(() => {
+      toast.danger("Push failed", {
+        description: "remote: rejected\nerror: failed to push",
+        actionProps: withCopyToastAction({ children: "Details kopieren", onPress: onCopy }),
+        timeout: 0,
+      });
+    });
+
+    const copyButton = await screen.findByRole("button", { name: "Details kopieren" });
+    expect(copyButton.closest(".lc-toast__controls--overlay")).not.toBeNull();
+    const toastElement = copyButton.closest('[data-slot="toast"]')!;
+    const content = toastElement.querySelector('[data-slot="toast-content"]')!;
+    expect(content).not.toBeNull();
+    expect(content.querySelector('[data-slot="toast-close"]')).toBeNull();
+    expect(content.querySelector('[data-slot="toast-action-button"]')).toBeNull();
+
+    fireEvent.click(copyButton);
+    expect(onCopy).toHaveBeenCalledOnce();
+    expect(screen.getByText("Push failed")).toBeInTheDocument();
+
+    act(() => {
+      toast.clear();
+    });
+    act(() => {
+      toast.danger("Push failed node copy", {
+        description: "remote: rejected\nerror: failed to push",
+        actionProps: withCopyToastAction({ children: <span>Copy</span>, onPress: onCopy }),
+        timeout: 0,
+      });
+    });
+
+    const nodeCopyButton = await screen.findByRole("button", { name: "Copy details" });
+    expect(nodeCopyButton.closest(".lc-toast__controls--overlay")).not.toBeNull();
+  });
+
+  it("renders longer detailed actions and long description-less actions in the compact footer", async () => {
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    act(() => {
+      toast.danger("Merge blocked", {
+        description: "Branch protection rules blocked this merge.",
+        actionProps: { children: "Retry with admin", onPress: () => undefined },
+        timeout: 0,
+      });
+    });
+
+    const actionButton = await screen.findByRole("button", { name: "Retry with admin" });
+    const toastElement = actionButton.closest('[data-slot="toast"]')!;
+    const content = toastElement.querySelector('[data-slot="toast-content"]')!;
+    expect(actionButton.closest(".lc-toast__footer")).not.toBeNull();
+    expect(content.querySelector('[data-slot="toast-action-button"]')).toBeNull();
+    expect(content.querySelector('[data-slot="toast-close"]')).toBeNull();
+    expect(actionButton).not.toHaveClass("w-full");
+
+    act(() => {
+      toast.danger("Pull requires stash", {
+        actionProps: { children: "Schowaj (stash) i pobierz (pull)", onPress: () => undefined },
+        timeout: 0,
+      });
+    });
+
+    const longInlineAction = await screen.findByRole("button", {
+      name: "Schowaj (stash) i pobierz (pull)",
+    });
+    expect(longInlineAction.closest(".lc-toast__footer")).not.toBeNull();
   });
 
   it("marks long toast descriptions as a bounded scrolling region", async () => {

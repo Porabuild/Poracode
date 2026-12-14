@@ -13,6 +13,7 @@ import {
   isBrowserWebPushActive,
   requestBrowserNotificationPermission,
 } from "@/renderer/browserNotificationPermission";
+import { withToastBodyPress } from "@/renderer/components/ui/toastContent";
 import { i18n } from "@/renderer/i18n/i18n";
 import type { UserNotification, UserNotificationCategory } from "@/shared/threadNotification";
 
@@ -62,6 +63,17 @@ function openNotificationThread(threadId: string): void {
   openThread(threadId, { focusComposer: true, switchWorkspace: true });
 }
 
+function getCompactStatusLabel(category: NotificationCategory, status: ThreadStatus): string {
+  switch (category) {
+    case "done":
+      return status === "finished" ? i18n._(msg`Finished`) : i18n._(msg`Done`);
+    case "needsAttention":
+      return status === "needs_approval" ? i18n._(msg`Needs approval`) : i18n._(msg`Needs reply`);
+    case "error":
+      return i18n._(msg`Error`);
+  }
+}
+
 function getStatusDetail(category: NotificationCategory, status: ThreadStatus): string {
   switch (category) {
     case "done":
@@ -100,23 +112,34 @@ function showToastNotification(
   status: ThreadStatus,
 ): void {
   const variant = TOAST_VARIANT_BY_CATEGORY[category];
-  const detail = getStatusDetail(category, status);
+  const trimmedTitle = threadTitle.trim();
+  const trimmedProject = projectName.trim();
+  const statusLabel = getCompactStatusLabel(category, status);
+  const title = trimmedTitle || trimmedProject || statusLabel;
+  const description =
+    trimmedTitle && trimmedProject
+      ? `${statusLabel} · ${trimmedProject}`
+      : trimmedTitle || trimmedProject
+        ? statusLabel
+        : undefined;
 
   const open = () => {
     openNotificationThread(threadId);
     toast.close(toastId);
   };
 
-  const toastId = toast[variant](projectName, {
-    actionProps: {
-      children: i18n._(msg`Open`),
-      onPress: open,
-      variant: "secondary",
-    },
-    description: `${threadTitle}\n${detail}`,
-    onPress: open,
+  const toastId = toast[variant](title, {
+    actionProps: withToastBodyPress(
+      {
+        children: i18n._(msg`Open`),
+        onPress: open,
+        variant: "secondary",
+      },
+      open,
+    ),
+    description,
     timeout: 6000,
-  } as any);
+  });
   playSound();
 }
 
