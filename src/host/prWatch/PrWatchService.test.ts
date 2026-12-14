@@ -878,6 +878,76 @@ describe("PrWatchService", () => {
     );
   });
 
+  it("submits a behind head to its required queue once without launching a branch update", async () => {
+    const { service, store, createThread, mergePr } = setup(watch({ autoMerge: true }), {
+      getPrForBranch: async () => behindPr,
+      getPrDetails: async () => ({ details, isMergeQueueEnabled: true, isInMergeQueue: false }),
+    });
+    mergePr.respondWith(async () => behindPr);
+    await service.tick();
+    await service.tick();
+    expect(mergePr.calls).toEqual([[project, 42, "squash", behindPr]]);
+    expect(createThread.calls).toEqual([]);
+    expect(store.get(project.id, 42)?.lastCheckKey).toBe(`forge-merge-v1:${pr.headSha}`);
+    await service.dispose();
+  });
+
+  it("waits for a head queued by another client and still handles a real conflict after removal", async () => {
+    let queued = true;
+    let current = pr;
+    const { service, store, createThread, mergePr } = setup(watch({ autoMerge: true }), {
+      getPrForBranch: async () => current,
+      getPrDetails: async () => ({ details, isMergeQueueEnabled: true, isInMergeQueue: queued }),
+    });
+    await service.tick();
+    expect(store.get(project.id, 42)?.lastCheckKey).toBe(`forge-merge-v1:${pr.headSha}`);
+    expect(mergePr.calls).toEqual([]);
+    expect(createThread.calls).toEqual([]);
+    queued = false;
+    await service.tick();
+    expect(mergePr.calls).toEqual([]);
+    current = { ...pr, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" };
+    await service.tick();
+    expect(createThread.calls).toHaveLength(1);
+    expect(mergePr.calls).toEqual([]);
+    await service.dispose();
+  });
+
+  it("does not submit a queue-managed behind head while checks or reviews are pending", async () => {
+    let current: PrData = { ...behindPr, checksStatus: "PENDING" };
+    const { service, createThread, mergePr } = setup(watch({ autoMerge: true }), {
+      getPrForBranch: async () => current,
+      getPrDetails: async () => ({ details, isMergeQueueEnabled: true, isInMergeQueue: false }),
+    });
+    await service.tick();
+    current = { ...behindPr };
+    delete current.checksStatus;
+    await service.tick();
+    current = { ...behindPr, reviewDecision: "REVIEW_REQUIRED" };
+    await service.tick();
+    expect(mergePr.calls).toEqual([]);
+    expect(createThread.calls).toEqual([]);
+    await service.dispose();
+  });
+
+  it("submits a queue-managed clean head when no PR-level checks are reported", async () => {
+    const cleanNoChecks: PrData = { ...pr };
+    delete cleanNoChecks.checksStatus;
+    const { service, createThread, mergePr } = setup(watch({ autoMerge: true }), {
+      getPrForBranch: async () => cleanNoChecks,
+      getPrDetails: async () => ({
+        details: { ...details, checks: [] },
+        isMergeQueueEnabled: true,
+        isInMergeQueue: false,
+      }),
+    });
+    mergePr.respondWith(async () => cleanNoChecks);
+    await service.tick();
+    expect(mergePr.calls).toEqual([[project, 42, "squash", cleanNoChecks]]);
+    expect(createThread.calls).toEqual([]);
+    await service.dispose();
+  });
+
   it("retries a merge conflict after the PR head changes", async () => {
     let currentDetails = details;
     const { service, createThread } = setup(watch(), {

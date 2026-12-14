@@ -3120,18 +3120,25 @@ describe("agy_acp_server 1.5.x wire", () => {
 
     it("releases a reserved child plan when a parent plan makes it ambiguous", async () => {
       const tempRoot = mkdtempSync(join(tmpdir(), "agy-child-released-reservation-"));
+      const childExecuteResolveWindowMs = 20;
+      const { bridge, ingested, brainRoot, parentTranscript } = setupWireFixture(
+        tempRoot,
+        { childExecuteResolveWindowMs },
+        [],
+      );
       try {
-        const { bridge, ingested, brainRoot, parentTranscript } = setupWireFixture(tempRoot, {
-          childExecuteResolveWindowMs: 20,
-        });
         await startCard(bridge, ingested);
-        const past = new Date(Date.now() - 10_000).toISOString();
-        writeJsonl(
-          transcriptPath(brainRoot, WIRE_CHILD_ID),
-          childRunCommandSteps({ createdAt: past, executionCreatedAt: past }),
-        );
+        await bridge.flush();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        writeJsonl(transcriptPath(brainRoot, WIRE_CHILD_ID), childRunCommandSteps());
         expect(bridge.onSessionUpdate(wireExecuteStart())).toBe(true);
         await bridge.flush();
+
+        // Only a reserved call can outlive the lookup window without falling back.
+        vi.setSystemTime(Date.now() + childExecuteResolveWindowMs + 1);
+        await bridge.flush();
+        expect(childWireUpdates(ingested)).toHaveLength(0);
+        expect(hasSyntheticRunRow(ingested)).toBe(false);
 
         writeJsonl(parentTranscript, [...parentSteps(), parentRunCommandStep("pwd", "/w")]);
         await bridge.flush();
@@ -3140,8 +3147,9 @@ describe("agy_acp_server 1.5.x wire", () => {
           [PORACODE_ACP_TOP_LEVEL_TOOL_CALL_META_KEY]: true,
         });
         expect(hasSyntheticRunRow(ingested)).toBe(true);
-        bridge.dispose();
       } finally {
+        vi.useRealTimers();
+        bridge.dispose();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });

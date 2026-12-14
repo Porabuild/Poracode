@@ -11,10 +11,13 @@ const app = {
   toolName: "deployment",
   resourceUri: "ui://fixture/deployment",
 };
-const owners: AbortController[] = [];
-afterEach(() => {
+const mountedApps: Array<{ owner: AbortController; closed: Promise<void> }> = [];
+afterEach(async () => {
   vi.unstubAllGlobals();
-  for (const owner of owners.splice(0)) owner.abort();
+  for (const { owner, closed } of mountedApps.splice(0)) {
+    owner.abort();
+    await closed;
+  }
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
@@ -52,7 +55,6 @@ function frameFixture() {
 async function mounted(html = "<button>Refresh</button>") {
   const fixture = frameFixture();
   const owner = new AbortController();
-  owners.push(owner);
   const host = {
     appVersion: "test",
     controlMcpApp: vi.fn<(payload: ControlMcpAppPayload) => Promise<ControlMcpAppResult>>(
@@ -92,10 +94,16 @@ async function mounted(html = "<button>Refresh</button>") {
     onHeight,
     onUnavailable: vi.fn<() => void>(),
   });
+  const closed = Promise.withResolvers<void>();
+  bridge.onclose = closed.resolve;
+  mountedApps.push({ owner, closed: closed.promise });
   fixture.posted.mockRestore();
   fixture.posted = vi
     .spyOn(fixture.frame.contentWindow!, "postMessage")
-    .mockImplementation(() => undefined);
+    .mockImplementation((message) => {
+      const { method, id } = message as { method?: string; id?: number };
+      if (method === "ui/resource-teardown") fixture.emit({ jsonrpc: "2.0", id, result: {} });
+    });
   fixture.emit({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready" });
   const request = async (id: number, method: string, params: unknown) => {
     fixture.emit({ jsonrpc: "2.0", id, method, params });

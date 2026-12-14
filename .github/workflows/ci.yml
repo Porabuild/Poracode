@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
     branches: [master]
+  merge_group:
+    types: [checks_requested]
+    branches: [master]
   push:
     branches: [master]
   workflow_dispatch:
@@ -33,6 +36,9 @@ jobs:
       tree: ${{ steps.scope.outputs.tree }}
       rust_helper_runners: ${{ steps.scope.outputs.rust_helper_runners }}
       core: ${{ steps.scope.outputs.core }}
+      web_build: ${{ steps.scope.outputs.web_build }}
+      website: ${{ steps.scope.outputs.website }}
+      preflight: ${{ steps.scope.outputs.preflight }}
       tui: ${{ steps.scope.outputs.tui }}
       test_perf: ${{ steps.scope.outputs.test_perf }}
       test_projects: ${{ steps.scope.outputs.test_projects }}
@@ -53,17 +59,17 @@ jobs:
       - name: Classify affected CI surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: ci
-          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
+          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
         run: node scripts/ci-change-scope.mjs
 
   # The web build and TUI checks share the typecheck runner's pinned workspace install.
   typecheck:
     name: Typecheck
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}
+    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' || needs.changes.outputs.website == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -87,28 +93,28 @@ jobs:
         run: bun run typecheck
 
       - name: Install Linux helper build tools
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
 
       - name: Setup Rust
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
 
       - name: Cache Rust build
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
           prefix-key: web-build-ci
 
       - name: Build canonical web client
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         run: bun run build:web
 
       - name: Verify finalized web outputs
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         run: |
           test -f dist/web/index.html
           test -f dist/web/manifest.webmanifest
@@ -120,7 +126,7 @@ jobs:
       # `prepare:web:ssh`; validate the packaged runtime dependency closure
       # against those exact outputs instead of compiling them again in a second job.
       - name: Validate packaged runtime dependencies
-        if: ${{ needs.changes.outputs.core == 'true' }}
+        if: ${{ needs.changes.outputs.web_build == 'true' }}
         run: node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps
 
       - name: Install TUI dependencies
@@ -134,6 +140,12 @@ jobs:
       - name: Test TUI
         if: ${{ needs.changes.outputs.tui == 'true' }}
         run: bun run tui:test
+
+      - name: Check website
+        if: ${{ needs.changes.outputs.website == 'true' }}
+        run: |
+          bun run typecheck:website
+          bun run vitest run --configLoader runner website/src
 
   lint:
     name: Lint
@@ -759,6 +771,8 @@ jobs:
         run: bun run test:perf:dev-server
 
   browser_layout:
+    needs: changes
+    if: ${{ needs.changes.outputs.core == 'true' }}
     uses: ./.github/workflows/browser-layout.yml
 
   ci_gate:
@@ -782,11 +796,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require all core checks ${{ github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) || github.sha }}
+      - name: >-
+          Require all core checks ${{
+            needs.changes.outputs.preflight == 'true' && format('preflight #{0}', github.event.pull_request.number) ||
+            github.event.merge_group.base_sha && format('queue {0} {1}', github.event.merge_group.base_sha, needs.changes.outputs.tree) ||
+            github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) ||
+            github.sha }}
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           CORE_REQUIRED: ${{ needs.changes.outputs.core }}
           TUI_REQUIRED: ${{ needs.changes.outputs.tui }}
+          WEBSITE_REQUIRED: ${{ needs.changes.outputs.website }}
           TEST_PERF_REQUIRED: ${{ needs.changes.outputs.test_perf }}
           RUST_HELPER_REQUIRED: ${{ needs.changes.outputs.rust_helper }}
           MCP_RELAY_REQUIRED: ${{ needs.changes.outputs.mcp_relay }}
@@ -798,6 +818,7 @@ jobs:
           for (const key of [
             "CORE_REQUIRED",
             "TUI_REQUIRED",
+            "WEBSITE_REQUIRED",
             "TEST_PERF_REQUIRED",
             "RUST_HELPER_REQUIRED",
             "MCP_RELAY_REQUIRED",
@@ -806,9 +827,10 @@ jobs:
           ]) {
             if (!["true", "false"].includes(process.env[key])) throw new Error(`${key} change scope is missing`);
           }
-          const required = new Set(["changes", "fmt", "browser_layout"]);
-          if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true") required.add("typecheck");
+          const required = new Set(["changes", "fmt"]);
+          if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true" || process.env.WEBSITE_REQUIRED === "true") required.add("typecheck");
           if (process.env.CORE_REQUIRED === "true") {
+            required.add("browser_layout");
             required.add("lint");
             required.add("test_native_helpers");
             required.add("test_shard");

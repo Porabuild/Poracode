@@ -51,11 +51,12 @@ function rendererProject(
 // Local runs keep half the cores and split further when heavy-run-gate.mjs
 // reports sibling worktrees so developer machines stay responsive.
 const gatePeers = Number.parseInt(process.env.PORACODE_HEAVY_GATE_PEERS ?? "", 10);
-const maxWorkers = process.env.CI
-  ? "100%"
-  : gatePeers > 1
-    ? Math.max(2, Math.floor(availableParallelism() / 2 / gatePeers))
-    : "50%";
+const maxWorkers =
+  process.env.CI && !gatePeers
+    ? "100%"
+    : gatePeers > 1
+      ? Math.max(2, Math.floor(availableParallelism() / 2 / gatePeers))
+      : "50%";
 
 // PR runs can scope unit shards to the architecture layer touched ("renderer"
 // or "node"); master pushes, shared edits, and local runs keep all projects.
@@ -91,7 +92,7 @@ export default defineConfig({
     // the suite; per-test timeouts can still override.
     testTimeout: 15_000,
     hookTimeout: 15_000,
-    retry: ci ? 1 : 0,
+    retry: ci && !gatePeers ? 1 : 0,
     ...ciReporters,
     // `--shard` balances files by recorded CI duration instead of by count.
     sequence: { sequencer: DurationShardSequencer },

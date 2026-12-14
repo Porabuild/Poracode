@@ -1,16 +1,22 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
-public struct ProcedureforgeGetPrDetailsResult_a412a228f3: Codable, Sendable, RemoteModelMetadata {
+public struct ProcedureforgeGetPrDetailsResult_ba4eb6ba2e: Codable, Sendable, RemoteModelMetadata {
   public var details: ProcedureforgeGetPrDetailsResultU2DDetails_fb0686e874
+  public var isInMergeQueue: RemoteField<Bool> = .missing
+  public var isMergeQueueEnabled: RemoteField<Bool> = .missing
   public var pr: RemoteField<ProcedureforgeCreatePrResult_ea7fc856bb> = .missing
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
     .init(wireName: "details", typeName: "ProcedureforgeGetPrDetailsResultU2DDetails_fb0686e874", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "isInMergeQueue", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "isMergeQueueEnabled", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "pr", typeName: "ProcedureforgeCreatePrResult_ea7fc856bb", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {
     case details = "details"
+    case isInMergeQueue = "isInMergeQueue"
+    case isMergeQueueEnabled = "isMergeQueueEnabled"
     case pr = "pr"
   }
 }

@@ -71,7 +71,7 @@ Ask the user about "Needs owner decision" items before acting on them.
 - Fix accepted items. Add or update a test wherever behavior changed; the test is the proof for the reply.
 - Keep fixes scoped to the feedback. Unrelated improvements go in a separate PR.
 - Run the `verify` skill.
-- Commit with the `commit` skill conventions, fetch `origin` and merge the latest target base branch (`origin/<base>`, typically `origin/master`) into the PR branch (re-running affected verification if the merge brings in changes), and push with a plain `git push`. Do not force-push unless the user asks; it breaks reviewers' "changes since last review" view.
+- Follow the integration rule in `AGENTS.md`. Commit with the `commit` skill conventions and push the verified revisions with a plain `git push`. Leave integration to the queue unless the PR needs conflict resolution or an integration fix. Do not force-push unless the user asks.
 
 ## 5. Reply and re-request
 

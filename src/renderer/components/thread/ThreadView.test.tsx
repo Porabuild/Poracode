@@ -8,6 +8,7 @@ import { closeAllPanels } from "@/renderer/actions/panelActions";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
+import { clearPendingRuntimeEvents } from "@/renderer/state/remote";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -132,6 +133,7 @@ function hasAncestorWithClassFragment(element: HTMLElement | null, fragment: str
 
 describe("ThreadView", () => {
   afterEach(() => {
+    clearPendingRuntimeEvents();
     vi.unstubAllGlobals();
   });
 

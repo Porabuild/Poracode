@@ -1,10 +1,6 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteSchemas {
-  static let schema_b202a6626ea9d1ee = RemoteSchema(type: "string", maxLength: 600, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_b23ca9582f16c4d7 = RemoteSchema(type: "object", properties: ["browserFocus": RemoteSchemas.schema_f9c97c26b130e744, "conversationSnapshot": RemoteSchemas.schema_8532cee498146283], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -190,6 +186,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_ba2bde06c4c1c0ad = RemoteSchema(type: "array", items: RemoteSchemas.schema_263fd4191f415e73, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_ba4eb6ba2e59e340 = RemoteSchema(type: "object", required: Set(["details"]), properties: ["details": RemoteSchemas.schema_fb0686e874c29254, "isInMergeQueue": RemoteSchemas.schema_feeb8bb50144d96d, "isMergeQueueEnabled": RemoteSchemas.schema_feeb8bb50144d96d, "pr": RemoteSchemas.schema_ea7fc856bb9aa12e], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

@@ -102,6 +102,59 @@ describe("GitWorktreeService pull", () => {
   });
 });
 
+describe("GitWorktreeService branch metadata", () => {
+  it("shares only the in-flight common directory lookup for a burst of writes", async () => {
+    const service = new GitWorktreeService();
+    mocks.execGit.mockClear().mockResolvedValue("/repo/.git\n");
+    const write = (branch: string) => service.writeWorktreeSourceBranch(location, branch, "main");
+    await Promise.all([write("one"), write("two"), write("three")]);
+    await write("later");
+    expect(mocks.execGit.mock.calls.map(([, args]) => args.join(" "))).toEqual([
+      "rev-parse --path-format=absolute --git-common-dir",
+      "config branch.one.poracodeSource main",
+      "config branch.two.poracodeSource main",
+      "config branch.three.poracodeSource main",
+      "rev-parse --path-format=absolute --git-common-dir",
+      "config branch.later.poracodeSource main",
+    ]);
+  });
+
+  it("serializes linked worktree writes and releases the next writer after failure", async () => {
+    const linked: ProjectLocation = { kind: "posix", path: "/other-path" };
+    const independent: ProjectLocation = { kind: "posix", path: "/independent" };
+    const held = Promise.withResolvers<string>();
+    const entered = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    mocks.execGit.mockImplementation(async (cwd, args) => {
+      if (args.includes("--git-common-dir"))
+        return cwd === independent ? "/independent/.git\n" : "/repo/.git\n";
+      writes.push(args[1]!);
+      if (args[1] === "branch.first.poracodeSource") {
+        entered.resolve();
+        return held.promise;
+      }
+      return "";
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const owner = new GitWorktreeService();
+      const first = owner.writeWorktreeSourceBranch(location, "first", "main");
+      await entered.promise;
+      const second = new GitWorktreeService().writeWorktreeSourceBranch(linked, "second", "main");
+      await owner.writeWorktreeSourceBranch(independent, "other", "main");
+      const beforeRelease = [...writes];
+      held.reject(new Error("config write failed"));
+      await Promise.all([first, second]);
+      expect(beforeRelease).toEqual(["branch.first.poracodeSource", "branch.other.poracodeSource"]);
+      expect(writes).toEqual([...beforeRelease, "branch.second.poracodeSource"]);
+      expect(warning).toHaveBeenCalledOnce();
+    } finally {
+      held.resolve("");
+      warning.mockRestore();
+    }
+  });
+});
+
 describe("GitWorktreeService branch validation", () => {
   beforeEach(() => {
     vi.clearAllMocks();

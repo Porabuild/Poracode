@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { workflowBash } from "./local-ci-runner.mjs";
 
 const load = async (name) =>
   parse(await readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
@@ -38,6 +39,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
     {
       core = true,
       tui = true,
+      website = false,
       testPerf = true,
       rustHelper = true,
       mcpRelay = true,
@@ -51,6 +53,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
         JOB_RESULTS: JSON.stringify(results),
         CORE_REQUIRED: String(core),
         TUI_REQUIRED: String(tui),
+        WEBSITE_REQUIRED: String(website),
         TEST_PERF_REQUIRED: String(testPerf),
         RUST_HELPER_REQUIRED: String(rustHelper),
         MCP_RELAY_REQUIRED: String(mcpRelay),
@@ -110,7 +113,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
   const documentationOnly = Object.fromEntries(
     jobs.ci_gate.needs.map((name) => [
       name,
-      { result: ["changes", "fmt", "browser_layout"].includes(name) ? "success" : "skipped" },
+      { result: ["changes", "fmt"].includes(name) ? "success" : "skipped" },
     ]),
   );
   assert.equal(
@@ -129,6 +132,12 @@ void test("core qualification has an unconditional gate covering every CI job", 
   const tuiOnly = { ...skippedHelpers, core: false, tui: true, testPerf: false };
   assert.equal(evaluate({ ...documentationOnly, typecheck: { result: "success" } }, tuiOnly), 0);
   assert.equal(evaluate(documentationOnly, tuiOnly), 1);
+  const websiteOnly = { ...tuiOnly, tui: false, website: true };
+  assert.equal(
+    evaluate({ ...documentationOnly, typecheck: { result: "success" } }, websiteOnly),
+    0,
+  );
+  assert.equal(evaluate(documentationOnly, websiteOnly), 1);
 });
 
 void test("nightly publication is triggered by qualification, with one serialized alias owner", async () => {
@@ -185,6 +194,7 @@ void test("native qualification preserves every existing contract, build, and fo
     "android_api37_runtime",
     "changes",
     "ios",
+    "ios_compile",
     "ios_swift_contracts",
     "ios_ui",
     "native_e2e_foundation",
@@ -198,6 +208,7 @@ void test("native qualification preserves every existing contract, build, and fo
       android,
       ios,
       iosAppTests = ios,
+      iosCompile = ios && !iosAppTests,
       shared,
       full,
       androidRuntime = android && full,
@@ -212,6 +223,7 @@ void test("native qualification preserves every existing contract, build, and fo
       android_api34_runtime: androidRuntime,
       android_api37_runtime: androidRuntime,
       ios: iosAppTests,
+      ios_compile: iosCompile,
       ios_swift_contracts: ios,
       ios_ui: iosUi,
       native_e2e_foundation: shared,
@@ -231,6 +243,7 @@ void test("native qualification preserves every existing contract, build, and fo
         ANDROID_REQUIRED: String(android),
         ANDROID_RUNTIME_REQUIRED: String(androidRuntime),
         IOS_REQUIRED: String(ios),
+        IOS_COMPILE_REQUIRED: String(iosCompile),
         IOS_APP_TESTS_REQUIRED: String(iosAppTests),
         IOS_UI_REQUIRED: String(iosUi),
         SERVER_INSTALL_REQUIRED: String(serverInstall),
@@ -284,6 +297,7 @@ void test("native qualification preserves every existing contract, build, and fo
   assert.equal(evaluate({ ...iosPr, iosAppTests: "" }), 1);
   for (const result of ["failure", "cancelled", "skipped"]) {
     assert.equal(evaluate(iosPr, { ios_swift_contracts: result }), 1);
+    assert.equal(evaluate(iosPr, { ios_compile: result }), 1);
     assert.equal(evaluate(iosMerge, { ios: result }), 1);
     assert.equal(evaluate(iosScope, { ios_swift_contracts: result }), 1);
     assert.equal(evaluate(iosScope, { ios: result }), 1);
@@ -329,8 +343,9 @@ void test("each portable Swift contract suite is required, isolated, and fails c
   );
   try {
     const mockSwift = `swift() { echo "running:$*"; case "$*" in *"$FAIL_SUITE"*) return 7;; esac; };\n`;
+    const bash = workflowBash();
     for (const failing of ["not-a-suite", ...suites]) {
-      const result = spawnSync("bash", ["-c", mockSwift + step.run], {
+      const result = spawnSync(bash, ["-c", mockSwift + step.run], {
         env: { ...process.env, RUNNER_TEMP: temporary, FAIL_SUITE: failing },
         encoding: "utf8",
       });

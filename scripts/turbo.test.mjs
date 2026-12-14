@@ -15,6 +15,11 @@ const bun = execFileSync(
   { encoding: "utf8" },
 ).trim();
 
+await test("pre-commit uses the same cacheable typecheck as development", () => {
+  const hook = fs.readFileSync(join(root, ".husky/pre-commit"), "utf8");
+  assert.equal(hook.trim(), "bun run lint-staged && bun run typecheck");
+});
+
 await test("Turbo invalidates inputs, restores outputs, and bypasses unsafe build caching", (t) => {
   fs.mkdirSync(join(root, "tmp"), { recursive: true });
   const cwd = fs.mkdtempSync(join(root, "tmp/turbo-regression-"));

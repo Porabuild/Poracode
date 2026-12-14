@@ -77,6 +77,10 @@ describe("remote procedure result fixtures", () => {
       },
     };
     expect(ghGetPrDetailsResultSchema.parse(current)).toEqual(current);
+    for (const isInMergeQueue of [false, true]) {
+      const withQueue = { ...current, isMergeQueueEnabled: true, isInMergeQueue };
+      expect(ghGetPrDetailsResultSchema.parse(withQueue)).toEqual(withQueue);
+    }
   });
 
   it("validates representative handler-shaped results", () => {

@@ -5,8 +5,10 @@
  */
 
 import type {
+  GhGetPrDetailsResult,
   PrAuthor,
   PrComment,
+  PrData,
   PrDetails,
   PrReaction,
   PrReactionContent,
@@ -61,6 +63,7 @@ export const PR_METADATA_QUERY = `
   query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
+        baseRefName headRefOid isMergeQueueEnabled isInMergeQueue
         reactionGroups { ...reactions }
         comments(last: 100) { nodes { id reactionGroups { ...reactions } } }
         timelineItems(last: 100, itemTypes: [${TIMELINE_ITEM_TYPES}]) {
@@ -266,15 +269,30 @@ function mapTimeline(
  * Applies a {@link PR_METADATA_QUERY} response to mapped details. An
  * unreadable response leaves the optional fields absent.
  */
-export function withPrMetadata(details: PrDetails, output: string | undefined): PrDetails {
-  if (!output) return details;
+export function withPrMetadata(
+  core: PrData,
+  details: PrDetails,
+  output: string | undefined,
+): GhGetPrDetailsResult {
+  const result: GhGetPrDetailsResult = { pr: core, details };
+  if (!output) return result;
   let pr: Raw;
   try {
     pr = object(object(object(object(JSON.parse(output)).data).repository).pullRequest);
   } catch {
-    return details;
+    return result;
   }
-  if (!Array.isArray(pr.reactionGroups) || !object(pr.timelineItems).nodes) return details;
+  if (
+    core.headSha &&
+    pr.headRefOid === core.headSha &&
+    pr.baseRefName === core.baseBranch &&
+    typeof pr.isMergeQueueEnabled === "boolean" &&
+    typeof pr.isInMergeQueue === "boolean"
+  ) {
+    result.isMergeQueueEnabled = pr.isMergeQueueEnabled;
+    result.isInMergeQueue = pr.isInMergeQueue;
+  }
+  if (!Array.isArray(pr.reactionGroups) || !object(pr.timelineItems).nodes) return result;
   const commentReactions = new Map(
     rows(object(pr.comments).nodes).flatMap((node) => {
       const id = str(node.id) || undefined;
@@ -285,7 +303,7 @@ export function withPrMetadata(details: PrDetails, output: string | undefined): 
     const reactions = commentReactions.get(comment.id);
     return reactions ? { ...comment, reactions } : comment;
   });
-  return {
+  result.details = {
     ...details,
     comments,
     reactions: mapReactions(pr.reactionGroups),
@@ -294,4 +312,5 @@ export function withPrMetadata(details: PrDetails, output: string | undefined): 
       author: details.author,
     }),
   };
+  return result;
 }

@@ -61,7 +61,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EGhGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_a412a228f3> = .init(id: "procedure.ghGetPrDetails.result", schema: RemoteSchemas.schema_a412a228f3b07cd3)
+  static let procedureU2EGhGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e> = .init(id: "procedure.ghGetPrDetails.result", schema: RemoteSchemas.schema_ba4eb6ba2e59e340)
 }
 
 public extension RemoteRootCodecs {

@@ -23,37 +23,35 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires.
    Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs.
    Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
-4. Fix confirmed QA issues, then verify the final tree at the scope of its diff, plus every applicable conditional gate.
-   A focused diff uses the verify skill’s focused gate over the whole branch: lint and format the changed files, run
-   `bun run typecheck --force`, and run `bun run test --since origin/master`, which runs the affected Vitest, Node and
-   TUI tests. Escalate to the full gate (`bun run verify`) and the verify skill’s local CI procedure for every affected
-   OS and shard when the diff crosses shared runtime, IPC, build or test configuration, or native/Rust code, when
-   `bun run test` reports that it fell back to the full suite (`Running the full unit suite`), or when the user asks.
-   CI still runs the full suite for every non-docs PR, so it backs up a focused gate; do not use it as the test loop,
-   and handle what it reports as step 6 describes. On Windows, skip local macOS jobs, report them in the PR
-   and verify them in hosted CI before merge. For the full gate, missing required local results block publication.
-   Run the gate once, then rerun only failed checks or checks invalidated by subsequent
-   changes. A docs-only edit requires its applicable format/skill validation, not another
-   app build, UI capture, or product test suite. Diagnose failures before retrying. For test failures, rerun the
-   complete failing files after resolving the cause; for host contention, stop owned competing work and use supported
+4. Fix confirmed QA issues. Apply the integration rule in `AGENTS.md` before final checks. Follow the
+   `verify` skill for the whole branch. Use the full gate for broad diffs or when the planner falls
+   back to the full unit suite. Run applicable conditional checks once. Use local CI for platform-specific
+   diagnosis or requested reproduction. Report hosted-only checks in the PR, including macOS jobs
+   skipped on Windows, and verify them before merge.
+   Repeat failed or invalidated checks. For docs-only edits, run the applicable formatting and skill tests.
+   Diagnose failures before retrying. Rerun complete failing files after resolving the cause.
+   For host contention, stop owned competing work and use supported
    worker limits without changing test thresholds. Preserve and report the original failures and retry results.
    Unavailable required QA or an unresolved red gate blocks merge.
-5. Use `commit`, fetch `origin` and merge the latest `origin/master` into the working branch (re-running affected checks if the merge brings in changes), push the intended branch, and use `pull-request` to create or update its PR against `master`.
+5. Use `commit` and `pull-request` to publish the verified branch and create or update its PR against `master`.
    Finalize requests a ready PR. Include final verification/QA evidence and the screenshots the chosen level calls
-   for. How verified lists the local checks and whether CI runs the full test suite for this diff
-   (`scripts/ci-change-scope.mjs` decides).
+   for. How verified distinguishes local results, PR checks and integration checks.
 6. Monitor checks for the latest pushed SHA. When CI fails, do not use GitHub CI to test speculative fixes or trigger
    repeated reruns: collect all failing job logs, reproduce and fix every in-scope failure locally, verify locally that
    everything passes (for a failed test shard, run its failing files locally with `bun run vitest run <files>` before
    and after the fix; for cross-OS failures, audit sibling targets/tests locally before pushing), then push one
    consolidated follow-up commit and refresh the PR description as needed. Every push requires a fresh CI assessment.
    Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Use
-   CI status/watch operations between meaningful state changes; do not rerun valid local gates while waiting.
+   CI status/watch operations between meaningful state changes. Coordinate with an active PR Watch repair
+   or the owner of a shared failure before starting another fix.
 7. Read fresh exact-number PR state. Verify the PR head equals the intended pushed commit, all applicable checks
    passed, required reviews are satisfied, and GitHub permits the merge. Empty/pending/cancelled checks are not green.
    Merge with the configured method, `expectedHeadSha` set to the verified SHA, and without admin override. If the
-   internal tool lacks that field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`. Read back
-   until GitHub confirms `merged`. Missing screenshots that the chosen level requires also block merge.
+   internal tool lacks that field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`.
+   On a queue-managed base omit the CLI strategy. Submit the verified head once. While queued, watch the
+   merge group's checks without pushing base updates. If removed, inspect the group failure or conflict before
+   repairing and re-entering. Recheck the head after any new push. Read back until GitHub confirms `merged`.
+   Missing screenshots that the chosen level requires also block merge.
 8. Refresh Poracode's state with `gh_get_pr` and `git_status` for the same project/worktree. Prefer its internal
    `git_*` and `gh_*` tools throughout. Use CLI only when tools lack an operation, including PR attachment upload
    or title/body edits; follow each with an internal read to synchronize the UI. On older hosts, inspect tool schemas

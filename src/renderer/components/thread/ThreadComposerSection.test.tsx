@@ -4871,7 +4871,8 @@ describe("ThreadComposerSection", () => {
           const bubble = screen.queryByRole("button", { name: /^(Show|Hide) Agents$/ });
           expect(bubble?.textContent).toBe(mode === "right" ? "1" : undefined);
 
-          vi.useFakeTimers();
+          // Leave setImmediate live so a pending IndexedDB open survives clock teardown.
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           await act(async () => {
             resolveRun?.({
               run: {

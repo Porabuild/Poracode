@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parse } from "yaml";
 
-void test("the browser layout check runs real Chromium on every PR and master push", async () => {
+void test("the browser layout check runs real Chromium for core changes and every master push", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/browser-layout.yml", import.meta.url), "utf8"),
   );
@@ -11,9 +11,10 @@ void test("the browser layout check runs real Chromium on every PR and master pu
   assert.equal(workflow.name, "Browser layout tests");
   assert.deepEqual(Object.keys(workflow.on).sort(), ["workflow_call", "workflow_dispatch"]);
   assert.equal(ci.jobs.browser_layout.uses, "./.github/workflows/browser-layout.yml");
-  assert.equal(ci.jobs.browser_layout.if, undefined);
+  assert.equal(ci.jobs.browser_layout.needs, "changes");
+  assert.equal(ci.jobs.browser_layout.if, "${{ needs.changes.outputs.core == 'true' }}");
   assert.ok(ci.jobs.ci_gate.needs.includes("browser_layout"));
-  for (const trigger of ["pull_request", "push"]) {
+  for (const trigger of ["pull_request", "merge_group", "push"]) {
     assert.ok(ci.on[trigger], `${trigger} trigger must exist`);
     assert.equal(ci.on[trigger].paths, undefined);
     assert.equal(ci.on[trigger]["paths-ignore"], undefined);

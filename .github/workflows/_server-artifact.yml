@@ -138,28 +138,14 @@ jobs:
             target: linux-x64
             computer_use: true
             require_targets: ${{ inputs.require_targets }}
-          - name: darwin
-            os: macos-26
-            target: darwin-arm64
-            computer_use: true
-            # better-sqlite3 publishes both macOS arch prebuilds, so
-            # one arm64-assembled tarball covers darwin-arm64 and darwin-x64.
-            require_targets: darwin-arm64,darwin-x64
-          - name: windows
-            os: windows-latest
-            target: win32-x64
-            computer_use: true
-            # Windows x64 is built and qualified natively; better-sqlite3 ships
-            # win32-x64 prebuilds, so nothing is rebuilt or cross-built.
-            require_targets: win32-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    defaults:
+    defaults: &build-defaults
       run:
         # Every run step is bash (Git Bash on Windows) so one recipe serves
         # all legs; Windows-specific work lives in node scripts.
         shell: bash
-    steps:
+    steps: &build-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -454,6 +440,38 @@ jobs:
           # The archive is already gzip or zip.
           compression-level: 0
 
+  # A matrix dependency waits for every leg. Share the recipe, but let each
+  # family start as soon as its own inputs are ready.
+  build_darwin:
+    name: Build and qualify (${{ matrix.name }})
+    strategy:
+      matrix:
+        include:
+          - name: darwin
+            os: macos-26
+            target: darwin-arm64
+            computer_use: true
+            require_targets: darwin-arm64,darwin-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: *build-defaults
+    steps: *build-steps
+
+  build_windows:
+    name: Build and qualify (${{ matrix.name }})
+    strategy:
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            target: win32-x64
+            computer_use: true
+            require_targets: win32-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: *build-defaults
+    steps: *build-steps
+
   # ── Native execution of the exact uploaded bytes ─────────────────
   native_qualification:
     name: Native qualification (${{ matrix.target }})
@@ -469,14 +487,9 @@ jobs:
             # Linux ARM64 is a supported server target, but the optional native
             # computer-use helper currently has no ARM64 artifact.
             computer_use: false
-          - name: darwin-x64
-            os: macos-15-intel
-            target: darwin-x64
-            build_leg: darwin
-            computer_use: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    steps:
+    steps: &qualification-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -523,10 +536,25 @@ jobs:
       - *qualify-standalone
       - *upload-standalone
 
+  darwin_qualification:
+    name: Native qualification (${{ matrix.target }})
+    needs: build_darwin
+    strategy:
+      matrix:
+        include:
+          - name: darwin-x64
+            os: macos-15-intel
+            target: darwin-x64
+            build_leg: darwin
+            computer_use: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps: *qualification-steps
+
   # ── Merge the per-leg qualified hashes into one launcher manifest ─
   aggregate:
     name: Aggregate the qualified targets
-    needs: [build, native_qualification]
+    needs: [build, build_darwin, build_windows, native_qualification, darwin_qualification]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
