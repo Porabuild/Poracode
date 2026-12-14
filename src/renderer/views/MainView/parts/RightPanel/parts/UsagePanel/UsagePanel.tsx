@@ -1,9 +1,9 @@
 import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PanelActivity } from "@/renderer/components/layout/panelMotion";
-import { PointerActivationConstraints } from "@dnd-kit/dom";
-import { DragDropProvider, KeyboardSensor, PointerSensor, type DragEndEvent } from "@dnd-kit/react";
+import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { isSortable } from "@dnd-kit/react/sortable";
+import { CARD_SORT_SENSORS } from "@/renderer/components/common/cardSortSensors";
 import { msg } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { RefreshCw, Settings2 } from "lucide-react";
@@ -38,15 +38,6 @@ import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { UsageProviderCard } from "./parts/UsageProviderCard";
 import type { TranslateFn } from "@/renderer/i18n/i18n";
-
-const USAGE_SORT_SENSORS = [
-  PointerSensor.configure({
-    // The compact grip owns `touch-action: none`, so a short movement threshold
-    // starts a direct finger drag without interfering with scrolling elsewhere.
-    activationConstraints: [new PointerActivationConstraints.Distance({ value: 5 })],
-  }),
-  KeyboardSensor,
-];
 
 /** "Updated 12s ago" style relative label from an epoch-ms timestamp. */
 function formatUpdatedAgo(fetchedAt: number, now: number, t: TranslateFn): string {
@@ -114,7 +105,7 @@ export function UsagePanel(props: {
   const dragEndHandlerRef = useRef<((event: DragEndEvent) => void) | null>(null);
   return (
     <DragDropProvider
-      sensors={USAGE_SORT_SENSORS}
+      sensors={CARD_SORT_SENSORS}
       onDragEnd={(event) => dragEndHandlerRef.current?.(event)}
     >
       <PanelActivity visible={visible}>
