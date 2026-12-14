@@ -8,8 +8,11 @@ import {
   mapAcpSessionUpdate,
   PORACODE_ACP_GOAL_META_KEY,
   PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY,
+  PORACODE_ACP_DETACHED_SUBAGENT_META_KEY,
   PORACODE_ACP_NEW_ASSISTANT_ITEM_META_KEY,
+  PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY,
   PORACODE_ACP_TOP_LEVEL_TOOL_CALL_META_KEY,
+  sealOpenPlanItem,
 } from "./canonicalMapping";
 import { PORACODE_ACP_USAGE_BREAKDOWN_META_KEY } from "./canonicalMapping/usageMeta";
 
@@ -1591,6 +1594,30 @@ describe("mapAcpSessionUpdate", () => {
     ]);
   });
 
+  it("surfaces rawOutput on an already completed opening tool_call notification", () => {
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-completed-open",
+        title: "manage_task",
+        kind: "other",
+        status: "completed",
+        rawInput: { Action: "status" },
+        rawOutput: "Task is still running",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      createAcpMapperState("t-rawoutput-open"),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({
+          status: "success",
+          result: "Task is still running",
+        }),
+      }),
+    );
+  });
+
   it("prefers rawOutput over content text when both are present", () => {
     // Copilot-style updates carry the structured payload on `rawOutput` and
     // sometimes also echo a text summary in `content`. Keep rawOutput so the
@@ -1897,6 +1924,225 @@ describe("mapAcpSessionUpdate", () => {
     expect(state.openPlanItemId).toBeUndefined();
     expect(state.suppressedToolCallIds.has("tc-todo-2")).toBe(false);
     expect(state.suppressedTodoWriteIds.has("tc-todo-2")).toBe(false);
+  });
+
+  it("preserves open plans across closeOpenTurnItems({ preservePlan: true }) and seals idempotently via sealOpenPlanItem", () => {
+    const state = createAcpMapperState("t-preserve-plan");
+    const planStarted = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Inspect output", status: "completed" },
+          { content: "Patch UI", status: "in_progress" },
+          { content: "Verify", status: "pending" },
+        ],
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    const planItemId = (planStarted[0] as { itemId: string }).itemId;
+
+    mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-open",
+        title: "Read file",
+        kind: "read",
+        status: "in_progress",
+      }),
+      state,
+    );
+    mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Waiting on background task." },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+
+    const preserved = closeOpenTurnItems(state, { preservePlan: true });
+    expect(preserved.some((e) => "itemId" in e && e.itemId === planItemId)).toBe(false);
+    expect(preserved.filter((e) => e.type === "item.completed")).toHaveLength(2);
+    expect(state.openPlanItemId).toBe(planItemId);
+    expect(state.openPlanSteps).toEqual([
+      { step: "Inspect output", status: "completed" },
+      { step: "Patch UI", status: "in_progress" },
+      { step: "Verify", status: "pending" },
+    ]);
+
+    expect(sealOpenPlanItem(state)).toEqual([
+      {
+        type: "item.completed",
+        threadId: "t-preserve-plan",
+        itemId: planItemId,
+        payload: {
+          steps: [
+            { step: "Inspect output", status: "completed" },
+            { step: "Patch UI", status: "pending" },
+            { step: "Verify", status: "pending" },
+          ],
+        },
+      },
+    ]);
+    expect(state.openPlanItemId).toBeUndefined();
+    expect(state.openPlanSteps).toBeUndefined();
+    expect(sealOpenPlanItem(state)).toEqual([]);
+  });
+
+  it("deduplicates identical two-frame todo_write updates without spawning a second completed plan", () => {
+    const state = createAcpMapperState("t-todo-dedupe");
+    const todos = [
+      { content: "Step A", status: "completed" },
+      { content: "Step B", status: "completed" },
+    ];
+    const first = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-todo-dedupe",
+        title: "todo_write",
+        kind: "other",
+        status: "completed",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(first.filter((e) => e.type === "item.started")).toHaveLength(1);
+    expect(first.filter((e) => e.type === "item.completed")).toHaveLength(1);
+    expect(state.openPlanItemId).toBeUndefined();
+
+    const second = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-todo-dedupe",
+        title: "todo_write",
+        status: "completed",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(second).toEqual([]);
+    expect(state.suppressedToolCallIds.has("tc-todo-dedupe")).toBe(false);
+    expect(state.suppressedTodoWriteIds.has("tc-todo-dedupe")).toBe(false);
+    expect(state.suppressedTodoWriteSteps.has("tc-todo-dedupe")).toBe(false);
+  });
+
+  it("skips redundant item.updated for identical in-progress two-frame todo_write calls", () => {
+    const state = createAcpMapperState("t-todo-same-progress");
+    const todos = [
+      { content: "Step A", status: "in_progress" },
+      { content: "Step B", status: "pending" },
+    ];
+    const first = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-todo-same",
+        title: "todo_write",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(first).toHaveLength(1);
+    expect(first[0]?.type).toBe("item.started");
+
+    const second = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-todo-same",
+        status: "completed",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(second).toEqual([]);
+    expect(state.openPlanItemId).toBeDefined();
+    expect(state.openPlanSteps).toEqual([
+      { step: "Step A", status: "in_progress" },
+      { step: "Step B", status: "pending" },
+    ]);
+  });
+
+  it("keeps suppressing and deduplicating a two-frame todo_write call that straddles preservePlan", () => {
+    const state = createAcpMapperState("t-todo-straddle");
+    const todos = [
+      { content: "Step A", status: "completed" },
+      { content: "Step B", status: "in_progress" },
+    ];
+    const first = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-straddle",
+        title: "todo_write",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    const planItemId = (first[0] as { itemId: string }).itemId;
+
+    expect(closeOpenTurnItems(state, { preservePlan: true })).toEqual([]);
+    expect(state.openPlanItemId).toBe(planItemId);
+    expect(state.suppressedTodoWriteIds.has("tc-straddle")).toBe(true);
+
+    const identicalFollowUp = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-straddle",
+        status: "in_progress",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(identicalFollowUp).toEqual([]);
+
+    const changedFollowUp = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-straddle",
+        status: "completed",
+        rawInput: {
+          todos: [
+            { content: "Step A", status: "completed" },
+            { content: "Step B", status: "completed" },
+          ],
+        },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(changedFollowUp.map((e) => e.type)).toEqual(["item.updated", "item.completed"]);
+    expect(changedFollowUp.every((e) => "itemId" in e && e.itemId === planItemId)).toBe(true);
+  });
+
+  it("recovers an orphaned todo_write tool_call_update arriving after a turn reset", () => {
+    const state = createAcpMapperState("t-todo-orphan");
+    closeOpenTurnItems(state);
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-orphan-todo",
+        title: "todo_write",
+        status: "completed",
+        rawInput: {
+          todos: [
+            { content: "Recovered step", status: "in_progress" },
+            { content: "Next step", status: "pending" },
+          ],
+        },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "item.started",
+      itemType: "plan",
+      payload: {
+        steps: [
+          { step: "Recovered step", status: "in_progress" },
+          { step: "Next step", status: "pending" },
+        ],
+      },
+    });
   });
 
   it("does not suppress non-todo tool calls", () => {
@@ -2342,6 +2588,43 @@ describe("mapAcpSessionUpdate", () => {
     const started = events[0] as { itemType: string; payload: Record<string, unknown> };
     expect(started.itemType).toBe("web_search");
     expect(started.payload.query).toBe("repo:foo bar");
+  });
+
+  it("keeps explicit search and read kinds despite edit-like title words", () => {
+    const state = createAcpMapperState("t-kind-precedence");
+    const searchEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-ws-patch",
+        title: "Web search: ARC Raiders latest patch notes",
+        kind: "search",
+        status: "in_progress",
+        rawInput: { query: "ARC Raiders latest patch notes" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(searchEvents[0]).toMatchObject({
+      type: "item.started",
+      itemType: "web_search",
+      payload: { query: "ARC Raiders latest patch notes" },
+    });
+
+    const readEvents = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-read-edit",
+        title: "View src/edit.ts and src/write.ts",
+        kind: "read",
+        status: "in_progress",
+        rawInput: { path: "src/edit.ts" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(readEvents[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: { kind: "read" },
+    });
   });
 
   it("replaces a placeholder web_search query when a later update reveals it", () => {
@@ -3962,5 +4245,304 @@ describe("user-attachment read image suppression", () => {
       | { payload: Record<string, unknown> }
       | undefined;
     expect(started?.payload.images).toBeUndefined();
+  });
+});
+
+describe("late tool results and MCP classification", () => {
+  it("classifies canonical MCP tool calls as tool_call despite edit-like titles", () => {
+    const state = createAcpMapperState("t-mcp-classification");
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "mcp-1",
+        title: "Create incident report",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { query: "x" },
+        _meta: { poracodeToolName: "mcp__github__create_issue" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(events[0]).toMatchObject({
+      type: "item.started",
+      itemType: "tool_call",
+      payload: {
+        name: "mcp__github__create_issue",
+        kind: "other",
+        args: { query: "x" },
+      },
+    });
+  });
+
+  it("merges a late result onto a completed tool call without a result as item.updated", () => {
+    const state = createAcpMapperState("t-late-tool-result");
+    const first = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-late",
+        title: "Run: pwd",
+        kind: "execute",
+        status: "failed",
+        rawInput: { command: "pwd" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    const itemId = startedItemId(first, "t-late-tool-result");
+    expect(first.map((event) => event.type)).toEqual(["item.started", "item.completed"]);
+
+    const late = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-late",
+        status: "completed",
+        rawOutput: "/w\n",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(late).toContainEqual(
+      expect.objectContaining({
+        type: "item.updated",
+        itemId,
+        payload: expect.objectContaining({
+          status: "success",
+          result: "/w\n",
+        }),
+      }),
+    );
+    expect(late.some((event) => event.type === "item.completed")).toBe(false);
+  });
+
+  it("prefers opening rawOutput over the terminal-by-command fallback", () => {
+    const state = createAcpMapperState("t-open-raw-command");
+    state.resolveTerminalOutputByCommand = () => "terminal output";
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-open-command",
+        title: "Run: echo hi",
+        kind: "execute",
+        status: "completed",
+        rawInput: { command: "echo hi" },
+        rawOutput: "final output",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({ status: "success", result: "final output" }),
+      }),
+    );
+  });
+
+  it("deduplicates a resent terminal todo_write frame after the plan completed", () => {
+    const state = createAcpMapperState("t-todo-resent");
+    const todos = [
+      { content: "Step A", status: "completed" },
+      { content: "Step B", status: "completed" },
+    ];
+    const first = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-resent",
+        title: "todo_write",
+        kind: "other",
+        status: "completed",
+        rawInput: { todos },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(first.filter((event) => event.type === "item.started")).toHaveLength(1);
+    expect(first.filter((event) => event.type === "item.completed")).toHaveLength(1);
+
+    for (let resend = 0; resend < 2; resend += 1) {
+      const event = mapAcpSessionUpdate(
+        note({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-resent",
+          title: "todo_write",
+          status: "completed",
+          rawInput: { todos },
+        } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+        state,
+      );
+      expect(event).toEqual([]);
+    }
+  });
+
+  it("keeps a detached subagent's pending child tool row across a turn boundary", () => {
+    const state = createAcpMapperState("t-detached-child");
+    const parent = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "parent-sub",
+        title: "Subagent",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { subagent_type: "research" },
+        _meta: {
+          [PORACODE_ACP_TOP_LEVEL_TOOL_CALL_META_KEY]: true,
+          [PORACODE_ACP_DETACHED_SUBAGENT_META_KEY]: true,
+        },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(parent[0]).toMatchObject({ type: "item.started", itemType: "tool_call" });
+
+    const child = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "child-read",
+        title: "Read a.ts",
+        kind: "read",
+        status: "in_progress",
+        rawInput: { path: "a.ts" },
+        _meta: {
+          [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: "parent-sub",
+          [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: "parent-sub",
+        },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    const childItemId = startedItemId(child, "t-detached-child");
+    const closed = closeOpenTurnItems(state, { preservePlan: true });
+    expect(closed.some((event) => "itemId" in event && event.itemId === childItemId)).toBe(false);
+
+    const late = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "child-read",
+        status: "completed",
+        rawOutput: "1: export {};",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(late).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        itemId: childItemId,
+        payload: expect.objectContaining({
+          status: "success",
+          result: "1: export {};",
+        }),
+      }),
+    );
+  });
+
+  it("deduplicates a repeated terminal todo_write tool_call notification", () => {
+    const state = createAcpMapperState("t-todo-repeated-tool-call");
+    const payload = {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-repeated",
+      title: "todo_write",
+      kind: "other",
+      status: "completed",
+      rawInput: {
+        todos: [
+          { content: "Step A", status: "completed" },
+          { content: "Step B", status: "completed" },
+        ],
+      },
+    } as Parameters<typeof mapAcpSessionUpdate>[0]["update"];
+    const first = mapAcpSessionUpdate(note(payload), state);
+    expect(first.filter((event) => event.type === "item.started")).toHaveLength(1);
+    expect(first.filter((event) => event.type === "item.completed")).toHaveLength(1);
+    expect(mapAcpSessionUpdate(note(payload), state)).toEqual([]);
+  });
+
+  it("closes nested subagents and removes them from activeSubAgents when the parent completes", () => {
+    const state = createAcpMapperState("t-nested-subagent-close");
+    mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "parent-sub",
+        title: "Parent agent",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { subagent_type: "research" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "child-sub",
+        title: "Child agent",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { subagent_type: "research" },
+        _meta: {
+          [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: "parent-sub",
+          [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: "parent-sub",
+        },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(state.activeSubAgents.map((active) => active.toolCallId)).toEqual([
+      "parent-sub",
+      "child-sub",
+    ]);
+
+    const completed = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "parent-sub",
+        status: "completed",
+        rawOutput: "done",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        payload: expect.objectContaining({ status: "success" }),
+      }),
+    );
+    expect(state.activeSubAgents).toEqual([]);
+
+    const topLevel = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "later-top-level",
+        title: "Read b.ts",
+        kind: "read",
+        status: "in_progress",
+        rawInput: { path: "b.ts" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(topLevel[0]).not.toHaveProperty("parentItemId");
+  });
+
+  it("treats a settled result-bearing update without status as terminal success", () => {
+    const state = createAcpMapperState("t-settled-no-status");
+    const started = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-settled-no-status",
+        title: "Run: pwd",
+        kind: "execute",
+        status: "failed",
+        rawInput: { command: "pwd" },
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    const itemId = startedItemId(started, "t-settled-no-status");
+    const late = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-settled-no-status",
+        rawOutput: "/w\n",
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+    expect(late).toContainEqual(
+      expect.objectContaining({
+        type: "item.updated",
+        itemId,
+        payload: expect.objectContaining({ status: "success", result: "/w\n" }),
+      }),
+    );
+    expect(state.settledToolCallItems.has("tc-settled-no-status")).toBe(false);
   });
 });

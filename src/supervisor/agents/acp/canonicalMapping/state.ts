@@ -14,6 +14,8 @@ export interface AcpToolCallItemState {
   isSubAgent: boolean;
   /** Keep this subagent open across the foreground prompt's turn boundary. */
   detached: boolean;
+  /** Detached parent subagent tool call that owns this child row, if any. */
+  parentToolCallId?: string;
   /** True once a provider-supplied canonical tool name owns `payload.name`. */
   hasCanonicalName?: boolean;
   subAgentProgressItemId?: string;
@@ -50,6 +52,13 @@ export interface AcpContentItemState {
   inThinkingBlock?: boolean;
 }
 
+export type AcpPlanStep = { step: string; status: "pending" | "in_progress" | "completed" };
+
+export interface ResetMapperTurnEndOptions {
+  /** Keep the active plan item and in-flight todo-write tracking open across an intermediate pause boundary. */
+  preservePlan?: boolean;
+}
+
 /** Per-session state — tracks open items so deltas land on the right item id. */
 export interface AcpMapperState {
   threadId: string;
@@ -66,6 +75,12 @@ export interface AcpMapperState {
   /** Map ACP `toolCallId` → our internal item id + canonical item type + payload. */
   toolCallItems: Map<string, AcpToolCallItemState>;
   /**
+   * Bounded recently completed tool calls that finished without a result.
+   * Their late result (for example a child command's transcript result) may
+   * still arrive as a `tool_call_update`, merged through `item.updated`.
+   */
+  settledToolCallItems: Map<string, AcpToolCallItemState>;
+  /**
    * ACP does not expose an explicit `parentItemId` for sub-agent children, so
    * we conservatively infer nesting from active sub-agent tool-call lifetimes.
    */
@@ -79,7 +94,7 @@ export interface AcpMapperState {
   /** Item id of the most recent plan, if open. */
   openPlanItemId?: string;
   /** Last plan steps emitted for the open plan item. */
-  openPlanSteps?: Array<{ step: string; status: "pending" | "in_progress" | "completed" }>;
+  openPlanSteps?: AcpPlanStep[];
   /** Current goal item created from provider-normalized ACP goal metadata. */
   goalItemId?: string;
   /** ACP `toolCallId`s rerouted to other item types (e.g. assistant_message
@@ -93,6 +108,14 @@ export interface AcpMapperState {
    * separately to re-extract plan state on completion.
    */
   suppressedTodoWriteIds: Set<string>;
+  /**
+   * Last emitted plan steps per suppressed `todo_write` `toolCallId`, used to
+   * avoid re-emitting duplicate updates (or spawning a second completed plan)
+   * when `tool_call_update` repeats identical steps.
+   */
+  suppressedTodoWriteSteps: Map<string, AcpPlanStep[]>;
+  /** Recent todo_write plan snapshots per toolCallId, deduplicating resent frames. */
+  todoWritePlanSnapshots: Map<string, AcpPlanStep[]>;
   /**
    * Provider hook for agent-text quirks the shared mapper must not know about
    * (see `./textStreamExtension`). Undefined for providers that stream plain
@@ -137,10 +160,13 @@ export function createAcpMapperState(
   return {
     threadId,
     toolCallItems: new Map(),
+    settledToolCallItems: new Map(),
     activeSubAgents: [],
     subAgentContentItems: new Map(),
     suppressedToolCallIds: new Set(),
     suppressedTodoWriteIds: new Set(),
+    suppressedTodoWriteSteps: new Map(),
+    todoWritePlanSnapshots: new Map(),
     extensionStore: new Map(),
     ...(textStreamExtension ? { textStreamExtension } : {}),
   };
@@ -200,10 +226,13 @@ export function closeOpenContentItems(
 
 /**
  * Drop per-turn bookkeeping that wouldn't otherwise be released — orphaned
- * tool-call ids (the agent never sent a terminal status), plan id (plan was
- * abandoned mid-turn).
+ * tool-call ids (the agent never sent a terminal status) and, unless
+ * `preservePlan` is set, the plan and todo-write tracking state.
  */
-export function resetMapperForTurnEnd(state: AcpMapperState): void {
+export function resetMapperForTurnEnd(
+  state: AcpMapperState,
+  options?: ResetMapperTurnEndOptions,
+): void {
   for (const [toolCallId, item] of state.toolCallItems) {
     if (!item.detached) state.toolCallItems.delete(toolCallId);
   }
@@ -213,10 +242,23 @@ export function resetMapperForTurnEnd(state: AcpMapperState): void {
   for (const toolCallId of state.subAgentContentItems.keys()) {
     if (!state.toolCallItems.has(toolCallId)) state.subAgentContentItems.delete(toolCallId);
   }
-  state.suppressedToolCallIds.clear();
-  state.suppressedTodoWriteIds.clear();
-  delete state.openPlanItemId;
-  delete state.openPlanSteps;
+  if (options?.preservePlan) {
+    for (const toolCallId of state.suppressedToolCallIds) {
+      if (!state.suppressedTodoWriteIds.has(toolCallId)) {
+        state.suppressedToolCallIds.delete(toolCallId);
+      }
+    }
+  } else {
+    state.suppressedToolCallIds.clear();
+    state.suppressedTodoWriteIds.clear();
+    state.suppressedTodoWriteSteps.clear();
+    state.todoWritePlanSnapshots.clear();
+    for (const [toolCallId, item] of state.settledToolCallItems) {
+      if (!item.detached) state.settledToolCallItems.delete(toolCallId);
+    }
+    delete state.openPlanItemId;
+    delete state.openPlanSteps;
+  }
   resetTextStreamExtension(state);
   state.inThinkingBlock = false;
 }

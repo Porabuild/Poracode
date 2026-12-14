@@ -17,8 +17,12 @@
  * are unaffected.
  */
 
-export { createAcpMapperState, type AcpMapperState } from "./canonicalMapping/state";
-export { closeOpenTurnItems } from "./canonicalMapping/toolCallPayloads";
+export {
+  createAcpMapperState,
+  type AcpMapperState,
+  type ResetMapperTurnEndOptions,
+} from "./canonicalMapping/state";
+export { closeOpenTurnItems, sealOpenPlanItem } from "./canonicalMapping/toolCallPayloads";
 export {
   PORACODE_ACP_COMMAND_STATUS_META_KEY,
   readAcpCommandStatus,

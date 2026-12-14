@@ -1,5 +1,5 @@
 import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
-import { antigravityRunTitleFor } from "./acpSubagents";
+import { isAntigravityUpdateStepsTitle } from "./acpSubagents";
 import { asRecord, readNonEmptyString } from "./acpSubagentTranscripts";
 
 type AcpTodoStatus = "pending" | "in_progress" | "completed";
@@ -14,13 +14,11 @@ interface UpdateStepsToolUpdate {
 }
 
 const MAX_TRACKED_UPDATE_STEPS_IDS = 256;
-const UPDATE_STEPS_RUN_TITLE = antigravityRunTitleFor("update_steps").toLowerCase();
 
 function isUpdateStepsToolCall(update: UpdateStepsToolUpdate): boolean {
   const name = typeof update.name === "string" ? update.name.trim().toLowerCase() : "";
   if (name === "update_steps") return true;
-  const title = typeof update.title === "string" ? update.title.trim().toLowerCase() : "";
-  return title === "update_steps" || title === UPDATE_STEPS_RUN_TITLE;
+  return isAntigravityUpdateStepsTitle(update.title);
 }
 
 function isTerminalToolStatus(status: unknown): boolean {
@@ -37,17 +35,33 @@ function mapStepStatus(raw: unknown): AcpTodoStatus {
     case "skipped":
       return "completed";
     case "in_progress":
+    case "in-progress":
+    case "inprogress":
       return "in_progress";
     default:
       return "pending";
   }
 }
 
+function readStepsArray(rawSteps: unknown): unknown[] | undefined {
+  if (Array.isArray(rawSteps)) return rawSteps;
+  if (typeof rawSteps !== "string") return undefined;
+  const trimmed = rawSteps.trim();
+  if (!trimmed.startsWith("[")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function extractSteps(payload: unknown): Array<{ content: string; status: AcpTodoStatus }> {
   const record = asRecord(payload);
-  if (!record || !Array.isArray(record.steps)) return [];
+  const rawSteps = record ? readStepsArray(record.steps) : undefined;
+  if (!rawSteps) return [];
   const entries: Array<{ content: string; status: AcpTodoStatus }> = [];
-  for (const rawStep of record.steps) {
+  for (const rawStep of rawSteps) {
     const step = asRecord(rawStep);
     if (!step) continue;
     const content =

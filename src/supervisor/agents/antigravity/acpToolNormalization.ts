@@ -14,6 +14,10 @@
  * - Built-in MCP tools (`mcp_browser_*`, `mcp_chrome_*`, `mcp_computer_use_*`,
  *   `mcp_crossagents_*`, `mcp_poracode_*`) receive canonical `mcp__<server>__<tool>`
  *   names via `PORACODE_ACP_TOOL_NAME_META_KEY` and drop the `"Run "` prefix.
+ * - Planner `call_mcp_tool` invocations (`{ ServerName, ToolName, Arguments }`,
+ *   titled `"MCP Tool <tool>"`) receive the same canonical
+ *   `mcp__<server>__<tool>` name, `"other"` kind, and unwrapped arguments so
+ *   they are not misclassified as shell commands.
  * - Generic `"other"` tools titled `"Run <tool>"` drop the `"Run "` prefix so
  *   shared classification does not misclassify them as `command_execution`.
  * - Orchestrator's internal `exit_plan_mode` and `enter_plan_mode` phase-handoff
@@ -136,6 +140,35 @@ function canonicalMcpToolName(name: string): string | undefined {
   return undefined;
 }
 
+interface AntigravityMcpInvocation {
+  server: string;
+  tool: string;
+  hasArguments: boolean;
+  argumentsValue: unknown;
+}
+
+function readMcpInvocation(
+  rawInput: Record<string, unknown> | undefined,
+): AntigravityMcpInvocation | undefined {
+  if (!rawInput) return undefined;
+  const server =
+    readNonEmptyString(rawInput, "ServerName") ??
+    readNonEmptyString(rawInput, "serverName") ??
+    readNonEmptyString(rawInput, "server_name");
+  const tool =
+    readNonEmptyString(rawInput, "ToolName") ??
+    readNonEmptyString(rawInput, "toolName") ??
+    readNonEmptyString(rawInput, "tool_name");
+  if (!server || !tool) return undefined;
+  const hasArguments = Object.hasOwn(rawInput, "Arguments") || Object.hasOwn(rawInput, "arguments");
+  return {
+    server,
+    tool,
+    hasArguments,
+    argumentsValue: rawInput.Arguments ?? rawInput.arguments,
+  };
+}
+
 function readRawExitCode(rawOutput: unknown): number | undefined {
   const record = asRecord(rawOutput);
   if (!record) return undefined;
@@ -234,9 +267,16 @@ export function transformAntigravityToolCall(
   const locationsResult = normalizeArrayEntryPaths(raw.locations, () => true);
   const contentResult = normalizeArrayEntryPaths(raw.content, (entry) => entry.type === "diff");
   const rawInput = asRecord(raw.rawInput);
-  const nextRawInput = rawInput ? normalizeRawInput(rawInput) : raw.rawInput;
+  let nextRawInput = rawInput ? normalizeRawInput(rawInput) : raw.rawInput;
   const summary = rawInput ? readNonEmptyString(rawInput, "toolSummary") : undefined;
   const phaseToolRemap = resolveOrchestratorPhaseToolRemap(lowerName, title, lowerKind);
+  const isMcpWrapper =
+    lowerName === "call_mcp_tool" ||
+    (rawInput
+      ? readNonEmptyString(rawInput, "_toolName")?.toLowerCase() === "call_mcp_tool"
+      : false) ||
+    (typeof title === "string" && /^MCP Tool\s+\S+/i.test(title.trim()));
+  const mcpInvocation = isMcpWrapper ? readMcpInvocation(rawInput) : undefined;
 
   if (phaseToolRemap) {
     canonicalName = phaseToolRemap.canonicalName;
@@ -244,6 +284,17 @@ export function transformAntigravityToolCall(
     nextKind = "other";
     if (raw.name !== undefined) {
       nextName = phaseToolRemap.canonicalName;
+    }
+  } else if (mcpInvocation) {
+    canonicalName = `mcp__${mcpInvocation.server}__${mcpInvocation.tool}`;
+    title = summary ?? normalizeToolText(title) ?? canonicalName;
+    nextKind = "other";
+    if (mcpInvocation.hasArguments) {
+      nextRawInput = mcpInvocation.argumentsValue ?? {};
+    } else if (raw.sessionUpdate === "tool_call") {
+      nextRawInput = {};
+    } else {
+      nextRawInput = undefined;
     }
   } else if (lowerName === "search_web") {
     nextKind = "search";
@@ -265,6 +316,7 @@ export function transformAntigravityToolCall(
     const mcpName = canonicalMcpToolName(toolName);
     if (mcpName) {
       canonicalName = mcpName;
+      nextKind = "other";
       if (summary) {
         title = summary;
       } else if (typeof title === "string" && /^Run\s+/i.test(title)) {
@@ -282,9 +334,19 @@ export function transformAntigravityToolCall(
       title = summary ?? toolName;
     }
   }
+  if (!canonicalName && typeof title === "string") {
+    const mcpToolTitle = /^MCP Tool\s+(.+)$/i.exec(title.trim());
+    if (mcpToolTitle) {
+      nextKind = "other";
+      const safeTool = mcpToolTitle[1]!.replace(/[^A-Za-z0-9_]+/g, "_") || "tool";
+      title = `mcp__mcp__${safeTool}`;
+    }
+  }
 
+  const resolvedKind = normalizeToolText(nextKind)?.toLowerCase();
   const isCommandUpdate =
     !phaseToolRemap &&
+    resolvedKind !== "other" &&
     (lowerKind === "execute" ||
       lowerName === "run_command" ||
       (raw.sessionUpdate === "tool_call_update" &&
@@ -322,7 +384,13 @@ export function transformAntigravityToolCall(
     }
     if (nameChanged) nextUpdate.name = nextName;
     if (kindChanged) nextUpdate.kind = nextKind;
-    if (rawInputChanged) nextUpdate.rawInput = nextRawInput;
+    if (rawInputChanged) {
+      if (nextRawInput === undefined) {
+        delete nextUpdate.rawInput;
+      } else {
+        nextUpdate.rawInput = nextRawInput;
+      }
+    }
     if (rawOutputChanged) nextUpdate.rawOutput = nextRawOutput;
     if (locationsResult.changed) nextUpdate.locations = locationsResult.value;
     if (contentResult.changed) nextUpdate.content = contentResult.value;
