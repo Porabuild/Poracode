@@ -28,22 +28,18 @@ registerCommitGenDefaults(PROVIDER_KIND, KIMI_UTILITY_DEFAULTS);
 registerTitleGenDefaults(PROVIDER_KIND, KIMI_UTILITY_DEFAULTS);
 registerConflictResolverDefaults(PROVIDER_KIND, KIMI_UTILITY_DEFAULTS);
 
-// Kimi exposes Default, Auto, and YOLO as distinct ACP permission modes, so
-// keep the full approval menu alongside the capability-driven Plan/Work toggle.
+// Kimi exposes Default, Ask When Needed, and Never Ask as distinct ACP
+// permission modes, so keep the approval menu alongside the capability-driven
+// Plan/Work toggle. Ask When Needed and Never Ask are Kimi's declared Auto and
+// Trusted postures and take the shared labels; only Default is localized here.
 registerComposerControls(PROVIDER_KIND, (input) =>
   standardPlanApprovalControls({
     ...input,
     capabilities: {
       ...input.capabilities,
-      approvalPolicies: input.capabilities.approvalPolicies.map((policy) => ({
-        ...policy,
-        label:
-          policy.id === "auto"
-            ? i18n._(msg`Never Ask`)
-            : policy.id === "yolo" || policy.id === "never"
-              ? i18n._(msg`Ask When Needed`)
-              : i18n._(msg`Default`),
-      })),
+      approvalPolicies: input.capabilities.approvalPolicies.map((policy) =>
+        policy.id === "default" ? { ...policy, label: i18n._(msg`Default`) } : policy,
+      ),
     },
   }),
 );

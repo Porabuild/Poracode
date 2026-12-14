@@ -129,7 +129,10 @@ internal object SettingsSearchIndex {
             target = SettingsSearchTarget.Route(SettingsRoute.Agents),
             titleRes = R.string.settings_agents_title,
             icon = PoracodeIcons.SmartToy,
-            keywords = listOf("agents", "providers", "models", "claude", "codex", "gemini", "opencode"),
+            keywords = listOf(
+                "agents", "providers", "models", "claude", "codex", "gemini", "opencode",
+                "permission", "approval", "trusted", "auto",
+            ),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Crews),

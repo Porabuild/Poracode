@@ -167,6 +167,24 @@ const bypassPermissionsSchema = z.object({
   preferDeclaredApprovalPolicy: z.boolean().optional(),
 });
 
+/**
+ * Provider-declared "Auto" permission posture: the mode where the agent (or an
+ * automatic reviewer) approves safe actions itself and escalates only risky
+ * ones to the user. The composer permission picker shows it as "Auto" next to
+ * the full-bypass "Trusted" option and hides every other (restricted) mode
+ * unless the user enables "Show all permission modes". Fields are applied
+ * together, like `bypassPermissions`: `approvalPolicy` must be one of the
+ * advertised `approvalPolicies`; `approvalsReviewer` and `sandboxMode`, when
+ * declared, further pin the posture for providers whose auto mode is a
+ * combination (Codex auto-review). Absent means the provider has no Auto mode.
+ */
+export const autoApprovalSchema = z.object({
+  approvalPolicy: z.string().min(1),
+  approvalsReviewer: z.string().min(1).optional(),
+  sandboxMode: z.string().min(1).optional(),
+});
+export type AutoApproval = z.infer<typeof autoApprovalSchema>;
+
 // ── Model family relations ─────────────────────────────────────────────────
 //
 // An optional, provider-compiled relation that lets one labeled family row
@@ -286,6 +304,7 @@ const agentPresentationCapabilityOverrideSchema = z
     presentationModes: z.array(threadPresentationModeSchema).optional(),
     requiresTerminalFocusBeforeInput: z.boolean().optional(),
     bypassPermissions: bypassPermissionsSchema.optional(),
+    autoApproval: autoApprovalSchema.optional(),
     settingDefs: z.array(agentSettingDefSchema),
     slashCommands: z.array(agentSlashCommandSchema).optional(),
     disabledSkillNames: z.array(z.string().min(1)).optional(),
@@ -469,6 +488,8 @@ export const agentCapabilitySchema = z.object({
   presentationModes: z.array(threadPresentationModeSchema).optional(),
   requiresTerminalFocusBeforeInput: z.boolean().optional(),
   bypassPermissions: bypassPermissionsSchema.optional(),
+  /** Provider's "Auto" permission posture; see {@link autoApprovalSchema}. */
+  autoApproval: autoApprovalSchema.optional(),
   /** Composer MCP toggle gating for every server. */
   mcpScope: composerMcpScopesSchema.optional(),
   /** Provider-owned defaults for values stored in shared agent settings. */

@@ -207,12 +207,12 @@ extension HomeQuickComposeView {
         preferences: preferences, capabilities: capabilities)
       let base = saved.map(ThreadLaunchConfiguration.init) ?? ThreadLaunchConfiguration(model: "")
       var configuration = ThreadConfig(HomeQuickComposePermissionDefaults.resolve(base, saved: saved != nil,
-        capabilities: capabilities))
+        capabilities: capabilities, showAllPermissionModes: draft.showAllPermissionModes))
       configuration.runtimeVariant = variant
       let catalog = RichChatComposerControlCatalog(agentStatus: agent, presentationMode: draft.presentationMode,
         configuration: configuration, hiddenModels: draft.hiddenModels,
         agentInstanceID: instanceID,
-        modelPreferences: preferences)
+        modelPreferences: preferences, showAllPermissionModes: draft.showAllPermissionModes)
       catalog.applyModelRowSelection(model.modelID, to: &configuration)
       guard !configuration.model.isEmpty else { return }
       draft.selectAgent(agent.kind)

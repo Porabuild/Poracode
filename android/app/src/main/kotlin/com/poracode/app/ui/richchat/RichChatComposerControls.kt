@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.ui.components.PoracodeChoiceOption
-import com.poracode.app.ui.components.permissionOptionLabel
+import com.poracode.app.ui.components.PermissionModeSection
 import com.poracode.app.ui.components.PoracodeChoiceSection
 import com.poracode.app.ui.components.PoracodeOptionList
 import com.poracode.app.ui.components.PoracodeOptionRow
@@ -212,16 +212,14 @@ internal fun RichChatComposerControlsSheet(
                     modifier = Modifier.bringIntoViewRequester(modeRequester),
                 )
             }
-            if (catalog.approvalPolicies.size > 1) {
-                PoracodeChoiceSection(
-                    label = stringResource(R.string.rich_chat_permissions),
-                    options = catalog.approvalPolicies.map {
-                        PoracodeChoiceOption(it.id, permissionOptionLabel(it.label), it.modelDescription)
-                    },
-                    selectedId = draft.approvalPolicy ?: catalog.approvalPolicies.first().id,
-                    onSelect = { draft = draft.copy(approvalPolicy = it) },
-                )
-            }
+            PermissionModeSection(
+                modes = catalog.permissionModes,
+                options = catalog.approvalPolicies.map {
+                    PoracodeChoiceOption(it.id, it.label, it.modelDescription)
+                },
+                configuration = draft,
+                onChange = { draft = it },
+            )
 
             PoracodeSheetDivider()
             // First-party plugin servers (Browser, Crossagents, Chrome) plus

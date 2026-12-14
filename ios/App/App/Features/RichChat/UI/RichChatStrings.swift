@@ -93,7 +93,10 @@ enum RichChatStrings {
   static let image = value("rich_chat_image", "Image")
   static let media = value("rich_chat_media", "Media")
   static let plugins = value("rich_chat_plugins", "Plugins")
-  static let fullAccess = value("rich_chat_full_access", "Full access")
+  /// The full-bypass permission mode (the agent never asks).
+  static let trustedPermission = value("rich_chat_permission_trusted", "Trusted")
+  /// The provider's automatic-review permission mode.
+  static let autoPermission = value("rich_chat_permission_auto", "Auto")
   static let addAttachmentOrCapability = value("rich_chat_add_attachment_or_capability", "Add attachment or capability")
   static let noPluginsReported = value("rich_chat_no_plugins_reported", "No enabled plugins reported")
   static let noMCPServersReported = value("rich_chat_no_mcp_servers_reported", "No enabled custom MCP servers reported")

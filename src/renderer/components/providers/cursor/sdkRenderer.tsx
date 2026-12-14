@@ -15,6 +15,7 @@ import {
 } from "./runtimeInstall";
 import { reserveCursorSdkPackage } from "./sdkPackageOperation";
 import { fullAccessToggle, planWorkToggle } from "../composerControlBuilders";
+import { AUTO_PERMISSION_LABEL } from "../permissionModeControls";
 import {
   registerComposerRuntimeUpdate,
   type CombinedRuntimeUpdate,
@@ -114,8 +115,9 @@ export const sdkComposerControls: ComposerControlsFactory = ({
           fullAccessToggle({
             isFullAccess,
             isDisabled,
-            restrictedLabel: "Auto-review",
-            restrictedDisplayLabel: msg`Auto-review`,
+            // `default` is Cursor Auto-review, the SDK's declared Auto posture.
+            restrictedLabel: "Auto",
+            restrictedDisplayLabel: AUTO_PERMISSION_LABEL,
             onChange: (isSelected) => {
               if (isSelected) {
                 onConfigChange(unrestricted);

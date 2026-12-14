@@ -28,7 +28,7 @@ export const fxDefaultCapabilities: AgentCapability = {
   approvalPolicies: [
     { id: "auto", label: "Auto" },
     { id: "ask", label: "Ask" },
-    { id: "bypassPermissions", label: "Full Access" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -40,6 +40,7 @@ export const fxDefaultCapabilities: AgentCapability = {
   presentationModes: ["terminal", "gui"],
   defaultApprovalPolicy: "auto",
   bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto" },
   mcpScope: { terminal: "none", gui: "launch" },
   settingDefs: [],
 };

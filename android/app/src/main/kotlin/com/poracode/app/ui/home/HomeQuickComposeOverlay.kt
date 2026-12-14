@@ -32,6 +32,7 @@ import com.poracode.app.session.HostPresentation
 import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadSessionRuntime
+import com.poracode.app.ui.components.LocalShowAllPermissionModes
 import com.poracode.app.ui.components.rememberCameraCapture
 import com.poracode.app.ui.richchat.AttachmentUiError
 import com.poracode.app.ui.richchat.RichChatMentionCatalog
@@ -55,6 +56,7 @@ internal fun HomeQuickComposeOverlay(
     onDismiss: () -> Unit,
     onStarted: (String) -> Unit,
 ) {
+    val showAllPermissionModes = LocalShowAllPermissionModes.current
     val connectionId = state.hostCatalog.selectedConnectionId
     val currentItems = remember(threads, connectionId) {
         threads.filter { it.connectionId == connectionId }
@@ -162,8 +164,11 @@ internal fun HomeQuickComposeOverlay(
     val runtimeVariant = if (runtimeOptions.isNotEmpty()) selectedRuntime?.variant
         else defaults?.takeIf { it.agentKind == selectedAgent?.kind }?.config?.runtimeVariant
     val selectedCatalog = selectedAgent?.let { status ->
-        remember(status, effectiveMode, configuration.model, runtimeVariant, userHiddenModels) {
-            HomeQuickComposeCatalog(status, effectiveMode, configuration.copy(runtimeVariant = runtimeVariant), userHiddenModels)
+        remember(status, effectiveMode, configuration.model, runtimeVariant, userHiddenModels, showAllPermissionModes) {
+            HomeQuickComposeCatalog(
+                status, effectiveMode, configuration.copy(runtimeVariant = runtimeVariant), userHiddenModels,
+                showAllPermissionModes,
+            )
         }
     }
     val worktrees = project?.let { homeQuickComposeWorktrees(it.id, currentItems) }.orEmpty()
@@ -222,7 +227,8 @@ internal fun HomeQuickComposeOverlay(
         }
         configuration = selectedAgent?.let {
             val runtimeConfig = base.copy(runtimeVariant = runtimeVariant)
-            HomeQuickComposeCatalog(it, effectiveMode, runtimeConfig, userHiddenModels).normalize(runtimeConfig)
+            HomeQuickComposeCatalog(it, effectiveMode, runtimeConfig, userHiddenModels, showAllPermissionModes)
+                .normalize(runtimeConfig)
         } ?: base
         configurationSelectionKey = key
     }

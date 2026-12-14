@@ -23,12 +23,12 @@ import { nativeKimiHomePath, nativeKimiOAuthCredentialPath } from "./paths";
 const KIMI_TERMINAL_APPROVAL_POLICIES = [
   { id: "default", label: "Default" },
   { id: "yolo", label: "Ask When Needed" },
-  { id: "auto", label: "Never Ask" },
+  { id: "auto", label: "Trusted" },
 ] as const;
 const KIMI_GUI_APPROVAL_POLICIES = [
   { id: "default", label: "Default" },
   { id: "never", label: "Ask When Needed" },
-  { id: "auto", label: "Never Ask" },
+  { id: "auto", label: "Trusted" },
 ] as const;
 // The installers and the latest-version probe below read this one channel.
 const KIMI_DOWNLOAD_BASE = "https://code.kimi.com/kimi-code";
@@ -52,6 +52,8 @@ export const kimiDefaultCapabilities: AgentCapability = {
   presentationModes: ["terminal", "gui"],
   defaultApprovalPolicy: "auto",
   bypassPermissions: { approvalPolicy: "auto", preferDeclaredApprovalPolicy: true },
+  // Ask When Needed is Kimi's Auto posture; its id differs per surface.
+  autoApproval: { approvalPolicy: "yolo" },
   settingDefs: [],
   presentationCapabilities: {
     gui: {
@@ -60,6 +62,7 @@ export const kimiDefaultCapabilities: AgentCapability = {
       modelEfforts: {},
       approvalPolicies: [...KIMI_GUI_APPROVAL_POLICIES],
       defaultApprovalPolicy: "auto",
+      autoApproval: { approvalPolicy: "never" },
       presentationMode: "gui",
     },
   },
@@ -170,6 +173,7 @@ export function buildKimiProbeCapabilities(
         ...modelCapabilities,
         approvalPolicies: [...KIMI_GUI_APPROVAL_POLICIES],
         defaultApprovalPolicy: "auto",
+        autoApproval: { approvalPolicy: "never" },
         presentationMode: "gui",
       },
     },

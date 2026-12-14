@@ -104,8 +104,8 @@ val RemoteRootCodecs.routeU2EAgentU2DSlashU2DCommandsU2EResponse: RemoteRootCode
 val RemoteRootCodecs.routeU2EAgentU2DStatusesU2EQuery: RemoteRootCodec<RouteagentU2DStatusesQuery_b09b259cd2>
     get() = RemoteRootCodec("route.agent-statuses.query", serializer<RouteagentU2DStatusesQuery_b09b259cd2>(), schema_b09b259cd2bbc25d)
 
-val RemoteRootCodecs.routeU2EAgentU2DStatusesU2EResponse: RemoteRootCodec<RouteagentU2DStatusesResponse_0170ad7cfc>
-    get() = RemoteRootCodec("route.agent-statuses.response", serializer<RouteagentU2DStatusesResponse_0170ad7cfc>(), schema_0170ad7cfc4d502b)
+val RemoteRootCodecs.routeU2EAgentU2DStatusesU2EResponse: RemoteRootCodec<RouteagentU2DStatusesResponse_d48606440b>
+    get() = RemoteRootCodec("route.agent-statuses.response", serializer<RouteagentU2DStatusesResponse_d48606440b>(), schema_d48606440b226631)
 
 val RemoteRootCodecs.routeU2EAttachmentU2DUploadU2DCancelU2EPath: RemoteRootCodec<RouteattachmentU2DUploadU2DCancelPath_adbf44fd69>
     get() = RemoteRootCodec("route.attachment-upload-cancel.path", serializer<RouteattachmentU2DUploadU2DCancelPath_adbf44fd69>(), schema_adbf44fd69d53ae9)

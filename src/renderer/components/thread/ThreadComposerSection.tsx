@@ -586,6 +586,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const hiddenModelIds = hiddenModels[hiddenModelsKey];
   const modelPreferences = useSharedSettings((s) => s.providerModelPreferences[thread.agentKind]);
   const setProviderModelPreference = useSharedSettings((s) => s.setProviderModelPreference);
+  const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
   const crewMachineKey = machineKeyForLocation(projectLocation);
   const { crews: savedCrews, upsertCrew } = useCrewLibrary(crewMachineKey);
   const helperOptions = useCrewHelperOptions(crewMachineKey);
@@ -613,6 +614,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     (handlers) => {
       crewHandlers = handlers;
     },
+    showAllPermissionModes,
   );
   function selectActiveCrew(choice: { crewId: string } | { newCrew: true }) {
     if (!binding || "newCrew" in choice) return;

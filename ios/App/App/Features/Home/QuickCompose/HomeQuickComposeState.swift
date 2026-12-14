@@ -86,6 +86,8 @@ final class HomeQuickComposeState {
   }
   /// User-saved per-agent visibility lists (see `loadVisibilityOverrides`).
   var hiddenModels: [String: [String]] = [:]
+  /// The host's "Show all permission modes" setting (absent on older hosts).
+  var showAllPermissionModes = false
   let visibilityDocument: SettingsDocumentController
   let tools: ComposerToolsController
   let newsHostData: HomeNewsHostData

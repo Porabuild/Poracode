@@ -308,7 +308,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v32 snapshots so connected accounts and credentials are re-probed", async () => {
@@ -330,7 +330,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -371,7 +371,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v22 native terminal-only Muse statuses", async () => {
@@ -417,7 +417,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -468,7 +468,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -508,7 +508,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -549,7 +549,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -581,8 +581,8 @@ describe("agent status cache", () => {
             },
             // A provider whose policy accepts v82 keeps its row.
             {
-              kind: "kimi",
-              label: "Kimi",
+              kind: "opencode",
+              label: "OpenCode",
               installed: true,
               authState: "authenticated",
               capabilities: { models: [] },
@@ -604,9 +604,9 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses([]);
 
-      expect(STATUS_CACHE_VERSION).toBe(88);
+      expect(STATUS_CACHE_VERSION).toBe(89);
       expect(cached).toEqual({
-        windows: [expect.objectContaining({ kind: "kimi" })],
+        windows: [expect.objectContaining({ kind: "opencode" })],
         wsl: [],
         fromCache: false,
       });
@@ -647,7 +647,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -690,7 +690,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -729,7 +729,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -762,7 +762,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses(["Ubuntu"]);
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -802,7 +802,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -833,7 +833,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(STATUS_CACHE_VERSION).toBe(89);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -900,10 +900,10 @@ describe("agent status cache", () => {
         capabilities: baseCaps,
         envKind: "windows",
       };
-      // Kimi's policy (v79) still accepts v80; Claude's (v83) does not.
+      // OpenCode has no v80+ minimum; Claude's policy does not accept v80.
       const retainedNative = {
-        kind: "kimi",
-        label: "Kimi",
+        kind: "opencode",
+        label: "OpenCode",
         installed: true,
         authState: "authenticated",
         capabilities: baseCaps,
@@ -919,8 +919,8 @@ describe("agent status cache", () => {
         envDistro: "Ubuntu",
       };
       const retainedWsl = {
-        kind: "kimi",
-        label: "Kimi",
+        kind: "opencode",
+        label: "OpenCode",
         installed: true,
         authState: "authenticated",
         capabilities: baseCaps,
@@ -947,10 +947,10 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses(["Ubuntu"]);
 
-      expect(STATUS_CACHE_VERSION).toBe(88);
+      expect(STATUS_CACHE_VERSION).toBe(89);
       expect(cached.fromCache).toBe(false);
-      expect(cached.windows.map((status) => status.kind)).toEqual(["kimi"]);
-      expect(cached.wsl.map((status) => status.kind)).toEqual(["kimi"]);
+      expect(cached.windows.map((status) => status.kind)).toEqual(["opencode"]);
+      expect(cached.wsl.map((status) => status.kind)).toEqual(["opencode"]);
     },
   );
 
@@ -994,8 +994,8 @@ describe("agent status cache", () => {
               envKind: "windows",
             },
             {
-              kind: "kimi",
-              label: "Kimi",
+              kind: "opencode",
+              label: "OpenCode",
               installed: true,
               authState: "authenticated",
               capabilities: baseCaps,
@@ -1013,8 +1013,8 @@ describe("agent status cache", () => {
               envDistro: "Ubuntu",
             },
             {
-              kind: "kimi",
-              label: "Kimi",
+              kind: "opencode",
+              label: "OpenCode",
               installed: true,
               authState: "authenticated",
               capabilities: baseCaps,
@@ -1036,10 +1036,10 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses(["Ubuntu"]);
 
-      expect(STATUS_CACHE_VERSION).toBe(88);
+      expect(STATUS_CACHE_VERSION).toBe(89);
       expect(cached.fromCache).toBe(false);
-      expect(cached.windows.map((status) => status.kind)).toEqual(["kimi"]);
-      expect(cached.wsl.map((status) => status.kind)).toEqual(["kimi"]);
+      expect(cached.windows.map((status) => status.kind)).toEqual(["opencode"]);
+      expect(cached.wsl.map((status) => status.kind)).toEqual(["opencode"]);
     },
   );
 

@@ -15,8 +15,10 @@ const capabilities: AgentCapability = {
   approvalPolicies: [
     { id: "auto", label: "Auto" },
     { id: "ask", label: "Ask" },
-    { id: "bypassPermissions", label: "Full Access" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
+  bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto" },
   sandboxModes: [],
   supportsResume: true,
   supportsDirectInput: true,
@@ -49,7 +51,23 @@ describe("fx composer controls", () => {
     expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("auto");
   });
 
-  it("shows no plan/mode toggle and offers the three approval policies", () => {
+  it.each([
+    [
+      false,
+      [
+        { id: "auto", label: "Auto" },
+        { id: "bypassPermissions", label: "Trusted" },
+      ],
+    ],
+    [
+      true,
+      [
+        { id: "auto", label: "Auto" },
+        { id: "ask", label: "Ask" },
+        { id: "bypassPermissions", label: "Trusted" },
+      ],
+    ],
+  ])("shows no plan/mode toggle; all permission modes %s", (showAllPermissionModes, options) => {
     const onConfigChange = vi.fn<(patch: Partial<ThreadConfig>) => void>();
     const controls = getComposerControls("fx")?.({
       capabilities,
@@ -57,18 +75,12 @@ describe("fx composer controls", () => {
       isDisabled: false,
       onConfigChange,
       presentationMode: "gui",
+      showAllPermissionModes,
     });
 
     expect(controls?.find(isModeControl)).toBeUndefined();
     expect(
       controls?.find((control) => isMenuControl(control) && control.iconKind === "permission"),
-    ).toMatchObject({
-      value: "auto",
-      options: [
-        { id: "auto", label: "Auto" },
-        { id: "ask", label: "Ask" },
-        { id: "bypassPermissions", label: "Full Access" },
-      ],
-    });
+    ).toMatchObject({ value: "auto", options });
   });
 });

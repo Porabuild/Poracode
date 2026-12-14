@@ -113,6 +113,8 @@
     <string name="rich_chat_workflows">工作流程</string>
     <string name="rich_chat_mode">模式</string>
     <string name="rich_chat_permissions">权限</string>
+    <string name="rich_chat_permission_trusted">完全信任</string>
+    <string name="rich_chat_permission_auto">自动</string>
     <string name="rich_chat_mcp_servers">MCP 服务器</string>
     <string name="rich_chat_browser_mcp">浏览器</string>
     <string name="rich_chat_crossagent_mcp">Crossagents</string>

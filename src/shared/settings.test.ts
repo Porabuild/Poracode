@@ -325,6 +325,18 @@ describe("shared settings defaults", () => {
     ).toEqual({});
   });
 
+  it("hides restricted permission modes for settings written before the toggle existed", () => {
+    const prior = { followUpBehavior: "queue", autoMarkDoneOnPrMerge: false };
+    expect(defaultSharedSettings.showAllPermissionModes).toBe(false);
+    expect(normalizeSharedSettings(prior)).toMatchObject({
+      ...prior,
+      showAllPermissionModes: false,
+    });
+    expect(normalizeSharedSettings({ ...prior, showAllPermissionModes: true })).toMatchObject({
+      showAllPermissionModes: true,
+    });
+  });
+
   it("retains the retired LAN preference without changing remote enablement", () => {
     const prior = { remoteAccessEnabled: true, remoteAccessTailscaleHttps: true };
     expect(normalizeSharedSettings(prior)).toMatchObject({

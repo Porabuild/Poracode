@@ -149,6 +149,9 @@ struct SettingsDocument: Codable, Equatable, Sendable {
   var searchExclude: [String: Bool]? = nil
   let prAutomationDefault: SettingsPRAutomationDefault
   let prMergeMethod: SettingsPRMergeMethod
+  // Additive host-owned composer preference. Older hosts omit it, which the
+  // composer reads as off (Auto and Trusted only) and Settings hides.
+  var showAllPermissionModes: Bool? = nil
 }
 
 struct SettingsReadResponse: Codable, Equatable, Sendable {
@@ -172,6 +175,7 @@ enum SettingsPatchKey: String, Codable, CaseIterable, Sendable {
   case worktreeStorageMode, worktreeBasePath, wslWorktreeBasePath
   case searchUseIgnoreFiles, searchExclude
   case prAutomationDefault, prMergeMethod
+  case showAllPermissionModes
 }
 
 /// Sparse settings mutation. A missing dictionary key is omitted; `.null` remains distinguishable

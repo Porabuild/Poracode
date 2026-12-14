@@ -24,7 +24,7 @@ export const qoderDefaultCapabilities: AgentCapability = {
   approvalPolicies: [
     { id: "default", label: "Default" },
     { id: "acceptEdits", label: "Accept Edits" },
-    { id: "bypassPermissions", label: "Bypass Permissions" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,

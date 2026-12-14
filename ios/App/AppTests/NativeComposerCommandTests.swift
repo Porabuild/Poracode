@@ -60,8 +60,8 @@ final class NativeComposerCommandTests: XCTestCase {
     XCTAssertEqual(review.approvalPolicy, "review"); XCTAssertEqual(review.sandboxMode, "project")
     XCTAssertEqual(review.approvalsReviewer, "reviewer")
     var mismatched = full; mismatched.sandboxMode = "project"
-    XCTAssertEqual(NativeComposerConfigCommand.permission.applying(to: mismatched, catalog: controls)?.approvalPolicy,
-      "review", "An unmatched sandbox/policy combination is not displayed as a full-access selection")
+    XCTAssertEqual(NativeComposerConfigCommand.permission.applying(to: mismatched, catalog: controls)?.sandboxMode,
+      "all-files", "An unmatched sandbox/policy combination is not displayed as Trusted, so the toggle turns Trusted on")
   }
 
   func testEncodedFamilyEditsResolveMembersAndRejectMissingTuples() throws {

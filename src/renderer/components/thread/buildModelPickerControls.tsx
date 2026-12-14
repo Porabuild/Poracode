@@ -563,6 +563,8 @@ export function appendProviderComposerControls(
     config: ThreadConfig;
     presentationMode?: ThreadPresentationMode;
     isDisabled?: boolean;
+    /** The global "Show all permission modes" setting; absent means off. */
+    showAllPermissionModes?: boolean;
     onConfigChange: (patch: Partial<ThreadConfig>, origin?: ComposerSelectionOrigin) => void;
   },
 ): ComposerControl[] {
@@ -575,6 +577,9 @@ export function appendProviderComposerControls(
     isDisabled: options.isDisabled ?? false,
     onConfigChange: options.onConfigChange,
     ...(options.presentationMode ? { presentationMode: options.presentationMode } : {}),
+    ...(options.showAllPermissionModes !== undefined
+      ? { showAllPermissionModes: options.showAllPermissionModes }
+      : {}),
   }).map(applyDefaultControlTiers);
 
   // A provider-owned paired control takes the ordinary effort carrier into its
@@ -679,6 +684,7 @@ export function buildControls(
   onModelPreferenceChange?: (model: string, preference: ProviderModelPreference) => void,
   machineKey?: string,
   onCrewHandlers?: (handlers: ActiveComposerCrewHandlers) => void,
+  showAllPermissionModes?: boolean,
 ): ComposerControl[] {
   const presentationMode =
     thread.presentationMode ?? agentStatus?.capabilities.presentationMode ?? "terminal";
@@ -893,6 +899,7 @@ export function buildControls(
       config: thread.config,
       presentationMode,
       isDisabled,
+      ...(showAllPermissionModes !== undefined ? { showAllPermissionModes } : {}),
       onConfigChange: onPatch,
     },
   );

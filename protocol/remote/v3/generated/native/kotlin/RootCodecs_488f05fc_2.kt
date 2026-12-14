@@ -371,8 +371,8 @@ val RemoteRootCodecs.procedureU2EReadThreadBackgroundTasksU2EResult: RemoteRootC
 val RemoteRootCodecs.procedureU2ERefreshAgentStatusesU2ERequest: RemoteRootCodec<ProcedurerefreshAgentStatusesRequest_0cf7156720>
     get() = RemoteRootCodec("procedure.refreshAgentStatuses.request", serializer<ProcedurerefreshAgentStatusesRequest_0cf7156720>(), schema_0cf71567208700d7)
 
-val RemoteRootCodecs.procedureU2ERefreshAgentStatusesU2EResult: RemoteRootCodec<ProcedurerefreshAgentStatusesResult_8c4b8eeb10>
-    get() = RemoteRootCodec("procedure.refreshAgentStatuses.result", serializer<ProcedurerefreshAgentStatusesResult_8c4b8eeb10>(), schema_8c4b8eeb107b4505)
+val RemoteRootCodecs.procedureU2ERefreshAgentStatusesU2EResult: RemoteRootCodec<ProcedurerefreshAgentStatusesResult_aba1398577>
+    get() = RemoteRootCodec("procedure.refreshAgentStatuses.result", serializer<ProcedurerefreshAgentStatusesResult_aba1398577>(), schema_aba13985770d147a)
 
 val RemoteRootCodecs.procedureU2ERefreshPluginsU2ERequest: RemoteRootCodec<ProcedurelistPluginsRequest_16b775effb>
     get() = RemoteRootCodec("procedure.refreshPlugins.request", serializer<ProcedurelistPluginsRequest_16b775effb>(), schema_16b775effb3d19e7)

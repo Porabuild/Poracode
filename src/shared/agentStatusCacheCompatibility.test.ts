@@ -216,4 +216,41 @@ describe("decodeAgentStatusCache", () => {
       statuses: { windows: [], wsl: [], fromCache: false },
     });
   });
+
+  it("re-probes v88 rows of providers that declare an Auto permission posture", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: {
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "auto", label: "Auto" },
+          { id: "bypassPermissions", label: "Bypass Permissions" },
+        ],
+        defaultApprovalPolicy: "auto",
+      },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 88,
+      windows: [
+        "claude",
+        "codex",
+        "factory",
+        "qwen",
+        "fx",
+        "deepseek",
+        "kimi:work",
+        "qoder",
+        "opencode",
+      ].map(row),
+      wsl: [],
+    });
+    expect(decoded.state).toBe("available");
+    // Rows without `autoApproval` from Auto providers are dropped; Trusted-only
+    // providers keep theirs because clients relabel the bypass by classification.
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["qoder", "opencode"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

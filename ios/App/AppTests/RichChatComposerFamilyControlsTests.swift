@@ -29,11 +29,11 @@ final class RichChatComposerFamilyControlsTests: XCTestCase {
     let catalog = try makeCatalog(capabilities, configuration: configuration)
     let bypass = try XCTUnwrap(catalog.permissionOptions.last)
     XCTAssertFalse(catalog.isPermissionOptionSelected(bypass, configuration: configuration))
-    XCTAssertNotEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.fullAccess)
+    XCTAssertNotEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.trustedPermission)
     catalog.applyPermissionPolicy("unrestricted", to: &configuration)
     XCTAssertEqual(configuration.sandboxMode, "all-files")
     XCTAssertEqual(configuration.approvalsReviewer, "")
-    XCTAssertEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.fullAccess)
+    XCTAssertEqual(catalog.permissionSelectionLabel(configuration), RichChatStrings.trustedPermission)
     catalog.applyPermissionPolicy("confirm", to: &configuration)
     XCTAssertEqual(configuration.sandboxMode, "project")
     XCTAssertEqual(configuration.approvalsReviewer, "review_team")
@@ -43,7 +43,9 @@ final class RichChatComposerFamilyControlsTests: XCTestCase {
     var restrictedCapabilities = capabilities
     restrictedCapabilities["sandboxModes"] = .array([.object(["id": .string("project"), "label": .string("Project")])])
     let restricted = try makeCatalog(restrictedCapabilities, configuration: configuration)
-    XCTAssertNotEqual(restricted.permissionOptionLabel(bypass), RichChatStrings.fullAccess)
+    // The option is the provider's Trusted mode (shared classification), but
+    // its unadvertised sandbox is never applied.
+    XCTAssertEqual(restricted.permissionOptionLabel(bypass), RichChatStrings.trustedPermission)
     restricted.applyPermissionPolicy("unrestricted", to: &configuration)
     XCTAssertEqual(configuration.sandboxMode, "project", "Never apply a sandbox excluded by the advertised policy")
   }

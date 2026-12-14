@@ -194,18 +194,6 @@ msgstr "{0} — Terminal"
 msgid "{0} · Installed"
 msgstr "{0} · Installed"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) is already up to date."
-msgstr "{agentLabel} ({envName}) is already up to date."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated to v{newVersion}."
-msgstr "{agentLabel} ({envName}) updated to v{newVersion}."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} ({envName}) updated."
-msgstr "{agentLabel} ({envName}) updated."
-
 #. placeholder {0}: ""
 #. placeholder {0}: source.title
 #. placeholder {0}: sourceThread.title
@@ -230,18 +218,12 @@ msgstr "{0} additions and {1} deletions"
 msgid "{0} at {time}"
 msgstr "{0} at {time}"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} authenticated."
 msgstr "{0} authenticated."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} authenticated."
-msgstr "{agentLabel} authenticated."
 
 #. placeholder {0}: selectedAgent?.capabilities.models.find((candidate) => candidate.id === model)?.label ?? model
 #: src/renderer/components/thread/ThreadDraftView.tsx
@@ -255,20 +237,14 @@ msgstr "{0} can't lead a crew. Pick another model first."
 msgid "{0} copy"
 msgstr "{0} copy"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials removed."
-msgstr "{agentLabel} credentials removed."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} credentials saved."
-msgstr "{agentLabel} credentials saved."
-
 #. placeholder {0}: devices.length
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "{0} devices"
 msgstr "{0} devices"
 
+#. placeholder {0}: String(olderFailedCount)
 #. placeholder {0}: summary.failed
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.tsx
 msgid "{0} failed"
 msgstr "{0} failed"
@@ -298,10 +274,6 @@ msgstr "{0} in this project"
 msgid "{0} is already in the list."
 msgstr "{0} is already in the list."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} is already up to date."
-msgstr "{agentLabel} is already up to date."
-
 #. placeholder {0}: entry.judgeLabel
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0} is comparing the anonymized chat responses…"
@@ -330,10 +302,6 @@ msgstr "{0} isn't available, so {1} stays the lead."
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "{0} limit"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} logged out."
-msgstr "{agentLabel} logged out."
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -461,16 +429,10 @@ msgstr "{0} updated to v{1}."
 msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0} updated to v{latestRegistryVersion}."
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0} updated to v{newVersion}."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated to v{newVersion}."
-msgstr "{agentLabel} updated to v{newVersion}."
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
@@ -478,13 +440,8 @@ msgstr "{agentLabel} updated to v{newVersion}."
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0} updated."
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "{agentLabel} updated."
-msgstr "{agentLabel} updated."
 
 #. placeholder {0}: summary.usedLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
@@ -561,9 +518,49 @@ msgstr "{agent} reported authentication success, but Poracode could not verify i
 msgid "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 msgstr "{agentCount, plural, one {up to # agent} other {up to # agents}}"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) is already up to date."
+msgstr "{agentLabel} ({envName}) is already up to date."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated to v{newVersion}."
+msgstr "{agentLabel} ({envName}) updated to v{newVersion}."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} ({envName}) updated."
+msgstr "{agentLabel} ({envName}) updated."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} authenticated."
+msgstr "{agentLabel} authenticated."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials removed."
+msgstr "{agentLabel} credentials removed."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} credentials saved."
+msgstr "{agentLabel} credentials saved."
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "{agentLabel} install targets"
 msgstr "{agentLabel} install targets"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} is already up to date."
+msgstr "{agentLabel} is already up to date."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} logged out."
+msgstr "{agentLabel} logged out."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated to v{newVersion}."
+msgstr "{agentLabel} updated to v{newVersion}."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "{agentLabel} updated."
+msgstr "{agentLabel} updated."
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 msgid "{agentLabel}: {statusLabel}. Hover for status details."
@@ -712,7 +709,7 @@ msgstr "{label} auto-refresh interval in minutes"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} can't lead a crew. Pick another model first."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{label} copied."
 msgstr "{label} copied."
 
@@ -734,7 +731,7 @@ msgstr "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of 
 msgid "{maxLabel} context"
 msgstr "{maxLabel} context"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "{meta} · expires {expiresAt}"
 msgstr "{meta} · expires {expiresAt}"
 
@@ -1138,8 +1135,8 @@ msgstr "7d"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "A candidate is no longer on its experiment branch."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
 msgstr "A delete never waits on a model. Text is saved first, then read later."
 
@@ -1350,7 +1347,7 @@ msgid "Accounts belong to this plugin and service. Account labels are yours; the
 msgstr "Accounts belong to this plugin and service. Account labels are yours; the service may not report a verified identity. Provider logins are separate."
 
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ACP"
 msgstr "ACP"
 
@@ -1771,11 +1768,11 @@ msgstr "Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty
 msgid "After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."
 msgstr "After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (2 min)"
 msgstr "After the turn settles (2 min)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "After the turn settles (90 sec)"
 msgstr "After the turn settles (90 sec)"
 
@@ -1864,7 +1861,6 @@ msgid "Agent usage"
 msgstr "Agent usage"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Agent vision"
 msgstr "Agent vision"
 
@@ -1881,7 +1877,6 @@ msgid "Agent's view"
 msgstr "Agent's view"
 
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
@@ -2060,7 +2055,7 @@ msgid "Allow"
 msgstr "Allow"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow agents to read/write cookies and storage"
 msgstr "Allow agents to read/write cookies and storage"
 
@@ -2069,7 +2064,7 @@ msgid "Allow camera access for this site in your browser settings and try again,
 msgstr "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
 msgstr "Allow eval"
 
@@ -2376,7 +2371,6 @@ msgstr "Artifact (optional)"
 
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Artifacts"
 msgstr "Artifacts"
 
@@ -2431,14 +2425,14 @@ msgstr "Ask is unavailable: no agent can start a chat for this project."
 msgid "Ask Question"
 msgstr "Ask Question"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Ask sessions not to write a separate provider memory on top of this one."
 msgstr "Ask sessions not to write a separate provider memory on top of this one."
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Ask When Needed"
-msgstr "Ask When Needed"
+#~ msgid "Ask When Needed"
+#~ msgstr "Ask When Needed"
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2552,13 +2546,14 @@ msgid "Authorization: Bearer token"
 msgstr "Authorization: Bearer token"
 
 #: src/renderer/components/common/effortLabel.ts
+#: src/renderer/components/providers/permissionModeControls.ts
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 msgid "Auto"
 msgstr "Auto"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Auto Approve"
-msgstr "Auto Approve"
+#~ msgid "Auto Approve"
+#~ msgstr "Auto Approve"
 
 #: src/renderer/components/git/PrAutomationSlider.tsx
 msgid "Auto Fix"
@@ -2577,8 +2572,8 @@ msgid "Auto Merge"
 msgstr "Auto Merge"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Auto Review"
-msgstr "Auto Review"
+#~ msgid "Auto Review"
+#~ msgstr "Auto Review"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -2598,7 +2593,6 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "Auto-refresh interval in minutes, 0 to turn off"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "Auto-review"
 
@@ -2660,7 +2654,7 @@ msgstr "Availability"
 msgid "Availability depends on your Devin organization."
 msgstr "Availability depends on your Devin organization."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "available"
 msgstr "available"
 
@@ -2763,7 +2757,6 @@ msgstr "Background task output could not be read."
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Background tasks"
 msgstr "Background tasks"
 
@@ -2828,7 +2821,7 @@ msgid "Billed spend"
 msgstr "Billed spend"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
 msgstr "Binary"
 
@@ -3150,8 +3143,8 @@ msgid "Bypass branch protection rules (admin merge)"
 msgstr "Bypass branch protection rules (admin merge)"
 
 #: src/renderer/components/providers/deepseek/index.tsx
-msgid "Bypass Permissions"
-msgstr "Bypass Permissions"
+#~ msgid "Bypass Permissions"
+#~ msgstr "Bypass Permissions"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "cache"
@@ -3263,7 +3256,7 @@ msgstr "Can't use this model selection on that surface"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
@@ -3367,13 +3360,13 @@ msgstr "Capture and view controls"
 msgid "Capture audio from this device."
 msgstr "Capture audio from this device."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture model"
 msgstr "Capture model"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Capture new notes after turns finish."
 msgstr "Capture new notes after turns finish."
 
@@ -3861,11 +3854,11 @@ msgid "Choose whether chat messages sent while an agent is working steer the cur
 msgstr "Choose whether chat messages sent while an agent is working steer the current response or queue for the next response. {followUpShortcut} uses the opposite action."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "Choose which providers show usage rings in the sidebar."
@@ -4605,7 +4598,7 @@ msgstr "Commit message (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "Commit Message Generation"
 
@@ -4816,7 +4809,7 @@ msgstr "Confirm merge"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "Conflict Resolver"
 
@@ -4882,7 +4875,7 @@ msgstr "Connect to your host to set up Hex."
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Connected"
 msgstr "Connected"
 
@@ -5029,7 +5022,6 @@ msgid "Context usage"
 msgstr "Context usage"
 
 #: src/renderer/components/thread/ThreadContextWindowDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Context window"
 msgstr "Context window"
 
@@ -5145,7 +5137,7 @@ msgstr "Copied to clipboard"
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy"
 msgstr "Copy"
 
@@ -5175,7 +5167,7 @@ msgstr "Copy code"
 msgid "Copy Current URL"
 msgstr "Copy Current URL"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy desktop endpoint"
 msgstr "Copy desktop endpoint"
 
@@ -5220,11 +5212,11 @@ msgstr "Copy message"
 msgid "Copy number"
 msgstr "Copy number"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing link"
 msgstr "Copy pairing link"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Copy pairing token"
 msgstr "Copy pairing token"
 
@@ -5781,7 +5773,7 @@ msgstr "Crew: {subagent}"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Crews"
 msgstr "Crews"
 
@@ -5912,7 +5904,7 @@ msgstr "Current streak"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Custom"
@@ -5938,12 +5930,12 @@ msgstr "Custom context window"
 msgid "Custom endpoint"
 msgstr "Custom endpoint"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Custom idle delay"
 msgstr "Custom idle delay"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Custom idle minutes"
 msgstr "Custom idle minutes"
 
@@ -6082,13 +6074,13 @@ msgstr "DeepSeek Web API billing"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
 msgid "Default"
 msgstr "Default"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Default auto-refresh (minutes)"
 msgstr "Default auto-refresh (minutes)"
@@ -6155,12 +6147,12 @@ msgstr "Delegate work to other AI agents."
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete"
@@ -6230,7 +6222,7 @@ msgstr "Delete environment"
 msgid "Delete file"
 msgstr "Delete file"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Delete memory?"
 msgstr "Delete memory?"
 
@@ -6321,7 +6313,7 @@ msgstr "Deleted"
 msgid "Deleted schedule"
 msgstr "Deleted schedule"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Deleting"
 msgstr "Deleting"
 
@@ -6371,7 +6363,7 @@ msgstr "Designer"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "Desktop endpoint"
 
@@ -6423,7 +6415,8 @@ msgid "Detect agents on this machine"
 msgstr "Detect agents on this machine"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Detected"
 msgstr "Detected"
 
@@ -6629,7 +6622,7 @@ msgid "Disable Chrome MCP"
 msgstr "Disable Chrome MCP"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Disable CLI hook plugin (L1)"
 msgstr "Disable CLI hook plugin (L1)"
 
@@ -6734,7 +6727,7 @@ msgstr "Disconnect billed spend"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Disconnected"
 msgstr "Disconnected"
 
@@ -6816,7 +6809,7 @@ msgstr "Dock right"
 msgid "Docks"
 msgstr "Docks"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Docs"
 msgstr "Docs"
 
@@ -6874,8 +6867,8 @@ msgstr "Done ({doneCount})"
 msgid "Done ({remainingSeconds}s)"
 msgstr "Done ({remainingSeconds}s)"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Done, archive, unload, and delete still capture immediately when allowed."
 msgstr "Done, archive, unload, and delete still capture immediately when allowed."
 
@@ -6985,7 +6978,7 @@ msgid "Drag"
 msgstr "Drag"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drag to reorder how providers appear in the model picker."
 msgstr "Drag to reorder how providers appear in the model picker."
 
@@ -7015,8 +7008,8 @@ msgstr "Dream finished: {report}"
 msgid "Dream finished."
 msgstr "Dream finished."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream model"
 msgstr "Dream model"
 
@@ -7024,8 +7017,8 @@ msgstr "Dream model"
 msgid "Dream now"
 msgstr "Dream now"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Dream schedule"
 msgstr "Dream schedule"
 
@@ -7051,7 +7044,7 @@ msgid "Drop here to attach"
 msgstr "Drop here to attach"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
 msgstr "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
 
@@ -7106,7 +7099,7 @@ msgstr "Early bird: {percent}% of your recent prompts started before 10 AM"
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Edit"
 msgstr "Edit"
@@ -7201,7 +7194,7 @@ msgstr "Edit theme"
 msgid "Edit title"
 msgstr "Edit title"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Edited by you"
 msgstr "Edited by you"
 
@@ -7606,7 +7599,7 @@ msgstr "Every {every} hours"
 msgid "Every {every} minutes"
 msgstr "Every {every} minutes"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Every 3 days"
 msgstr "Every 3 days"
 
@@ -7641,7 +7634,7 @@ msgid "Exclude from sync"
 msgstr "Exclude from sync"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Exclude patterns"
 msgstr "Exclude patterns"
 
@@ -7741,7 +7734,7 @@ msgstr "Expand media"
 msgid "Expand thread info"
 msgstr "Expand thread info"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Expand to review or revoke access."
 msgstr "Expand to review or revoke access."
 
@@ -8050,7 +8043,7 @@ msgstr "Favorite"
 msgid "Favorites"
 msgstr "Favorites"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Feedback"
 msgstr "Feedback"
 
@@ -8138,7 +8131,6 @@ msgstr "File uses an unsupported encoding."
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
@@ -8168,7 +8160,7 @@ msgid "Files for {projectName}"
 msgstr "Files for {projectName}"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
 msgstr "Files matching these globs are hidden from the @file mention search."
 
@@ -8609,8 +8601,8 @@ msgstr "Frozen worktree source is not a local branch: {branch}"
 
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/composerControlBuilders.tsx
-msgid "Full access"
-msgstr "Full access"
+#~ msgid "Full access"
+#~ msgstr "Full access"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -8703,13 +8695,13 @@ msgstr "Generated image"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "Generates commit messages from staged changes."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "Generates short titles for new threads."
 
@@ -8831,6 +8823,7 @@ msgstr "global"
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/thread/ThreadCommandPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Global"
 msgstr "Global"
@@ -8871,7 +8864,6 @@ msgstr "Go forward in navigation history"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Goal"
 msgstr "Goal"
@@ -9441,7 +9433,8 @@ msgid "ID the server exposes after loading"
 msgstr "ID the server exposes after loading"
 
 #. placeholder {0}: agent.id
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "ID: {0}"
 msgstr "ID: {0}"
 
@@ -9665,8 +9658,8 @@ msgstr "Inactive"
 msgid "Include in sync"
 msgstr "Include in sync"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Include memory when a thread starts."
 msgstr "Include memory when a thread starts."
 
@@ -9818,7 +9811,8 @@ msgstr "install"
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -9842,7 +9836,7 @@ msgstr "Install {0} to create a thread."
 msgid "Install {0}."
 msgstr "Install {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "Install {badge}"
 msgstr "Install {badge}"
 
@@ -9875,7 +9869,7 @@ msgstr "Install Antigravity in {environment}"
 msgid "Install app"
 msgstr "Install app"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Install bundles of skills and MCP servers built for the Agent Plugins specification."
 msgstr "Install bundles of skills and MCP servers built for the Agent Plugins specification."
 
@@ -10010,7 +10004,8 @@ msgstr "Installed-font selection is unavailable in this client."
 msgid "Installed, turned off"
 msgstr "Installed, turned off"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "Installing"
@@ -10172,7 +10167,7 @@ msgid "Keep me on track"
 msgstr "Keep me on track"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Keep one provider order everywhere. Turn off to arrange per machine."
 msgstr "Keep one provider order everywhere. Turn off to arrange per machine."
 
@@ -10231,7 +10226,7 @@ msgstr "Labels"
 msgid "Labels cannot be saved while the review is busy. Close this panel again to retry."
 msgstr "Labels cannot be saved while the review is busy. Close this panel again to retry."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "LAN"
 msgstr "LAN"
 
@@ -10300,11 +10295,11 @@ msgid "Last 7 days"
 msgstr "Last 7 days"
 
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
 msgstr "Last connected: {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: unknown"
 msgstr "Last connected: unknown"
 
@@ -10372,8 +10367,8 @@ msgid "Lead + Sidekick"
 msgstr "Lead + Sidekick"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Learn from chats"
 msgstr "Learn from chats"
 
@@ -10769,7 +10764,7 @@ msgstr "Loading…"
 #: src/renderer/components/common/RemoteServerPicker.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "Local"
@@ -10811,8 +10806,8 @@ msgid "Location and maps"
 msgstr "Location and maps"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
-msgid "Location glyph"
-msgstr "Location glyph"
+#~ msgid "Location glyph"
+#~ msgstr "Location glyph"
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Lock panel to the open thread"
@@ -10855,14 +10850,16 @@ msgid "Logging out"
 msgstr "Logging out"
 
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "login"
 msgstr "login"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Login"
 msgstr "Login"
@@ -10994,7 +10991,7 @@ msgstr "Manage projects"
 msgid "Manage providers"
 msgstr "Manage providers"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Manage shared skills across global and project scopes."
 msgstr "Manage shared skills across global and project scopes."
@@ -11004,7 +11001,7 @@ msgid "Manage the Devin account used by this profile."
 msgstr "Manage the Devin account used by this profile."
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
 msgstr "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
 
@@ -11059,7 +11056,7 @@ msgstr "Managed on this host"
 msgid "Manual connection"
 msgstr "Manual connection"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Manual only"
 msgstr "Manual only"
 
@@ -11339,7 +11336,7 @@ msgstr "MCP servers"
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "MCP Servers"
 msgstr "MCP Servers"
 
@@ -11363,7 +11360,6 @@ msgstr "mcp.json could not be read, so this plugin's servers were skipped."
 msgid "mcp.json targets an Agent Plugins version this build does not support."
 msgstr "mcp.json targets an Agent Plugins version this build does not support."
 
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadImagesBubble.tsx
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Media"
@@ -11389,7 +11385,7 @@ msgid "Memory"
 msgstr "Memory"
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Memory actions"
 msgstr "Memory actions"
 
@@ -11415,8 +11411,8 @@ msgstr "Merge {crownedLabel}'s changes into {mergeTarget}?"
 msgid "Merge & Remove"
 msgstr "Merge & Remove"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Merge and retire notes. Skipped when nothing new was captured."
 
@@ -12042,7 +12038,7 @@ msgstr "Name is required."
 msgid "Name your project and choose where to create it."
 msgstr "Name your project and choose where to create it."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Native"
 msgstr "Native"
 
@@ -12054,7 +12050,7 @@ msgstr "Native MCP configuration updated. Start a new CLI session to use it."
 msgid "Native Providers"
 msgstr "Native Providers"
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
 msgstr "Native support"
 
@@ -12120,10 +12116,10 @@ msgid "Never"
 msgstr "Never"
 
 #: src/renderer/components/providers/kimi/index.tsx
-msgid "Never Ask"
-msgstr "Never Ask"
+#~ msgid "Never Ask"
+#~ msgstr "Never Ask"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Never capture deleted threads"
 msgstr "Never capture deleted threads"
 
@@ -12153,7 +12149,7 @@ msgstr "New chat"
 msgid "New Claude profile config directory"
 msgstr "New Claude profile config directory"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New code"
 msgstr "New code"
 
@@ -12203,7 +12199,7 @@ msgstr "New MCP server"
 msgid "new model"
 msgstr "new model"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "New phones, tablets, and browsers appear here after pairing."
 msgstr "New phones, tablets, and browsers appear here after pairing."
 
@@ -12270,7 +12266,7 @@ msgid "New thread from this to-do"
 msgstr "New thread from this to-do"
 
 #. placeholder {0}: project.name
-#. placeholder {0}: props.projectName
+#. placeholder {0}: props.projectName ?? props.project?.name ?? ""
 #: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
@@ -12727,7 +12723,7 @@ msgstr "No output yet"
 msgid "No package plugins installed."
 msgstr "No package plugins installed."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "No paired devices yet."
 msgstr "No paired devices yet."
 
@@ -12995,7 +12991,7 @@ msgid "Not detected on this machine yet."
 msgstr "Not detected on this machine yet."
 
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
 msgstr "not installed"
 
@@ -13246,7 +13242,7 @@ msgstr "On the server"
 msgid "Once on {0}"
 msgstr "Once on {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "Once per day"
 
@@ -13283,7 +13279,7 @@ msgstr "Online"
 msgid "Only chat threads can move to another machine."
 msgstr "Only chat threads can move to another machine."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only on archive or done"
 msgstr "Only on archive or done"
 
@@ -13296,7 +13292,7 @@ msgstr "Only the conversation moves: this folder isn't a Git repository."
 msgid "Only the end of the output is shown ({0} bytes)."
 msgstr "Only the end of the output is shown ({0} bytes)."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Only when a thread is done or archived"
 msgstr "Only when a thread is done or archived"
 
@@ -13308,7 +13304,7 @@ msgstr "Only when unfocused"
 msgid "Only whitespace changes"
 msgstr "Only whitespace changes"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Only works on this computer."
 msgstr "Only works on this computer."
 
@@ -13324,7 +13320,7 @@ msgstr "Only your own comments on this pull request can be edited."
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Open"
 msgstr "Open"
 
@@ -13558,7 +13554,7 @@ msgid "Open link"
 msgstr "Open link"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Open links in"
 msgstr "Open links in"
 
@@ -13774,7 +13770,7 @@ msgstr "Operate desktop apps through Poracode's desktop-control tools."
 msgid "Operate sessions"
 msgstr "Operate sessions"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Operator"
 msgstr "Operator"
 
@@ -13999,11 +13995,11 @@ msgstr "Paired {0} on this device."
 msgid "Paired connection"
 msgstr "Paired connection"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "Paired devices"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing access"
 msgstr "Pairing access"
 
@@ -14014,11 +14010,11 @@ msgstr "Pairing expired — pair again to reconnect."
 
 #: src/renderer/views/MainView/parts/BrowserConnectionPage/parts/PairingChrome.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing link"
 msgstr "Pairing link"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Pairing token"
 msgstr "Pairing token"
 
@@ -14261,6 +14257,11 @@ msgstr "permission"
 msgid "Permission"
 msgstr "Permission"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
+msgstr "Permission pickers show every agent mode instead of only Auto and Trusted."
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "Persona (optional)"
@@ -14321,7 +14322,7 @@ msgstr "Pin an OpenAI-compatible endpoint and model. Local profiles run an isola
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
 msgstr "Pin to top"
@@ -14338,7 +14339,7 @@ msgstr "Pink"
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Pinned"
 msgstr "Pinned"
 
@@ -14355,7 +14356,6 @@ msgstr "Pixel 8"
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Plan"
 msgstr "Plan"
@@ -14443,7 +14443,7 @@ msgstr "plugin.json targets an Agent Plugins version this build does not support
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Plugins"
 msgstr "Plugins"
 
@@ -14679,8 +14679,8 @@ msgstr "PR title (leave empty to auto-generate)"
 msgid "Pre-commit hook failed"
 msgstr "Pre-commit hook failed"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Prefer Poracode memory"
 msgstr "Prefer Poracode memory"
 
@@ -14927,6 +14927,7 @@ msgstr "Profiles"
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Project"
 msgstr "Project"
@@ -14958,7 +14959,7 @@ msgid "project managed"
 msgstr "project managed"
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Project MCP servers"
 msgstr "Project MCP servers"
 
@@ -15142,7 +15143,7 @@ msgstr "providers"
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Providers"
 msgstr "Providers"
 
@@ -15150,6 +15151,7 @@ msgstr "Providers"
 msgid "Public registry with verified sources and GitHub metrics."
 msgstr "Public registry with verified sources and GitHub metrics."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Public URL"
 msgstr "Public URL"
@@ -15325,7 +15327,7 @@ msgstr "Queued for v{0}"
 msgid "Quit"
 msgstr "Quit"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Quota display"
 msgstr "Quota display"
@@ -15470,7 +15472,7 @@ msgstr "Ready. Turn this on to advertise the Tailscale HTTPS URL in new pairing 
 
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reasoning"
 msgstr "Reasoning"
 
@@ -15545,7 +15547,7 @@ msgstr "Reconnecting to the device…"
 msgid "Reconnecting to the server…"
 msgstr "Reconnecting to the server…"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
 msgstr "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
@@ -15589,7 +15591,7 @@ msgstr "Reduce motion"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Reference"
 msgstr "Reference"
 
@@ -15670,12 +15672,12 @@ msgid "Refresh workflows"
 msgstr "Refresh workflows"
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {0} authentication status."
 msgstr "Refreshing {0} authentication status."
 
 #. placeholder {0}: status.label
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Refreshing {env} {0} authentication status."
 msgstr "Refreshing {env} {0} authentication status."
 
@@ -15730,7 +15732,7 @@ msgstr "Remote access"
 msgid "Remote Access"
 msgstr "Remote Access"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote access pairing QR code"
 msgstr "Remote access pairing QR code"
 
@@ -15769,7 +15771,7 @@ msgstr "Remote name"
 msgid "Remote server not found."
 msgstr "Remote server not found."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Remote session"
 msgstr "Remote session"
 
@@ -15782,7 +15784,7 @@ msgid "Remote URL"
 msgstr "Remote URL"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/components/composer/MentionInput.tsx
+#: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
@@ -16101,8 +16103,8 @@ msgstr "Reorder {0}"
 
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
-msgid "Reorder {label}"
-msgstr "Reorder {label}"
+#~ msgid "Reorder {label}"
+#~ msgstr "Reorder {label}"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -16128,8 +16130,8 @@ msgstr "Repair"
 msgid "Repeat"
 msgstr "Repeat"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
 msgstr "Repeated workflows appear in Settings → Skills for you to edit and approve."
 
@@ -16155,7 +16157,7 @@ msgstr "repository"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "Repository"
@@ -16229,7 +16231,7 @@ msgstr "reset"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Reset"
 msgstr "Reset"
 
@@ -16356,7 +16358,7 @@ msgstr "Resolved"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "Resolves merge conflicts during rebase or merge."
 
@@ -16793,7 +16795,7 @@ msgstr "Revision note (optional)"
 msgid "Revoke"
 msgstr "Revoke"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Revoke {name}"
 msgstr "Revoke {name}"
 
@@ -17061,7 +17063,7 @@ msgid "Same login as Devin"
 msgstr "Same login as Devin"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Same provider order on all machines"
 msgstr "Same provider order on all machines"
 
@@ -17165,7 +17167,7 @@ msgstr "Save Grok Build SDK API key"
 msgid "Save image"
 msgstr "Save image"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Save learnings before deleting"
 msgstr "Save learnings before deleting"
 
@@ -17205,7 +17207,7 @@ msgid "Saved crews for the model picker"
 msgstr "Saved crews for the model picker"
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
 msgstr "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
 
@@ -17878,7 +17880,7 @@ msgid "Server offline — this conversation may be out of date."
 msgstr "Server offline — this conversation may be out of date."
 
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
 msgstr "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
 
@@ -17965,7 +17967,7 @@ msgstr "Set when this session started — start a new thread to change plugins"
 msgid "Settings"
 msgstr "Settings"
 
-#: src/renderer/state/sharedSettingsStore.ts
+#: src/renderer/state/sharedSettingsBridge.ts
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 
@@ -18002,8 +18004,8 @@ msgstr "Shapes & symbols"
 msgid "Share"
 msgstr "Share"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
 msgstr "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
 
@@ -18095,6 +18097,11 @@ msgstr "Show agent discovery"
 msgid "Show all"
 msgstr "Show all"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show all permission modes"
+msgstr "Show all permission modes"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show bookmark bar"
 msgstr "Show bookmark bar"
@@ -18111,12 +18118,12 @@ msgstr "Show changes of commit {sha}"
 msgid "Show chart"
 msgstr "Show chart"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show circles in sidebar"
 msgstr "Show circles in sidebar"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show compact per-provider usage rings in the sidebar."
 msgstr "Show compact per-provider usage rings in the sidebar."
@@ -18150,7 +18157,7 @@ msgstr "Show docks above the composer"
 msgid "Show docks in the right panel"
 msgstr "Show docks in the right panel"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show estimated cost"
 msgstr "Show estimated cost"
@@ -18224,7 +18231,7 @@ msgid "Show notifications when thread status changes."
 msgstr "Show notifications when thread status changes."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Show opened links in"
 msgstr "Show opened links in"
 
@@ -18283,7 +18290,7 @@ msgstr "Show thread tools"
 msgid "Show updates, tips, and community links below the new-thread composer."
 msgstr "Show updates, tips, and community links below the new-thread composer."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
 msgstr "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
@@ -18395,7 +18402,8 @@ msgstr "Sign in on the paired desktop, then refresh."
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Sign in required"
 msgstr "Sign in required"
 
@@ -18468,7 +18476,8 @@ msgstr "Signed in to {serverName}."
 msgid "Signed out of {serverName}."
 msgstr "Signed out of {serverName}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Signing in"
 msgstr "Signing in"
 
@@ -18477,11 +18486,11 @@ msgstr "Signing in"
 msgid "Signing in…"
 msgstr "Signing in…"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out {env}. Detected agents will refresh when it finishes."
 msgstr "Signing out {env}. Detected agents will refresh when it finishes."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Signing out. Detected agents will refresh when it finishes."
 msgstr "Signing out. Detected agents will refresh when it finishes."
 
@@ -18564,7 +18573,7 @@ msgstr "SKILL.md is too large."
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SkillsSettings.tsx
 msgid "Skills"
 msgstr "Skills"
@@ -19254,8 +19263,8 @@ msgstr "Subscription bill"
 msgid "Succeeded"
 msgstr "Succeeded"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Suggest skills"
 msgstr "Suggest skills"
 
@@ -19310,7 +19319,7 @@ msgstr "Support:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
 msgid "Supports Fast mode"
 msgstr "Supports Fast mode"
 
@@ -19442,8 +19451,8 @@ msgstr "Sync (Rebase)"
 msgid "Sync ↓{behind} ↑{ahead}"
 msgstr "Sync ↓{behind} ↑{ahead}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Sync across environments"
 msgstr "Sync across environments"
 
@@ -19497,7 +19506,7 @@ msgstr "System default"
 msgid "System notifications"
 msgstr "System notifications"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
 msgstr "Tailscale"
 
@@ -19865,8 +19874,8 @@ msgstr "The candidates have not made any changes yet."
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "The changes are too large to move ({size}). Commit or ignore large files first."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
 msgstr "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
 
@@ -19902,7 +19911,7 @@ msgstr "The conversation was already working."
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "The custom theme limit has been reached. Delete a theme before adding another."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
 msgstr "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
@@ -20407,8 +20416,8 @@ msgstr "The stored configuration is invalid. Saving below replaces it with what 
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
 msgstr "The strongest model from the highest-rated provider merges notes. You can choose any model."
 
@@ -20586,11 +20595,11 @@ msgstr "This candidate's response is too large to compare. Split the experiment 
 msgid "This cannot be undone."
 msgstr "This cannot be undone."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
 msgstr "This code expires in {countdown}"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code has expired."
 msgstr "This code has expired."
 
@@ -20745,7 +20754,7 @@ msgstr "This machine (local)"
 msgid "This media preview is unavailable."
 msgstr "This media preview is unavailable."
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "This memory will be permanently removed."
 msgstr "This memory will be permanently removed."
 
@@ -20847,11 +20856,11 @@ msgstr "This pull request could not be loaded."
 msgid "This pull request has no head branch to check out"
 msgstr "This pull request has no head branch to check out"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants full operator access."
 msgstr "This QR grants full operator access."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This QR grants read-only viewer access."
 msgstr "This QR grants read-only viewer access."
 
@@ -21113,7 +21122,6 @@ msgid "Thread goal dock"
 msgstr "Thread goal dock"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -21230,7 +21238,7 @@ msgstr "Title"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "Title Generation"
 
@@ -21453,6 +21461,11 @@ msgstr "Triage PRs, issues, CI, and publish flows."
 msgid "Triggers:"
 msgstr "Triggers:"
 
+#: src/renderer/components/providers/codex/index.tsx
+#: src/renderer/components/providers/permissionModeControls.ts
+msgid "Trusted"
+msgstr "Trusted"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "Try a crew"
@@ -21523,12 +21536,10 @@ msgstr "Type your answer…"
 msgid "UI"
 msgstr "UI"
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to authenticate {0}."
 msgstr "Unable to authenticate {0}."
 
@@ -21545,7 +21556,7 @@ msgstr "Unable to compare candidates: {0}"
 msgid "Unable to connect. Retrying…"
 msgstr "Unable to connect. Retrying…"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
 msgstr "Unable to copy desktop endpoint."
 
@@ -21553,11 +21564,11 @@ msgstr "Unable to copy desktop endpoint."
 msgid "Unable to copy image."
 msgstr "Unable to copy image."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing link."
 msgstr "Unable to copy pairing link."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy pairing token."
 msgstr "Unable to copy pairing token."
 
@@ -21611,12 +21622,10 @@ msgstr "Unable to import browser data."
 msgid "Unable to install {0} hooks."
 msgstr "Unable to install {0} hooks."
 
-#. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: input.label
 #: src/renderer/actions/agentLoginActions.ts
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to install {0}."
 msgstr "Unable to install {0}."
 
@@ -21717,7 +21726,7 @@ msgstr "Unable to read untracked candidate file: {path}"
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to refresh {0} status."
 msgstr "Unable to refresh {0} status."
 
@@ -21728,7 +21737,7 @@ msgstr "Unable to refresh {0} status."
 msgid "Unable to refresh {0}."
 msgstr "Unable to refresh {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 msgid "Unable to refresh {agentLabel} status."
 msgstr "Unable to refresh {agentLabel} status."
 
@@ -21804,14 +21813,6 @@ msgstr "Unable to start {label}."
 msgid "Unable to start Tailscale."
 msgstr "Unable to start Tailscale."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName}): {detailText}"
-msgstr "Unable to update {agentLabel} ({envName}): {detailText}"
-
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel} ({envName})."
-msgstr "Unable to update {agentLabel} ({envName})."
-
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Unable to update {0} hooks."
@@ -21826,10 +21827,6 @@ msgstr "Unable to update {0} hooks."
 msgid "Unable to update {0}: {1}"
 msgstr "Unable to update {0}: {1}"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
-msgid "Unable to update {agentLabel}: {detailText}"
-msgstr "Unable to update {agentLabel}: {detailText}"
-
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
@@ -21841,7 +21838,20 @@ msgstr "Unable to update {agentLabel}: {detailText}"
 msgid "Unable to update {0}."
 msgstr "Unable to update {0}."
 
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName}): {detailText}"
+msgstr "Unable to update {agentLabel} ({envName}): {detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel} ({envName})."
+msgstr "Unable to update {agentLabel} ({envName})."
+
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
+msgid "Unable to update {agentLabel}: {detailText}"
+msgstr "Unable to update {agentLabel}: {detailText}"
+
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
 msgstr "Unable to update {agentLabel}."
 
@@ -22031,7 +22041,7 @@ msgstr "Unmute microphone"
 msgid "Unmute voice replies"
 msgstr "Unmute voice replies"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unnamed device"
 msgstr "Unnamed device"
 
@@ -22042,7 +22052,7 @@ msgstr "Unphased:"
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Unpin"
 msgstr "Unpin"
 
@@ -22135,7 +22145,7 @@ msgstr "update"
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
@@ -22272,7 +22282,7 @@ msgstr "Update to {updateLabel} for {0}"
 #. placeholder {0}: agent.version
 #. placeholder {0}: props.latestRegistryVersion
 #. placeholder {0}: update.targetVersion
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentHeader.tsx
 msgid "Update to v{0}"
@@ -22296,14 +22306,15 @@ msgstr "Updated"
 msgid "Updated {0}"
 msgstr "Updated {0}"
 
-#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Updated {formattedUpdatedAt}"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Updating"
 msgstr "Updating"
@@ -22399,7 +22410,6 @@ msgstr "URL or deep link"
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -22538,7 +22548,7 @@ msgid "Use global (on)"
 msgstr "Use global (on)"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use ignore files"
 msgstr "Use ignore files"
 
@@ -22559,8 +22569,8 @@ msgid "Use lowercase letters, numbers, and hyphens."
 msgstr "Use lowercase letters, numbers, and hyphens."
 
 #: src/renderer/components/composer/MemoryAddMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Use memory"
 msgstr "Use memory"
 
@@ -22615,7 +22625,7 @@ msgstr "Use this account for usage tracking, or change users in the browser befo
 msgid "Use this folder"
 msgstr "Use this folder"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Use this link on devices connected to the same network."
 msgstr "Use this link on devices connected to the same network."
 
@@ -22791,7 +22801,7 @@ msgstr "Viewed in Poracode"
 msgid "Viewed on source host"
 msgstr "Viewed on source host"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Viewer"
 msgstr "Viewer"
 
@@ -22811,14 +22821,14 @@ msgstr "Viewport width"
 msgid "Violet"
 msgstr "Violet"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Visible in sidebar"
 msgstr "Visible in sidebar"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/ModelVisibilityDropdown.tsx
 msgid "Visible models"
 msgstr "Visible models"
@@ -22897,8 +22907,8 @@ msgstr "Wait for the thread to finish starting before moving it to a worktree."
 msgid "Wait for the thread to finish starting."
 msgstr "Wait for the thread to finish starting."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Wait this long after a turn finishes."
 msgstr "Wait this long after a turn finishes."
 
@@ -22906,19 +22916,19 @@ msgstr "Wait this long after a turn finishes."
 msgid "Waiting"
 msgstr "Waiting"
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authEnv} {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Waiting for {authEnv} {authMethodName} authentication. Detected agents will refresh when it finishes."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {authMethodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Waiting for {authMethodName} authentication. Detected agents will refresh when it finishes."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {env} {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Waiting for {env} {methodName} authentication. Detected agents will refresh when it finishes."
 
-#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Waiting for {methodName} authentication. Detected agents will refresh when it finishes."
 msgstr "Waiting for {methodName} authentication. Detected agents will refresh when it finishes."
 
@@ -23023,7 +23033,7 @@ msgstr "Web server"
 #. External link to the product website
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Website"
 msgstr "Website"
 
@@ -23052,7 +23062,7 @@ msgid "Weekend builder: {percent}% of your recent prompts ran on weekends"
 msgstr "Weekend builder: {percent}% of your recent prompts ran on weekends"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Weekly"
 msgstr "Weekly"
 
@@ -23093,8 +23103,8 @@ msgstr "What's New"
 msgid "What's new in Poracode, newest first."
 msgstr "What's new in Poracode, newest first."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
 msgstr "When a thread is deleted"
 
@@ -23103,7 +23113,7 @@ msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "When enabled, search respects <0>.gitignore</0> entries."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
 msgstr "When links open in a Poracode browser tab, choose where the browser is revealed."
 
@@ -23111,8 +23121,8 @@ msgstr "When links open in a Poracode browser tab, choose where the browser is r
 msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
 msgstr "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
 msgstr "When to capture"
 

@@ -15,31 +15,31 @@ const row = (kind: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("antigravity status cache policy", () => {
-  it("requires v87 observations and rejects the retired registry ACP kind", () => {
+  it("requires v89 observations and rejects the retired registry ACP kind", () => {
     expect(antigravityStatusCachePolicy).toEqual({
       kind: "antigravity",
-      minimumVersion: 87,
+      minimumVersion: 89,
       retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
     });
   });
 
-  it("invalidates pre-v87 rows and retired registry ACP entries without dropping other providers", () => {
+  it("invalidates pre-v89 rows and retired registry ACP entries without dropping other providers", () => {
     const cached = row("antigravity");
     const retired = row(LEGACY_ANTIGRAVITY_ACP_KIND, { label: "Antigravity ACP" });
     const wsl = row("antigravity", { envKind: "wsl", envDistro: "Ubuntu" });
     const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
 
     const stale = decodeAgentStatusCache({
-      version: 86,
+      version: 88,
       windows: [cached, retired, unaffected],
       wsl: [wsl],
     });
     expect(stale.statuses).toEqual({ windows: [unaffected], wsl: [], fromCache: false });
-    expect(isAgentStatusCacheEntryCompatible("antigravity", 86)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("antigravity", 87)).toBe(true);
-    expect(isAgentStatusCacheEntryCompatible(LEGACY_ANTIGRAVITY_ACP_KIND, 86)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible(LEGACY_ANTIGRAVITY_ACP_KIND, 87)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("unaffected", 86)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 88)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 89)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible(LEGACY_ANTIGRAVITY_ACP_KIND, 88)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible(LEGACY_ANTIGRAVITY_ACP_KIND, 89)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("unaffected", 88)).toBe(true);
 
     const fresh = decodeAgentStatusCache({
       version: STATUS_CACHE_VERSION,

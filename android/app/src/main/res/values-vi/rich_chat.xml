@@ -118,6 +118,8 @@
     <string name="rich_chat_workflows">Quy trình làm việc</string>
     <string name="rich_chat_mode">Chế độ</string>
     <string name="rich_chat_permissions">Quyền</string>
+    <string name="rich_chat_permission_trusted">Tin cậy hoàn toàn</string>
+    <string name="rich_chat_permission_auto">Tự động</string>
     <string name="rich_chat_mcp_servers">Máy chủ MCP</string>
     <string name="rich_chat_browser_mcp">Trình duyệt</string>
     <string name="rich_chat_crossagent_mcp">Crossagents</string>

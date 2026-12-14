@@ -16,8 +16,13 @@ import {
   inheritBaseSpawnEnv,
 } from "../base";
 import { verifyAcpGenericAuthentication } from "../acp-generic";
-import { buildAntigravityArgs, buildAntigravityModelArgs } from "./argv";
+import {
+  buildAntigravityArgs,
+  buildAntigravityModelArgs,
+  type AntigravityOrchestratorPlannerResolver,
+} from "./argv";
 import { createAntigravityDetectionSpec, defaultAntigravityCapabilities } from "./detection";
+import { resolveAntigravityOrchestratorPlanner } from "./models";
 import {
   describeAntigravityLocation,
   detectAntigravityInvalidSessionRef,
@@ -68,6 +73,13 @@ function createInitialEnvState(): AntigravityEnvState {
     acpRuntimeInstalled: false,
     defaultModel: undefined,
   };
+}
+
+/** Orchestrator planners come from the `agy models` catalog the CLI lane launches. */
+function orchestratorPlannerResolver(
+  state: AntigravityEnvState,
+): AntigravityOrchestratorPlannerResolver {
+  return (modelId) => resolveAntigravityOrchestratorPlanner(state.terminalCapabilities, modelId);
 }
 
 function envKeyForLocation(location: ProjectLocation): string {
@@ -228,6 +240,7 @@ export function createAntigravityAdapter(): AgentAdapter {
           undefined,
           state.supportsSeparateModelEffort,
           state.defaultModel,
+          orchestratorPlannerResolver(state),
         );
         // Keep file tools in the selected project. Home remains projectless so it
         // can continue to serve as an OS-level session spanning user folders.
@@ -261,6 +274,7 @@ export function createAntigravityAdapter(): AgentAdapter {
         sessionRef.providerSessionId,
         state.supportsSeparateModelEffort,
         state.defaultModel,
+        orchestratorPlannerResolver(state),
       );
       return { binary: "agy", args };
     },
@@ -397,6 +411,7 @@ export function createAntigravityAdapter(): AgentAdapter {
             effort,
             state.supportsSeparateModelEffort,
             state.defaultModel,
+            orchestratorPlannerResolver(state),
           ),
           "-p",
           prompt,
@@ -425,6 +440,7 @@ export function createAntigravityAdapter(): AgentAdapter {
             selection.effort,
             state.supportsSeparateModelEffort,
             state.defaultModel,
+            orchestratorPlannerResolver(state),
           ),
           "-p",
           EXTRACTION_PROMPT,
@@ -447,6 +463,7 @@ export function createAntigravityAdapter(): AgentAdapter {
             effort,
             state.supportsSeparateModelEffort,
             state.defaultModel,
+            orchestratorPlannerResolver(state),
           ),
           "--dangerously-skip-permissions",
           "-p",

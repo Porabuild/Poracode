@@ -21,6 +21,8 @@
     <string name="crews_selected">選択中</string>
     <string name="settings_agents_enabled_title">有効なエージェント</string>
     <string name="settings_agents_visible_models">表示モデル</string>
+    <string name="settings_agents_show_all_permission_modes">すべての権限モードを表示</string>
+    <string name="settings_agents_show_all_permission_modes_description">権限の選択肢に「自動」と「完全信頼」だけでなく、エージェントのすべてのモードを表示します。</string>
     <string name="settings_agents_visible_models_count">%2$d 件中 %1$d 件のモデルを表示</string>
     <string name="settings_agents_manage_models">管理</string>
     <string name="settings_agents_provider_order">プロバイダーの順序</string>

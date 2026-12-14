@@ -11,6 +11,7 @@ enum SettingsSearchField: Hashable, Sendable {
   case titleGeneration, commitGeneration, conflictResolution
   case memoryEnabled, memorySync
   case usageDisplayMode
+  case showAllPermissionModes
 }
 
 enum SettingsSearchDestination: Hashable {
@@ -64,6 +65,7 @@ enum SettingsSearchDestination: Hashable {
     case .host(.memory): [(.memoryEnabled, SettingsUIStrings.memoryUseMemory),
       (.memorySync, SettingsUIStrings.memorySyncAcrossEnvironments)]
     case .device(.usage), .host(.usage): [(.usageDisplayMode, SettingsUIStrings.usageDisplayMode)]
+    case .device(.models), .host(.agents): [(.showAllPermissionModes, SettingsUIStrings.showAllPermissionModes)]
     default: []
     }
   }

@@ -4,6 +4,10 @@ import { msg } from "@lingui/core/macro";
 import type { ComposerControl } from "@/renderer/components/thread/ThreadComposer";
 import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
 import type { ComposerControlsInput } from "./providerComposer";
+import {
+  TRUSTED_PERMISSION_CONTROL_LABEL,
+  TRUSTED_PERMISSION_LABEL,
+} from "./permissionModeControls";
 
 export function isPlanModeControl(
   control: ComposerControl,
@@ -44,10 +48,10 @@ export function planWorkToggle(input: {
 }
 
 /**
- * Full access / Supervised permission toggle shared by Codex (CLI), Copilot,
- * Cursor, and OpenCode. The provider decides which approval-policy / sandbox
- * values represent "full access" and "supervised"; this builder handles only
- * the label/icon shape.
+ * Trusted / Supervised permission toggle shared by Copilot, Grok, the SDK
+ * runtime, and OpenCode. The provider decides which approval-policy / sandbox
+ * values represent "trusted" (never asks) and the restricted state; this
+ * builder handles only the label/icon shape.
  */
 export function fullAccessToggle(input: {
   isFullAccess: boolean;
@@ -58,9 +62,11 @@ export function fullAccessToggle(input: {
 }): ComposerControl {
   return {
     kind: "toggle",
-    label: input.isFullAccess ? "Full access" : (input.restrictedLabel ?? "Supervised"),
+    label: input.isFullAccess
+      ? TRUSTED_PERMISSION_CONTROL_LABEL
+      : (input.restrictedLabel ?? "Supervised"),
     displayLabel: input.isFullAccess
-      ? msg`Full access`
+      ? TRUSTED_PERMISSION_LABEL
       : (input.restrictedDisplayLabel ?? msg`Supervised`),
     iconKind: "permission",
     isSelected: input.isFullAccess,
@@ -177,19 +183,14 @@ export function buildAcpComposerControls({
         (capabilities.approvalPolicies.length === 2 && approvalPolicyIds.has("default"))));
 
   if (usesSyntheticBypassToggle) {
-    const isAutoApprove = config.approvalPolicy === "never";
-    controls.push({
-      kind: "toggle",
-      label: isAutoApprove ? "Auto Approve" : "Supervised",
-      displayLabel: isAutoApprove ? msg`Auto Approve` : msg`Supervised`,
-      iconKind: "permission",
-      isSelected: isAutoApprove,
-      isCurrentState: true,
-      hideLabelOnWrap: true,
-      isDisabled,
-      onChange: (isSelected) =>
-        onConfigChange({ approvalPolicy: isSelected ? "never" : "default" }),
-    });
+    controls.push(
+      fullAccessToggle({
+        isFullAccess: config.approvalPolicy === "never",
+        isDisabled,
+        onChange: (isSelected) =>
+          onConfigChange({ approvalPolicy: isSelected ? "never" : "default" }),
+      }),
+    );
   } else if (capabilities.approvalPolicies.length > 0) {
     controls.push(
       approvalPolicyDropdown({

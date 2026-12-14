@@ -15,7 +15,7 @@ const capabilities: AgentCapability = {
   approvalPolicies: [
     { id: "default", label: "Default" },
     { id: "acceptEdits", label: "Accept Edits" },
-    { id: "bypassPermissions", label: "Bypass Permissions" },
+    { id: "bypassPermissions", label: "Trusted" },
   ],
   sandboxModes: [],
   supportsResume: true,
@@ -26,12 +26,6 @@ const capabilities: AgentCapability = {
   defaultApprovalPolicy: "bypassPermissions",
   settingDefs: [],
 };
-
-function isMenuControl(
-  control: ComposerControl,
-): control is Extract<ComposerControl, { kind?: "menu" }> {
-  return control.kind === undefined || control.kind === "menu";
-}
 
 function isModeControl(control: ComposerControl): boolean {
   return "iconKind" in control && control.iconKind === "mode";
@@ -49,7 +43,7 @@ describe("Qoder composer controls", () => {
     expect(resolveProviderDraftConfig(agent).approvalPolicy).toBe("bypassPermissions");
   });
 
-  it("shows Work mode with Bypass Permissions by default", () => {
+  it("shows Work mode with a selected Trusted toggle by default", () => {
     const onConfigChange = vi.fn<(patch: Partial<ThreadConfig>) => void>();
     const controls = getComposerControls("qoder")?.({
       capabilities,
@@ -64,8 +58,8 @@ describe("Qoder composer controls", () => {
       isSelected: false,
     });
     expect(
-      controls?.find((control) => isMenuControl(control) && control.iconKind === "permission"),
-    ).toMatchObject({ value: "bypassPermissions" });
+      controls?.find((control) => "iconKind" in control && control.iconKind === "permission"),
+    ).toMatchObject({ kind: "toggle", label: "Trusted", isSelected: true });
   });
 
   it("keeps Plan as the alternate mode", () => {

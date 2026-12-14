@@ -5,6 +5,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_80bc7d3fbd3d0989 = RemoteSchema(type: "object", additionalSchema: RemoteSchemas.schema_d3eae3dc4ae98e61, propertyNames: RemoteSchemas.schema_36fea325bf1aca70, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_80c415b6e27c6ebd = RemoteSchema(type: "number", unknownPolicy: .strip)
 }
 

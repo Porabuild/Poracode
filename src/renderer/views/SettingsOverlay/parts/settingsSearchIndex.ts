@@ -346,6 +346,14 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     section: "threads",
+    anchor: "threads.showAllPermissionModes",
+    title: msg`Show all permission modes`,
+    description: msg`Permission pickers show every agent mode instead of only Auto and Trusted.`,
+    keywords:
+      "permission approval mode picker composer auto trusted bypass default accept edits read-only supervised",
+  },
+  {
+    section: "threads",
     anchor: "threads.unloadIdleThreadsAfter",
     title: msg`Unload idle threads after`,
     description: msg`Hidden resumable threads are swept every 5 minutes and unloaded after this idle age.`,
