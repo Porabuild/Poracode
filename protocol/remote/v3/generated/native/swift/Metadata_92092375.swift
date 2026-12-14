@@ -8,7 +8,7 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:346d1200247568751e370a98068adfce1fb0288da534480d2e1eedcdf3256862"
+  public static let sourceHash = "sha256:19ff5ae4f59a51265ae02dd8b3b80036a7a59b5e73e34cffc82b3f4d13858611"
   public static let manifestHash = "sha256:fbc286337b0b7323ac572b5867698bd68f8e2d318e4bc82a596c0bdad38c0ecd"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
@@ -181,7 +181,7 @@ public enum RemoteContractMetadata {
     .init(name: "forgeEditPrComment", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedureforgeEditPrCommentRequest_cc9733aab3", resultType: "RemoteUnit"),
     .init(name: "forgeGetPrChecks", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeGetPrChecksRequest_1f21330aa4", resultType: "ProcedureforgeGetPrChecksResult_437e2d5d20"),
     .init(name: "forgeGetPrCommitDiff", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeGetPrCommitDiffRequest_c70a9f8632", resultType: "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
-    .init(name: "forgeGetPrDetails", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeClosePrRequest_c5c17f76a2", resultType: "ProcedureforgeGetPrDetailsResult_a412a228f3"),
+    .init(name: "forgeGetPrDetails", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeClosePrRequest_c5c17f76a2", resultType: "ProcedureforgeGetPrDetailsResult_ba4eb6ba2e"),
     .init(name: "forgeGetPrDiff", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeClosePrRequest_c5c17f76a2", resultType: "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
     .init(name: "forgeGetPrFiles", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeClosePrRequest_c5c17f76a2", resultType: "ProcedureforgeGetPrFilesResult_24cb35c8f9"),
     .init(name: "forgeGetPrForBranch", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeGetPrChecksRequest_1f21330aa4", resultType: "ProcedureforgeGetPrForBranchResult_3958c7beb6"),
@@ -229,7 +229,7 @@ public enum RemoteContractMetadata {
     .init(name: "ghDeleteWorkflowRun", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedureghCancelWorkflowRunRequest_eb12aad287", resultType: "RemoteUnit"),
     .init(name: "ghDispatchWorkflow", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedureghDispatchWorkflowRequest_e56382aee3", resultType: "RemoteUnit"),
     .init(name: "ghGetPrChecks", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghGetPrChecksRequest_50e8e4265c", resultType: "ProcedureforgeGetPrChecksResult_437e2d5d20"),
-    .init(name: "ghGetPrDetails", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghClosePrRequest_868bf1042a", resultType: "ProcedureforgeGetPrDetailsResult_a412a228f3"),
+    .init(name: "ghGetPrDetails", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghClosePrRequest_868bf1042a", resultType: "ProcedureforgeGetPrDetailsResult_ba4eb6ba2e"),
     .init(name: "ghGetPrDiff", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghClosePrRequest_868bf1042a", resultType: "ProcedureforgeGetPrCommitDiffResult_ecbd7591c9"),
     .init(name: "ghGetPrFiles", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghClosePrRequest_868bf1042a", resultType: "ProcedureforgeGetPrFilesResult_24cb35c8f9"),
     .init(name: "ghGetPrForBranch", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProcedureghGetPrChecksRequest_50e8e4265c", resultType: "ProcedureforgeGetPrForBranchResult_3958c7beb6"),

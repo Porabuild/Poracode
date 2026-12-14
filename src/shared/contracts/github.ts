@@ -530,6 +530,9 @@ export type GhGetPrDetailsPayload = z.infer<typeof ghGetPrDetailsPayloadSchema>;
 
 export interface GhGetPrDetailsResult {
   details: PrDetails;
+  /** Live membership for this base and head. Older hosts and cached details omit it. */
+  isMergeQueueEnabled?: boolean;
+  isInMergeQueue?: boolean;
   /** Core state from the same reading; absent on older hosts. */
   pr?: PrData;
 }

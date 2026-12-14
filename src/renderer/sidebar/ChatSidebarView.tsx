@@ -1,9 +1,6 @@
 import { sidebarThreadChoices } from "./sidebarChoices";
-import {
-  installSidebarAutoConnect,
-  SIDEBAR_VERSION_MISMATCH,
-  takeOverSidebarConnection,
-} from "./autoConnect";
+import { SIDEBAR_VERSION_MISMATCH, takeOverSidebarConnection } from "./autoConnect";
+import { startSidebarConnection, useSidebarConnection } from "./sidebarConnection";
 import { useEffect, useState } from "react";
 import { Button, Spinner } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
@@ -15,7 +12,6 @@ import {
   useRemoteServersStore,
   selectBrowserBridgeServer,
 } from "@/renderer/state/remoteServersStore";
-import { useRemoteServerConnection } from "@/renderer/hooks/useRemoteServerConnection";
 import { CompactDndProvider } from "@/renderer/dnd";
 import { ThreadPane } from "@/renderer/views/MainView/parts/AppContent/parts/ThreadPane";
 import { BrowserRemoteConnectionGate } from "@/renderer/views/MainView/parts/BrowserRemoteConnectionGate";
@@ -31,10 +27,9 @@ const captureBrowserFocus = createBrowserFocusCapture();
 
 /** A client of the same server and chat surface, with one visible conversation. */
 export function ChatSidebarView() {
-  const { checked, initialConnectSettled } = useRemoteServerConnection({ autoConnect: false });
-  const [autoError, setAutoError] = useState<
-    "upgradeRequired" | "inUseElsewhere" | typeof SIDEBAR_VERSION_MISMATCH | "connection" | null
-  >(null);
+  // The app normally starts the connection before this view's code loads.
+  useEffect(startSidebarConnection, []);
+  const { checked, issue: autoError } = useSidebarConnection();
   const [draftEpoch, setDraftEpoch] = useState(0);
   const server = useRemoteServersStore(selectBrowserBridgeServer);
   const serverKey = server?.connectionId ?? server?.desktopId;
@@ -57,21 +52,6 @@ export function ChatSidebarView() {
       useAppStore.getState().openDraft(projectId);
     }
   };
-
-  useEffect(() => {
-    if (!initialConnectSettled) return;
-    return installSidebarAutoConnect((error) =>
-      setAutoError(
-        error === null
-          ? null
-          : error === "upgradeRequired" ||
-              error === "inUseElsewhere" ||
-              error === SIDEBAR_VERSION_MISMATCH
-            ? error
-            : "connection",
-      ),
-    );
-  }, [initialConnectSettled]);
 
   return (
     <ImplicitMcpServersContext value={BROWSER_TOOLS}>

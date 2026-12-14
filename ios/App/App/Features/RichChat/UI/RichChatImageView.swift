@@ -350,7 +350,7 @@ private struct RichChatImagePreview: View {
     {
       extras.append(candidate)
     }
-    return extras + gallery
+    return RichChatLightboxNavigation.chronologicalPages(newestFirst: gallery, extras: extras)
   }
 
   private func pager(_ sources: [RichImagePresentation], position: Int) -> some View {

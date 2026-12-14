@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
-import { GripVertical } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common/Button";
+import { CARD_SORT_SENSORS } from "@/renderer/components/common/cardSortSensors";
 import type { ProjectLocation } from "@/shared/contracts";
 import { threadCrewBinding } from "@/shared/crew";
 import {
@@ -227,22 +227,6 @@ function ThreadDocksContent({
     }
   }, [focus, resolvedFocus]);
 
-  const labels: Record<ThreadDockKind, string> = {
-    vision: t`Agent vision`,
-    goal: t`Goal`,
-    plan: t`Plan`,
-    agents: t`Subagents`,
-    crossagents: crewBinding ? (crewBinding.name ?? t`Crew`) : t`Crossagents`,
-    workflows: t`Workflows`,
-    backgroundTasks: t`Background tasks`,
-    images: t`Media`,
-    files: t`Files`,
-    artifacts: t`Artifacts`,
-    info: t`Thread info`,
-    context: t`Context window`,
-    usage: t`Usage`,
-  };
-
   function handleDragEnd(event: DragEndEvent) {
     if (event.canceled) return;
     const source = event.operation.source;
@@ -266,10 +250,10 @@ function ThreadDocksContent({
             <Trans>No active tasks.</Trans>
           </p>
         ) : null}
-        <DragDropProvider onDragEnd={handleDragEnd}>
+        <DragDropProvider sensors={CARD_SORT_SENSORS} onDragEnd={handleDragEnd}>
           <div className="flex flex-col gap-2">
             {visibleOrder.map((kind, index) => (
-              <DockSection key={kind} kind={kind} index={index} label={labels[kind]}>
+              <DockSection key={kind} kind={kind} index={index}>
                 {content[kind]}
               </DockSection>
             ))}
@@ -303,15 +287,12 @@ function ThreadDocksContent({
 function DockSection({
   kind,
   index,
-  label,
   children,
 }: {
   kind: ThreadDockKind;
   index: number;
-  label: string;
   children: ReactNode;
 }) {
-  const { t } = useLingui();
   const { ref, handleRef, isDragging } = useSortable({
     id: `thread-dock:${kind}`,
     index,
@@ -326,15 +307,7 @@ function DockSection({
       data-dock-kind={kind}
       className={`group/dock relative scroll-mt-2 ${isDragging ? "opacity-40" : ""}`}
     >
-      <button
-        ref={handleRef}
-        type="button"
-        aria-label={t`Reorder ${label}`}
-        className="absolute left-2 top-[7px] z-10 flex h-6 w-4 cursor-grab items-center justify-center rounded-2xl text-muted/40 transition-colors hover:text-foreground outline-none focus-visible:focus-ring active:cursor-grabbing"
-      >
-        <GripVertical className="size-3.5" />
-      </button>
-      <ThreadDockSortableScope>
+      <ThreadDockSortableScope value={{ handleRef, isDragging }}>
         <div className="flex min-w-0 flex-col gap-2">{children}</div>
       </ThreadDockSortableScope>
     </div>

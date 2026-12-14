@@ -42,11 +42,11 @@ Use `bun run lint --fix` for lint fixes. `dev:electron` launches the app against
 1. Fork the repo and branch from the latest `master`. Name the branch `123-short-slug` when it fixes issue #123, otherwise `<type>/short-slug` (for example `fix/sidebar-pending-identity`).
 2. Keep the change scoped to one thing.
 3. Write commit subjects and the PR title as [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): subject`, imperative, lowercase, no trailing period, 72 characters or fewer. Prefix the issue number when there is one: `#123 fix(sidebar): show worktree identity while pending`.
-4. Before pushing, run `bun run verify`. Husky runs `lint-staged` and `typecheck` on commit; don't bypass it with `--no-verify`.
+4. Before pushing, follow the [verification guide](../.agents/skills/verify/SKILL.md). For ordinary edits run `bun run checks` and `bun run test --since origin/master` (use the upstream base ref for a fork). Shared runtime, IPC, native/Rust, migration, dependency, build or test configuration changes need `bun run verify`. Keep the commit hooks enabled.
 5. Open a PR against `master` and fill in the template. Start the body with `Closes #123` when it resolves an issue. Add screenshots when they help review a visible UI change (before/after when existing UI looks different), and list only the checks you actually ran.
-6. The `CI` workflow must pass and reviewers must resolve their threads before merge.
+6. Resolve blocking review threads and let the required checks finish. When a merge queue is active, it tests the PR together with earlier entries against the latest base. Wait for GitHub to confirm the merge.
 
-Rebase on the latest `master` before requesting review. Agents working in this repo follow the same flow through the `commit`, `verify`, `pull-request`, and `address-pr-feedback` skills in `.agents/skills/`.
+Update your branch for conflicts, integration fixes or a strict direct-merge requirement. Avoid repeated base merges while the queue is handling integration. Agents follow the same flow through the skills in `.agents/skills/`.
 
 ## Code style & deeper docs
 

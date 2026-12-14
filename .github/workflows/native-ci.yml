@@ -9,6 +9,9 @@ on:
         default: full
   pull_request:
     branches: [master]
+  merge_group:
+    types: [checks_requested]
+    branches: [master]
   push:
     branches: [master]
   workflow_dispatch:
@@ -35,9 +38,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       tree: ${{ steps.scope.outputs.tree }}
+      preflight: ${{ steps.scope.outputs.preflight }}
       android: ${{ steps.scope.outputs.native_android }}
       android_runtime: ${{ steps.scope.outputs.native_android_runtime }}
       ios: ${{ steps.scope.outputs.native_ios }}
+      ios_compile: ${{ steps.scope.outputs.native_ios_compile }}
       ios_app_tests: ${{ steps.scope.outputs.native_ios_app_tests }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
@@ -54,10 +59,10 @@ jobs:
       - name: Classify affected native surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: native-ci
-          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
+          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
           CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
 
@@ -193,8 +198,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The only iOS job on PRs. Parse the app and compile the isolated packages
-  # without building the Xcode project or booting a simulator.
+  # The portable suites run independently of the app build.
   ios_swift_contracts:
     name: iOS Swift syntax and portable contracts
     needs: changes
@@ -247,29 +251,33 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  ios:
-    name: iOS SwiftUI build and AppTests
+  ios_compile:
+    name: iOS app compilation
     needs: changes
-    if: ${{ needs.changes.outputs.ios_app_tests == 'true' }}
+    if: ${{ needs.changes.outputs.ios_compile == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - name: Checkout
+      - &ios-checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode 26.6
+      - &ios-xcode
+        name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
 
       # Only SwiftPM sources are shared. Xcode builds the binaries from the pinned revisions.
-      - name: Cache pinned Swift package sources
+      - &ios-package-cache
+        name: Cache pinned Swift package sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/poracode-swiftpm
           key: ios-spm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      - name: Show Xcode toolchain
+      - &ios-toolchain
+        name: Show Xcode toolchain
         run: |
           xcode="$(xcodebuild -version)"
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
@@ -284,6 +292,30 @@ jobs:
           while IFS= read -r version; do
             awk -v version="$version" 'BEGIN { exit !(version + 0 >= 17) }'
           done <<< "$targets"
+
+      - name: Compile the iOS app without booting a simulator
+        working-directory: ios/App
+        run: |
+          xcodebuild build -quiet \
+            -project App.xcodeproj \
+            -scheme App \
+            -destination 'generic/platform=iOS Simulator' \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+
+  ios:
+    name: iOS SwiftUI build and AppTests
+    needs: changes
+    if: ${{ needs.changes.outputs.ios_app_tests == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - *ios-checkout
+      - *ios-xcode
+      - *ios-package-cache
+      - *ios-toolchain
 
       - name: Create the AppTests simulator
         run: |
@@ -965,6 +997,7 @@ jobs:
       - android_api34_runtime
       - android_api37_runtime
       - ios
+      - ios_compile
       - ios_swift_contracts
       - ios_ui
       - native_e2e_foundation
@@ -972,14 +1005,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # GitHub records this successful step on the PR gate. A master push can
-      # reuse it only for the same PR, base and complete checked-out tree.
-      - name: Require native build evidence ${{ github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) || github.sha }}
+      # Only integration results carry a reusable base and tree.
+      - name: >-
+          Require native build evidence ${{
+            needs.changes.outputs.preflight == 'true' && format('preflight #{0}', github.event.pull_request.number) ||
+            github.event.merge_group.base_sha && format('queue {0} {1}', github.event.merge_group.base_sha, needs.changes.outputs.tree) ||
+            github.event.pull_request.number && format('#{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, needs.changes.outputs.tree) ||
+            github.sha }}
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           ANDROID_REQUIRED: ${{ needs.changes.outputs.android }}
           ANDROID_RUNTIME_REQUIRED: ${{ needs.changes.outputs.android_runtime }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          IOS_COMPILE_REQUIRED: ${{ needs.changes.outputs.ios_compile }}
           IOS_APP_TESTS_REQUIRED: ${{ needs.changes.outputs.ios_app_tests }}
           IOS_UI_REQUIRED: ${{ needs.changes.outputs.ios_ui }}
           SERVER_INSTALL_REQUIRED: ${{ needs.changes.outputs.server_install }}
@@ -989,7 +1027,7 @@ jobs:
         run: |
           node - <<'NODE'
           const jobs = JSON.parse(process.env.JOB_RESULTS);
-          for (const name of ["ANDROID_REQUIRED", "ANDROID_RUNTIME_REQUIRED", "IOS_REQUIRED", "IOS_APP_TESTS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
+          for (const name of ["ANDROID_REQUIRED", "ANDROID_RUNTIME_REQUIRED", "IOS_REQUIRED", "IOS_COMPILE_REQUIRED", "IOS_APP_TESTS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
             if (!["true", "false"].includes(process.env[name])) throw new Error(`${name} change scope is missing`);
           }
           const expected = {
@@ -999,6 +1037,7 @@ jobs:
             android_api34_runtime: process.env.ANDROID_RUNTIME_REQUIRED === "true",
             android_api37_runtime: process.env.ANDROID_RUNTIME_REQUIRED === "true",
             ios: process.env.IOS_APP_TESTS_REQUIRED === "true",
+            ios_compile: process.env.IOS_COMPILE_REQUIRED === "true",
             ios_swift_contracts: process.env.IOS_REQUIRED === "true",
             ios_ui: process.env.IOS_UI_REQUIRED === "true",
             native_e2e_foundation: process.env.SHARED_REQUIRED === "true",

@@ -96,7 +96,7 @@ vi.mock("@dnd-kit/react", () => ({
     drag.end = props.onDragEnd;
     return <div>{props.children}</div>;
   },
-  KeyboardSensor: {},
+  KeyboardSensor: { configure: () => ({}) },
   PointerSensor: { configure: () => ({}) },
 }));
 
@@ -367,8 +367,13 @@ describe("usage panel host ownership", () => {
       expect(screen.getByText(/12.34/)).toBeTruthy();
       expect(screen.getByText("remote-account")).toBeTruthy();
       expect(screen.getByRole("region", { name: "Current" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Reorder provider" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Reorder other" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Reorder / })).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Collapse provider" })[0]).not.toHaveClass(
+        "cursor-grab",
+      );
+      expect(screen.getAllByRole("button", { name: "Collapse other" })[0]).toHaveClass(
+        "cursor-grab",
+      );
       expect(screen.queryByRole("button", { name: /Sign (in|out)/ })).toBeNull();
       expect(screen.queryByPlaceholderText(/API key/)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Refresh provider" }));
@@ -493,9 +498,14 @@ describe("usage panel host ownership", () => {
     expect(screen.getByText("Grok Build Work")).toBeInTheDocument();
     expect(screen.getByText("Codex")).toBeInTheDocument();
     expect(screen.queryByText(/\b(SDK|CLI|ACP|Windows)\b/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Reorder Grok Build" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Grok Build Work" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Codex" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reorder / })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Collapse Grok Build" })[0]).toHaveClass(
+      "cursor-grab",
+    );
+    expect(screen.getAllByRole("button", { name: "Collapse Grok Build Work" })[0]).toHaveClass(
+      "cursor-grab",
+    );
+    expect(screen.getAllByRole("button", { name: "Collapse Codex" })[0]).toHaveClass("cursor-grab");
 
     act(() =>
       drag.end?.({ canceled: false, operation: { source: { initialIndex: 1, index: 2 } } }),

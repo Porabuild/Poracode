@@ -1860,7 +1860,6 @@ msgid "Agent usage"
 msgstr "エージェントの使用"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Agent vision"
 msgstr "エージェントの視覚"
 
@@ -2371,7 +2370,6 @@ msgstr "アーティファクト（任意）"
 
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Artifacts"
 msgstr "成果物"
 
@@ -2758,7 +2756,6 @@ msgstr "バックグラウンドタスクの出力を読み取れませんでし
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Background tasks"
 msgstr "バックグラウンドタスク"
 
@@ -5024,7 +5021,6 @@ msgid "Context usage"
 msgstr "コンテキストの使用量"
 
 #: src/renderer/components/thread/ThreadContextWindowDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Context window"
 msgstr "コンテキストウィンドウ"
 
@@ -5704,7 +5700,6 @@ msgstr "クレジット"
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 msgid "Crew"
@@ -5851,7 +5846,6 @@ msgstr "Crossagent：{subagent}"
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 msgid "Crossagents"
 msgstr "Crossagents"
@@ -8136,7 +8130,6 @@ msgstr "ファイルはサポートされていないエンコーディングを
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
@@ -8870,7 +8863,6 @@ msgstr "ナビゲーション履歴で進む"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Goal"
 msgstr "目標"
@@ -9127,6 +9119,10 @@ msgid "Hex color"
 msgstr "16進カラー"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex でリクエストを処理できませんでした。ホストの Poracode の Audio 設定で Hex モデルを確認してください。"
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex でリクエストを処理できませんでした。Audio 設定でモデルと言語を確認してください。"
 
@@ -9137,6 +9133,10 @@ msgstr "Hex は別の音声リクエストを処理中です。しばらくし�
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "このホストでは Hex を利用できません。互換性のある Hex 実行ファイルをインストールして Poracode を再起動するか、内蔵バックエンドを選択してください。"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "このホストでは Hex を利用できません。互換性のある Hex 実行ファイルをインストールして Poracode を再起動してください。"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -11359,7 +11359,6 @@ msgstr "mcp.json を読み取れなかったため、このプラグインのサ
 msgid "mcp.json targets an Agent Plugins version this build does not support."
 msgstr "mcp.json はこのビルドが対応していない Agent Plugins バージョンを指定しています。"
 
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadImagesBubble.tsx
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Media"
@@ -14355,7 +14354,6 @@ msgstr "Pixel 8"
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Plan"
 msgstr "計画"
@@ -14683,6 +14681,10 @@ msgstr "コミット前のフックが失敗しました"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Prefer Poracode memory"
 msgstr "Poracode のメモリを優先"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "ホストの Poracode の Audio 設定でデフォルトの Hex モデルを準備してから、もう一度お試しください。"
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."
@@ -16099,8 +16101,8 @@ msgstr "{0}を並べ替える"
 
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
-msgid "Reorder {label}"
-msgstr "{label}を並べ替える"
+#~ msgid "Reorder {label}"
+#~ msgstr "{label}を並べ替える"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -19223,7 +19225,6 @@ msgstr "サブエージェント実行"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Subagents"
 msgstr "サブエージェント"
 
@@ -21119,7 +21120,6 @@ msgid "Thread goal dock"
 msgstr "スレッドゴールドック"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -22408,7 +22408,6 @@ msgstr "URLまたはディープリンク"
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -23267,7 +23266,6 @@ msgstr "ワークフロー:{description}"
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/buildModelPickerControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 msgid "Workflows"

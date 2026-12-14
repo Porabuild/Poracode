@@ -7502,6 +7502,12 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "isInMergeQueue": {
+              "type": "boolean"
+            },
+            "isMergeQueueEnabled": {
+              "type": "boolean"
+            },
             "pr": {
               "additionalProperties": true,
               "properties": {
@@ -18825,6 +18831,12 @@
               ],
               "type": "object",
               "x-poracode-unknownFields": "strip"
+            },
+            "isInMergeQueue": {
+              "type": "boolean"
+            },
+            "isMergeQueueEnabled": {
+              "type": "boolean"
             },
             "pr": {
               "additionalProperties": true,
@@ -100298,7 +100310,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:346d1200247568751e370a98068adfce1fb0288da534480d2e1eedcdf3256862",
+  "sourceHash": "sha256:19ff5ae4f59a51265ae02dd8b3b80036a7a59b5e73e34cffc82b3f4d13858611",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

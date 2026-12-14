@@ -1861,7 +1861,6 @@ msgid "Agent usage"
 msgstr "Użycie agentów"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Agent vision"
 msgstr "Wizja agenta"
 
@@ -2372,7 +2371,6 @@ msgstr "Artefakt (opcjonalnie)"
 
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Artifacts"
 msgstr "Artefakty"
 
@@ -2759,7 +2757,6 @@ msgstr "Nie można odczytać danych wyjściowych zadania w tle."
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Background tasks"
 msgstr "Zadania w tle"
 
@@ -5025,7 +5022,6 @@ msgid "Context usage"
 msgstr "Użycie kontekstu"
 
 #: src/renderer/components/thread/ThreadContextWindowDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Context window"
 msgstr "Okno kontekstu"
 
@@ -5705,7 +5701,6 @@ msgstr "Kredyty"
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 msgid "Crew"
@@ -5852,7 +5847,6 @@ msgstr "Crossagent: {subagent}"
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
 msgid "Crossagents"
 msgstr "Crossagents"
@@ -8137,7 +8131,6 @@ msgstr "Plik używa nieobsługiwanego kodowania."
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadArtifactsBubble.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
@@ -8871,7 +8864,6 @@ msgstr "Przejdź dalej w historii nawigacji"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Goal"
 msgstr "Cel"
@@ -9128,6 +9120,10 @@ msgid "Hex color"
 msgstr "Kolor hex"
 
 #: src/renderer/speech/hexVoice.ts
+msgid "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+msgstr "Hex nie może przetworzyć tego żądania. Sprawdź model Hex w ustawieniach Audio Poracode na hoście."
+
+#: src/renderer/speech/hexVoice.ts
 msgid "Hex could not process this request. Check the model and language in Audio settings."
 msgstr "Hex nie może przetworzyć tego żądania. Sprawdź model i język w ustawieniach Audio."
 
@@ -9138,6 +9134,10 @@ msgstr "Hex przetwarza inne żądanie głosowe. Spróbuj ponownie za chwilę."
 #: src/renderer/speech/hexVoice.ts
 msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
 msgstr "Hex jest niedostępny na tym hoście. Zainstaluj zgodny plik wykonywalny Hex i uruchom ponownie Poracode albo wybierz wbudowany mechanizm."
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+msgstr "Hex jest niedostępny na tym hoście. Zainstaluj zgodny plik wykonywalny Hex i uruchom ponownie Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
@@ -11360,7 +11360,6 @@ msgstr "Nie udało się odczytać mcp.json, więc serwery tej wtyczki zostały p
 msgid "mcp.json targets an Agent Plugins version this build does not support."
 msgstr "mcp.json wskazuje wersję Agent Plugins nieobsługiwaną przez tę kompilację."
 
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadImagesBubble.tsx
 #: src/renderer/components/thread/ThreadImagesDock.tsx
 msgid "Media"
@@ -14357,7 +14356,6 @@ msgstr "Pixel 8"
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadDockBubbles.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Plan"
 msgstr "Plan"
@@ -14685,6 +14683,10 @@ msgstr "Hak pre-commit nie powiódł się"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Prefer Poracode memory"
 msgstr "Preferuj pamięć Poracode"
+
+#: src/renderer/speech/hexVoice.ts
+msgid "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+msgstr "Przygotuj domyślny model Hex w ustawieniach Audio Poracode na hoście, a następnie spróbuj ponownie."
 
 #: src/renderer/speech/hexVoice.ts
 msgid "Prepare the selected Hex model in Audio settings before recording."
@@ -16101,8 +16103,8 @@ msgstr "Zmień kolejność {0}"
 
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
-msgid "Reorder {label}"
-msgstr "Zmień kolejność {label}"
+#~ msgid "Reorder {label}"
+#~ msgstr "Zmień kolejność {label}"
 
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
 msgid "Reorder queued follow-up"
@@ -19225,7 +19227,6 @@ msgstr "Uruchomienia subagentów"
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Subagents"
 msgstr "Subagenci"
 
@@ -21121,7 +21122,6 @@ msgid "Thread goal dock"
 msgstr "Stacja dokująca celu wątku"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -22410,7 +22410,6 @@ msgstr "URL lub głęboki link"
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
@@ -23269,7 +23268,6 @@ msgstr "Przepływ pracy: {description}"
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
 #: src/renderer/components/thread/buildModelPickerControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 msgid "Workflows"

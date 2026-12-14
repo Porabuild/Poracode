@@ -8,6 +8,21 @@
  * and on a cold host those reads serialize behind each other.
  */
 const pendingOpens = new Map<string, Promise<boolean>>();
+const pendingLookups = new Map<string, Promise<void>>();
+
+/** Give history the first connection before mounting the pane starts secondary
+ * requests. Only the bounded local lookup can hold the swap, never the network. */
+export function trackRemoteHistoryLookup(viewThreadId: string, lookup: Promise<unknown>): void {
+  const release = () => {
+    if (pendingLookups.get(viewThreadId) === pending) pendingLookups.delete(viewThreadId);
+  };
+  const pending = lookup.then(release, release);
+  pendingLookups.set(viewThreadId, pending);
+}
+
+export function pendingRemoteHistoryLookup(viewThreadId: string): Promise<void> | undefined {
+  return pendingLookups.get(viewThreadId);
+}
 
 export function trackPendingRemoteThreadOpen(
   viewThreadId: string,
@@ -30,4 +45,5 @@ export function pendingRemoteThreadOpen(viewThreadId: string): Promise<boolean> 
 
 export function __resetPendingRemoteThreadOpensForTest(): void {
   pendingOpens.clear();
+  pendingLookups.clear();
 }

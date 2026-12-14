@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   subscribeProgress: vi.fn<(...args: unknown[]) => () => void>(() => () => {}),
   transcribe: vi.fn<(...args: unknown[]) => Promise<string>>(),
   warmup: vi.fn<(...args: unknown[]) => void>(),
+  effectiveBackend: vi.fn<(backend: string) => string>(),
   begin: vi.fn<(...args: unknown[]) => Promise<void>>(),
   cancel: vi.fn<() => Promise<void>>(),
 }));
@@ -28,11 +29,14 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => ({
   useSharedSettings: (selector: (state: typeof mocks.settings) => unknown) =>
     selector(mocks.settings),
 }));
-vi.mock("@/renderer/speech/voiceTranscription", () => ({
+vi.mock("@/renderer/speech/voiceAudio", () => ({
   prepareVoiceAudio: mocks.prepareAudio,
+}));
+vi.mock("@/renderer/speech/voiceTranscriptionProgress", () => ({
   subscribeVoiceTranscriptionProgress: mocks.subscribeProgress,
 }));
 vi.mock("@/renderer/speech/dictation", () => ({
+  effectiveDictationBackend: mocks.effectiveBackend,
   transcribeDictation: mocks.transcribe,
   warmupDictation: mocks.warmup,
 }));
@@ -82,6 +86,7 @@ beforeEach(() => {
   mocks.settings.audio.transcriptionModel = "tiny";
   mocks.settings.audio.hexModel = "parakeet_v3";
   mocks.subscribeProgress.mockReturnValue(() => {});
+  mocks.effectiveBackend.mockImplementation((backend) => backend);
   mocks.prepareAudio.mockReturnValue(new Float32Array([0.25]));
   mocks.transcribe.mockReset().mockResolvedValue("native transcript");
   mocks.begin.mockResolvedValue(undefined);
@@ -95,6 +100,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   Object.defineProperty(window, "AudioContext", {
     configurable: true,
     value: originalAudioContext,
@@ -143,6 +149,28 @@ describe("VoiceInputButton", () => {
     await screen.findByRole("button", { name: "Audio settings" });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(mocks.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("records through Hex when this client cannot run the stored built-in backend", async () => {
+    mocks.settings.audio.transcriptionBackend = "transformers";
+    mocks.effectiveBackend.mockReturnValue("hex");
+    render(<VoiceInputButton onTranscript={vi.fn<(transcript: string) => void>()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Stop voice input" })).toBeInTheDocument(),
+    );
+    expect(mocks.effectiveBackend).toHaveBeenCalledWith("transformers");
+    expect(mocks.begin).toHaveBeenCalledWith("parakeet_v3", "fr", expect.any(AbortSignal));
+    expect(mocks.warmup).toHaveBeenCalledWith(expect.objectContaining({ backend: "hex" }));
+  });
+
+  it("offers no settings action in the chat sidebar, which has no settings", async () => {
+    vi.stubEnv("VITE_PORACODE_BUILD_TARGET", "extension");
+    mocks.begin.mockRejectedValue(new HexVoiceError("not_ready"));
+    render(<VoiceInputButton onTranscript={vi.fn<(transcript: string) => void>()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    await screen.findByRole("heading", { name: "Voice input needs attention" });
+    expect(screen.queryByRole("button", { name: "Audio settings" })).toBeNull();
   });
 
   it("retries retained audio with the original model and bound session", async () => {

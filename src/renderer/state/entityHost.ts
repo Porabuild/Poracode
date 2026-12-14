@@ -92,6 +92,8 @@ export interface EntityHost {
   readonly session: HostSession;
   /** True while this host's connection is up. */
   isConnected(): boolean;
+  /** Startup or an active connection attempt will recover unhydrated readers. */
+  readonly awaitingConnection: boolean;
   /**
    * Whether this connection's history reads omit terminal scrollback because
    * its event stream delivers the scrollback baseline itself.
@@ -202,6 +204,10 @@ function pairedHost(desktopId: string, hostId: string): EntityHost {
       return remoteServerHostSession(desktopId);
     },
     isConnected: () => store().runtime[desktopId]?.status === "online",
+    get awaitingConnection() {
+      const status = store().runtime[desktopId]?.status;
+      return status === undefined || status === "connecting";
+    },
     get omitsHistoryScrollback() {
       return hasRemoteServerCursorSyncV2(desktopId);
     },
@@ -311,6 +317,7 @@ function managedHost(hostId: string): EntityHost {
     historyResumeAuthority: activation?.authority,
     session: managedRootHostSession(),
     isConnected: () => readManagedLoopbackActivation() !== null,
+    awaitingConnection: !activation,
     omitsHistoryScrollback: false,
     projectSnapshot: (snapshot) => snapshot,
     projectRuntimeItems: (items) => items,

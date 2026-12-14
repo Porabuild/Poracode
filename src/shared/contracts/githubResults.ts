@@ -302,6 +302,8 @@ export const ghGetPrDiffResultSchema = z.object({
 
 export const ghGetPrDetailsResultSchema = z.object({
   details: prDetailsSchema,
+  isMergeQueueEnabled: z.boolean().optional(),
+  isInMergeQueue: z.boolean().optional(),
   pr: prDataSchema.optional(),
 });
 

@@ -85,11 +85,14 @@ function mockGitCommands(handler: (args: string[]) => { stdout?: string; error?:
     (
       _cmd: string,
       rawArgs: string[],
-      _opts: unknown,
+      options: unknown,
       callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
     ) => {
       const args = gitSubcommandArgs(rawArgs);
-      const result = handler(args);
+      const result =
+        args.join(" ") === "rev-parse --path-format=absolute --git-common-dir"
+          ? { stdout: `${(options as { cwd: string }).cwd}/.git\n` }
+          : handler(args);
       if (result.error) {
         callback(result.error, { stdout: "", stderr: result.error.message });
       } else {

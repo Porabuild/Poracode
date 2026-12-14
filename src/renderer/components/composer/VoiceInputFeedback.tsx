@@ -2,6 +2,7 @@ import { Popover, Tooltip } from "@heroui/react";
 import { AlertCircle } from "lucide-react";
 import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { isChatSidebarSurface } from "@/renderer/clientSurface";
 import { Button } from "@/renderer/components/common";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -74,17 +75,20 @@ export function VoiceInputFeedback({
                 <Trans>Retry transcription</Trans>
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-muted"
-              onPress={() => {
-                setOpen(false);
-                usePanelStore.getState().openSettingsSection("audio");
-              }}
-            >
-              <Trans>Audio settings</Trans>
-            </Button>
+            {/* The chat sidebar has no settings surface to open. */}
+            {!isChatSidebarSurface() && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-muted"
+                onPress={() => {
+                  setOpen(false);
+                  usePanelStore.getState().openSettingsSection("audio");
+                }}
+              >
+                <Trans>Audio settings</Trans>
+              </Button>
+            )}
             <Button size="sm" variant="ghost" className="text-muted" onPress={onDiscard}>
               {failure.canRetry ? t`Discard recording` : t`Dismiss`}
             </Button>
