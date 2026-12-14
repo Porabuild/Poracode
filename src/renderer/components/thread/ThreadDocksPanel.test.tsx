@@ -220,7 +220,7 @@ describe("ThreadDocksPanel", () => {
       });
     });
 
-    expect(screen.getByRole("button", { name: "Reorder Goal" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Goal" })).toHaveClass("cursor-grab");
     expect(screen.getByText("Ship the update")).toBeInTheDocument();
   });
 
@@ -251,7 +251,7 @@ describe("ThreadDocksPanel", () => {
 
     expect(screen.getByText("Implement plan")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Close goal" }));
-    expect(screen.queryByRole("button", { name: "Reorder Goal" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Goal" })).not.toBeInTheDocument();
   });
 
   it("does not keep an empty docks panel alive for a dismissed agent row", () => {
@@ -329,20 +329,20 @@ describe("ThreadDocksPanel", () => {
     });
   });
 
-  it("renders persisted dock order with a drag handle for every visible section", () => {
+  it("renders persisted dock order with draggable icon and title headers for every visible section", () => {
     const { container } = render(
       <AppProvider>
         <ThreadDocksPanel threadId="thread-1" />
       </AppProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toHaveClass(
-      "top-[7px]",
-      "h-6",
-      "rounded-2xl",
-    );
-    expect(screen.getByRole("button", { name: "Reorder Plan" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reorder / })).not.toBeInTheDocument();
+    expect(
+      container.querySelector(
+        '[data-dock-kind="backgroundTasks"] section [aria-label="Background tasks"]',
+      ),
+    ).toHaveClass("cursor-grab");
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveClass("cursor-grab");
     expect(screen.queryByTitle("Show docks above the composer")).not.toBeInTheDocument();
     for (const section of container.querySelectorAll<HTMLElement>('[data-placement="right"]')) {
       expect(section).toHaveClass("content-surface");
@@ -354,10 +354,8 @@ describe("ThreadDocksPanel", () => {
     ).toEqual(["backgroundTasks", "plan"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Close background tasks" }));
-    expect(
-      screen.queryByRole("button", { name: "Reorder Background tasks" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Plan" })).toBeInTheDocument();
+    expect(container.querySelector('[data-dock-kind="backgroundTasks"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveClass("cursor-grab");
 
     act(() => {
       useAppStore.setState({
@@ -366,7 +364,11 @@ describe("ThreadDocksPanel", () => {
         },
       });
     });
-    expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toBeInTheDocument();
+    expect(
+      container.querySelector(
+        '[data-dock-kind="backgroundTasks"] section [aria-label="Background tasks"]',
+      ),
+    ).toHaveClass("cursor-grab");
     expect(screen.getByText("New background update")).toBeInTheDocument();
   });
 
@@ -429,9 +431,9 @@ describe("ThreadDocksPanel", () => {
       </AppProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Reorder Media" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Files" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Artifacts" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Media" })).toHaveClass("cursor-grab");
+    expect(screen.getByRole("button", { name: "Files" })).toHaveClass("cursor-grab");
+    expect(screen.getByRole("button", { name: "Artifacts" })).toHaveClass("cursor-grab");
     expect(
       [...container.querySelectorAll("[data-dock-kind]")].map((element) =>
         element.getAttribute("data-dock-kind"),
@@ -536,15 +538,16 @@ describe("ThreadDocksPanel", () => {
         <ThreadDocksPanel threadId="thread-1" />
       </AppProvider>,
     );
-    expect(screen.getByRole("button", { name: "Reorder Thread info" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Context window" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Usage" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reorder / })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand thread info" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand context window" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Expand agent usage" })).toBeInTheDocument();
     const info = screen.getByRole("button", { name: "Thread info" });
     const context = screen.getByRole("button", { name: "Context window" });
     const usage = screen.getByRole("button", { name: "Usage" });
+    expect(info).toHaveClass("cursor-grab");
+    expect(context).toHaveClass("cursor-grab");
+    expect(usage).toHaveClass("cursor-grab");
     expect(context).toHaveTextContent("123 tokens");
     expect(usage).toHaveTextContent("Session 48%");
     expect(info.closest("[data-dock-kind]")).toHaveAttribute("data-dock-kind", "info");
@@ -571,23 +574,27 @@ describe("ThreadDocksPanel", () => {
     await act(async () => {
       useProviderUsageStore.setState({ snapshots: {} });
     });
-    expect(screen.queryByRole("button", { name: "Reorder Usage" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Thread info" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Context window" })).toBeInTheDocument();
+    expect(container.querySelector('[data-dock-kind="usage"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Thread info" })).toHaveClass("cursor-grab");
+    expect(screen.getByRole("button", { name: "Context window" })).toHaveClass("cursor-grab");
   });
 
   it("keeps all Thread info sections with an image focus and a saved composer placement", () => {
     usePanelStore.setState({ threadDocksPanelOpen: true, threadDocksFocus: "images" });
     useSharedSettings.setState({ threadDocksPlacement: "composer" });
 
-    render(
+    const { container } = render(
       <AppProvider>
         <ThreadDocksPanel threadId="thread-1" />
       </AppProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Plan" })).toBeInTheDocument();
+    expect(
+      container.querySelector(
+        '[data-dock-kind="backgroundTasks"] section [aria-label="Background tasks"]',
+      ),
+    ).toHaveClass("cursor-grab");
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveClass("cursor-grab");
   });
 
   it("renders Subagents, Crossagents, and Workflows as independent sortable sections in custom order", () => {
@@ -681,24 +688,24 @@ describe("ThreadDocksPanel", () => {
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
         "button",
-        { name: "Reorder Subagents" },
+        { name: "Subagents" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveClass("cursor-grab");
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
         "button",
-        { name: "Reorder Crossagents" },
+        { name: "Crossagents" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveClass("cursor-grab");
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="workflows"]')!).getByRole(
         "button",
-        { name: "Reorder Workflows" },
+        { name: "Workflows" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveClass("cursor-grab");
   });
 
-  it("renders independent drag handles when a crew binding and subagents coexist", () => {
+  it("makes both crew and subagent headers draggable when a crew binding and subagents coexist", () => {
     const role = {
       id: "builder",
       label: "Builder",
@@ -764,15 +771,15 @@ describe("ThreadDocksPanel", () => {
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
         "button",
-        { name: "Reorder Night shift" },
+        { name: "Night shift" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveClass("cursor-grab");
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
         "button",
-        { name: "Reorder Subagents" },
+        { name: "Subagents" },
       ),
-    ).toBeInTheDocument();
+    ).toHaveClass("cursor-grab");
   });
 
   it("scrolls to Crossagents when focused on agents and no Subagents are visible", () => {
@@ -953,15 +960,29 @@ describe("ThreadDocksPanel", () => {
     );
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Reorder Crossagents" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
+        "button",
+        { name: "Crossagents" },
+      ),
+    ).toHaveClass("cursor-grab");
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
+        "button",
+        { name: "Subagents" },
+      ),
+    ).toHaveClass("cursor-grab");
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Settled crossagent from panel" }));
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reorder Crossagents" })).not.toBeInTheDocument();
     expect(container.querySelector('[data-dock-kind="agents"]')).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Reorder Subagents" })).toBeInTheDocument();
+    expect(
+      within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
+        "button",
+        { name: "Subagents" },
+      ),
+    ).toHaveClass("cursor-grab");
   });
 
   it("positions the combined Agents composer bubble at crossagents when Crossagents is ordered ahead of Goal", () => {

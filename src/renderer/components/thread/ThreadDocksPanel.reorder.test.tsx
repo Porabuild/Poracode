@@ -21,6 +21,8 @@ vi.mock("@dnd-kit/react", () => ({
     dnd.end = props.onDragEnd;
     return props.children;
   },
+  KeyboardSensor: { configure: () => ({}) },
+  PointerSensor: { configure: () => ({}) },
 }));
 
 vi.mock("@dnd-kit/react/sortable", () => ({

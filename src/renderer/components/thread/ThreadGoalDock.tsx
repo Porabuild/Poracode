@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tooltip } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
@@ -82,11 +82,12 @@ export function ThreadGoalDock({
         </ThreadDockHeader>
         {!collapsed ? (
           <ThreadDockBody className="space-y-2">
-            <GoalObjectiveText
-              objective={state.objective}
-              lastReason={state.lastReason}
-              multiline
-            />
+            <ClampedGoalDisclosure
+              key={state.objective}
+              textClassName="break-words text-xs leading-relaxed text-foreground"
+            >
+              {state.objective}
+            </ClampedGoalDisclosure>
             {hasMeta || evaluationChecks ? (
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted [font-variant-numeric:tabular-nums]">
                 {hasMeta ? <span>{meta.join(" · ")}</span> : null}
@@ -99,10 +100,13 @@ export function ThreadGoalDock({
               </div>
             ) : null}
             {state.lastReason ? (
-              <GoalEvaluation
+              <ClampedGoalDisclosure
                 key={`${i18n.locale}:${state.lastReason}`}
-                reason={state.lastReason}
-              />
+                className="border-t border-[var(--hairline-soft)] pt-1.5 text-[11px] leading-4 text-muted"
+                textClassName="break-words"
+              >
+                <Trans>Last evaluation:</Trans> {state.lastReason}
+              </ClampedGoalDisclosure>
             ) : null}
           </ThreadDockBody>
         ) : null}
@@ -144,7 +148,15 @@ export function ThreadGoalDock({
   );
 }
 
-function GoalEvaluation({ reason }: { reason: string }) {
+function ClampedGoalDisclosure({
+  children,
+  className,
+  textClassName,
+}: {
+  children: ReactNode;
+  className?: string;
+  textClassName: string;
+}) {
   const textId = useId();
   const textRef = useRef<HTMLParagraphElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -179,7 +191,7 @@ function GoalEvaluation({ reason }: { reason: string }) {
 
   const Icon = expanded ? ChevronUp : ChevronDown;
   return (
-    <div className="border-t border-[var(--hairline-soft)] pt-1.5 text-[11px] leading-4 text-muted">
+    <div className={className}>
       <div
         className={
           expanded
@@ -191,9 +203,9 @@ function GoalEvaluation({ reason }: { reason: string }) {
         <p
           id={textId}
           ref={textRef}
-          className={expanded ? "break-words" : "line-clamp-4 break-words"}
+          className={expanded ? textClassName : `line-clamp-4 ${textClassName}`}
         >
-          <Trans>Last evaluation:</Trans> {reason}
+          {children}
         </p>
       </div>
       {overflowing ? (
@@ -201,7 +213,7 @@ function GoalEvaluation({ reason }: { reason: string }) {
           type="button"
           aria-expanded={expanded}
           aria-controls={textId}
-          className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-muted hover:text-foreground focus-visible:focus-ring"
+          className="inline-flex cursor-pointer items-center gap-0.5 text-[11px] leading-4 font-medium text-muted hover:text-foreground focus-visible:focus-ring"
           onClick={() => setExpanded((current) => !current)}
         >
           {expanded ? <Trans>Show less</Trans> : <Trans>Show more</Trans>}
@@ -215,11 +227,9 @@ function GoalEvaluation({ reason }: { reason: string }) {
 function GoalObjectiveText({
   objective,
   lastReason,
-  multiline = false,
 }: {
   objective: string;
   lastReason?: string | undefined;
-  multiline?: boolean;
 }) {
   const textRef = useRef<HTMLSpanElement>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -232,12 +242,7 @@ function GoalObjectiveText({
       // `objective` re-runs the measurement for the new text. Empty text can
       // never overflow, so it clears the tooltip here and skips the observer
       // work below; the effect still re-runs (and observes) once text arrives.
-      setIsOverflowing(
-        objective.length > 0 &&
-          (multiline
-            ? element.scrollHeight > element.clientHeight + 1
-            : element.scrollWidth > element.clientWidth),
-      );
+      setIsOverflowing(objective.length > 0 && element.scrollWidth > element.clientWidth);
     };
     measure();
 
@@ -245,22 +250,15 @@ function GoalObjectiveText({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [multiline, objective]);
+  }, [objective]);
 
   const text = (
-    <span
-      ref={textRef}
-      className={
-        multiline
-          ? "line-clamp-4 break-words text-xs leading-relaxed text-foreground"
-          : "block truncate text-foreground"
-      }
-    >
+    <span ref={textRef} className="block truncate text-foreground">
       {objective}
     </span>
   );
 
-  if (!isOverflowing && (!lastReason || multiline)) {
+  if (!isOverflowing && !lastReason) {
     return <div className="min-w-0 flex-1">{text}</div>;
   }
   return (
@@ -271,7 +269,7 @@ function GoalObjectiveText({
         </Tooltip.Trigger>
         <Tooltip.Content className="max-w-[32rem] whitespace-normal break-words">
           <span className="block">{objective}</span>
-          {!multiline && lastReason ? (
+          {lastReason ? (
             <span className="mt-1 block text-muted">
               <Trans>Last evaluation:</Trans> {lastReason}
             </span>
