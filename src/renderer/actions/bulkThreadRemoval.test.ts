@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
+import {
+  composerDraftStorage,
+  resetComposerDraftStorageForTest,
+} from "@/renderer/state/composerDraftStorage";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import {
   __resetBulkThreadRemovalCapabilityForTest,
@@ -140,6 +144,14 @@ describe("bulk thread removal over remote hosts", () => {
         : never,
       scheduleServerRefresh: vi.fn<() => void>(),
     });
+  });
+
+  afterEach(async () => {
+    try {
+      await composerDraftStorage()?.flushRequired();
+    } finally {
+      resetComposerDraftStorageForTest();
+    }
   });
 
   it("sends a single remove-threads archive command to a capable remote host", async () => {

@@ -1,4 +1,9 @@
-import { closePinnedHttpsAgents, pinnedHttpsFetch } from "./pinnedHttpsFetch";
+import type { Agent } from "undici";
+import {
+  closePinnedHttpsAgents,
+  pinnedHttpsFetch,
+  REMOTE_HTTP_FREE_SOCKET_IDLE_MS,
+} from "./pinnedHttpsFetch";
 import { isSafeRetryableHttpMethod, isStaleKeepAliveSocketError } from "@/shared/http";
 import {
   REMOTE_HTTP_BRIDGE_PORT_LINGER_MS,
@@ -40,8 +45,16 @@ export type {
   RemoteHttpBridgeWorkerPort,
 } from "./remoteHttpBridgeServiceSupport";
 
+// Loading Undici installs a default dispatcher if none exists. Only tune
+// connections when this worker installed it, never a proxy or custom Agent.
+const undici = Object.hasOwn(globalThis, Symbol.for("undici.globalDispatcher.1"))
+  ? undefined
+  : (require("undici") as typeof import("undici"));
+const defaultDispatcher = undici?.getGlobalDispatcher();
+
 export class RemoteHttpBridgeService {
   private readonly fetchImpl: typeof fetch;
+  private dispatcher: Agent | undefined;
   private readonly timeoutMs: number;
   private readonly maxResponseBodyBytes: number;
   private readonly maxRequestBodyBytes: number;
@@ -72,7 +85,20 @@ export class RemoteHttpBridgeService {
   };
 
   constructor(options: RemoteHttpBridgeServiceOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((url, init) => {
+        if (!undici || undici.getGlobalDispatcher() !== defaultDispatcher)
+          return globalThis.fetch(url, init);
+        // A proxy can omit the Keep-Alive hint. Match the pinned connection's
+        // idle lifetime while still honoring a shorter timeout from the host.
+        this.dispatcher ??= new undici.Agent({
+          keepAliveTimeout: REMOTE_HTTP_FREE_SOCKET_IDLE_MS,
+          keepAliveMaxTimeout: REMOTE_HTTP_FREE_SOCKET_IDLE_MS,
+        });
+        const request = { ...init, dispatcher: this.dispatcher };
+        return globalThis.fetch(url, request);
+      });
     this.timeoutMs = options.timeoutMs ?? REMOTE_HTTP_REQUEST_TIMEOUT_MS;
     this.maxResponseBodyBytes = options.maxResponseBodyBytes ?? REMOTE_HTTP_MAX_RESPONSE_BODY_BYTES;
     this.maxRequestBodyBytes = options.maxRequestBodyBytes ?? REMOTE_HTTP_MAX_REQUEST_BODY_BYTES;
@@ -212,6 +238,8 @@ export class RemoteHttpBridgeService {
     for (const request of [...this.requests.values()]) {
       this.abortRequest(request, "cancelled", "Remote request cancelled.", true);
     }
+    void this.dispatcher?.destroy();
+    this.dispatcher = undefined;
     closePinnedHttpsAgents();
   }
 
